@@ -15,11 +15,17 @@ publish.workspace = true
 relate = "=1.6.0"
 # Cold store metadata without opening, as `relate info` reads it. Same version as `relate`.
 relate-storage = "=1.6.0"
+# The vector coordinate types inside `relate::Value`, which the facade does not
+# re-export. Same version as `relate`.
+relate-model = "=1.6.0"
+# The date and time types inside `relate::Value`. The engine already depends on it.
+chrono = { version = "0.4", default-features = false }
 directories = "6"
 keyring = "4.2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a float written to JSON reads back as the same float.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -4754,10 +4754,12 @@ dependencies = [
 name = "relatitor-core"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "directories",
  "keyring",
  "log",
  "relate",
+ "relate-model",
  "relate-storage",
  "serde",
  "serde_json",

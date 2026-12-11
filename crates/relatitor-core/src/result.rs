@@ -1,0 +1,27 @@
+//! Query results, typed (issue #6, ADR-0020).
+//!
+//! A [`ResultSet`] keeps the type of every value Relate returns, so the
+//! table, the graph, the inspector and the lenses can draw each one by type
+//! (story L1), and the Raw tab can show it as JSON (story Q2). `EXPLAIN` and
+//! `PROFILE` add a [`Plan`] and [`Notification`]s (story Q3).
+//!
+//! These types do not depend on the engine crate. The desktop engine's
+//! results are converted in [`crate::engine::convert`]; the web engine
+//! (ADR-0013) will produce the same types.
+
+mod graph;
+mod notification;
+mod plan;
+mod set;
+mod temporal;
+mod value;
+
+pub use graph::Graph;
+pub use notification::{Category, Notification, Severity};
+pub use plan::{Operator, Plan};
+pub use set::{Column, ColumnType, QueryKind, ResultSet, Timings};
+pub use temporal::{Date, DateTime, Duration, LocalDateTime, LocalTime, Time};
+pub use value::{
+    Map, Node, Path, Point, Relationship, Uuid, Value, Vector, VectorCoordinateType,
+    VectorCoordinates,
+};

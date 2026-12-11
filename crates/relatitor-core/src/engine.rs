@@ -6,10 +6,14 @@
 //! this crate uses, and the gaps against the CLI, are listed in
 //! `docs/architecture.md`, "Engine". Sessions are built on top of this in a
 //! later issue; `tests/engine_spike.rs` proves each entry point.
+//!
+//! [`convert`] turns the engine's results into the app's result model,
+//! [`crate::result`].
 
-// The library links the engine now; the session code that calls it comes with
-// the sessions issue. Until then these keep the dependencies counted as used.
-use relate as _;
+pub mod convert;
+
+// The cold metadata read comes with the fleet issues. Until then this keeps
+// the dependency counted as used.
 use relate_storage as _;
 
 /// The engine version compiled into this build. The status bar shows it, and

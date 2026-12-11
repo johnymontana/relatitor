@@ -58,6 +58,9 @@ Confirmed by the engine spike (issue #3). `crates/relatitor-core/tests/engine_sp
 | Features | Default `parquet` (Parquet snapshots), which we use. `rkyv-codec`, `vortex-store` (experimental codecs) and `research` stay off |
 | UI crates | None. `tests/no_ui_dependencies.rs` passes with the engine in the tree |
 | Version in the app | `relatitor_core::engine::ENGINE_VERSION`. The crate has no public version constant, so a test keeps ours equal to what `Cargo.lock` resolves |
+| Third crate | `relate-model`, pinned `=1.6.0`, only for the vector coordinate types inside `relate::Value`, which the facade does not re-export. It moves with the other two. `chrono` is read for the date and time types inside `relate::Value`; the engine already depends on it |
+
+Results reach the rest of the app through `relatitor_core::result` (issue #6): `Value`, `ResultSet`, `Notification` and `Plan`, which do not depend on the engine crate, so the web engine can produce them too. `relatitor_core::engine::convert` is the one module that reads the engine's result types. A plain run, `EXPLAIN` and `PROFILE` all convert through `convert::result_set`, which also applies the app's row limit. Column types come from the engine, which names them from the first row, so an empty result keeps its columns with every type `ANY`.
 
 Pinning to an exact version means an engine upgrade is its own pull request, as for gpui (ADR-0003). The engine version decides which store formats the app can read.
 
