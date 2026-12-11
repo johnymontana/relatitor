@@ -43,6 +43,11 @@ docs/
     cli-map.md            Relate command to app feature
 design/
   relatitor-design-brief/ the illustrated brief: one HTML page of mockups, both themes
+fixtures/
+  src/                    Cypher and ontology sources of the test fixtures
+  out/                    built fixtures (ignored by git)
+scripts/
+  build-fixtures.sh       builds fixtures/out with the relate CLI
 spikes/
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
 LICENSE                   Apache 2.0
@@ -111,7 +116,7 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 ## Data
 
-- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI (see the fixtures issue in M0).
+- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI : run `scripts/build-fixtures.sh`, and see `fixtures/README.md` for what each fixture holds and how tests find them.
 - Never write to a database you did not create for the test. Copy it first.
 - Never commit a database or an API key.
 - Brand files: only those in `assets/brand/` are committed (ADR-0044). Do not edit them, and do not add other files from the brand kit.

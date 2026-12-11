@@ -1,0 +1,95 @@
+# Test fixtures
+
+Small, deterministic Relate databases for tests and manual checks. The sample databases used during design are not in the repository; these stand in for them.
+
+## Build
+
+```sh
+scripts/build-fixtures.sh
+```
+
+The script needs the `relate` CLI (checked against v1.6.0). It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB.
+
+The script exits with status 3, and builds nothing, when `relate` is not on `PATH`.
+
+## Fixtures
+
+The counts are what `relate info --database fixtures/out/<name>` reports, for the directory store and the `.rl` file alike. `indexes` counts the entries `relate info` lists, which include the index behind a uniqueness constraint and leave out the built-in lookup indexes. `crates/relatitor-core/tests/fixtures.rs` reads this table and checks it against `relate info`, so keep the table's layout when you change it.
+
+| fixture | nodes | relationships | indexes | constraints |
+|---|---|---|---|---|
+| basic | 50 | 120 | 2 | 1 |
+| typed | 28 | 20 | 1 | 0 |
+| vectors | 20 | 0 | 2 | 0 |
+| document | 17 | 33 | 0 | 0 |
+| ontology | 50 | 120 | 2 | 1 |
+
+### basic
+
+Source: [`src/basic.cypher`](src/basic.cypher).
+
+- Labels: `Person` (30), `Company` (10), `City` (10).
+- Relationships: `WORKS_AT` (30, with `since`), `LIVES_IN` (30), `KNOWS` (60, with `weight`).
+- Range index `company_name` on `:Company(name)`.
+- Uniqueness constraint `person_id_unique` on `:Person(id)`.
+
+### typed
+
+Source: [`src/typed.cypher`](src/typed.cypher). Values a type profiler has to recognise (ADR-0020).
+
+- `Event` (20): `on` is a `DATE` and `startsAt` a `ZONED DATETIME` in eight time zones, monthly from January 2024 to December 2025 with no events from July to October 2024. `reported` is a date stored as text, `year` an integer year, `url` a URL and `summary` long text (over 600 characters).
+- `Place` (8): `location` is a WGS-84 `POINT`, one in each of eight countries, with point index `place_location`. `url` is a URL and `image` an image URL.
+- `HELD_IN` (20): each event to one place.
+
+### vectors
+
+Source: [`src/vectors.cypher`](src/vectors.cypher).
+
+- `Item` (20): `embedding` is a `VECTOR<FLOAT32>(8)` and `embeddingList` the same values as a `LIST<FLOAT>`. Items 0 to 17 are dense, item 18 is sparse (one non-zero coordinate) and item 19 is the all-zero vector.
+- Vector index `item_embedding` on `:Item(embedding)`, 8 dimensions, cosine.
+- Fulltext index `item_text` on `:Item(text)`.
+
+### document
+
+Source: [`src/document.cypher`](src/document.cypher). The document shape.
+
+- One `Document`.
+- Ten `Chunk` nodes with `index` and `text`, each `(Chunk)-[:FROM_DOCUMENT]->(Document)` (10), joined in order by `(Chunk)-[:NEXT_CHUNK]->(Chunk)` (9).
+- Six `Entity` nodes, each `(Entity)-[:FROM_CHUNK]->(Chunk)` for the chunks that mention it (14).
+
+### ontology
+
+Sources: [`src/basic.cypher`](src/basic.cypher) and [`src/ontology.yaml`](src/ontology.yaml).
+
+- The `basic` graph, plus a stored ontology document (Ontology Graph Spec 1.2.0) describing it, set with `CALL db.ontology.set($ontology)`.
+- Reading it back needs the ontology preview: `relate query --preview ontology --read-only --database fixtures/out/ontology "CALL db.ontology.get()"`.
+
+## In tests
+
+Tests find fixtures through `crates/relatitor-core/tests/support/mod.rs`:
+
+```rust
+mod support;
+
+#[test]
+fn reads_basic() {
+    let Some(store) = support::fixture("basic") else {
+        return; // skipped, with a message on stderr
+    };
+    // ... open `store` read-only ...
+}
+```
+
+`support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`. `support::relate_cli()` does the same when the `relate` CLI is not on `PATH`.
+
+Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture or a missing CLI fail the test instead of skipping it. CI should build the fixtures before the tests when `relate` is available, and set the variable in that case, so a broken build cannot pass as a skip:
+
+```sh
+if command -v relate >/dev/null; then
+  scripts/build-fixtures.sh
+  export RELATITOR_REQUIRE_FIXTURES=1
+fi
+cargo test --workspace
+```
+
+Tests never write to a fixture. A test that needs to change one copies it first.
