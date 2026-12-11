@@ -6,6 +6,8 @@ dist/
 
 # Databases and local data are never committed
 /relates/
+# Test fixtures built by scripts/build-fixtures.sh
+/fixtures/out/
 *.rl
 *.rl-wal
 .relate.lock

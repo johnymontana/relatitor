@@ -1,0 +1,71 @@
+# Ontology document for the `ontology` fixture: the `basic` graph described in
+# Ontology Graph Spec 1.2.0, the highest version Relate v1.6.0 accepts.
+# scripts/build-fixtures.sh stores it with CALL db.ontology.set($ontology).
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: relatitor-basic
+name: Relatitor basic fixture
+description: People, the companies they work at, the cities they live in, and who knows whom.
+nodes:
+  person:
+    label: Person
+    description: A person.
+    properties:
+      id:
+        type: INTEGER
+        unique: true
+        must_exist: true
+      name:
+        type: STRING
+        must_exist: true
+      age:
+        type: INTEGER
+      active:
+        type: BOOLEAN
+  company:
+    label: Company
+    description: A company people work at.
+    properties:
+      id:
+        type: INTEGER
+        must_exist: true
+      name:
+        type: STRING
+        must_exist: true
+      founded:
+        type: INTEGER
+  city:
+    label: City
+    description: A city people live in.
+    properties:
+      name:
+        type: STRING
+        must_exist: true
+      country:
+        type: STRING
+relationships:
+  works_at:
+    type: WORKS_AT
+    from:
+      node: person
+    to:
+      node: company
+    properties:
+      since:
+        type: INTEGER
+  lives_in:
+    type: LIVES_IN
+    from:
+      node: person
+      max_count: 1
+    to:
+      node: city
+  knows:
+    type: KNOWS
+    from:
+      node: person
+    to:
+      node: person
+    properties:
+      weight:
+        type: FLOAT
