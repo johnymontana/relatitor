@@ -1,0 +1,135 @@
+# Build, test and lint the workspace on macOS, Windows and Linux (issue #2).
+#
+# One job per platform, so a pull request shows one check per platform. Each job
+# runs the same steps, in the same order as the commands in AGENTS.md:
+#
+#   cargo fmt --all --check
+#   cargo clippy --workspace --all-targets -- -D warnings
+#   cargo build --workspace
+#   cargo test --workspace
+#
+# A formatting error, a clippy warning, a build error or a failing test fails the
+# job. Clippy and the tests still run after an earlier step fails, so one run
+# reports every problem at once.
+#
+# Jobs allowed to fail: none. gpui 0.3.0 builds on all three runners, so the app
+# crate is built and tested everywhere. If a platform ever has to be excused, set
+# `allowed-to-fail: true` on its matrix entry and write the reason next to it.
+#
+# The toolchain comes from rust-toolchain.toml (ADR-0003). The workspace does not
+# build the graph surface spike. The `relate` CLI is not installed on the runners,
+# so any test that needs a fixture built with it must skip, with a message saying
+# why, when the CLI is missing.
+#
+# Release builds, signing and packaging are out of scope here.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.allowed-to-fail }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            allowed-to-fail: false
+          - name: Windows
+            os: windows-2025
+            allowed-to-fail: false
+          - name: Linux
+            os: ubuntu-24.04
+            allowed-to-fail: false
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # GPUI needs X11, Wayland, xkbcommon, Vulkan, fontconfig, freetype and ALSA
+      # headers. wry needs WebKitGTK 4.1 and GTK 3 (ADR-0008, ADR-0012).
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libzstd-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev
+
+      # The channel is read from rust-toolchain.toml, so the pin lives in one place.
+      - name: Install the Rust toolchain
+        id: toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          if [ -z "$channel" ]; then
+            echo "::error file=rust-toolchain.toml::no channel found"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo build --workspace --locked
+
+      - name: Test
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo test --workspace --locked

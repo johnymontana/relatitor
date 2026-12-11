@@ -26,6 +26,9 @@ assets/basemap/source/
 # Spike evidence screenshots
 spikes/**/evidence/*.png
 
+# Agent worktrees
+/.claude/worktrees/
+
 # OS and editors
 .DS_Store
 .idea/
