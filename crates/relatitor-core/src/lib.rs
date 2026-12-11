@@ -6,3 +6,4 @@
 //! "Layers" section of `docs/architecture.md`.
 
 pub mod about;
+pub mod engine;

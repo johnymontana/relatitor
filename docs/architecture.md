@@ -44,6 +44,59 @@ A Rust workspace with the interface in GPUI and everything else in a core crate 
 | Web | Relate compiled to WebAssembly, with OPFS storage in a worker (ADR-0013) |
 | Remote | Connect to a store another process is serving over HTTP or Bolt, offered when a store is locked by its writer (ADR-0038) |
 
+#### The desktop dependency
+
+Confirmed by the engine spike (issue #3). `crates/relatitor-core/tests/engine_spike.rs` proves each entry point below against stores it builds in a temporary directory.
+
+| | |
+|---|---|
+| Crate | `relate` from crates.io, pinned `=1.6.0` in `crates/relatitor-core/Cargo.toml`. It is the engine's embedding facade. Source: github.com/relatedb/relate |
+| Second crate | `relate-storage`, pinned `=1.6.0`, only for the cold metadata read. The facade does not re-export it. Both pins move together |
+| Licence | Apache-2.0, both crates |
+| Minimum Rust | 1.99 (`rust-version`). Builds and tests with our 1.100.1 alongside gpui 0.3.0 |
+| Features | Default `parquet` (Parquet snapshots), which we use. `rkyv-codec`, `vortex-store` (experimental codecs) and `research` stay off |
+| UI crates | None. `tests/no_ui_dependencies.rs` passes with the engine in the tree |
+| Version in the app | `relatitor_core::engine::ENGINE_VERSION`. The crate has no public version constant, so a test keeps ours equal to what `Cargo.lock` resolves |
+
+Pinning to an exact version means an engine upgrade is its own pull request, as for gpui (ADR-0003). The engine version decides which store formats the app can read.
+
+API entry points:
+
+| Need | Entry point |
+|---|---|
+| Open a directory store | `Database::open(path)` writable, `Database::open_read_only(path)` |
+| Open a `.rl` file | The same calls. A path ending in `.rl` is a single-file bundle. A bundle opens read-only only while no writer holds it |
+| Open in memory | `Database::open(":memory:")` |
+| Read-only snapshot (ADR-0006) | `Database::open_read_only`, or `OpenOptions::with_mode(OpenMode::ReadOnly)`. Writes and checkpoints are refused. A missing store is not created |
+| Live (`--read-only=live`) | `OpenOptions::with_mode(OpenMode::Follow)`: read-only, tails the writer's WAL. Directory stores only. `OpenMode::Ephemeral` loads a copy and releases the source |
+| Writer lease (edit mode) | `OpenMode::Writable`, the default. `Database::promote` and `demote` move a follower to and from the lease |
+| Options | `Database::open_with(uri, OpenOptions)`: preview features, safe mode, memory and traversal limits, WAL directory, snapshot codec |
+| Session | `Database::connect()` or `connect_typed(Namespace)` returns a `Connection`. `Connection::set_access_mode(AccessMode::Read)` refuses writes per connection. `set_statement_timeout` bounds a statement. `begin`, `commit`, `rollback` for explicit transactions |
+| Parameterized statement | `Connection::query_with_params(cypher, BTreeMap<String, Value>)`. `query_with_params_cancellable` takes a `CancelToken` |
+| Result | `QueryResult`: `header.columns`, `header.column_types` (one of 18 type names per column, from the first row), `header.query_type` (read, write, read-write, schema), `rows: Vec<Vec<Value>>`, `stats`, `bookmark` |
+| `EXPLAIN` with notifications | Run `EXPLAIN …` through `query`. `QueryResult::plan_root()` is the plan tree and `notifications()` the notifications, each with code, severity, title and remedy. Nothing executes, so it also plans writes on a read-only store |
+| Wire envelope | `query_result_to_wire`, `plan_wire_json`, `query_stats_to_wire`: the JSON shapes the CLI's `--mode envelope` prints |
+| Store metadata without opening (`relate info`) | `relate_storage::store_info_uri(path)` returns `StoreInfo`: layout (directory or `.rl` with superblock version), total bytes, WAL segments past the checkpoint, and for Parquet stores the manifest (format version, per-part row counts, indexes, constraints, checkpoint LSN). No lock, works beside a live writer |
+| Ontology preview (ADR-0035) | `OpenOptions { preview: PreviewFeatures::none().with_feature(PreviewFeature::Ontology), .. }`. Without it the `system_ontologies` namespace and `db.ontology.*` are hidden |
+| Copy and convert | `Database::clone(source, dest, CloneOptions)`, with `to_snapshot_format` to convert |
+
+#### Gaps between the Rust API and the CLI
+
+| Gap | Affected issues |
+|---|---|
+| `relate import` (CSV and Parquet) lives in `relate-import`, which is not published. The app cannot embed it | #85 |
+| `relate serve` (HTTP, Bolt, MCP) lives in unpublished crates. Serving a store from the app needs the CLI or a new decision | #55 |
+| `relate pull` and `push` (Neo4j and Aura) are CLI only | #86 |
+| `relate run` and `relate extension` are CLI only | #87 |
+| `relate upgrade --check` and `relate skill check` are CLI only. The engine version itself is covered by `ENGINE_VERSION` | #88 |
+| `--max-rows` is a CLI session flag, not an engine option. The app limits rows itself. `--timeout` maps to `set_statement_timeout`, `--safe` to `OpenOptions::safe_mode` | #5, #23 |
+| A store too new for the engine fails with a plain storage error, `unsupported snapshot version N`. There is no typed variant, and the readable version range is private. The app can name the store's format version (from the cold read) and the engine version, but must match on the message to know the cause | #5, #17 |
+| The cold read has no counts or catalog for JSON and Markdown codec stores, only for Parquet. The CLI's `relate info` has the same limit | #18, #76, #84 |
+| `relate-storage` is a second dependency because the facade does not re-export the cold read | #76 |
+| `Database::ontology_document` and the direct ontology commit calls are `#[doc(hidden)]`. Use the `db.ontology.*` procedures through Cypher, which are public | #62 |
+| The WebAssembly build (`relate-wasm`) is not published. The web target needs a git dependency or a published package | #89 |
+| The CLI's table, CSV, Markdown and TOON renderers (`relate-formatter`) are not published. The app draws its own tables, so this costs nothing | none |
+
 ### Outside the app
 
 | Service | Use |
@@ -95,7 +148,6 @@ The prototype and its self-test are in `spikes/nvl-gpui-desktop`. Its README lis
 
 ## Not yet confirmed
 
-- How the Relate crate is consumed from Rust and which of its API is stable. The first engine issue in M0 settles this.
 - A GPUI popover drawn over the web view on macOS.
 - The Windows, Linux and web graph surface hosts.
 - The binary format for basemap tiers.
