@@ -1,10 +1,12 @@
 //! The main window. For now it is empty; the shell fills it in later.
 
 use gpui::{
-    App, Bounds, Context, IntoElement, Render, SharedString, TaskExt as _, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, IntoElement, Render, SharedString, Subscription, TaskExt as _,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use relatitor_core::about::APP_NAME;
+
+use crate::theme::{self, ActiveTheme};
 
 /// The window's initial size, in logical pixels.
 const INITIAL_SIZE: (f32, f32) = (1280., 800.);
@@ -15,11 +17,14 @@ pub fn window_title() -> SharedString {
 }
 
 /// The root view of the main window.
-pub struct MainWindow;
+pub struct MainWindow {
+    _appearance: Subscription,
+}
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div().size_full().bg(theme.deep).text_color(theme.text)
     }
 }
 
@@ -34,9 +39,11 @@ pub fn open_main_window(cx: &mut App) {
         }),
         ..Default::default()
     };
-    cx.open_window(options, |_window, cx| {
-        eprintln!("relatitor: opened window {:?}", window_title());
-        cx.new(|_| MainWindow)
+    cx.open_window(options, |window, cx| {
+        let appearance = theme::observe_system_appearance(window);
+        cx.new(|_| MainWindow {
+            _appearance: appearance,
+        })
     })
     .detach_and_log_err(cx);
 }
