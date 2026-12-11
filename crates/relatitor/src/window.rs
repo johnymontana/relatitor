@@ -1,11 +1,14 @@
-//! The main window. For now it is empty; the shell fills it in later.
+//! The main window. For now it shows only the graph surface, with a few hard-coded
+//! nodes; the app shell (rail, tabs, panels) fills it in later and moves the surface
+//! into the Query tab.
 
 use gpui::{
-    App, Bounds, Context, IntoElement, Render, SharedString, Subscription, TaskExt as _,
+    App, Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use relatitor_core::about::APP_NAME;
 
+use crate::graph::{GraphSurface, SurfaceOptions};
 use crate::theme::{self, ActiveTheme};
 use crate::typography;
 
@@ -19,6 +22,7 @@ pub fn window_title() -> SharedString {
 
 /// The root view of the main window.
 pub struct MainWindow {
+    graph: Entity<GraphSurface>,
     _appearance: Subscription,
 }
 
@@ -30,6 +34,7 @@ impl Render for MainWindow {
             .size_full()
             .bg(theme.deep)
             .text_color(theme.text)
+            .child(self.graph.clone())
     }
 }
 
@@ -46,7 +51,8 @@ pub fn open_main_window(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| {
         let appearance = theme::observe_system_appearance(window);
-        cx.new(|_| MainWindow {
+        cx.new(|cx| MainWindow {
+            graph: cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), window, cx)),
             _appearance: appearance,
         })
     })

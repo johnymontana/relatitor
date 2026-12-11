@@ -119,6 +119,22 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
 
+      # The graph surface web bundle (NVL, pinned by package-lock.json) is embedded in
+      # the app on macOS and is not committed (ADR-0008). Windows and Linux do not
+      # host the graph surface yet, build a placeholder, and need no bundle.
+      - name: Install Node
+        if: runner.os == 'macOS'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/relatitor/web/package-lock.json
+
+      - name: Build the graph surface web bundle
+        if: runner.os == 'macOS'
+        working-directory: crates/relatitor/web
+        run: npm ci && npm run build
+
       - name: Formatting
         run: cargo fmt --all --check
 

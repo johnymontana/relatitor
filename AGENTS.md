@@ -90,6 +90,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 The workspace, from the repository root:
 
 ```sh
+(cd crates/relatitor/web && npm ci && npm run build)  # the graph surface web bundle; needed before any cargo build on macOS
 cargo build --workspace                                # build both crates
 cargo test --workspace                                 # unit tests and the UI-dependency check
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
@@ -97,11 +98,15 @@ cargo fmt --all --check                                # formatting; `cargo fmt 
 cargo run -p relatitor                                 # open the app window
 cargo run -p relatitor -- --gallery                    # the theme gallery: every token as a swatch
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
+cargo run -p relatitor -- --selftest                   # graph surface self-test, macOS GUI session only: prints SELFTEST PASS, exits 0
+cargo test -p relatitor --test graph_selftest -- --ignored --test-threads=1  # the same, as a test
 ```
+
+The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if a hex colour or a `rgb(`, `rgba(` or `hsla(` call appears anywhere else in the app crate (ADR-0016).
 
-CI (`.github/workflows/ci.yml`) runs the format, clippy, build and test commands on macOS, Windows and Linux for every pull request, with the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing.
+CI (`.github/workflows/ci.yml`) builds the web bundle on macOS, then runs the format, clippy, build and test commands on macOS, Windows and Linux for every pull request, with the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing.
 
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 
