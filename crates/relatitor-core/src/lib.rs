@@ -7,3 +7,4 @@
 
 pub mod about;
 pub mod engine;
+pub mod settings;

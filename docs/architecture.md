@@ -35,6 +35,7 @@ A Rust workspace with the interface in GPUI and everything else in a core crate 
 | Type profiler | Finds points, dates, vectors, image links, text that reads as a date, and the document shape |
 | Filter compiler | Area, time and text filters to one parameterized statement |
 | Projection | Principal components over a label's vectors, cached per property |
+| Settings | App settings and per-database preferences in the platform config folder. API keys go to the system keychain through `Secrets` (ADR-0034) |
 
 ### Engine
 

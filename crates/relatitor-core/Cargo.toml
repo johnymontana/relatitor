@@ -15,6 +15,11 @@ publish.workspace = true
 relate = "=1.6.0"
 # Cold store metadata without opening, as `relate info` reads it. Same version as `relate`.
 relate-storage = "=1.6.0"
+directories = "6"
+keyring = "4.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
