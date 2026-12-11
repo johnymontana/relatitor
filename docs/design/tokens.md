@@ -23,6 +23,23 @@ Interface chrome uses only these, through the role tokens. Colours outside the t
 
 - Interface text: Public Sans.
 - Code, keys, counts and raw values: Fira Code, ligatures on (ADR-0015).
+- Both ship inside the app (`assets/fonts/`); see `assets/fonts/README.md` for versions and licences.
+
+Text styles (`crates/relatitor/src/typography.rs`). Sizes in logical pixels, line height rounded to a whole pixel.
+
+| Style | Face | Size / line | Weight | Case and spacing | Used for |
+|---|---|---|---|---|---|
+| `HEADING` | Public Sans | 17 / 20 | 600 | | panel and dialog headings |
+| `BODY` | Public Sans | 13 / 19 | 400 | | running interface text |
+| `SMALL` | Public Sans | 12 / 17 | 400 | | hints, status lines, counts beside labels |
+| `CAPTION` | Fira Code | 10.5 / 14 | 500 | capitals, letter-spaced 0.1 em | section and column captions |
+| `MONO` | Fira Code | 12.5 / 20 | 400 | ligatures on | editor, keys, counts, raw values, shortcuts |
+
+Public Sans has no ⌘, ⇧ or ⌥, so keyboard shortcuts are set in the mono face.
+
+## Icons
+
+Stroke drawings on a 24 pixel grid in `assets/icons/`, embedded in the app and drawn in the text colour around them (`crates/relatitor/src/icons.rs`). They carry no colour of their own.
 
 ## Roles
 

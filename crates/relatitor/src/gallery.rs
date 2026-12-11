@@ -1,17 +1,20 @@
 //! The theme gallery: a debug view that shows every token as a swatch with its name,
 //! in the current theme. Open it with `cargo run -p relatitor -- --gallery`.
 //!
-//! The gallery is a list of [`Section`]s. To show something new, such as icons or
+//! The gallery is a list of [`Section`]s. To show something new, such as
 //! components, write a function that draws it from the theme and add it to
 //! [`SECTIONS`].
 
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, Render, Rgba, SharedString, Subscription,
-    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, FontFeatures, FontWeight, IntoElement, Render, Rgba,
+    SharedString, Subscription, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, size,
 };
 use relatitor_core::settings::ThemeChoice;
 
+use crate::icons::{Icon, icon};
 use crate::theme::{self, ActiveTheme, Appearance, LABEL_SLOTS, Theme, TokenGroup};
+use crate::typography::{self, CAPTION, FONT_FILES, Face, MONO, SMALL, STYLES};
 
 /// The window's initial size, in logical pixels.
 const INITIAL_SIZE: (f32, f32) = (1440., 900.);
@@ -32,6 +35,14 @@ pub const SECTIONS: &[Section] = &[
         title: "Label slots, ink on fill",
         render: labels_section,
     },
+    Section {
+        title: "Text styles",
+        render: type_section,
+    },
+    Section {
+        title: "Icons",
+        render: icons_section,
+    },
 ];
 
 /// The names of the label slots in order, then the neutral (ADR-0017).
@@ -48,7 +59,8 @@ impl Render for Gallery {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let choice = cx.global::<theme::ThemeState>().choice();
-        div()
+        typography::BODY
+            .apply(div())
             .id("gallery")
             .size_full()
             .overflow_y_scroll()
@@ -64,7 +76,7 @@ impl Render for Gallery {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_lg().child(section.title))
+                    .child(typography::HEADING.text(section.title))
                     .child((section.render)(&theme))
             }))
     }
@@ -155,6 +167,148 @@ fn labels_section(theme: &Theme) -> AnyElement {
                 .text_color(colour.ink)
                 .child(format!("{number} {name}"))
         }))
+        .into_any_element()
+}
+
+/// What each named style is shown with.
+fn style_sample(name: &str) -> &'static str {
+    match name {
+        "heading" => "Fleet overview",
+        "body" => "Every Relate database on this device. Read-only · snapshot",
+        "small" => "12,408 nodes · 31,977 relationships · checkpoint 2 min ago",
+        "caption" => "Properties",
+        _ => "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.age >= 30 AND b.name <> $name RETURN b",
+    }
+}
+
+/// Every named text style, the weights that ship, and Fira Code's ligatures on and
+/// off.
+fn type_section(theme: &Theme) -> AnyElement {
+    let label = |text: String| {
+        div()
+            .w(px(260.))
+            .flex_none()
+            .text_color(theme.muted)
+            .child(CAPTION.text(text))
+    };
+    let row = |name: String, sample: AnyElement| {
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(label(name))
+            .child(sample)
+    };
+    let styles = STYLES.iter().map(|(name, style)| {
+        let spec = format!(
+            "{name} · {} {}/{}",
+            style.face.family(),
+            style.size,
+            style.line_height_px()
+        );
+        row(spec, style.text(style_sample(name)))
+    });
+    let weights = [Face::Interface, Face::Mono].map(|face| {
+        let samples = FONT_FILES
+            .iter()
+            .filter(|file| file.family == face.family())
+            .map(|file| {
+                div().font_weight(file.weight).child(format!(
+                    "{} {}",
+                    weight_name(file.weight),
+                    file.weight.0
+                ))
+            });
+        let style = if face == Face::Mono {
+            MONO
+        } else {
+            typography::BODY
+        };
+        row(
+            format!("{} weights", face.family()),
+            style
+                .apply(div())
+                .flex()
+                .gap_4()
+                .children(samples)
+                .into_any_element(),
+        )
+    });
+    let arrows = "-> <- => >= <= != == :: .. |> </";
+    let ligatures_on = row(
+        "ligatures on".into(),
+        MONO.apply(div()).child(arrows).into_any_element(),
+    );
+    let ligatures_off = row(
+        "ligatures off".into(),
+        MONO.apply(div())
+            .font_features(FontFeatures::disable_ligatures())
+            .child(arrows)
+            .into_any_element(),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(styles)
+        .children(weights)
+        .child(ligatures_on)
+        .child(ligatures_off)
+        .into_any_element()
+}
+
+fn weight_name(weight: FontWeight) -> &'static str {
+    match weight.0 as u32 {
+        400 => "Regular",
+        500 => "Medium",
+        600 => "SemiBold",
+        700 => "Bold",
+        _ => "Other",
+    }
+}
+
+/// Every icon with its name, then icons beside words in the status colours, to show
+/// that an icon takes the text colour around it.
+fn icons_section(theme: &Theme) -> AnyElement {
+    let cards = Icon::ALL.iter().map(|&each| {
+        div()
+            .w(px(112.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .py_2()
+            .rounded_md()
+            .bg(theme.ground)
+            .border_1()
+            .border_color(theme.line)
+            .child(icon(each).size(px(24.)))
+            .child(div().text_color(theme.muted).child(SMALL.text(each.name())))
+    });
+    let in_colour = [
+        (Icon::Play, "Run", theme.accent),
+        (Icon::Check, "Confirmed", theme.ok),
+        (Icon::Info, "Note", theme.note),
+        (Icon::Warning, "Warning", theme.warn),
+        (Icon::Error, "Danger", theme.danger),
+        (Icon::Lock, "Read-only", theme.muted),
+        (Icon::Edit, "Editing", theme.text),
+    ]
+    .map(|(each, word, colour)| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_color(colour)
+            .child(icon(each))
+            .child(word)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().flex().flex_wrap().gap_2().children(cards))
+        .child(div().flex().flex_wrap().gap_5().children(in_colour))
         .into_any_element()
 }
 
@@ -265,5 +419,23 @@ mod tests {
     #[test]
     fn the_gallery_starts_with_the_tokens() {
         assert_eq!(SECTIONS[0].title, "Colour tokens");
+    }
+
+    #[test]
+    fn the_gallery_shows_the_text_styles_and_the_icons() {
+        let titles: Vec<&str> = SECTIONS.iter().map(|s| s.title).collect();
+        assert!(titles.contains(&"Text styles"), "{titles:?}");
+        assert!(titles.contains(&"Icons"), "{titles:?}");
+    }
+
+    #[test]
+    fn every_style_has_a_sample_and_every_weight_a_name() {
+        for (name, _) in STYLES {
+            assert!(!style_sample(name).is_empty());
+        }
+        assert!(style_sample("mono").contains("->"));
+        for file in FONT_FILES {
+            assert_ne!(weight_name(file.weight), "Other", "{}", file.file);
+        }
     }
 }

@@ -27,6 +27,8 @@ rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
 assets/
   brand/                  the Relate logo and app icon the app uses; not Apache-licensed (ADR-0044)
+  fonts/                  Public Sans and Fira Code, embedded in the app; SIL OFL 1.1, see its README
+  icons/                  the icon set: stroke SVGs on a 24 px grid, drawn in the text colour
 crates/
   relatitor/              the GPUI app (binary)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)

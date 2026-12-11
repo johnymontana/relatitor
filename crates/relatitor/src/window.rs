@@ -7,6 +7,7 @@ use gpui::{
 use relatitor_core::about::APP_NAME;
 
 use crate::theme::{self, ActiveTheme};
+use crate::typography;
 
 /// The window's initial size, in logical pixels.
 const INITIAL_SIZE: (f32, f32) = (1280., 800.);
@@ -24,7 +25,11 @@ pub struct MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div().size_full().bg(theme.deep).text_color(theme.text)
+        typography::BODY
+            .apply(div())
+            .size_full()
+            .bg(theme.deep)
+            .text_color(theme.text)
     }
 }
 

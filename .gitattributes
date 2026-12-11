@@ -1,0 +1,2 @@
+# Font files are binary: never convert their line endings.
+*.ttf binary
