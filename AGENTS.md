@@ -25,6 +25,8 @@ README.md
 Cargo.toml                the workspace; gpui is pinned here (ADR-0003)
 rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
+assets/
+  brand/                  the Relate logo and app icon the app uses; not Apache-licensed (ADR-0044)
 crates/
   relatitor/              the GPUI app (binary)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
@@ -109,10 +111,11 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 - Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI (see the fixtures issue in M0).
 - Never write to a database you did not create for the test. Copy it first.
-- Never commit a database, an API key, or brand asset files.
+- Never commit a database or an API key.
+- Brand files: only those in `assets/brand/` are committed (ADR-0044). Do not edit them, and do not add other files from the brand kit.
 
 ## What is not in the repository
 
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
-- Relate brand asset files. The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043).
+- The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit, including the mascot, is not. The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
 - Natural Earth source downloads. The build script fetches them (see the basemap issues in M2).

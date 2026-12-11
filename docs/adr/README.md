@@ -120,3 +120,4 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0041](ADR/0041-overview-findings.md) | Overview shows headline numbers and four groups of findings | database |
 | [ADR-0042](ADR/0042-build-order.md) | Build in five phases, with phase 2 split into two milestones | planning |
 | [ADR-0043](ADR/0043-apache-licence-and-published-brief.md) | Apache 2.0 licence, and the illustrated design brief is published | process |
+| [ADR-0044](ADR/0044-commit-the-brand-files-the-app-needs.md) | Commit only the Relate brand files the app needs, in assets/brand | brand |
