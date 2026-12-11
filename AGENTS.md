@@ -88,6 +88,8 @@ cargo fmt --all --check                                # formatting; `cargo fmt 
 cargo run -p relatitor                                 # open the app window
 ```
 
+CI (`.github/workflows/ci.yml`) runs the format, clippy, build and test commands on macOS, Windows and Linux for every pull request, with the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing.
+
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 
 The prototype:
