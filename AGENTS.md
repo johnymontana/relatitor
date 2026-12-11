@@ -22,6 +22,12 @@ The design is finished and approved (Draft 6, 11 Dec 2026). Implementation has n
 ```
 AGENTS.md                 this file
 README.md
+Cargo.toml                the workspace; gpui is pinned here (ADR-0003)
+rust-toolchain.toml       Rust 1.100.1
+rustfmt.toml, clippy.toml formatting and lint settings
+crates/
+  relatitor/              the GPUI app (binary)
+  relatitor-core/         logic with no UI dependency (library, ADR-0004)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
@@ -40,7 +46,7 @@ spikes/
 LICENSE                   Apache 2.0
 ```
 
-The Cargo workspace (`crates/relatitor`, `crates/relatitor-core`) is created by the first M0 issue. Until then there is nothing to build at the root.
+The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock` and toolchain file, and builds from its own folder.
 
 ## Working an issue
 
@@ -72,6 +78,18 @@ The Cargo workspace (`crates/relatitor`, `crates/relatitor-core`) is created by 
 
 ## Commands
 
+The workspace, from the repository root:
+
+```sh
+cargo build --workspace                                # build both crates
+cargo test --workspace                                 # unit tests and the UI-dependency check
+cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
+cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix
+cargo run -p relatitor                                 # open the app window
+```
+
+`cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
+
 The prototype:
 
 ```sh
@@ -86,8 +104,6 @@ The decision log:
 ```sh
 relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d docs/adr --read-only
 ```
-
-Workspace commands (`cargo build`, `cargo test`, `cargo clippy`) are documented here once the workspace exists.
 
 ## Data
 

@@ -1,0 +1,16 @@
+[package]
+name = "relatitor-core"
+description = "Relatitor's logic with no UI: sessions, fleet, editing, ontology, Ask. No GPUI or windowing dependency (ADR-0004)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# ADR-0004: this crate must never depend on gpui, wry or any windowing crate.
+# tests/no_ui_dependencies.rs fails the test run if one appears in its dependency tree.
+[dependencies]
+
+[lints]
+workspace = true

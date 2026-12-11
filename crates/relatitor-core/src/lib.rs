@@ -1,0 +1,8 @@
+//! Relatitor's core: everything that is not drawn on screen.
+//!
+//! This crate has no dependency on GPUI, wry or any windowing crate (ADR-0004).
+//! The interface crate, `relatitor`, asks it for data and for parameterized
+//! statements. Services are added here as modules, one per area: see the
+//! "Layers" section of `docs/architecture.md`.
+
+pub mod about;
