@@ -1,0 +1,276 @@
+//! Settings store acceptance tests (issue #7). Every test uses a temporary folder and
+//! the in-memory secrets; none touches the real config folder or keychain.
+
+use std::fs;
+use std::sync::{Mutex, OnceLock};
+
+use relatitor_core::settings::{
+    AppSettings, ColourSlot, DatabasePreferences, DocumentMapping, Lens, MemorySecrets,
+    ModelChoice, ModelProvider, PropertyRef, SavedQuery, SecretKey, SecretValue, Secrets,
+    SettingsStore, StoreIdentity, ThemeChoice,
+};
+
+/// Collects warnings so a test can check that one was logged.
+struct CaptureLogger {
+    lines: Mutex<Vec<String>>,
+}
+
+impl log::Log for CaptureLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.lines
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", record.level(), record.args()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn logger() -> &'static CaptureLogger {
+    static LOGGER: OnceLock<&'static CaptureLogger> = OnceLock::new();
+    LOGGER.get_or_init(|| {
+        let logger: &'static CaptureLogger = Box::leak(Box::new(CaptureLogger {
+            lines: Mutex::new(Vec::new()),
+        }));
+        log::set_logger(logger).expect("no other logger in this test binary");
+        log::set_max_level(log::LevelFilter::Warn);
+        logger
+    })
+}
+
+fn warnings_mentioning(needle: &str) -> Vec<String> {
+    logger()
+        .lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with("WARN") && line.contains(needle))
+        .cloned()
+        .collect()
+}
+
+fn sample_preferences() -> DatabasePreferences {
+    let mut prefs = DatabasePreferences::default();
+    prefs
+        .label_colours
+        .assign("Person", ColourSlot::new(0).unwrap());
+    prefs
+        .label_colours
+        .assign("Place", ColourSlot::new(1).unwrap());
+    prefs
+        .graph_style
+        .labels
+        .entry("Person".into())
+        .or_default()
+        .caption = Some("name".into());
+    prefs
+        .graph_style
+        .relationships
+        .entry("KNOWS".into())
+        .or_default()
+        .width_by = Some("weight".into());
+    prefs.saved_queries.push(SavedQuery {
+        name: "People".into(),
+        statement: "MATCH (p:Person) RETURN p LIMIT $n".into(),
+    });
+    prefs.lenses.last_lens = Some(Lens::Map);
+    prefs.lenses.map_point = Some(PropertyRef {
+        label: "Place".into(),
+        property: "location".into(),
+    });
+    prefs.ai_data.sample_values = true;
+    prefs.embedding_model = Some("text-embedding-3-small".into());
+    prefs.document_mapping = Some(DocumentMapping {
+        document_label: "Document".into(),
+        chunk_label: "Chunk".into(),
+        chunk_to_document: "PART_OF".into(),
+        next_chunk: "NEXT".into(),
+        chunk_to_entity: "MENTIONS".into(),
+    });
+    prefs
+}
+
+#[test]
+fn settings_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_id = StoreIdentity::new(dir.path().join("news.rl"), Some("store-1".into()));
+
+    let mut app = AppSettings {
+        theme: ThemeChoice::Dark,
+        model: Some(ModelChoice {
+            provider: ModelProvider::Anthropic,
+            model: "a-model".into(),
+        }),
+        ..AppSettings::default()
+    };
+    app.push_recent(dir.path().join("news.rl"));
+    app.watch_folder(dir.path().join("data"));
+    app.default_guardrails.row_limit = 250;
+    let prefs = sample_preferences();
+
+    {
+        let store = SettingsStore::at(dir.path());
+        store.save_app(&app).unwrap();
+        store.save_database(&store_id, &prefs).unwrap();
+    }
+
+    // A new store over the same folder stands in for the next launch.
+    let store = SettingsStore::at(dir.path());
+    let loaded_app = store.load_app().unwrap();
+    assert!(loaded_app.recovered.is_none());
+    assert_eq!(loaded_app.value, app);
+
+    let loaded_prefs = store.load_database(&store_id).unwrap();
+    assert!(loaded_prefs.recovered.is_none());
+    assert_eq!(loaded_prefs.value, prefs);
+
+    // Another store, or the same path with another id, has its own preferences.
+    let other = StoreIdentity::new(dir.path().join("news.rl"), Some("store-2".into()));
+    assert_eq!(
+        store.load_database(&other).unwrap().value,
+        DatabasePreferences::default()
+    );
+}
+
+#[test]
+fn saved_file_carries_a_schema_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    store.save_app(&AppSettings::default()).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.app_path()).unwrap()).unwrap();
+    assert_eq!(json["schema_version"], 1);
+}
+
+#[test]
+fn corrupt_settings_file_is_moved_aside_with_a_warning() {
+    logger();
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    let path = store.app_path();
+    fs::write(&path, "{ this is not json").unwrap();
+
+    let loaded = store.load_app().unwrap();
+
+    assert_eq!(loaded.value, AppSettings::default());
+    let recovery = loaded.recovered.expect("the corrupt file is reported");
+    assert!(!path.exists(), "the corrupt file is no longer in place");
+    assert_eq!(
+        fs::read_to_string(&recovery.moved_to).unwrap(),
+        "{ this is not json"
+    );
+    let moved_name = recovery.moved_to.file_name().unwrap().to_string_lossy();
+    assert!(
+        moved_name.starts_with("settings.json.corrupt-"),
+        "{moved_name}"
+    );
+    let warnings = warnings_mentioning(&recovery.moved_to.display().to_string());
+    assert_eq!(warnings.len(), 1, "one warning names the moved file");
+
+    // The next save writes a fresh file, and the next load uses it.
+    store.save_app(&AppSettings::default()).unwrap();
+    assert!(store.load_app().unwrap().recovered.is_none());
+}
+
+#[test]
+fn corrupt_database_file_is_moved_aside_with_a_warning() {
+    logger();
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let path = store.database_path(&id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{"schema_version": 1, "store": {"path": 5}, "preferences": {}}"#,
+    )
+    .unwrap();
+
+    let loaded = store.load_database(&id).unwrap();
+
+    assert_eq!(loaded.value, DatabasePreferences::default());
+    let recovery = loaded.recovered.expect("the corrupt file is reported");
+    assert!(!path.exists());
+    assert_eq!(
+        warnings_mentioning(&recovery.moved_to.display().to_string()).len(),
+        1
+    );
+}
+
+#[test]
+fn an_api_key_added_to_the_file_is_never_read_or_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    fs::write(
+        store.app_path(),
+        r#"{
+            "schema_version": 1,
+            "theme": "light",
+            "api_key": "sk-not-for-files",
+            "model": {"provider": "openai", "model": "m", "api_key": "sk-not-for-files"}
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = store.load_app().unwrap();
+    assert!(loaded.recovered.is_none());
+    assert_eq!(loaded.value.theme, ThemeChoice::Light);
+    assert!(!format!("{:?}", loaded.value).contains("sk-not-for-files"));
+
+    store.save_app(&loaded.value).unwrap();
+    let written = fs::read_to_string(store.app_path()).unwrap();
+    assert!(!written.contains("sk-not-for-files"), "{written}");
+    assert!(!written.contains("api_key"), "{written}");
+}
+
+#[test]
+fn api_keys_go_through_secrets_not_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    let secrets = MemorySecrets::new();
+    let key = SecretKey::ApiKey(ModelProvider::OpenAi);
+
+    let app = AppSettings {
+        model: Some(ModelChoice {
+            provider: ModelProvider::OpenAi,
+            model: "m".into(),
+        }),
+        ..AppSettings::default()
+    };
+    secrets
+        .set(key, &SecretValue::new("sk-kept-in-the-keychain"))
+        .unwrap();
+    store.save_app(&app).unwrap();
+
+    for entry in walk(dir.path()) {
+        let text = fs::read_to_string(&entry).unwrap();
+        assert!(
+            !text.contains("sk-kept-in-the-keychain"),
+            "{}",
+            entry.display()
+        );
+    }
+    assert_eq!(
+        secrets.get(key).unwrap().unwrap().expose(),
+        "sk-kept-in-the-keychain"
+    );
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}

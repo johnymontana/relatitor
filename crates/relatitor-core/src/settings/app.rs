@@ -1,0 +1,201 @@
+//! Settings that belong to the app on this device, not to one database.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// How many recently opened databases are remembered.
+pub const MAX_RECENTS: usize = 20;
+
+/// The app's own settings. Stored in `settings.json` in the platform config folder.
+///
+/// Nothing here can hold a secret. The model provider and model name are kept, but the
+/// API key lives in the system keychain behind [`Secrets`](super::Secrets) (ADR-0034).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// Follow the system, or force dark or light (ADR-0016).
+    pub theme: ThemeChoice,
+    /// Recently opened databases, most recent first (ADR-0037).
+    pub recents: Vec<PathBuf>,
+    /// Folders watched for databases (ADR-0037).
+    pub watched_folders: Vec<PathBuf>,
+    /// The guardrails a new query session starts with (ADR-0031).
+    pub default_guardrails: Guardrails,
+    /// The chosen model provider and model, if any. Never the key (ADR-0034).
+    pub model: Option<ModelChoice>,
+}
+
+impl AppSettings {
+    /// Records that `path` was opened: moves it to the front of the recents, without
+    /// duplicates, and keeps at most [`MAX_RECENTS`].
+    pub fn push_recent(&mut self, path: impl Into<PathBuf>) {
+        let path = path.into();
+        self.recents.retain(|p| *p != path);
+        self.recents.insert(0, path);
+        self.recents.truncate(MAX_RECENTS);
+    }
+
+    /// Forgets a recently opened path.
+    pub fn remove_recent(&mut self, path: &Path) {
+        self.recents.retain(|p| p != path);
+    }
+
+    /// Adds a watched folder. Returns `false` if it was already watched.
+    pub fn watch_folder(&mut self, path: impl Into<PathBuf>) -> bool {
+        let path = path.into();
+        if self.watched_folders.contains(&path) {
+            return false;
+        }
+        self.watched_folders.push(path);
+        true
+    }
+
+    /// Stops watching a folder. Returns `false` if it was not watched.
+    pub fn unwatch_folder(&mut self, path: &Path) -> bool {
+        let before = self.watched_folders.len();
+        self.watched_folders.retain(|p| p != path);
+        self.watched_folders.len() != before
+    }
+}
+
+/// The theme the app uses (ADR-0016).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    /// Follow the system appearance.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+/// Query safety limits (ADR-0031). All are on by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guardrails {
+    /// Statement timeout in seconds. The design sets 30 s.
+    pub timeout_secs: u32,
+    /// Refuse an unbounded `MATCH` (Relate's `--safe`).
+    pub safe_mode: bool,
+    /// The most rows a statement returns (Relate's `--max-rows`). 0 means no limit.
+    pub row_limit: u32,
+}
+
+impl Default for Guardrails {
+    fn default() -> Self {
+        Self {
+            timeout_secs: 30,
+            safe_mode: true,
+            row_limit: 1000,
+        }
+    }
+}
+
+/// A model provider the user can bring their own key for (ADR-0034).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvider {
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+}
+
+impl ModelProvider {
+    /// A stable lowercase name, used in files and keychain entries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+        }
+    }
+}
+
+/// Which provider and model Ask uses. The API key is not part of this type: it is
+/// read from and written to [`Secrets`](super::Secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub provider: ModelProvider,
+    /// The provider's model name.
+    pub model: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_design() {
+        let s = AppSettings::default();
+        assert_eq!(s.theme, ThemeChoice::Auto);
+        assert!(s.recents.is_empty());
+        assert!(s.watched_folders.is_empty());
+        assert_eq!(s.default_guardrails.timeout_secs, 30);
+        assert!(s.default_guardrails.safe_mode);
+        assert!(s.default_guardrails.row_limit > 0);
+        assert!(s.model.is_none());
+    }
+
+    #[test]
+    fn recents_are_most_recent_first_without_duplicates() {
+        let mut s = AppSettings::default();
+        s.push_recent("/a.rl");
+        s.push_recent("/b.rl");
+        s.push_recent("/a.rl");
+        assert_eq!(s.recents, [PathBuf::from("/a.rl"), PathBuf::from("/b.rl")]);
+        s.remove_recent(Path::new("/a.rl"));
+        assert_eq!(s.recents, [PathBuf::from("/b.rl")]);
+    }
+
+    #[test]
+    fn recents_are_capped() {
+        let mut s = AppSettings::default();
+        for i in 0..MAX_RECENTS + 5 {
+            s.push_recent(format!("/db{i}.rl"));
+        }
+        assert_eq!(s.recents.len(), MAX_RECENTS);
+        assert_eq!(
+            s.recents[0],
+            PathBuf::from(format!("/db{}.rl", MAX_RECENTS + 4))
+        );
+    }
+
+    #[test]
+    fn watched_folders_have_no_duplicates() {
+        let mut s = AppSettings::default();
+        assert!(s.watch_folder("/data"));
+        assert!(!s.watch_folder("/data"));
+        assert_eq!(s.watched_folders.len(), 1);
+        assert!(s.unwatch_folder(Path::new("/data")));
+        assert!(!s.unwatch_folder(Path::new("/data")));
+    }
+
+    #[test]
+    fn theme_and_provider_names_are_stable() {
+        assert_eq!(
+            serde_json::to_string(&ThemeChoice::Dark).unwrap(),
+            "\"dark\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ModelProvider::OpenAi).unwrap(),
+            "\"openai\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ModelProvider::Anthropic).unwrap(),
+            "\"anthropic\""
+        );
+        for p in [ModelProvider::Anthropic, ModelProvider::OpenAi] {
+            assert_eq!(
+                serde_json::to_string(&p).unwrap(),
+                format!("\"{}\"", p.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let s: AppSettings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
+        assert_eq!(s.theme, ThemeChoice::Light);
+        assert_eq!(s.default_guardrails, Guardrails::default());
+    }
+}
