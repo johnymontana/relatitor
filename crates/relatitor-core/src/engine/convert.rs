@@ -6,10 +6,17 @@
 //! engine as a `relate::QueryResult` and all go through [`result_set`]:
 //! `EXPLAIN` gives no rows and a plan, `PROFILE` gives rows and a plan with
 //! measured rows.
+//!
+//! [`params`] goes the other way: the app's parameter values to the engine's,
+//! so a statement's values always travel as parameters.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use relate::{NotificationCategory, NotificationSeverity, QueryType};
-use relate_model::{Coord, VectorCoordKind};
+use relate_model::value::PointValue;
+use relate_model::{Coord, VectorCoordKind, VectorCoords};
 
 use crate::result::{
     Category, Column, ColumnType, Date, DateTime, Duration, LocalDateTime, LocalTime, Map, Node,
@@ -236,7 +243,8 @@ fn vector_type(kind: VectorCoordKind) -> VectorCoordinateType {
     }
 }
 
-fn query_kind(t: QueryType) -> QueryKind {
+/// The app's kind for the engine's query type.
+pub fn query_kind(t: QueryType) -> QueryKind {
     match t {
         QueryType::Read => QueryKind::Read,
         QueryType::Write => QueryKind::Write,
@@ -278,5 +286,144 @@ fn notification(n: &relate::Notification) -> Notification {
         description: n.description().to_owned(),
         remedy: (!remedy.is_empty()).then(|| remedy.to_owned()),
         operator_id: n.operator_id(),
+    }
+}
+
+/// The app's parameters as the engine's, or why one cannot be a parameter.
+pub fn params(params: &BTreeMap<String, Value>) -> Result<BTreeMap<String, relate::Value>, String> {
+    params
+        .iter()
+        .map(|(name, value)| {
+            param(value)
+                .map(|value| (name.clone(), value))
+                .map_err(|why| format!("parameter `{name}`: {why}"))
+        })
+        .collect()
+}
+
+/// One app value as an engine parameter value. Nodes, relationships and paths
+/// are refused: they are results, not values a statement can be given.
+pub fn param(value: &Value) -> Result<relate::Value, String> {
+    use relate::Value as E;
+    Ok(match value {
+        Value::Null => E::Null,
+        Value::Boolean(b) => E::Bool(*b),
+        Value::Integer(i) => E::Int(*i),
+        Value::Float(x) => E::Float(*x),
+        Value::String(s) => E::String(Arc::from(s.as_str())),
+        Value::Bytes(bytes) => E::Bytes(Arc::from(bytes.as_slice())),
+        Value::List(items) => E::List(Arc::new(
+            items.iter().map(param).collect::<Result<Vec<_>, _>>()?,
+        )),
+        Value::Map(map) => E::map(
+            map.iter()
+                .map(|(k, v)| Ok((k.clone(), param(v)?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()?,
+        ),
+        Value::Node(_) | Value::Relationship(_) | Value::Path(_) => {
+            return Err("a node, relationship or path cannot be a parameter".into());
+        }
+        Value::Point(p) => E::Point(PointValue {
+            srid: p.srid,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        }),
+        Value::Date(d) => E::Temporal(engine_date(d)?),
+        Value::LocalTime(t) => E::Temporal(relate::Temporal::LocalTime(naive_time(t)?)),
+        Value::Time(t) => E::Temporal(relate::Temporal::Time {
+            time: naive_time(&t.time)?,
+            offset: t.offset_seconds,
+        }),
+        Value::LocalDateTime(dt) => {
+            let time = naive_time(&dt.time)?;
+            match engine_date(&dt.date)? {
+                relate::Temporal::Date(date) => {
+                    E::Temporal(relate::Temporal::LocalDateTime(date.and_time(time)))
+                }
+                _ => E::Temporal(relate::Temporal::CivilDateTime {
+                    year: dt.date.year,
+                    month: u32::from(dt.date.month),
+                    day: u32::from(dt.date.day),
+                    time,
+                }),
+            }
+        }
+        Value::DateTime(dt) => {
+            let wall = naive_date(&dt.date)
+                .ok_or("a zoned datetime this far from today cannot be a parameter")?
+                .and_time(naive_time(&dt.time)?);
+            let utc = wall
+                .checked_sub_signed(TimeDelta::seconds(i64::from(dt.offset_seconds)))
+                .ok_or("the datetime is out of range")?;
+            E::Temporal(relate::Temporal::DateTime {
+                utc,
+                offset: dt.offset_seconds,
+                zone: dt.zone.clone(),
+            })
+        }
+        Value::Duration(d) => E::Temporal(relate::Temporal::Duration {
+            months: d.months,
+            days: d.days,
+            nanos: d.total_nanos(),
+        }),
+        Value::Uuid(uuid) => E::Uuid(uuid.0),
+        Value::Vector(v) => {
+            let kind = engine_vector_type(v.coordinate_type);
+            let coords: Vec<Coord> = match &v.coordinates {
+                VectorCoordinates::Integer(c) => c.iter().map(|&i| Coord::I(i)).collect(),
+                VectorCoordinates::Float(c) => c.iter().map(|&x| Coord::F(x)).collect(),
+            };
+            let packed = VectorCoords::try_from_coords(kind, coords.into_iter())
+                .map_err(|why| format!("not a valid {}: {why:?}", v.type_name()))?;
+            E::try_vector(kind, packed)?
+        }
+    })
+}
+
+fn naive_date(d: &Date) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(
+        i32::try_from(d.year).ok()?,
+        u32::from(d.month),
+        u32::from(d.day),
+    )
+}
+
+/// A date the engine can hold: a chrono date when it fits, the engine's
+/// civil date for years beyond chrono's range.
+fn engine_date(d: &Date) -> Result<relate::Temporal, String> {
+    if let Some(date) = naive_date(d) {
+        return Ok(relate::Temporal::Date(date));
+    }
+    if !(1..=12).contains(&d.month) || !(1..=31).contains(&d.day) || i32::try_from(d.year).is_ok() {
+        return Err(format!("{d} is not a date"));
+    }
+    Ok(relate::Temporal::CivilDate {
+        year: d.year,
+        month: u32::from(d.month),
+        day: u32::from(d.day),
+    })
+}
+
+fn naive_time(t: &LocalTime) -> Result<NaiveTime, String> {
+    NaiveTime::from_hms_nano_opt(
+        u32::from(t.hour),
+        u32::from(t.minute),
+        u32::from(t.second),
+        t.nanosecond,
+    )
+    .ok_or_else(|| format!("{t} is not a time of day"))
+}
+
+fn engine_vector_type(t: VectorCoordinateType) -> VectorCoordKind {
+    match t {
+        VectorCoordinateType::Integer8 => VectorCoordKind::Int8,
+        VectorCoordinateType::Integer16 => VectorCoordKind::Int16,
+        VectorCoordinateType::Integer32 => VectorCoordKind::Int32,
+        VectorCoordinateType::Integer64 => VectorCoordKind::Int64,
+        VectorCoordinateType::Float16 => VectorCoordKind::Float16,
+        VectorCoordinateType::BFloat16 => VectorCoordKind::BFloat16,
+        VectorCoordinateType::Float32 => VectorCoordKind::Float32,
+        VectorCoordinateType::Float64 => VectorCoordKind::Float64,
     }
 }

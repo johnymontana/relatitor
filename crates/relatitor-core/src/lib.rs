@@ -8,4 +8,5 @@
 pub mod about;
 pub mod engine;
 pub mod result;
+pub mod session;
 pub mod settings;

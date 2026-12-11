@@ -1,20 +1,30 @@
-//! The Relate engine, embedded in process (ADR-0005).
+//! The engine behind a session.
 //!
-//! The engine is the `relate` crate from crates.io, pinned to an exact
-//! version in `Cargo.toml`. Cold store metadata (what `relate info` prints)
-//! comes from `relate-storage`, pinned to the same version. The entry points
-//! this crate uses, and the gaps against the CLI, are listed in
-//! `docs/architecture.md`, "Engine". Sessions are built on top of this in a
-//! later issue; `tests/engine_spike.rs` proves each entry point.
+//! [`Engine`] is what a session needs from a database engine: describe a
+//! store without opening it, and open it. [`EngineSession`] runs and plans
+//! statements on one open store. The desktop build embeds Relate in process
+//! ([`RelateEngine`], ADR-0005); the web build will supply Relate compiled to
+//! WebAssembly behind the same traits (ADR-0013). Nothing above
+//! [`crate::session`] names an engine type.
+//!
+//! The desktop engine is the `relate` crate from crates.io, pinned to an
+//! exact version in `Cargo.toml`. Cold store metadata (what `relate info`
+//! prints) comes from `relate-storage`, pinned to the same version. The entry
+//! points this crate uses, and the gaps against the CLI, are listed in
+//! `docs/architecture.md`, "Engine".
 //!
 //! [`convert`] turns the engine's results into the app's result model,
-//! [`crate::result`].
+//! [`crate::result`], and the app's parameters into the engine's.
 
 pub mod convert;
+mod embedded;
 
-// The cold metadata read comes with the fleet issues. Until then this keeps
-// the dependency counted as used.
-use relate_storage as _;
+pub use embedded::RelateEngine;
+
+use crate::result::ResultSet;
+use crate::session::{
+    CancelToken, Explained, Location, OpenConfig, Params, RunOptions, SessionError, Store,
+};
 
 /// The engine version compiled into this build. The status bar shows it, and
 /// a store written by a newer engine is reported against it (ADR-0005).
@@ -23,3 +33,42 @@ use relate_storage as _;
 /// the pin in `Cargo.toml`. A test fails if `Cargo.lock` resolves another
 /// version.
 pub const ENGINE_VERSION: &str = "1.6.0";
+
+/// A database engine: describes stores and opens sessions on them.
+pub trait Engine: Send + Sync {
+    /// The engine's version, as the status bar shows it.
+    fn version(&self) -> &str;
+
+    /// Describes a store without opening it and without taking a lock, the
+    /// way `relate info` does (ADR-0006).
+    fn describe(&self, location: &Location) -> Result<Store, SessionError>;
+
+    /// Opens a store that [`describe`](Self::describe) returned.
+    fn open(
+        &self,
+        store: &Store,
+        config: OpenConfig,
+    ) -> Result<Box<dyn EngineSession>, SessionError>;
+}
+
+/// One open store. A session calls it from one thread at a time.
+pub trait EngineSession: Send {
+    /// Runs one statement with its parameters. The statement text never has
+    /// values written into it; they are in `params`.
+    ///
+    /// The engine stops the statement when `cancel` is cancelled or the
+    /// timeout passes, keeps at most the row limit, applies safe mode and runs
+    /// in the namespace the options name.
+    fn run(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        options: &RunOptions,
+        cancel: &CancelToken,
+    ) -> Result<ResultSet, SessionError>;
+
+    /// Plans one statement without running it: the plan, the notifications
+    /// and whether it reads or writes. A write is planned even on a read-only
+    /// session, and nothing is changed.
+    fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError>;
+}
