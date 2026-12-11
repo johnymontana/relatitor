@@ -39,6 +39,7 @@ See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [
 | [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
 | [`design/relatitor-design-brief/`](design/relatitor-design-brief/index.html) | The illustrated design brief: one HTML page with mockups of every screen in both themes. Download it and open it in a browser |
 | [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | Prototype: an NVL graph inside a GPUI window |
+| [`assets/brand/`](assets/brand/README.md) | The Relate logo and app icon the app uses. Relate brand files, not covered by the Apache licence |
 
 ## Decisions
 
@@ -60,3 +61,5 @@ relate query "MATCH (a:ADR)-[:IN_AREA]->(r:Area {name: 'map'}) RETURN a.id, a.ti
 Apache License 2.0. See [`LICENSE`](LICENSE).
 
 The licence covers Relatitor's code and documents. It does not grant rights to the Relate name, logo or mascot, and it does not cover NVL, which is not part of this repository.
+
+The Relate logo and app icon in [`assets/brand/`](assets/brand/README.md) are the Relate brand, committed so that the app can be built from a fresh clone. They are not covered by the Apache licence. Read that folder's README for the usage rules. The rest of the Relate brand kit is not in this repository (ADR-0044).
