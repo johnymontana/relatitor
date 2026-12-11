@@ -1,0 +1,166 @@
+# Screens
+
+This is the written specification of every screen in the design brief (Draft 6, 11 Dec 2026). Issues cite sections of this file. Where a screen has a decision behind it, the ADR is named.
+
+Numbers quoted here came from the sample databases used during design. They illustrate scale and are not test expectations.
+
+## Shell
+
+One window. Three scopes share it: the fleet, one database, one element.
+
+- **Title bar.** Window controls, the app icon and name, a search field ("Search this database", Cmd-K opens the command palette), and a pill showing the engine version (for example `Relate v1.6.0`).
+- **Rail** (far left, icons only). Fleet home, current database, Ask (global panel), and settings at the bottom.
+- **Database header.** Breadcrumb `Fleet / <database name>` and the mode pill: `Read-only · snapshot`, `Read-only · live` or `Editing`. The pill is always visible (ADR-0006).
+- **Tabs** per database: Overview, Query, Ask, Explore, Ontology, Schema, Operate.
+- **Explore** holds the lenses as a second row of tabs: Graph, Table, Map, Time, Vectors, Reader. A lens is offered only when the data supports it (ADR-0020).
+- **Inspector** (right panel). The selected node, relationship or type: label chip, properties with typed values, vector pictures, actions, relationships.
+- **Left sidebar** inside Query: labels with counts and colour dots, relationship types with counts, saved queries, history.
+- Both themes everywhere (ADR-0016). Selection is the only yellow in a view (ADR-0018).
+
+## A. Fleet home
+
+The first screen. Every database Relatitor knows about, with facts read from store metadata the way `relate info` does, so nothing is opened or locked to list it. ADR-0037, ADR-0038.
+
+- A table: name, path, form (directory, `.rl`, markdown vault), snapshot format, size, node and relationship counts, last checkpoint, status, tags.
+- Status per database: idle, writer active, served on a port, or a markdown vault that has not been bootstrapped.
+- A database with an active writer is shown as locked. Its counts come from the last checkpoint and it is never opened.
+- Databases that share a name are grouped automatically. A group can be selected as a whole and sent to Compare.
+- Tags the user sets sit on top of the grouping.
+- A preview panel for the selected row: counts, labels, index and constraint catalog, all from the last checkpoint.
+- Actions: open, add a folder to watch, compare selected, query across selected.
+
+## B. Database overview
+
+The summary of one store, with no query typed. ADR-0041.
+
+- Headline counts: nodes, relationships, labels, relationship types, indexes, constraints, size, format.
+- Schema graph: labels as nodes and relationship types as edges, drawn on the graph surface.
+- Catalog: indexes (range, point, vector, fulltext) and constraints, with their state.
+- Findings panel in four groups: duplicates and near-duplicates, misplaced or missing data, query and index health, structure oddities. Each finding names what it found, how many, and offers a query that shows the evidence.
+- Full property profiles are in the Schema tab.
+
+## C. Query workspace
+
+The Neo4j Browser job. ADR-0031.
+
+- **Editor.** Cypher with highlighting (keywords, labels, relationship types, strings, parameters), line numbers, and completion drawn from the schema. Fira Code with ligatures.
+- **Toolbar.** Run (Cmd-Enter), Explain, Profile, Params, then guardrail pills: statement timeout (default 30 s), safe mode (refuses an unbounded `MATCH`), row limit, and the session namespace.
+- **Result tabs.** Graph, Table, Plan, Raw. A status line gives nodes, relationships and elapsed time.
+- **Graph result.** Drawn by NVL. Legend chips per label with counts. Tools: zoom, fit, select, search. Selecting a node fills the inspector and draws the selection ring.
+- **Table result.** Virtualized, with cells drawn by type.
+- **Plan.** The operator tree with each notification and its remedy beside the query.
+- **History and pins.** One result at a time. History lists past statements. A result can be pinned into its own tab.
+- **Styling.** Colour and caption per label, size by a property, colour by a property, relationship width and caption. Saved per database.
+- **Inspector for a node.** Label chip and caption, properties in key and value rows, vectors as stripes with a type line (for example `VECTOR<FLOAT32>(1536) · 16 non-zero · norm 1.00`), a note when two vector properties are identical, actions (Expand neighbours, Find similar, Edit), and the relationship list with direction and type.
+
+## D. Editing the graph
+
+Editing is a mode. ADR-0036, ADR-0009, ADR-0011.
+
+- Entering edit mode takes the writer lease and changes the mode pill to `Editing`.
+- Drag from a node to draw a relationship. Double-click a node to edit its properties in place. Create and delete on the canvas.
+- Inspector fields become editable, with typed inputs.
+- Bulk edits on a selection: set or remove a property, add or remove a label, delete.
+- A staged-changes panel lists every pending change as the Cypher it will run, with parameters. Each can be removed.
+- Checks run before commit: constraints, and the ontology when one is stored. A failing change is marked with the reason.
+- Commit runs everything in one transaction. Discard drops the stage. When anything is deleted, "checkpoint before committing" is ticked by default.
+
+## E. Ask in plain language
+
+ADR-0032, ADR-0033, ADR-0034.
+
+- A question field, the target database (or several), and the model in use.
+- The trace: context loaded, each draft, each engine response from EXPLAIN, the final query. Every step can be expanded.
+- The answer: rows, shown as a table or graph, and the final Cypher with a button to open it in Query.
+- A statement that writes stops with an approval prompt that shows the statement.
+- A line stating what is sent: schema and ontology only by default, with per-database switches for sample values and result rows.
+- Follow-up questions keep the conversation. "New question" starts clean.
+- The same panel is available globally from the rail.
+
+## F. Ontology studio
+
+ADR-0035.
+
+- Left: the ontology as a graph. Right: the ontology document (YAML). Both are editable and stay in step. Selecting a type in one highlights it in the other.
+- Validate reports problems against the Ontology Graph Spec version the engine reports.
+- Save shows a diff first. Earlier versions are kept on the device and can be restored.
+- "Draft from data" produces a first ontology from what the store holds.
+- Drift panel: types and properties in the ontology that the data lacks, and the reverse.
+
+## G. Compare and query across the fleet
+
+ADR-0039.
+
+- Compare: a column per database. Rows for counts, labels, relationship types, indexes and constraints, with differences marked in the warning colour.
+- Further comparisons: entity names in common, relationships in common, property values, vectors.
+- Query across: one editor, a list of target databases, and results stacked with a database column. A store that errors or is locked reports that in its own row.
+- Fleet actions: back up all, checkpoint all, apply one ontology to many.
+
+## H. Operate
+
+The rest of the CLI as panels. Each names the command it runs. ADR-0040.
+
+- **Serve.** Switches for Bolt, HTTP and MCP, with ports. Bound to loopback by default. A connection string to copy. Status of each process the app started.
+- **Back up and convert.** Clone to a new path, move between directory and `.rl`, convert between Parquet, JSON and Markdown.
+- **Sync with Neo4j.** Pull from or push to Neo4j and Aura. Push previews its plan first: merge keys come from constraints, and labels without a key are reported.
+- **Import.** CSV and Parquet, with a dry run that reports counts and the resolved schema.
+- **Extensions.** Installed `relate run` packages, with a runner.
+- **Limits.** The engine's size and memory limits, shown and adjustable per session.
+
+## I. Map lens
+
+Nodes with a point property on a basemap that ships inside the app. ADR-0021 to ADR-0025. See [basemap.md](basemap.md).
+
+- Lens bar: the point property in use, the count shown, a size legend, and basemap state (zoom, shade on or off, lines on or off).
+- Dots sized by count. With a search area drawn, dots inside are at full strength and the rest fade.
+- Tools: draw a box, draw a circle (radius), draw a polygon (later), fit, select.
+- A time brush under the map. It is the same filter the Time lens sets.
+- A side panel: the generated Cypher, the count in the area, the top places, and flags for suspicious points (for example a place whose point is far from others with related names).
+- Toggle: shade regions by count. Dots hide while shading is on.
+- Toggle: lines between places, for a relationship path the user picks.
+- Places that match a basemap outline by name are drawn as areas (later).
+
+## J. Time lens
+
+Nodes with a date, counted per day. ADR-0026.
+
+- Lens bar: year stepper, the date property in use, and the grain: Day, Week, Month, Year.
+- Year heatmap: one cell per day in weekday rows and month columns, shaded with the amounts scale. A legend from fewer to more, and the busiest day.
+- A callout when a period is thin compared with its neighbours, with a button to show it.
+- All-months bar chart across the whole range, with the year in view at full strength.
+- Counts by weekday.
+- Right panel: the date picker. A month grid where each day is shaded by how much data it holds. Day, Week, Month and Range modes. Under it, what the selected day holds.
+- A relationship property over time is drawn as a sparkline.
+- Selecting a day or dragging across several sets the date filter `>= $from AND < $to`.
+
+## K. Vectors lens
+
+A label's embeddings projected to two dimensions. ADR-0027, ADR-0028.
+
+- Lens bar: vector property, projection (PCA), colour property, an optional date filter, and "Search by meaning".
+- Legend chips: at most five groups plus Other, with counts.
+- Scatter plot. Selecting a point draws lines to its nearest neighbours, which are computed on the full vectors.
+- Tools: lasso, fit, select. A lasso sends its points to the graph or the table.
+- Right panel: the selected node with its stripe, nearest neighbours with scores, "Show as graph", "Select neighbours", and the Cypher that Find similar runs.
+- A standing note with the variance the two dimensions keep, saying positions are a rough guide.
+
+## L. Source reader
+
+For graphs built from documents. ADR-0030.
+
+- Appears when the graph has the document shape: a document, chunks joined in a chain, and entities linked to chunks.
+- Left: the chunk list, with how many entities each chunk produced and how similar its vector is to the open chunk.
+- Middle: the chunk text with entity names highlighted. Step to the previous and next chunk.
+- Right: the entities and relationships extracted from this chunk. Entities with no match in the text are listed separately.
+- Compare the same chunk across extraction runs in other databases.
+- Corrections go through staged edits.
+
+## Vector pictures
+
+Used in the inspector, tables and the Vectors lens. ADR-0019.
+
+- **Stripe.** One column per dimension, left to right, coloured on the cyan to amber scale. Fits a property row at 16 pixels tall.
+- **Quilt.** The same values in a grid (24 by 16 for 384 values, 48 by 32 for 1,536). Opens when a stripe is clicked.
+- **Profile.** Dimensions grouped into 96 buckets, drawn as bars above and below zero. Two vectors overlay for comparison, with the number of shared dimensions and the similarity.
+- Hover reads out the dimension index and value. Copy gives the raw array.
+- Badges: sparse, all zero, not normalized, wrong dimension for the index.

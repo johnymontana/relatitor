@@ -1,0 +1,57 @@
+# Relatitor
+
+A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
+
+**Status: designed, not yet built.** The design was approved on 11 Dec 2026. This repository holds the decisions, the written design, a validated prototype of the graph surface, and the build plan as milestones and issues.
+
+## What it will do
+
+- **Query.** Write Cypher with completion from the schema. Read results as a graph, a table, a plan or raw JSON. Timeouts, row limits and safe mode are on by default.
+- **See data by its type.** Points on a map with a bundled basemap, dates on a calendar, embeddings as pictures and as a scatter plot, source documents beside what was extracted from them.
+- **Ask.** Plain-language questions become Cypher that is planned with `EXPLAIN` and repaired before it runs. Bring your own Anthropic or OpenAI key.
+- **Model.** View and edit the ontology as a graph and as its document.
+- **Edit.** Staged changes, reviewed as Cypher, committed in one transaction.
+- **Manage a fleet.** Find, compare, query across, back up and serve many databases.
+
+Relatitor opens databases read-only until you choose to edit. It is written in Rust with GPUI and targets macOS, Windows, Linux and the web.
+
+## Build plan
+
+| Milestone | Scope |
+|---|---|
+| M0 · Foundations | Workspace, CI, engine embedding, shell, themes, graph surface host |
+| M1 · One database, read-only | Overview, query workspace, inspector, vector pictures, typed cells |
+| M2 · Lenses and operate | Time lens, Map lens with basemap, find similar, serve, back up and convert |
+| M3 · Ask and ontology | Provider settings, question to Cypher, ontology studio |
+| M4 · Editing | Edit mode, staging, canvas edits, checks, Linux port |
+| M5 · Fleet | Discovery, fleet home, compare, query across, fleet actions |
+| M6 · Import, sync, web and more lenses | Import, Neo4j sync, extensions, web build, Vectors lens, source reader, polygon search, region shading, findings |
+
+See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [issues](https://github.com/johnymontana/relatitor/issues).
+
+## Where to look
+
+| Path | What |
+|---|---|
+| [`AGENTS.md`](AGENTS.md) | How to work in this repository, for coding agents and people |
+| [`docs/architecture.md`](docs/architecture.md) | Crates, layers, the graph bridge, the Ask loop |
+| [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |
+| [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
+| [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | Prototype: an NVL graph inside a GPUI window |
+
+## Decisions
+
+Every decision made during design is an ADR in [`docs/adr/`](docs/adr/README.md). The folder is a Relate markdown vault, so the log can be read as files or queried as a graph:
+
+```sh
+relate query "MATCH (a:ADR)-[:IN_AREA]->(r:Area {name: 'map'}) RETURN a.id, a.title ORDER BY a.number" -d docs/adr --read-only
+```
+
+## Credits and licences
+
+- **Relate** is the database this tool is for. Relatitor uses the Relate brand identity.
+- **NVL**, the Neo4j Visualization Library, draws the graph. NVL's licence allows use only with Neo4j products. Neo4j has given permission for its use in Relatitor. NVL is not included in this repository.
+- **Natural Earth** provides the basemap data, which is in the public domain. Made with Natural Earth.
+- **Fira Code** and **Public Sans** are used under the SIL Open Font License.
+
+No licence has been chosen for this repository yet.

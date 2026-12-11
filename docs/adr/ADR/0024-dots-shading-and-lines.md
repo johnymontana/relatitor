@@ -1,0 +1,34 @@
+---
+type: ADR
+id: ADR-0024
+number: 24
+title: "Dots first, region shading as a toggle, lines between places"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 2
+  - 5
+IN_AREA:
+  - "[[Area/map]]"
+DEPENDS_ON:
+  - "[[ADR/0021-natural-earth-basemap]]"
+  - "[[ADR/0023-area-search]]"
+---
+# ADR-0024: Dots first, region shading as a toggle, lines between places
+
+## Context
+
+The owner asked for dots plus optional shading by region, and for relationships between places drawn as lines from the first map release.
+
+## Decision
+
+- Places are drawn as dots, sized by count.
+- A toggle shades each country or state by the number of points inside it. Dots hide while shading is on. Shading uses the one-hue scale in fixed bands, since one country would otherwise swallow the scale.
+- Relationships between places are drawn as lines. Each line bends the same way, so direction reads without arrowheads. Lines use the first label colour, with the two ends in the first and second.
+
+## Consequences
+
+- Lines ship with the first Map lens. Region shading ships later (ADR-0042).
+- In the sample data 261 of 3,965 places fell in no country outline, so shading needs a near-miss rule such as the nearest outline within a few kilometres. The rule is not yet written.

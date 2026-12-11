@@ -1,0 +1,32 @@
+---
+type: ADR
+id: ADR-0006
+number: 6
+title: "Open read-only by default and take the writer lease only for editing"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 0
+  - 1
+IN_AREA:
+  - "[[Area/engine]]"
+DEPENDS_ON:
+  - "[[ADR/0005-embed-the-relate-engine]]"
+---
+# ADR-0006: Open read-only by default and take the writer lease only for editing
+
+## Context
+
+Relate allows one writer per database. A `.rl` file cannot be read at all while its writer has it open. A tool that takes the writer lease just to browse would block the agent or pipeline that owns the data.
+
+## Decision
+
+Every database opens as a read-only snapshot. A directory store can follow a live writer (`--read-only=live`). Relatitor takes the writer lease only when the user switches to edit mode, and releases it when they leave. A mode pill is always visible so it is clear whether the store can change.
+
+## Consequences
+
+- Browsing never locks or changes a store.
+- Listing databases reads metadata the way `relate info` does, without opening them.
+- Edit mode has to take and release the lease cleanly and show clearly when another process holds it (ADR-0036, ADR-0038).

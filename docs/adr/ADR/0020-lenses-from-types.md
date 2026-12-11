@@ -1,0 +1,32 @@
+---
+type: ADR
+id: ADR-0020
+number: 20
+title: "Lenses and typed cells come from the types in the data"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 1
+  - 2
+IN_AREA:
+  - "[[Area/lenses]]"
+DEPENDS_ON:
+  - "[[ADR/0004-ui-and-core-crates]]"
+  - "[[ADR/0007-actions-map-to-relate-commands]]"
+---
+# ADR-0020: Lenses and typed cells come from the types in the data
+
+## Context
+
+The richer sample databases held geospatial points, dates, real embeddings, image links and source documents. A table of raw values hides all of that.
+
+## Decision
+
+The Explore tab holds lenses: Graph, Table, Map, Time, Vectors and Reader. A type profiler in the core finds points, dates, vectors, image links, text that reads as a date, and the document shape, and the app offers only the lenses the data supports. Cells are drawn by type everywhere: dates as dates, points with coordinates, links as links, long text folded. Area, time and text filters combine, compile to one parameterized Cypher statement, and that statement is shown.
+
+## Consequences
+
+- The profiler's result is cached per database and refreshed when the store changes.
+- A user can always copy the statement behind a filtered view into the Query tab.

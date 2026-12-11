@@ -1,0 +1,37 @@
+# Build output
+target/
+node_modules/
+dist/
+*.log
+
+# Databases and local data are never committed
+/relates/
+*.rl
+*.rl-wal
+.relate.lock
+.relate.writer
+
+# The ADR vault is opened read-only. If Relate bootstraps it by mistake, do not commit the result.
+docs/adr/.relate/
+docs/adr/index.md
+docs/adr/log.md
+docs/adr/*/index.md
+
+# Brand assets and the design brief source are kept outside the public repository for now
+/design/
+
+# Natural Earth downloads and generated basemap tiers
+assets/basemap/source/
+
+# Spike evidence screenshots
+spikes/**/evidence/*.png
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Secrets
+.env
+.env.*

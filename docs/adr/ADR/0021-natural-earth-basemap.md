@@ -1,0 +1,32 @@
+---
+type: ADR
+id: ADR-0021
+number: 21
+title: "Bundle a Natural Earth basemap and draw it natively"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 2
+IN_AREA:
+  - "[[Area/map]]"
+DEPENDS_ON:
+  - "[[ADR/0020-lenses-from-types]]"
+---
+# ADR-0021: Bundle a Natural Earth basemap and draw it natively
+
+## Context
+
+The Map lens needs a basemap. Online tiles would break the on-device promise and need a web view or a tile renderer. The owner named the layers.
+
+## Decision
+
+The basemap is Natural Earth at 1:10m, cultural and physical: admin 0 countries, admin 1 states and provinces, admin 2 counties, populated places, roads, rivers and lakes. The layers are simplified into zoom tiers at build time, shipped inside the app and drawn natively in GPUI. There are no online tiles.
+
+## Consequences
+
+- Natural Earth data is in the public domain. The app credits it with "Made with Natural Earth".
+- Admin 2 covers the United States only: 3,224 counties.
+- Measured in a trial: three tiers total 24.2 MB as gzipped GeoJSON, of which full-detail admin 1 polygons are 7.3 MB. The app needs a compact binary format, which has not been built or measured.
+- The North America roads supplement, a further 45.6 MB download, is not included.

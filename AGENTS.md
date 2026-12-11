@@ -1,0 +1,99 @@
+# AGENTS.md
+
+Guidance for coding agents, and for people, working in this repository.
+
+## What this is
+
+Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. It is written in Rust with GPUI. It opens one database to explore, query and edit it, and it manages every Relate database on a device as a fleet.
+
+## Where things stand
+
+The design is finished and approved (Draft 6, 11 Dec 2026). Implementation has not started. The only code is a validated prototype of the graph surface in `spikes/nvl-gpui-desktop`. The build plan is in GitHub milestones M0 to M6 and their issues.
+
+## Read before you write
+
+1. The issue you were given. It states the goal, the scope, what is out of scope and the acceptance criteria.
+2. Every ADR the issue names, in `docs/adr/ADR/`. An accepted ADR is a constraint.
+3. The design sections the issue names, in `docs/design/`.
+4. `docs/architecture.md` for where code belongs.
+
+## Layout
+
+```
+AGENTS.md                 this file
+README.md
+docs/
+  architecture.md         crates, layers, the bridge, the Ask loop
+  adr/                    decision records: a Relate markdown vault
+    ADR/NNNN-slug.md      one decision each
+    Area/                 the areas decisions belong to
+  design/
+    screens.md            every screen, in words
+    tokens.md             colours, themes, fonts
+    basemap.md            Natural Earth layers, zooms, tiers
+    user-stories.md       stories by id
+    cli-map.md            Relate command to app feature
+spikes/
+  nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
+```
+
+The Cargo workspace (`crates/relatitor`, `crates/relatitor-core`) is created by the first M0 issue. Until then there is nothing to build at the root.
+
+## Working an issue
+
+- One issue per pull request. Name the issue in the description with `Closes #N`.
+- Stay inside the issue's scope. If the work needs something the issue excludes, stop and say so in the pull request or the issue.
+- Meet every acceptance criterion, or state which one you did not meet and why.
+- Add tests with the change. Core logic gets unit tests. Anything visible is checked in both themes.
+- Report what you ran and what happened. If a test fails or a step was skipped, say so.
+
+## Rules that come from decisions
+
+- **Decisions.** Do not contradict an accepted ADR. If one is wrong or out of date, propose a new ADR that supersedes it, as its own pull request. See `docs/adr/README.md` for the format. Take the next free number and never reuse one.
+- **The ADR vault is read-only to tools.** Query it with `--read-only`. Never open it for writing, so that Relate does not write a manifest into it. Add or change ADRs by editing markdown files.
+- **Crate boundary.** `relatitor-core` has no dependency on GPUI or any windowing crate (ADR-0004). UI code never builds Cypher strings. It asks the core.
+- **Cypher.** Values always go in as parameters, never by string interpolation.
+- **Read-only by default.** A database opens as a read-only snapshot. Only edit mode takes the writer lease (ADR-0006). Listing databases never opens them.
+- **The graph surface.** Rust owns the graph and the page is a view (ADR-0009). Bindings for plain keys are scoped to GPUI focus (ADR-0010).
+- **Colour.** Components use role tokens, never a brand colour or a hex value (ADR-0016). Label colours come from the eight slots in order (ADR-0017). Status colours carry an icon or a word.
+- **Serve.** Bind to loopback. Never expose unauthenticated Bolt beyond loopback (ADR-0040).
+- **AI features.** Only schema and ontology go to a model by default (ADR-0033). API keys live in the system keychain and never in a file or a log (ADR-0034).
+- **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
+
+## Toolchain
+
+- Rust 1.100.1, pinned by `rust-toolchain.toml`. gpui 0.3.0 does not build on Rust 1.97.
+- gpui 0.3.0, wry 0.58.2, NVL 2.1.2. Do not upgrade these in passing (ADR-0003).
+- Node and npm, only to build the graph surface web bundle.
+- The `relate` CLI, to query the ADR vault and to build test fixtures. Check `relate --version` first. The design was verified against v1.6.0.
+
+## Commands
+
+The prototype:
+
+```sh
+cd spikes/nvl-gpui-desktop
+cd web && npm ci && npm run build && cd ..
+cargo run                  # macOS, native host
+cargo run -- --selftest    # prints SELFTEST PASS and exits 0
+```
+
+The decision log:
+
+```sh
+relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d docs/adr --read-only
+```
+
+Workspace commands (`cargo build`, `cargo test`, `cargo clippy`) are documented here once the workspace exists.
+
+## Data
+
+- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI (see the fixtures issue in M0).
+- Never write to a database you did not create for the test. Copy it first.
+- Never commit a database, an API key, or brand asset files.
+
+## What is not in the repository
+
+- The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
+- Relate brand asset files.
+- Natural Earth source downloads. The build script fetches them (see the basemap issues in M2).

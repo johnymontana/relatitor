@@ -1,0 +1,179 @@
+# Colour and theme tokens
+
+Relatitor ships a dark and a light theme (ADR-0016). Components use role tokens only. The values below were approved on 11 Dec 2026 (ADR-0017, ADR-0018).
+
+## The ten brand colours
+
+| Name | Hex |
+|---|---|
+| Baltic Darkest | `#002B43` |
+| Baltic Mid | `#0A6190` |
+| Baltic Light | `#8FE3E8` |
+| Black | `#181414` |
+| Gray Dark | `#4F4E4D` |
+| Cream | `#F2EAD4` |
+| Gray Light | `#FCF9F6` |
+| Forest | `#145439` |
+| Forest Light | `#90CB62` |
+| Yellow | `#FAFF00` |
+
+Interface chrome uses only these, through the role tokens. Colours outside the ten are for data and states.
+
+## Fonts
+
+- Interface text: Public Sans.
+- Code, keys, counts and raw values: Fira Code, ligatures on (ADR-0015).
+
+## Roles
+
+Contrast is measured against the canvas of each theme.
+
+| Role | Token | Dark | Light | Used for |
+|---|---|---|---|---|
+| Canvas | `--deep` | `#0B212E` (Baltic Darkest with Black) | `#F7F1E3` (Cream with Light Gray) | graph and map canvas, window, table heads |
+| Panel | `--ground` | `#002B43` | `#FCF9F6` | side panels, cards |
+| Text | `--text` | `#FCF9F6`, 15.7 to 1 | `#181414`, 16.2 to 1 | everything read |
+| Muted text | `--muted` | `#a6b3b9`, 7.7 to 1 | `#6f6b6a`, 4.7 to 1 | captions, counts, hints |
+| Accent | `--accent` | `#8FE3E8`, 11.3 to 1 | `#0A6190`, 6.0 to 1 | links, active tab, primary button, keywords |
+| Confirmed | `--ok` | `#90CB62`, 8.6 to 1 | `#145439`, 7.9 to 1 | checks passed, switches on, labels in Cypher |
+| Note | `--note` | `#F2EAD4`, 13.8 to 1 | `#6b5829`, 6.1 to 1 | strings and parameters in Cypher |
+| Warning | `--warn` | `#f1ba4b`, 9.3 to 1 | `#8b5502`, 5.5 to 1 | findings, differences between databases |
+| Danger | `--danger` | `#fd736d`, 6.2 to 1 | `#b7191c`, 5.9 to 1 | deletes, failed checks |
+| Selection | `--select`, `--select-halo` | Yellow ring | Baltic Darkest ring over a Yellow band | selected node, day, search area |
+
+Confirmed, note, warning and danger always come with an icon or a word.
+
+## Label colours
+
+Eight slots in a fixed order, then a neutral. `--c1` to `--c8` are the fills, `--k1` to `--k8` the ink drawn on each fill.
+
+| Slot | Name | Dark fill | Dark ink | Light fill | Light ink |
+|---|---|---|---|---|---|
+| 1 | cyan | `#06b1c0` | `#002B43` | `#008ca7` | `#FCF9F6` |
+| 2 | orange | `#c16302` | `#FCF9F6` | `#db6b04` | `#FCF9F6` |
+| 3 | violet | `#ac85eb` | `#002B43` | `#7444b4` | `#FCF9F6` |
+| 4 | green | `#6bb251` | `#002B43` | `#2f9f3d` | `#FCF9F6` |
+| 5 | magenta | `#c1558a` | `#FCF9F6` | `#a62b6d` | `#FCF9F6` |
+| 6 | gold | `#c19600` | `#002B43` | `#ae7c02` | `#FCF9F6` |
+| 7 | blue | `#2784d5` | `#FCF9F6` | `#0161bd` | `#FCF9F6` |
+| 8 | red | `#ca5551` | `#FCF9F6` | `#b02a2d` | `#FCF9F6` |
+| 9 and up | neutral | `#7d93a0` | `#002B43` | `#7b7876` | `#FCF9F6` |
+
+Rules:
+
+- Labels take slots by node count when a database is first opened. The assignment is saved and does not reshuffle when a filter hides labels.
+- A user can swap any label into a slot.
+- Where any two colours can touch (scatter, map), show at most five groups plus Other, always with a legend.
+
+Validator results (differences are distances in OKLab times 100, larger is easier to tell apart):
+
+| Check | Needs | Dark | Light |
+|---|---|---|---|
+| Lightness inside the band | all | 8 of 8 | 8 of 8 |
+| Saturation above the floor | all | 8 of 8 | 8 of 8 |
+| Contrast against the canvas | 3.0 | 3.9 to 6.4 | 3.0 to 5.9 |
+| Neighbours in the order, red-green colour blind | 8 | 13.7 | 15.0 |
+| Neighbours in the order, typical vision | 15 | 23.6 | 24.1 |
+| Any two of the first five, red-green colour blind | 8, or 6 with labels | 6.8 | 6.5 |
+| Any two of the first five, typical vision | 15 | 15.1 | 15.0 |
+| Any two of all eight | 8 and 15 | fails | fails |
+
+## Scales
+
+| Scale | Tokens | Dark | Light |
+|---|---|---|---|
+| Amounts, low to high | `--h1` to `--h4` | `#0f617d #1488a2 #41b7c7 #8FE3E8` | `#bde7ef #73c6d9 #239abc #064163` |
+| Vector values, negative arm | `--dv-n1` to `--dv-n3` | `#075378 #1794b5 #8FE3E8` | `#73c6d9 #0f86ad #002B43` |
+| Vector values, middle | `--dv-mid` | `#0B212E` | `#F1EBDD` |
+| Vector values, positive arm | `--dv-p1` to `--dv-p3` | `#80421a #ca7322 #f8bf6c` | `#ebb16c #cf6f19 #7c350e` |
+
+The strong end of the amounts scale is the one furthest from the canvas, so the scale reverses between themes. `--h0` is the empty step.
+
+## Reference values
+
+These are the token blocks from the design brief, as CSS. `color-mix` expressions are kept as written so that the mixes can be reproduced exactly.
+
+### Light
+
+```css
+:root{
+  /* Relate's ten brand colors. Interface chrome uses only these. */
+  --baltic-darkest:#002B43; --baltic-mid:#0A6190; --baltic-light:#8FE3E8;
+  --black:#181414; --gray-dark:#4F4E4D; --cream:#F2EAD4; --gray-light:#FCF9F6;
+  --forest:#145439; --forest-light:#90CB62; --yellow:#FAFF00;
+  --font-body:"Public Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"Fira Code",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  /* light theme: Light Gray and Cream surfaces, Baltic ink */
+  --ground:var(--gray-light);
+  --deep:color-mix(in srgb,var(--cream) 55%,var(--gray-light));
+  --raised:color-mix(in srgb,var(--baltic-light) 9%,var(--gray-light));
+  --raised-2:color-mix(in srgb,var(--baltic-light) 24%,var(--gray-light));
+  --chrome:color-mix(in srgb,var(--cream) 92%,var(--gray-dark));
+  --line:color-mix(in srgb,var(--baltic-darkest) 15%,transparent);
+  --line-strong:color-mix(in srgb,var(--baltic-darkest) 34%,transparent);
+  --text:var(--black);
+  --muted:color-mix(in srgb,var(--black) 62%,var(--gray-light));
+  --shadow:color-mix(in srgb,var(--baltic-darkest) 38%,transparent);
+  --accent:var(--baltic-mid); --on-accent:var(--gray-light);
+  --accent-strong:var(--baltic-darkest); --on-strong:var(--gray-light);
+  --ok:var(--forest); --on-ok:var(--gray-light);
+  --note:#6b5829; --on-note:var(--gray-light);
+  --warn:#8b5502; --danger:#b7191c; --on-danger:var(--gray-light);
+  --select:var(--baltic-darkest); --select-halo:var(--yellow); --select-wash:color-mix(in srgb,var(--yellow) 24%,transparent);
+  /* data palette: eight label colors in a fixed order, then neutral */
+  --c1:#008ca7; --c2:#db6b04; --c3:#7444b4; --c4:#2f9f3d; --c5:#a62b6d; --c6:#ae7c02; --c7:#0161bd; --c8:#b02a2d; --c-other:#7b7876;
+  --k1:#FCF9F6; --k2:#FCF9F6; --k3:#FCF9F6; --k4:#FCF9F6; --k5:#FCF9F6; --k6:#FCF9F6; --k7:#FCF9F6; --k8:#FCF9F6; --k-other:#FCF9F6;
+  /* one-hue scale for amounts; two-arm scale for vector values */
+  --h0:color-mix(in srgb,var(--black) 7%,var(--gray-light)); --h1:#bde7ef; --h2:#73c6d9; --h3:#239abc; --h4:#064163;
+  --on-h3:var(--black); --on-h4:var(--gray-light); --seq:#0f86ad; --on-seq:var(--black);
+  --dv-mid:#F1EBDD; --dv-n1:#73c6d9; --dv-n2:#0f86ad; --dv-n3:#002B43; --dv-p1:#ebb16c; --dv-p2:#cf6f19; --dv-p3:#7c350e;
+  /* basemap */
+  --m-sea:color-mix(in srgb,var(--baltic-light) 24%,var(--gray-light));
+  --m-land:color-mix(in srgb,var(--cream) 45%,var(--gray-light));
+  --m-b0:color-mix(in srgb,var(--baltic-darkest) 46%,transparent);
+  --m-b1:color-mix(in srgb,var(--baltic-darkest) 30%,transparent);
+  --m-b2:color-mix(in srgb,var(--baltic-darkest) 17%,transparent);
+  --m-river:color-mix(in srgb,var(--baltic-mid) 55%,var(--baltic-light));
+  --m-road:color-mix(in srgb,var(--gray-dark) 55%,transparent);
+  --m-road2:color-mix(in srgb,var(--gray-dark) 28%,transparent);
+  color-scheme:light;
+}
+```
+
+### Dark
+
+```css
+:root[data-theme="dark"]{
+  /* dark theme: Baltic Darkest surfaces, Light Gray ink */
+  --ground:var(--baltic-darkest);
+  --deep:color-mix(in srgb,var(--baltic-darkest) 56%,var(--black));
+  --raised:color-mix(in srgb,var(--baltic-darkest) 92%,var(--baltic-light));
+  --raised-2:color-mix(in srgb,var(--baltic-darkest) 85%,var(--baltic-light));
+  --chrome:color-mix(in srgb,var(--baltic-darkest) 39%,var(--black));
+  --line:color-mix(in srgb,var(--baltic-light) 15%,transparent);
+  --line-strong:color-mix(in srgb,var(--baltic-light) 32%,transparent);
+  --text:var(--gray-light);
+  --muted:color-mix(in srgb,var(--gray-light) 66%,var(--baltic-darkest));
+  --shadow:var(--black);
+  --accent:var(--baltic-light); --on-accent:var(--baltic-darkest);
+  --accent-strong:var(--baltic-mid); --on-strong:var(--gray-light);
+  --ok:var(--forest-light); --on-ok:var(--baltic-darkest);
+  --note:var(--cream); --on-note:var(--baltic-darkest);
+  --warn:#f1ba4b; --danger:#fd736d; --on-danger:var(--baltic-darkest);
+  --select:var(--yellow); --select-halo:transparent; --select-wash:color-mix(in srgb,var(--yellow) 7%,transparent);
+  --c1:#06b1c0; --c2:#c16302; --c3:#ac85eb; --c4:#6bb251; --c5:#c1558a; --c6:#c19600; --c7:#2784d5; --c8:#ca5551; --c-other:#7d93a0;
+  --k1:#002B43; --k2:#FCF9F6; --k3:#002B43; --k4:#002B43; --k5:#FCF9F6; --k6:#002B43; --k7:#FCF9F6; --k8:#FCF9F6; --k-other:#002B43;
+  --h0:var(--raised-2); --h1:#0f617d; --h2:#1488a2; --h3:#41b7c7; --h4:#8FE3E8;
+  --on-h3:var(--baltic-darkest); --on-h4:var(--baltic-darkest); --seq:#8FE3E8; --on-seq:var(--baltic-darkest);
+  --dv-mid:#0B212E; --dv-n1:#075378; --dv-n2:#1794b5; --dv-n3:#8FE3E8; --dv-p1:#80421a; --dv-p2:#ca7322; --dv-p3:#f8bf6c;
+  --m-sea:color-mix(in srgb,var(--baltic-darkest) 56%,var(--black));
+  --m-land:color-mix(in srgb,var(--baltic-darkest) 96%,var(--baltic-light));
+  --m-b0:color-mix(in srgb,var(--baltic-light) 40%,transparent);
+  --m-b1:color-mix(in srgb,var(--baltic-light) 25%,transparent);
+  --m-b2:color-mix(in srgb,var(--baltic-light) 14%,transparent);
+  --m-river:color-mix(in srgb,var(--baltic-mid) 78%,var(--baltic-light));
+  --m-road:color-mix(in srgb,var(--cream) 42%,transparent);
+  --m-road2:color-mix(in srgb,var(--cream) 20%,transparent);
+  color-scheme:dark;
+}
+```

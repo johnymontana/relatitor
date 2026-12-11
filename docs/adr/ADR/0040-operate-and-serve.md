@@ -1,0 +1,34 @@
+---
+type: ADR
+id: ADR-0040
+number: 40
+title: "Operate panels, and serve processes the app starts and stops"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 2
+  - 5
+IN_AREA:
+  - "[[Area/operate]]"
+DEPENDS_ON:
+  - "[[ADR/0007-actions-map-to-relate-commands]]"
+---
+# ADR-0040: Operate panels, and serve processes the app starts and stops
+
+## Context
+
+The rest of the Relate CLI is serve, clone, import, pull, push and extensions. Serving a database lets Neo4j Browser, drivers and MCP hosts use it.
+
+## Decision
+
+- Operate has six panels: serve, back up and convert, sync with Neo4j, import, extensions and limits. Each names the command it runs.
+- Relatitor starts and stops serve processes and shows their status. It does not restart them on failure and does not start them at login.
+- Serve binds to loopback by default. Unauthenticated Bolt is never exposed beyond loopback.
+- Push and import show a dry run before anything is sent or written.
+
+## Consequences
+
+- Serve and "back up and convert" ship early. Import, sync, extensions and limits ship last (ADR-0042).
+- A serve process the app started is stopped when the app quits.

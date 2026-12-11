@@ -1,0 +1,37 @@
+---
+type: ADR
+id: ADR-0017
+number: 17
+title: "Eight label colours in a fixed order, then neutral"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 1
+IN_AREA:
+  - "[[Area/colour]]"
+DEPENDS_ON:
+  - "[[ADR/0016-dark-and-light-themes]]"
+---
+# ADR-0017: Eight label colours in a fixed order, then neutral
+
+## Context
+
+A graph with nine labels cannot be told apart in cyan, green and cream. The owner allowed colours beyond the brand's ten for data, and approved this proposal on 11 Dec 2026.
+
+## Decision
+
+Colour that means "which label" or "which group" comes from eight slots in a fixed order: cyan, orange, violet, green, magenta, gold, blue, red.
+
+- Dark: `#06b1c0 #c16302 #ac85eb #6bb251 #c1558a #c19600 #2784d5 #ca5551`, neutral `#7d93a0`.
+- Light: `#008ca7 #db6b04 #7444b4 #2f9f3d #a62b6d #ae7c02 #0161bd #b02a2d`, neutral `#7b7876`.
+- Labels take slots by node count when a database is first opened. The assignment is saved per database and does not reshuffle when a filter hides some labels. Users can swap a label into a slot by hand.
+- The ninth label and any after it share the neutral and are told apart by their captions.
+- Where any two colours can touch, as in a scatter or on a map, at most five groups plus Other are shown, always with a legend.
+
+## Consequences
+
+- Checked by script on both canvases: all eight pass lightness, saturation and 3 to 1 contrast. Neighbours in the order stay apart for red-green colour blindness (13.7 dark, 15.0 light, target 8). The first five pass with any pairing only with labels (6.8 and 6.5). All eight fail with any pairing, which is why the five-group rule exists.
+- Four hues are not brand hues: orange, violet, magenta and red.
+- Gold sits near the warning colour and red near the danger colour. Warning and danger always carry an icon and a word and are never a node fill.

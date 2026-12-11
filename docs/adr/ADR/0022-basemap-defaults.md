@@ -1,0 +1,34 @@
+---
+type: ADR
+id: ADR-0022
+number: 22
+title: "Basemap defaults: Web Mercator, three tiers, world to metro"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 2
+IN_AREA:
+  - "[[Area/map]]"
+DEPENDS_ON:
+  - "[[ADR/0021-natural-earth-basemap]]"
+---
+# ADR-0022: Basemap defaults: Web Mercator, three tiers, world to metro
+
+## Context
+
+Drawing the Natural Earth layers at several zooms showed what the data supports. Roads do not exist below zoom 3 and then 10,024 segments arrive at once. By zoom 8 the 1:10m coastline is a handful of straight edges.
+
+## Decision
+
+- Web Mercator at every zoom, so a box of latitudes and longitudes is a rectangle on screen.
+- Three tiers that change at zoom 3 and zoom 6. In the trial they were simplified at 0.044 degrees, 0.0055 degrees and full detail.
+- Each feature appears at Natural Earth's own `min_zoom`. Roads are held back until zoom 5.
+- The Map lens covers the whole world down to a metropolitan area, about zoom 8. Street-level detail is not part of this basemap.
+
+## Consequences
+
+- Shared borders should be simplified once, not per feature, so that neighbours do not open slivers at the coarse tier.
+- Whether admin 1 polygons ship at full detail is decided with the binary format, since they are needed only to shade states at high zoom.
+- Street-level detail would need another source and is an open question for a later phase.

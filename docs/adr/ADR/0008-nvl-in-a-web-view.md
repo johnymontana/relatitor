@@ -1,0 +1,40 @@
+---
+type: ADR
+id: ADR-0008
+number: 8
+title: "Draw the graph with NVL in a web view inside the GPUI window"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 0
+  - 1
+IN_AREA:
+  - "[[Area/graph-surface]]"
+DEPENDS_ON:
+  - "[[ADR/0002-rust-and-gpui-one-codebase]]"
+  - "[[ADR/0003-pin-the-toolchain]]"
+---
+# ADR-0008: Draw the graph with NVL in a web view inside the GPUI window
+
+## Context
+
+The brief asked for NVL for graph visualization, with editing. NVL is a browser library and GPUI is not a browser. A spike on 11 Dec 2026 put a GPUI sidebar and inspector beside an NVL graph in one native window, and it was rebuilt and re-run independently. A pass with the real pointer and keyboard confirmed click, node drag, pan, scroll-zoom, drawing a relationship, live resize and focus moving both ways. Round trips between Rust and NVL took 0.4 to 36 ms. NVL's licence allows use only with Neo4j products. Neo4j has given permission to use NVL in Relatitor.
+
+## Decision
+
+The graph surface is NVL running in a web view inside the GPUI window:
+
+- macOS: a WKWebView created with wry and hosted in GPUI's `NativeView`. Validated.
+- Windows: a child WebView2 positioned from GPUI layout. Designed, not yet run.
+- Linux: a child WebKitGTK view (ADR-0012). Not built.
+- Web: NVL as a DOM element positioned over GPUI's canvas, with the same message protocol. Not tested.
+
+Every other lens is drawn natively.
+
+## Consequences
+
+- On Windows and Linux the child view draws above everything GPUI draws (ADR-0011).
+- The permission covers Relatitor. The NVL bundle is fetched by npm at build time and is not committed to the repository.
+- The prototype is in `spikes/nvl-gpui-desktop`.

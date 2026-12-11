@@ -1,0 +1,35 @@
+---
+type: ADR
+id: ADR-0018
+number: 18
+title: "One-hue scale for amounts, cyan to amber for vectors, and status colours"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 1
+IN_AREA:
+  - "[[Area/colour]]"
+DEPENDS_ON:
+  - "[[ADR/0016-dark-and-light-themes]]"
+  - "[[ADR/0017-label-palette]]"
+---
+# ADR-0018: One-hue scale for amounts, cyan to amber for vectors, and status colours
+
+## Context
+
+Calendars and shaded regions need a scale for amounts. Vector pictures need a scale with a middle. Findings and deletes need colours the brand's ten do not include. Yellow on Light Gray measures 1.03 to 1, so the yellow selection ring disappears in the light theme.
+
+## Decision
+
+- Amounts use one hue, pale to strong, in Baltic cyan. The strong end is the one furthest from the canvas, so the scale reverses between themes. Dark: `#0f617d #1488a2 #41b7c7 #8FE3E8`. Light: `#bde7ef #73c6d9 #239abc #064163`.
+- Vector values use two arms around the canvas colour: cyan for negative, amber for positive. Dark: `#075378 #1794b5 #8FE3E8` and `#80421a #ca7322 #f8bf6c` around `#0B212E`. Light: `#73c6d9 #0f86ad #002B43` and `#ebb16c #cf6f19 #7c350e` around `#F1EBDD`.
+- Warning is `#f1ba4b` in dark and `#8b5502` in light. Danger is `#fd736d` in dark and `#b7191c` in light.
+- Selection in dark is a yellow ring. Selection in light is a Baltic Darkest ring over a yellow band. The selection ring is the only yellow in a view.
+- Confirmed, note, warning and danger always come with an icon or a word.
+
+## Consequences
+
+- An earlier draft ran vector values from cyan to green. Both are cool colours and the middle did not read as nothing, so the positive arm became amber.
+- Measured contrast against the canvas: warning 9.3 dark and 5.5 light, danger 6.2 dark and 5.9 light.
