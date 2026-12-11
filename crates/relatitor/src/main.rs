@@ -2,8 +2,11 @@
 //!
 //! This crate draws the interface. Logic lives in `relatitor-core` (ADR-0004).
 
+mod assets;
 mod gallery;
+mod icons;
 mod theme;
+mod typography;
 mod window;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
@@ -59,7 +62,11 @@ fn main() {
         }
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    // Fonts and icons ship inside the binary; the fonts are registered before any
+    // window opens.
+    let app = gpui_platform::application().with_assets(assets::Assets);
+    app.run(move |cx: &mut App| {
+        typography::register_fonts(cx);
         theme::init(args.theme, cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
