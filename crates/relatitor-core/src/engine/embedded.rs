@@ -1,0 +1,408 @@
+//! Relate embedded in process: the desktop engine (ADR-0005).
+//!
+//! What the engine offers for each guardrail, as of Relate 1.6.0:
+//!
+//! - **Timeout.** `Connection::set_statement_timeout`. Past it the engine
+//!   cancels the statement and returns a typed timeout.
+//! - **Cancel.** `Connection::query_with_params_cancellable` takes a
+//!   `relate::CancelToken`. The engine checks it while producing rows and in
+//!   its long loops, so a running statement stops at its next check and the
+//!   connection stays usable.
+//! - **Row limit.** The engine has none (`--max-rows` is a CLI flag). The
+//!   engine produces every row; [`convert::result_set`] keeps at most the
+//!   limit and records how many there were.
+//! - **Safe mode.** `OpenOptions::safe_mode`, fixed when a store is opened.
+//!   When a statement asks for the other setting, a read-only session on disk
+//!   opens the store again with it. A store in memory, and a writer, cannot
+//!   be reopened without losing data or the lease, so they refuse the change.
+//! - **Namespace.** `Connection::set_namespace`, between statements.
+//! - **Read-only.** A read-only open refuses writes, and the session also
+//!   sets the connection's access mode to read, so a write is refused before
+//!   any work with a typed code.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use relate::{AccessMode, Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures};
+use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
+
+use super::{ENGINE_VERSION, Engine, EngineSession, convert};
+use crate::result::ResultSet;
+use crate::session::{
+    CancelToken, Explained, Location, Namespace, OpenConfig, Params, Rejection, RunOptions,
+    SessionError, SessionKind, SnapshotFormat, Store, StoreForm,
+};
+
+/// The Relate engine compiled into this build.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RelateEngine;
+
+impl Engine for RelateEngine {
+    fn version(&self) -> &str {
+        ENGINE_VERSION
+    }
+
+    fn describe(&self, location: &Location) -> Result<Store, SessionError> {
+        let Location::Path(path) = location else {
+            return Ok(Store {
+                location: Location::Memory,
+                form: StoreForm::Memory,
+                snapshot_format: None,
+                format_version: None,
+                bundle_version: None,
+                engine_version: ENGINE_VERSION.to_owned(),
+            });
+        };
+        if !path.exists() {
+            return Err(SessionError::NotFound { path: path.clone() });
+        }
+        let info = relate_storage::store_info_uri(uri(path)?)
+            .map_err(|err| session_error(&err, Some(path)))?;
+        let bundle_version = match info.layout {
+            StoreLayout::Bundle { superblock_version } => Some(superblock_version),
+            StoreLayout::NativeDir => None,
+        };
+        let (snapshot_format, format_version) = match &info.snapshot {
+            StoreSnapshot::Parquet(manifest) => {
+                (Some(SnapshotFormat::Parquet), Some(manifest.format_version))
+            }
+            StoreSnapshot::Envelope { codec, .. } => (Some(snapshot_format(*codec)), None),
+            StoreSnapshot::None => (None, None),
+        };
+        let form = match (info.layout, &snapshot_format) {
+            (StoreLayout::Bundle { .. }, _) => StoreForm::Bundle,
+            (StoreLayout::NativeDir, Some(SnapshotFormat::Markdown)) => StoreForm::MarkdownVault,
+            (StoreLayout::NativeDir, _) => StoreForm::Directory,
+        };
+        Ok(Store {
+            location: location.clone(),
+            form,
+            snapshot_format,
+            format_version,
+            bundle_version,
+            engine_version: ENGINE_VERSION.to_owned(),
+        })
+    }
+
+    fn open(
+        &self,
+        store: &Store,
+        config: OpenConfig,
+    ) -> Result<Box<dyn EngineSession>, SessionError> {
+        let handle = Handle::open(store, config)?;
+        Ok(Box::new(RelateSession {
+            store: store.clone(),
+            config,
+            handle: Some(handle),
+        }))
+    }
+}
+
+/// One open store and the connection statements run on. The connection is
+/// declared first so it is dropped before the database.
+struct Handle {
+    conn: relate::Connection,
+    /// Only held: dropping it stops the store's background threads (the
+    /// follower, the checkpoint timer) and releases the store.
+    _db: Database,
+}
+
+impl Handle {
+    fn open(store: &Store, config: OpenConfig) -> Result<Self, SessionError> {
+        let path = store.location.as_path();
+        let uri = match path {
+            Some(path) => uri(path)?,
+            None => ":memory:",
+        };
+        let mode = match config.kind {
+            SessionKind::Snapshot => OpenMode::ReadOnly,
+            SessionKind::Live => {
+                if !matches!(store.form, StoreForm::Directory | StoreForm::MarkdownVault) {
+                    return Err(SessionError::Unsupported {
+                        message: "only a directory store can be followed live; \
+                                  open a .rl file or a store in memory as a snapshot"
+                            .into(),
+                    });
+                }
+                OpenMode::Follow
+            }
+            SessionKind::Writer => OpenMode::Writable,
+        };
+        let preview = if config.ontology_preview {
+            PreviewFeatures::none().with_feature(PreviewFeature::Ontology)
+        } else {
+            PreviewFeatures::none()
+        };
+        let options = OpenOptions {
+            safe_mode: config.safe_mode,
+            preview,
+            ..OpenOptions::with_mode(mode)
+        };
+        let db = Database::open_with(uri, options).map_err(|err| session_error(&err, path))?;
+        let mut conn = db.connect().map_err(|err| session_error(&err, path))?;
+        if config.kind.is_read_only() {
+            conn.set_access_mode(AccessMode::Read);
+        }
+        Ok(Self { conn, _db: db })
+    }
+}
+
+struct RelateSession {
+    store: Store,
+    config: OpenConfig,
+    /// `None` after a reopen failed; the next statement tries again.
+    handle: Option<Handle>,
+}
+
+impl RelateSession {
+    /// The open handle, reopened first if safe mode has to change.
+    fn handle(&mut self, safe_mode: bool) -> Result<&mut Handle, SessionError> {
+        if safe_mode != self.config.safe_mode || self.handle.is_none() {
+            let reopenable =
+                self.config.kind.is_read_only() && self.store.form != StoreForm::Memory;
+            if !reopenable && self.handle.is_some() {
+                return Err(SessionError::Unsupported {
+                    message: format!(
+                        "safe mode is {} for this session and can only change when the store \
+                         is opened again; a store in memory or a writer cannot be",
+                        if self.config.safe_mode { "on" } else { "off" }
+                    ),
+                });
+            }
+            // Release the old handle before loading the store again.
+            self.handle = None;
+            let config = OpenConfig {
+                safe_mode,
+                ..self.config
+            };
+            self.handle = Some(Handle::open(&self.store, config)?);
+            self.config = config;
+        }
+        Ok(self.handle.as_mut().expect("the handle was just opened"))
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        self.store.location.as_path().map(Path::to_path_buf)
+    }
+}
+
+impl EngineSession for RelateSession {
+    fn run(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        options: &RunOptions,
+        cancel: &CancelToken,
+    ) -> Result<ResultSet, SessionError> {
+        let params = engine_params(params)?;
+        let path = self.path();
+        let handle = self.handle(options.safe_mode)?;
+        set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
+        handle.conn.set_statement_timeout(options.timeout);
+
+        let token = relate::CancelToken::new();
+        let engine_token = token.clone();
+        cancel.on_cancel(move || engine_token.cancel());
+        let result = handle
+            .conn
+            .query_with_params_cancellable(statement, params, token)
+            .map_err(|err| session_error(&err, path.as_deref()))?;
+        Ok(convert::result_set(&result, options.row_limit))
+    }
+
+    fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError> {
+        let params = engine_params(params)?;
+        let path = self.path();
+        let read_only = self.config.kind.is_read_only();
+        let safe_mode = self.config.safe_mode;
+        let handle = self.handle(safe_mode)?;
+        // Planning a write changes nothing, so the read access mode is lifted
+        // while the statement is classified. A read-only store still cannot
+        // be written.
+        handle.conn.set_access_mode(AccessMode::Write);
+        let classified = handle.conn.classify(statement, params);
+        if read_only {
+            handle.conn.set_access_mode(AccessMode::Read);
+        }
+        let result = classified.map_err(|err| session_error(&err, path.as_deref()))?;
+        let plan = convert::plan(&result).ok_or_else(|| SessionError::Engine {
+            message: "the engine returned no plan".into(),
+        })?;
+        Ok(Explained {
+            plan,
+            notifications: convert::notifications(&result),
+            query_kind: convert::query_kind(result.header.query_type),
+        })
+    }
+}
+
+fn engine_params(
+    params: &Params,
+) -> Result<std::collections::BTreeMap<String, relate::Value>, SessionError> {
+    convert::params(params).map_err(|message| SessionError::Rejected {
+        reason: Rejection::Invalid,
+        code: None,
+        message,
+    })
+}
+
+fn set_namespace(
+    conn: &mut relate::Connection,
+    namespace: Namespace,
+    path: Option<&Path>,
+) -> Result<(), SessionError> {
+    if conn.namespace().as_str() != namespace.relate_name() {
+        conn.set_namespace(namespace.relate_name())
+            .map_err(|err| session_error(&err, path))?;
+    }
+    Ok(())
+}
+
+/// The engine takes store paths as UTF-8 text.
+fn uri(path: &Path) -> Result<&str, SessionError> {
+    path.to_str().ok_or_else(|| SessionError::Unsupported {
+        message: format!(
+            "{} is not valid UTF-8, which the engine needs",
+            path.display()
+        ),
+    })
+}
+
+fn snapshot_format(codec: SnapshotCodecKind) -> SnapshotFormat {
+    match codec {
+        SnapshotCodecKind::Parquet => SnapshotFormat::Parquet,
+        SnapshotCodecKind::Json => SnapshotFormat::Json,
+        SnapshotCodecKind::Markdown => SnapshotFormat::Markdown,
+        other => SnapshotFormat::Other(format!("{other:?}")),
+    }
+}
+
+/// The session error for an engine error. `path` is the store's, when it has
+/// one.
+///
+/// Most causes are typed variants of `relate::Error`. Three are not, and are
+/// told apart by the engine's message, which is checked by tests here so an
+/// engine upgrade that changes the wording fails them:
+///
+/// - a store too new for the engine: a storage error
+///   `unsupported snapshot version N`;
+/// - a missing store: a storage error naming the path;
+/// - a safe-mode refusal: a syntax error starting `SafeModeViolation:`.
+pub(crate) fn session_error(err: &relate::Error, path: Option<&Path>) -> SessionError {
+    use relate::Error as E;
+    let message = err.to_string();
+    match err.unlocated() {
+        E::Locked(locked) => SessionError::Locked {
+            path: path.map_or_else(|| PathBuf::from(locked), Path::to_path_buf),
+        },
+        E::TimedOut { limit_ms, .. } => SessionError::TimedOut {
+            limit: Duration::from_millis(*limit_ms),
+        },
+        E::Cancelled => SessionError::Cancelled,
+        E::Io(_) => SessionError::Io { message },
+        E::Storage(detail) => storage_error(detail, message, path),
+        E::Internal(_) => SessionError::Engine { message },
+        _ => {
+            let info = relate::error_info(err);
+            if !info.neo4j_code.starts_with("Neo.ClientError.") {
+                return SessionError::Engine { message };
+            }
+            let reason = if info.neo4j_code == "Neo.ClientError.Statement.AccessMode"
+                || message.contains("WriteOnReadOnlyAccessDatabase")
+            {
+                Rejection::ReadOnly
+            } else if message.contains("SafeModeViolation:") {
+                Rejection::SafeMode
+            } else {
+                Rejection::Invalid
+            };
+            SessionError::Rejected {
+                reason,
+                code: Some(info.neo4j_code.to_owned()),
+                message,
+            }
+        }
+    }
+}
+
+fn storage_error(detail: &str, message: String, path: Option<&Path>) -> SessionError {
+    const TOO_NEW: &str = "unsupported snapshot version ";
+    if let Some(at) = detail.find(TOO_NEW) {
+        let digits: String = detail[at + TOO_NEW.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if let Ok(store_format) = digits.parse() {
+            return SessionError::FormatTooNew {
+                store_format,
+                engine_version: ENGINE_VERSION.to_owned(),
+            };
+        }
+    }
+    let missing = [
+        "database not found",
+        "requires an existing database",
+        "is not a database directory",
+        "not a Relate .rl bundle",
+    ];
+    if let Some(path) = path
+        && missing.iter().any(|m| detail.contains(m))
+    {
+        return SessionError::NotFound {
+            path: path.to_path_buf(),
+        };
+    }
+    SessionError::Io { message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_snapshot_names_both_versions() {
+        let err = relate::Error::Storage("unsupported snapshot version 9999".into());
+        let session = session_error(&err, Some(Path::new("store")));
+        assert_eq!(
+            session,
+            SessionError::FormatTooNew {
+                store_format: 9999,
+                engine_version: ENGINE_VERSION.into(),
+            }
+        );
+        let text = session.to_string();
+        assert!(
+            text.contains("9999") && text.contains(ENGINE_VERSION),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn typed_engine_errors_keep_their_cause() {
+        let path = Path::new("store.rl");
+        assert_eq!(
+            session_error(&relate::Error::Locked("x".into()), Some(path)),
+            SessionError::Locked { path: path.into() }
+        );
+        assert_eq!(
+            session_error(
+                &relate::Error::TimedOut {
+                    limit_ms: 250,
+                    requested: true
+                },
+                Some(path)
+            ),
+            SessionError::TimedOut {
+                limit: Duration::from_millis(250)
+            }
+        );
+        assert_eq!(
+            session_error(&relate::Error::Cancelled, None),
+            SessionError::Cancelled
+        );
+        assert!(matches!(
+            session_error(&relate::Error::Io("disk".into()), None),
+            SessionError::Io { .. }
+        ));
+    }
+}

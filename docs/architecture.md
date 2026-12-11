@@ -84,6 +84,33 @@ API entry points:
 | Ontology preview (ADR-0035) | `OpenOptions { preview: PreviewFeatures::none().with_feature(PreviewFeature::Ontology), .. }`. Without it the `system_ontologies` namespace and `db.ontology.*` are hidden |
 | Copy and convert | `Database::clone(source, dest, CloneOptions)`, with `to_snapshot_format` to convert |
 
+#### Sessions
+
+`relatitor_core::session` (issue #5) is the one way the rest of the app opens a store and runs Cypher. Nothing above it names an engine type.
+
+| | |
+|---|---|
+| `Engine`, `EngineSession` | Traits in `relatitor_core::engine`. `describe` reads a store cold, `open` returns an `EngineSession` that runs and plans statements. `RelateEngine` is the desktop implementation; the web build supplies its own (ADR-0013) |
+| `Store` | Location (path or memory), form (directory, `.rl`, memory, Markdown vault), snapshot format, the Parquet manifest's format version, the `.rl` superblock version and the engine version. Read with `relate_storage::store_info_uri`, without a lock |
+| `SessionKind` | `Snapshot` (the default), `Live` (directory stores only) and `Writer`. `Session::open` refuses `Writer`; edit mode will open it (ADR-0006) |
+| `run(statement, params, options)` | `RunOptions` carries timeout, row limit, safe mode and namespace. Values travel only as `Params` |
+| `explain(statement, params)` | `Connection::classify`: plan, notifications and read or write, nothing run, writes planned on a read-only store |
+| Threads | Each session has its own thread. `run` and `explain` return a `Pending` at once, to poll, wait on or cancel. Dropping the session cancels its running statement, refuses queued ones and releases the store before `drop` returns |
+| Ontology preview | On for the app's sessions (ADR-0035) |
+
+What the engine offers for each guardrail, as of Relate 1.6.0:
+
+| Guardrail | Engine | What the session does |
+|---|---|---|
+| Timeout | `Connection::set_statement_timeout`, a typed `TimedOut` error | Sets it per statement |
+| Cancel | `query_with_params_cancellable` with a `CancelToken`. Checked while rows are produced and in long loops; the connection stays usable | Passes `Pending::cancel` on to the engine's token. A statement still queued never starts |
+| Row limit | None | The engine produces every row; `convert::result_set` keeps the limit and records the total. Memory is not bounded by the limit |
+| Safe mode | `OpenOptions::safe_mode`, fixed at open | When a statement asks for the other setting, a read-only session on disk opens the store again (for a snapshot, a newer snapshot). A store in memory and a writer refuse the change |
+| Namespace | `Connection::set_namespace` between statements | Sets it per statement |
+| Read-only | A read-only open refuses writes | Also sets `AccessMode::Read`, so a write is refused before any work |
+
+Errors are `SessionError`: locked by a writer, store format newer than the engine (naming both versions), not found, timed out, cancelled, rejected statement (read-only, safe mode or invalid, with the engine's status code), I/O, unsupported and engine failures. Locked, timed out, cancelled and I/O are typed in the engine. A store too new, a missing store and a safe-mode refusal are known only from the engine's message, so `engine::embedded` matches the text and its tests pin the wording.
+
 #### Gaps between the Rust API and the CLI
 
 | Gap | Affected issues |
@@ -93,7 +120,7 @@ API entry points:
 | `relate pull` and `push` (Neo4j and Aura) are CLI only | #86 |
 | `relate run` and `relate extension` are CLI only | #87 |
 | `relate upgrade --check` and `relate skill check` are CLI only. The engine version itself is covered by `ENGINE_VERSION` | #88 |
-| `--max-rows` is a CLI session flag, not an engine option. The app limits rows itself. `--timeout` maps to `set_statement_timeout`, `--safe` to `OpenOptions::safe_mode` | #5, #23 |
+| `--max-rows` is a CLI session flag, not an engine option. The app limits rows itself. `--timeout` maps to `set_statement_timeout`, `--safe` to `OpenOptions::safe_mode`, which is fixed at open, so changing it reopens the store | #5, #23 |
 | A store too new for the engine fails with a plain storage error, `unsupported snapshot version N`. There is no typed variant, and the readable version range is private. The app can name the store's format version (from the cold read) and the engine version, but must match on the message to know the cause | #5, #17 |
 | The cold read has no counts or catalog for JSON and Markdown codec stores, only for Parquet. The CLI's `relate info` has the same limit | #18, #76, #84 |
 | `relate-storage` is a second dependency because the facade does not re-export the cold read | #76 |
