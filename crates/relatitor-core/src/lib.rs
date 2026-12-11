@@ -7,4 +7,5 @@
 
 pub mod about;
 pub mod engine;
+pub mod result;
 pub mod settings;
