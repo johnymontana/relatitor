@@ -1,0 +1,17 @@
+[package]
+name = "relatitor"
+description = "The Relatitor desktop app: the GPUI interface over relatitor-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+relatitor-core.workspace = true
+
+[lints]
+workspace = true
