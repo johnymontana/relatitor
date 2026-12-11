@@ -25,4 +25,6 @@ The mockups used sample databases wherever real numbers were available: an agent
 
 ## The illustrated brief
 
-The brief itself is an HTML page with mockups of every screen in both themes. It is not in the repository yet. These files carry the same decisions and layouts in words.
+The brief itself is one HTML page with mockups of every screen in both themes: [`design/relatitor-design-brief/index.html`](../../design/relatitor-design-brief/index.html). Download it and open it in a browser, and use the Theme switch in its top bar to see either theme.
+
+The files in this folder carry the same decisions and layouts in words. Where they differ from the brief, these files and the ADRs win. In particular, the brief's list "What these decisions leave open" was settled on 11 Dec 2026: the palette (ADR-0017, ADR-0018), the light theme choices (ADR-0016, ADR-0018), the map range and basemap defaults (ADR-0022) and places that are areas (ADR-0025). The check of native popups over the graph on macOS is still open.

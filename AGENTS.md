@@ -14,7 +14,7 @@ The design is finished and approved (Draft 6, 11 Dec 2026). Implementation has n
 
 1. The issue you were given. It states the goal, the scope, what is out of scope and the acceptance criteria.
 2. Every ADR the issue names, in `docs/adr/ADR/`. An accepted ADR is a constraint.
-3. The design sections the issue names, in `docs/design/`.
+3. The design sections the issue names, in `docs/design/`. For how a screen looks, open `design/relatitor-design-brief/index.html` in a browser. Where the two differ, `docs/design/` and the ADRs win.
 4. `docs/architecture.md` for where code belongs.
 
 ## Layout
@@ -33,8 +33,11 @@ docs/
     basemap.md            Natural Earth layers, zooms, tiers
     user-stories.md       stories by id
     cli-map.md            Relate command to app feature
+design/
+  relatitor-design-brief/ the illustrated brief: one HTML page of mockups, both themes
 spikes/
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
+LICENSE                   Apache 2.0
 ```
 
 The Cargo workspace (`crates/relatitor`, `crates/relatitor-core`) is created by the first M0 issue. Until then there is nothing to build at the root.
@@ -95,5 +98,5 @@ Workspace commands (`cargo build`, `cargo test`, `cargo clippy`) are documented 
 ## What is not in the repository
 
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
-- Relate brand asset files.
+- Relate brand asset files. The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043).
 - Natural Earth source downloads. The build script fetches them (see the basemap issues in M2).

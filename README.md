@@ -2,7 +2,7 @@
 
 A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
 
-**Status: designed, not yet built.** The design was approved on 11 Dec 2026. This repository holds the decisions, the written design, a validated prototype of the graph surface, and the build plan as milestones and issues.
+**Status: designed, not yet built.** The design was approved on 11 Dec 2026. This repository holds the decisions, the written and illustrated design, a validated prototype of the graph surface, and the build plan as milestones and issues.
 
 ## What it will do
 
@@ -37,6 +37,7 @@ See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [
 | [`docs/architecture.md`](docs/architecture.md) | Crates, layers, the graph bridge, the Ask loop |
 | [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |
 | [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
+| [`design/relatitor-design-brief/`](design/relatitor-design-brief/index.html) | The illustrated design brief: one HTML page with mockups of every screen in both themes. Download it and open it in a browser |
 | [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | Prototype: an NVL graph inside a GPUI window |
 
 ## Decisions
@@ -54,4 +55,8 @@ relate query "MATCH (a:ADR)-[:IN_AREA]->(r:Area {name: 'map'}) RETURN a.id, a.ti
 - **Natural Earth** provides the basemap data, which is in the public domain. Made with Natural Earth.
 - **Fira Code** and **Public Sans** are used under the SIL Open Font License.
 
-No licence has been chosen for this repository yet.
+## Licence
+
+Apache License 2.0. See [`LICENSE`](LICENSE).
+
+The licence covers Relatitor's code and documents. It does not grant rights to the Relate name, logo or mascot, and it does not cover NVL, which is not part of this repository.

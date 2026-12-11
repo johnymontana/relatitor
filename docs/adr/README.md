@@ -15,8 +15,8 @@ An ADR file:
 ```markdown
 ---
 type: ADR
-id: ADR-0043
-number: 43
+id: ADR-NNNN
+number: N
 title: "A short statement of the decision"
 status: accepted
 date:
@@ -29,7 +29,7 @@ IN_AREA:
 DEPENDS_ON:
   - "[[ADR/0021-natural-earth-basemap]]"
 ---
-# ADR-0043: A short statement of the decision
+# ADR-NNNN: A short statement of the decision
 
 ## Context
 
@@ -119,3 +119,4 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0040](ADR/0040-operate-and-serve.md) | Operate panels, and serve processes the app starts and stops | operate |
 | [ADR-0041](ADR/0041-overview-findings.md) | Overview shows headline numbers and four groups of findings | database |
 | [ADR-0042](ADR/0042-build-order.md) | Build in five phases, with phase 2 split into two milestones | planning |
+| [ADR-0043](ADR/0043-apache-licence-and-published-brief.md) | Apache 2.0 licence, and the illustrated design brief is published | process |
