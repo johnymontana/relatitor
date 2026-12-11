@@ -93,7 +93,11 @@ cargo test --workspace                                 # unit tests and the UI-d
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
 cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix
 cargo run -p relatitor                                 # open the app window
+cargo run -p relatitor -- --gallery                    # the theme gallery: every token as a swatch
+cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
 ```
+
+Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if a hex colour or a `rgb(`, `rgba(` or `hsla(` call appears anywhere else in the app crate (ADR-0016).
 
 CI (`.github/workflows/ci.yml`) runs the format, clippy, build and test commands on macOS, Windows and Linux for every pull request, with the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing.
 
