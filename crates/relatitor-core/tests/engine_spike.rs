@@ -272,9 +272,11 @@ fn the_ontology_preview_is_switched_on_at_open() {
 /// The version the app reports is the version Cargo resolved.
 #[test]
 fn engine_version_matches_the_lockfile() {
+    // Git on Windows may check the lockfile out with CRLF line endings.
     let lock =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))
-            .expect("read Cargo.lock");
+            .expect("read Cargo.lock")
+            .replace("\r\n", "\n");
     let entry = format!("name = \"relate\"\nversion = \"{ENGINE_VERSION}\"\n");
     assert!(
         lock.contains(&entry),
