@@ -198,7 +198,9 @@ mod tests {
     fn default_root_is_named_for_the_app() {
         // Reads only the environment; nothing is created.
         if let Some(root) = default_root() {
-            assert!(root.to_string_lossy().contains("Relatitor"), "{root:?}");
+            // The folder is "Relatitor" on macOS and Windows, "relatitor" on Linux.
+            let root = root.to_string_lossy().to_lowercase();
+            assert!(root.contains("relatitor"), "{root:?}");
         }
     }
 
