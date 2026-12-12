@@ -2,12 +2,17 @@
 //! three-line statement, a statement with a string and a parameter, and a broken
 //! one. Explain (or Cmd-Enter in an editor) explains the text on an in-memory
 //! store, off the UI thread, and shows the engine's error at its position.
+//! Every editor completes from a small fixed source (issue #22): type `:` in
+//! a pattern, `m.`, `$` or two letters, or press Ctrl-Space.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, SharedString, Subscription, Task,
     Window, div, prelude::*,
 };
-use relatitor_core::cypher::error_position;
+use relatitor_core::cypher::{CompletionSource, Routine, complete, error_position};
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{Location, Params, Session, SessionError};
 
@@ -34,6 +39,39 @@ pub const STRING_AND_PARAMETER: &str = "// Who mentions Ada?\n\
 /// A statement the engine refuses, with its position.
 pub const BROKEN: &str = "MATCH (m:Message\nRETURN m LIMIT 5";
 
+/// What the section's editors complete from: the brief's labels and types,
+/// a few properties, functions, procedures and parameters. No store.
+pub fn sample_completion_source() -> CompletionSource {
+    let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let routine = |name: &str, description: &str| Routine {
+        name: name.into(),
+        description: description.into(),
+    };
+    let mut label_properties = BTreeMap::new();
+    label_properties.insert("Entity".to_owned(), names(&["kind", "name"]));
+    label_properties.insert("Message".to_owned(), names(&["id", "sent", "text"]));
+    label_properties.insert("Statement".to_owned(), names(&["claim", "confidence"]));
+    let mut type_properties = BTreeMap::new();
+    type_properties.insert("MENTIONS".to_owned(), names(&["offset"]));
+    CompletionSource {
+        labels: names(&["Entity", "Message", "Statement"]),
+        relationship_types: names(&["ABOUT", "MENTIONS"]),
+        label_properties,
+        type_properties,
+        functions: vec![
+            routine("collect", "Collects values into a list."),
+            routine("count", "Counts the rows or the values that are not null."),
+            routine("toLower", "The string in lower case."),
+            routine("toUpper", "The string in upper case."),
+        ],
+        procedures: vec![
+            routine("db.labels", "Lists the labels in the database."),
+            routine("db.relationshipTypes", "Lists the relationship types."),
+        ],
+        parameters: names(&["id", "limit"]),
+    }
+}
+
 /// One editor in the section, and what its last Explain said.
 struct Sample {
     title: &'static str,
@@ -55,6 +93,7 @@ impl EditorDemo {
         cx.bind_keys(code_editor::registered_key_bindings());
         let mut samples = Vec::new();
         let mut subscriptions = Vec::new();
+        let source = Arc::new(sample_completion_source());
         for (index, (title, text)) in [
             ("The design brief's statement", BRIEF_EXAMPLE),
             ("A string, a parameter and a comment", STRING_AND_PARAMETER),
@@ -63,7 +102,11 @@ impl EditorDemo {
         .into_iter()
         .enumerate()
         {
-            let editor = cx.new(|cx| CodeEditor::new(cx).with_text(text).max_lines(8));
+            let editor = cx.new(|cx| {
+                let mut editor = CodeEditor::new(cx).with_text(text).max_lines(8);
+                editor.set_completion_source(Some(source.clone()), cx);
+                editor
+            });
             subscriptions.push(cx.subscribe(
                 &editor,
                 move |gallery, _, event: &EditorEvent, cx| {
@@ -178,10 +221,10 @@ pub fn editor(gallery: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) 
     let theme = cx.theme().clone();
     let keys = if cfg!(target_os = "macos") {
         "⌘↵ explains here (in the app it runs) · Tab indents · Esc then Tab leaves · \
-         ⌘/ comments · ⌘F finds · ⌘Z and ⇧⌘Z undo and redo"
+         ⌘/ comments · ⌘F finds · ⌘Z and ⇧⌘Z undo and redo · ⌃Space completes"
     } else {
         "Ctrl+Enter explains here (in the app it runs) · Tab indents · Esc then Tab leaves · \
-         Ctrl+/ comments · Ctrl+F finds · Ctrl+Z and Ctrl+Y undo and redo"
+         Ctrl+/ comments · Ctrl+F finds · Ctrl+Z and Ctrl+Y undo and redo · Ctrl+Space completes"
     };
     div()
         .flex()
@@ -235,7 +278,27 @@ pub fn editor(gallery: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) 
                         )
                 }),
         )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .child(CAPTION.text("The completion list after m. in a RETURN")),
+                )
+                .child(completion_preview(&theme)),
+        )
         .into_any_element()
+}
+
+/// The completion list as it shows under `MATCH (m:Message) RETURN m.`, drawn
+/// in place so both themes can be checked without typing.
+fn completion_preview(theme: &crate::theme::Theme) -> AnyElement {
+    let text = "MATCH (m:Message) RETURN m.";
+    let found = complete(&sample_completion_source(), text, text.len());
+    code_editor::preview_list(&found.items, 1, theme)
 }
 
 #[cfg(test)]

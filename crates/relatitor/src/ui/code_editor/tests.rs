@@ -497,7 +497,10 @@ fn runs_cut_at_the_composing_text() {
 fn every_key_is_bound_in_an_editor_context() {
     for binding in key_bindings() {
         let context = binding.predicate().expect("a context").to_string();
-        assert!(context == CONTEXT || context == FIND_CONTEXT, "{context}");
+        assert!(
+            context == CONTEXT || context == FIND_CONTEXT || context == COMPLETING_CONTEXT,
+            "{context}"
+        );
     }
 }
 
@@ -982,4 +985,209 @@ fn a_click_after_a_sideways_scroll_lands_where_it_points(cx: &mut TestAppContext
     cx.simulate_click(point(left - px(4.), top + px(4.)), Modifiers::none());
     cx.run_until_parked();
     assert!(editor.read_with(cx, |e, _| e.cursor()) > 0);
+}
+
+// ----- Completion (issue #22) ---------------------------------------------------------
+
+/// A small source: three labels, properties of two, one function.
+fn completion_source() -> std::sync::Arc<relatitor_core::cypher::CompletionSource> {
+    use relatitor_core::cypher::{CompletionSource, Routine};
+    let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut source = CompletionSource {
+        labels: names(&["City", "Company", "Person"]),
+        relationship_types: names(&["WORKS_AT"]),
+        functions: vec![Routine {
+            name: "count".into(),
+            description: "Counts rows.".into(),
+        }],
+        ..CompletionSource::default()
+    };
+    source
+        .label_properties
+        .insert("Person".into(), names(&["age", "name"]));
+    source
+        .label_properties
+        .insert("City".into(), names(&["country", "name"]));
+    std::sync::Arc::new(source)
+}
+
+/// An editor with `text` and the small source, focused, the cursor at the end.
+fn completing<'a>(
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Host>, &'a mut VisualTestContext) {
+    let (host, cx) = open(text, cx);
+    let editor = editor(&host, cx);
+    editor.update(cx, |editor, cx| {
+        editor.set_completion_source(Some(completion_source()), cx)
+    });
+    cx.simulate_keystrokes(&command("a"));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    (host, cx)
+}
+
+fn items(host: &Entity<Host>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
+    let editor = editor(host, cx);
+    editor.read_with(cx, |e, _| {
+        e.completion_items()
+            .map(|items| items.iter().map(|i| i.label.clone()).collect())
+    })
+}
+
+fn is_completing(host: &Entity<Host>, cx: &mut VisualTestContext) -> bool {
+    let editor = editor(host, cx);
+    editor.read_with(cx, |e, _| e.is_completing())
+}
+
+/// Whether the list was drawn in the last frame.
+fn list_drawn(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds("completion-list").is_some()
+}
+
+#[gpui::test]
+fn typing_a_label_colon_offers_the_labels(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    cx.simulate_input("MATCH (m:");
+    assert_eq!(
+        items(&host, cx),
+        Some(vec!["City".into(), "Company".into(), "Person".into()])
+    );
+    assert!(list_drawn(cx), "the list is drawn under the caret");
+    cx.simulate_input("P");
+    assert_eq!(items(&host, cx), Some(vec!["Person".into()]));
+    // Any other key keeps editing: the list follows, or closes.
+    cx.simulate_input("x");
+    assert_eq!(text(&host, cx), "MATCH (m:Px");
+    assert!(!is_completing(&host, cx), "nothing matches: closed");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(&host, cx), "MATCH (m:P");
+    assert!(!is_completing(&host, cx), "a backspace does not open it");
+}
+
+#[gpui::test]
+fn tab_and_enter_accept_and_escape_closes(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    cx.simulate_input("MATCH (m:C");
+    assert_eq!(
+        items(&host, cx),
+        Some(vec!["City".into(), "Company".into()])
+    );
+    cx.simulate_keystrokes("down");
+    let editor = editor(&host, cx);
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.completion_selected()),
+        Some(1)
+    );
+    cx.simulate_keystrokes("up up");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.completion_selected()),
+        Some(1),
+        "up wraps"
+    );
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&host, cx), "MATCH (m:Company");
+    assert!(!is_completing(&host, cx));
+    // One undo takes the accepted name back out.
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(text(&host, cx), "MATCH (m:C");
+
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(") RETURN m.");
+    assert!(is_completing(&host, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!is_completing(&host, cx), "Escape closes");
+    assert_eq!(text(&host, cx), "MATCH (m:C) RETURN m.");
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(is_completing(&host, cx), "Ctrl-Space opens it again");
+    cx.simulate_keystrokes("enter");
+    assert!(!is_completing(&host, cx));
+    assert!(
+        !text(&host, cx).contains('\n'),
+        "Enter accepted rather than broke the line"
+    );
+}
+
+#[gpui::test]
+fn the_bound_labels_properties_come_first_as_typed(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    cx.simulate_input("MATCH (c:City) RETURN c.");
+    assert_eq!(
+        items(&host, cx),
+        Some(vec!["country".into(), "name".into(), "age".into()])
+    );
+}
+
+#[gpui::test]
+fn the_editors_keys_work_as_before_without_the_list(cx: &mut TestAppContext) {
+    let (host, cx) = completing("RETURN 1", cx);
+    assert!(!is_completing(&host, cx));
+    cx.simulate_keystrokes("home tab");
+    assert_eq!(text(&host, cx), "  RETURN 1", "Tab indents");
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(text(&host, cx), "  RETURN 1\n  ", "Enter breaks the line");
+    // Two letters open the list, and a space closes it.
+    cx.simulate_input("co");
+    assert_eq!(
+        items(&host, cx),
+        Some(vec!["CONSTRAINT".into(), "CONTAINS".into(), "count".into()])
+    );
+    cx.simulate_input(" ");
+    assert!(!is_completing(&host, cx));
+    // The arrows move the caret again.
+    cx.simulate_keystrokes("up");
+    let editor = editor(&host, cx);
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 5);
+}
+
+#[gpui::test]
+fn only_typing_opens_the_list(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    let editor = editor(&host, cx);
+    editor.update(cx, |editor, cx| editor.set_text("MATCH (m:", cx));
+    cx.run_until_parked();
+    assert!(!is_completing(&host, cx), "set_text does not open it");
+    editor.update(cx, |editor, cx| editor.insert_at_cursor("Ci", cx));
+    cx.run_until_parked();
+    assert!(
+        !is_completing(&host, cx),
+        "insert_at_cursor does not open it"
+    );
+    // Moving the caret out of the word closes an open list.
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(is_completing(&host, cx));
+    cx.simulate_keystrokes("home");
+    assert!(!is_completing(&host, cx));
+}
+
+#[gpui::test]
+fn without_a_source_nothing_opens(cx: &mut TestAppContext) {
+    let (host, cx) = open("", cx);
+    cx.simulate_input("MATCH (m:");
+    assert!(!is_completing(&host, cx));
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(!is_completing(&host, cx));
+    assert_eq!(text(&host, cx), "MATCH (m:");
+}
+
+#[gpui::test]
+fn the_list_closes_when_the_focus_leaves(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    cx.simulate_input("MATCH (m:");
+    assert!(is_completing(&host, cx));
+    host.update_in(cx, |host, window, cx| window.focus(&host.focus_handle, cx));
+    cx.run_until_parked();
+    assert!(!list_drawn(cx));
+    assert!(!is_completing(&host, cx));
+}
+
+#[test]
+fn the_selected_row_stays_in_view() {
+    use super::complete::{VISIBLE_ROWS, first_visible};
+    assert_eq!(first_visible(0, 3), 0);
+    assert_eq!(first_visible(VISIBLE_ROWS - 1, 20), 0);
+    assert_eq!(first_visible(VISIBLE_ROWS, 20), 1);
+    assert_eq!(first_visible(19, 20), 20 - VISIBLE_ROWS);
 }
