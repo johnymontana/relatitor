@@ -272,6 +272,10 @@ fn operator(node: &relate::PlanNode) -> Operator {
         estimated_rows: node.estimated_rows(),
         actual_rows: node.metrics.as_ref().map(|m| m.rows),
         db_hits: node.metrics.as_ref().map(|m| m.db_hits),
+        time_ns: node
+            .metrics
+            .as_ref()
+            .map(|m| u64::try_from(m.time_ns).unwrap_or(u64::MAX)),
         children: node.children.iter().map(operator).collect(),
     }
 }

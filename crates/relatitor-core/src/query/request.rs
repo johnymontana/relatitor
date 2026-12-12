@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::result::{Plan, ResultSet};
+use crate::result::{Notification, Plan, ResultSet};
 use crate::session::{Explained, Params, RunOptions, SessionError};
 
 /// What to do with a statement.
@@ -66,6 +66,15 @@ impl QueryOutput {
         match self {
             Self::Rows(rows) => rows.plan.as_ref(),
             Self::Plan(explained) => Some(&explained.plan),
+        }
+    }
+
+    /// What the engine said about the statement when it planned it. Empty
+    /// for a plain Run.
+    pub fn notifications(&self) -> &[Notification] {
+        match self {
+            Self::Rows(rows) => &rows.notifications,
+            Self::Plan(explained) => &explained.notifications,
         }
     }
 }
