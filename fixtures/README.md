@@ -8,13 +8,18 @@ Small, deterministic Relate databases for tests and manual checks. The sample da
 scripts/build-fixtures.sh
 ```
 
-The script needs the `relate` CLI (checked against v1.6.0). It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB.
+The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB. At the end it prints the counts the engine reads back from every store.
 
-The script exits with status 3, and builds nothing, when `relate` is not on `PATH`.
+How it builds, in `crates/relatitor-core/tests/support/builder.rs`, which the example and the tests share:
+
+- Each Cypher file runs through the engine's own script runner, `relate::run_script_wire`, which splits statements on `;` the way the CLI does: not inside strings, backtick names or comments. Each statement commits on its own.
+- The `ontology` fixture opens its store with the ontology preview and stores `src/ontology.yaml` with `CALL db.ontology.set($ontology)`, the document passed as a parameter.
+- Each `.rl` file is copied from the directory store with `relate::Database::clone`, the engine API behind `relate clone`.
+- A statement that fails stops the build with exit status 1 and a message naming the file and the statement's number in it, for example `fixtures/src/typed.cypher: statement 4 failed: ...`.
 
 ## Fixtures
 
-The counts are what `relate info --database fixtures/out/<name>` reports, for the directory store and the `.rl` file alike. `indexes` counts the entries `relate info` lists, which include the index behind a uniqueness constraint and leave out the built-in lookup indexes. `crates/relatitor-core/tests/fixtures.rs` reads this table and checks it against `relate info`, so keep the table's layout when you change it.
+The counts are what `relate info --database fixtures/out/<name>` reports, for the directory store and the `.rl` file alike, and what the engine reads from each store's checkpoint manifest (`relate_storage::store_info_uri`). `indexes` counts the entries `relate info` lists, which include the index behind a uniqueness constraint and leave out the built-in lookup indexes. `crates/relatitor-core/tests/fixtures.rs` reads this table and checks the built fixtures against it through the engine and, when the CLI is installed, through `relate info`; `tests/fixture_builder.rs` builds every fixture into a temporary folder and checks it too. Keep the table's layout when you change it.
 
 | fixture | nodes | relationships | indexes | constraints |
 |---|---|---|---|---|
@@ -80,16 +85,15 @@ fn reads_basic() {
 }
 ```
 
-`support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`. `support::relate_cli()` does the same when the `relate` CLI is not on `PATH`.
+`support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`. `support::relate_cli()` does the same when the `relate` CLI is not on `PATH`; only the checks that compare with the CLI use it.
 
-Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture or a missing CLI fail the test instead of skipping it. CI does not do this yet: the `relate` CLI is not installed on the runners, so fixture tests skip there. Issue #107 is to build the fixtures with the embedded engine so that they run in CI. On a machine that has the CLI, this builds the fixtures and makes the tests require them, so a broken build cannot pass as a skip:
+Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture fail the test instead of skipping it. Set `RELATITOR_REQUIRE_RELATE_CLI=1` to make a missing `relate` CLI fail the CLI checks too.
+
+CI builds the fixtures and requires them on macOS, Windows and Linux. After the build step it runs the example, then the tests with `RELATITOR_REQUIRE_FIXTURES=1`, so a broken fixture source fails the build step and a missing fixture fails the tests; neither can pass as a skip. The `relate` CLI is not installed on the runners, so only the CLI checks skip there. To do the same locally:
 
 ```sh
-if command -v relate >/dev/null; then
-  scripts/build-fixtures.sh
-  export RELATITOR_REQUIRE_FIXTURES=1
-fi
-cargo test --workspace
+scripts/build-fixtures.sh
+RELATITOR_REQUIRE_FIXTURES=1 cargo test --workspace
 ```
 
 Tests never write to a fixture. A test that needs to change one copies it first.

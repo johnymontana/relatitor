@@ -78,7 +78,7 @@ fixtures/
   src/                    Cypher and ontology sources of the test fixtures
   out/                    built fixtures (ignored by git)
 scripts/
-  build-fixtures.sh       builds fixtures/out with the relate CLI
+  build-fixtures.sh       builds fixtures/out with the embedded engine
   derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
 spikes/
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
@@ -119,7 +119,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - gpui 0.3.0, wry 0.58.2, NVL 2.1.2. Do not upgrade these in passing (ADR-0003).
 - The Relate engine crates, `=1.6.0` (ADR-0045), in `crates/relatitor-core/Cargo.toml`.
 - Node and npm, only to build the graph surface web bundle and run its tests. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`.
-- The `relate` CLI, to query the ADR vault and to build test fixtures. Check `relate --version` first. The design was verified against v1.6.0.
+- The `relate` CLI, to query the ADR vault and for the fixture checks that compare with it. The fixtures themselves are built with the embedded engine. Check `relate --version` first. The design was verified against v1.6.0.
 
 ## Commands
 
@@ -132,7 +132,7 @@ cargo build --workspace                                # build both crates
 cargo test --workspace                                 # unit tests, the bridge and colour checks, the UI-dependency check
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
 cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix
-scripts/build-fixtures.sh                              # build the test fixtures; needs the relate CLI (fixtures/README.md)
+scripts/build-fixtures.sh                              # build the test fixtures with the embedded engine; no relate CLI needed (fixtures/README.md)
 cargo run -p relatitor                                 # open the app window
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
 cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
@@ -164,7 +164,8 @@ Environment variables:
 |---|---|
 | `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Nothing is saved |
 | `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
-| `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture or a missing `relate` CLI fails a test instead of skipping it |
+| `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture fails a test instead of skipping it. CI sets it |
+| `RELATITOR_REQUIRE_RELATE_CLI=1` | A missing `relate` CLI fails the checks that compare with the CLI instead of skipping them |
 | `RELATITOR_SETTINGS_DIR=/tmp/rt-settings` | Keeps settings in this folder for the run, as `--settings-dir` does; the flag wins when both are given. An empty value is ignored |
 
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
@@ -177,7 +178,7 @@ The bridge messages between Rust and the page are defined twice, as serde types 
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if any of these appears anywhere else in the app crate (ADR-0016): a hex colour (`#` and six or eight digits, a `0x` integer of six or eight digits, or a whole string literal such as `"#fff"` or `"#0a6f"`); a `rgb(`, `rgba(` or `hsla(` call; or a call to one of gpui's named colours, such as `black()`, `white()`, `red()` or `transparent_black()`, outside comments and strings. Issue numbers such as #121 are not colours.
 
-CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. On macOS it first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing. Nothing that opens a window runs in CI, and the app is never started on Windows or Linux.
+CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. On macOS it first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. Before the tests it builds the fixtures with the embedded engine (`cargo run -p relatitor-core --example build_fixtures`), and the tests run with `RELATITOR_REQUIRE_FIXTURES=1`, so fixture tests run on all three platforms and a missing fixture fails. The `relate` CLI is not installed there, so a check that needs the CLI must skip with a clear message when it is missing; anything else that must be covered builds its own store with the embedded engine. Nothing that opens a window runs in CI, and the app is never started on Windows or Linux.
 
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 
@@ -198,8 +199,8 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 ## Data
 
-- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI: run `scripts/build-fixtures.sh`, and see `fixtures/README.md` for what each fixture holds and how tests find them.
-- CI does not install the `relate` CLI, so fixture tests skip there and run only on a machine that has built the fixtures. Issue #107 is to build them with the embedded engine so they run in CI.
+- Sample databases are not in the repository. Tests use small fixtures that a script builds with the embedded engine: run `scripts/build-fixtures.sh`, and see `fixtures/README.md` for what each fixture holds and how tests find them.
+- CI builds the fixtures the same way before the tests and requires them, so fixture tests run on macOS, Windows and Linux. Locally they skip with a message until you build the fixtures.
 - Most core tests need no fixture: they build stores in a temporary folder or in memory.
 - Never write to a database you did not create for the test. Copy it first.
 - Never commit a database or an API key.

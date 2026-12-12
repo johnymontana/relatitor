@@ -1,8 +1,9 @@
 //! Shared helpers for integration tests that use the fixture databases.
 //!
-//! The fixtures are built by `scripts/build-fixtures.sh` into `fixtures/out/`
-//! (see `fixtures/README.md`). They are not in the repository, and the build
-//! needs the `relate` CLI, so a test that needs one asks for it here:
+//! The fixtures are built by `scripts/build-fixtures.sh`, which runs this
+//! crate's `build_fixtures` example, into `fixtures/out/` (see
+//! `fixtures/README.md`). They are not in the repository, so a test that needs
+//! one asks for it here:
 //!
 //! ```ignore
 //! mod support;
@@ -13,19 +14,31 @@
 //! When the fixture is missing the helper prints why the test is skipped and
 //! returns `None`. With `RELATITOR_REQUIRE_FIXTURES=1` it panics instead, so a
 //! CI run that built the fixtures cannot pass a broken build off as a skip.
+//!
+//! The builder is in `builder.rs`, shared by the example and the tests. A few
+//! checks compare the fixtures with the `relate` CLI. Those skip when the CLI
+//! is missing, unless `RELATITOR_REQUIRE_RELATE_CLI=1`.
 
 // Each test file compiles its own copy of this module and uses only part of it.
 #![allow(dead_code)]
 
-use std::path::{Path, PathBuf};
+pub mod builder;
+
+use std::path::PathBuf;
 use std::process::Command;
 
-/// Set to `1` to fail, rather than skip, when a fixture or the CLI is missing.
+pub use builder::Counts;
+
+/// Set to `1` to fail, rather than skip, when a fixture is missing. CI sets it.
 pub const REQUIRE_ENV: &str = "RELATITOR_REQUIRE_FIXTURES";
+
+/// Set to `1` to fail, rather than skip, when the `relate` CLI is missing. CI
+/// does not install the CLI, so it does not set this.
+pub const REQUIRE_CLI_ENV: &str = "RELATITOR_REQUIRE_RELATE_CLI";
 
 /// The repository's `fixtures/` folder.
 pub fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+    builder::repository_root().join("fixtures")
 }
 
 /// The directory store of a fixture, or `None` (with a message) when it has
@@ -52,7 +65,7 @@ pub fn relate_cli() -> Option<Command> {
     if found {
         Some(Command::new("relate"))
     } else {
-        skip("the relate CLI is not on PATH");
+        skip_unless(REQUIRE_CLI_ENV, "the relate CLI is not on PATH");
         None
     }
 }
@@ -61,32 +74,23 @@ fn present(path: PathBuf, label: &str) -> Option<PathBuf> {
     if path.exists() {
         Some(path)
     } else {
-        skip(&format!(
-            "fixture `{label}` has not been built; run scripts/build-fixtures.sh (needs the relate CLI)"
-        ));
+        skip_unless(
+            REQUIRE_ENV,
+            &format!(
+                "fixture `{label}` has not been built; run scripts/build-fixtures.sh \
+                 (or cargo run -p relatitor-core --example build_fixtures)"
+            ),
+        );
         None
     }
 }
 
-fn require() -> bool {
-    std::env::var(REQUIRE_ENV).is_ok_and(|v| v == "1")
-}
-
-fn skip(reason: &str) {
-    if require() {
-        panic!("{reason} ({REQUIRE_ENV}=1)");
+/// Prints why a test is skipped, or panics when `env` is set to `1`.
+fn skip_unless(env: &str, reason: &str) {
+    if std::env::var(env).is_ok_and(|v| v == "1") {
+        panic!("{reason} ({env}=1)");
     }
     eprintln!("SKIPPED: {reason}");
-}
-
-/// One row of the counts table in `fixtures/README.md`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Counts {
-    pub name: String,
-    pub nodes: u64,
-    pub relationships: u64,
-    pub indexes: u64,
-    pub constraints: u64,
 }
 
 /// The header cells of the counts table in `fixtures/README.md`.
