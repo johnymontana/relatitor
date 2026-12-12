@@ -294,6 +294,8 @@ fn only_a_mainly_vertical_scroll_is_kept_from_the_scrollers_around() {
 enum Inner {
     List,
     Table,
+    /// A table whose columns fit its width, so it does not scroll sideways.
+    NarrowTable,
 }
 
 /// A panel 500 px tall that scrolls up and down, holding 100 px of space, a list
@@ -309,6 +311,8 @@ struct Nested {
 
 /// The table's columns: 20 of 90 px, 1,800 px in all, three times its width.
 const TABLE_COLUMNS: usize = 20;
+/// The narrow table's columns: 3 of 90 px, 270 px in all, less than its width.
+const NARROW_TABLE_COLUMNS: usize = 3;
 
 impl Render for Nested {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -319,9 +323,14 @@ impl Render for Nested {
                 div().w_full().h(px(measured_height(ix))).into_any_element()
             })
             .into_any_element(),
-            Inner::Table => {
+            Inner::Table | Inner::NarrowTable => {
                 let first_cell_x = self.first_cell_x.clone();
-                let columns: Vec<Column> = (0..TABLE_COLUMNS)
+                let count = if self.inner == Inner::Table {
+                    TABLE_COLUMNS
+                } else {
+                    NARROW_TABLE_COLUMNS
+                };
+                let columns: Vec<Column> = (0..count)
                     .map(|col| Column::new(format!("c{col}"), px(90.)))
                     .collect();
                 VirtualTable::new("table", &self.state, columns, move |_, col, _, _| {
@@ -404,6 +413,8 @@ fn first_cell_x(nested: &Entity<Nested>, cx: &mut VisualTestContext) -> Pixels {
 
 /// The pointer over the list.
 const OVER_LIST: (f32, f32) = (300., 250.);
+/// The pointer over a table's header row, which takes its top 20 px or so.
+const OVER_HEADER: (f32, f32) = (300., 105.);
 /// The pointer over the panel, above the list.
 const OVER_PANEL: (f32, f32) = (300., 50.);
 
@@ -470,4 +481,82 @@ fn a_table_in_a_scrolling_panel_scrolls_sideways_and_keeps_up_and_down(cx: &mut 
     wheel(cx, OVER_LIST, (0., -200.));
     assert_eq!(nested_first_visible(&nested, cx), 10, "the rows scrolled");
     assert_eq!(panel_offset(&nested, cx), panel, "the panel did not");
+}
+
+#[gpui::test]
+fn a_sideways_scroll_over_a_table_leaves_the_panel_where_it_was(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(Inner::Table, VirtualListState::fixed(10_000, px(20.)), cx);
+    let left = first_cell_x(&nested, cx);
+
+    // Over the rows: the table moves sideways, the panel does not move at all.
+    wheel(cx, OVER_LIST, (-100., 0.));
+    assert_eq!(
+        first_cell_x(&nested, cx),
+        left - px(100.),
+        "the table scrolled"
+    );
+    assert_eq!(
+        panel_offset(&nested, cx),
+        Point::default(),
+        "the panel did not"
+    );
+
+    // Over the header row: the same.
+    wheel(cx, OVER_HEADER, (-100., 0.));
+    assert_eq!(
+        first_cell_x(&nested, cx),
+        left - px(200.),
+        "the table scrolled"
+    );
+    assert_eq!(
+        panel_offset(&nested, cx),
+        Point::default(),
+        "the panel did not"
+    );
+
+    // Back to the left end and past it: the table stops there, the panel stays.
+    wheel(cx, OVER_LIST, (1_000., 0.));
+    assert_eq!(
+        first_cell_x(&nested, cx),
+        left,
+        "the table is at its left end"
+    );
+    assert_eq!(panel_offset(&nested, cx), Point::default());
+
+    // A diagonal that is mainly sideways is the table's too.
+    wheel(cx, OVER_LIST, (-60., 20.));
+    assert_eq!(first_cell_x(&nested, cx), left - px(60.));
+    assert_eq!(panel_offset(&nested, cx), Point::default());
+
+    // Up and down over the header, where there are no rows, is the panel's.
+    wheel(cx, OVER_HEADER, (0., -40.));
+    assert_eq!(panel_offset(&nested, cx), point(px(0.), px(-40.)));
+    assert_eq!(
+        nested_first_visible(&nested, cx),
+        0,
+        "the rows did not move"
+    );
+}
+
+#[gpui::test]
+fn a_sideways_scroll_over_a_table_that_fits_leaves_the_panel_where_it_was(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(
+        Inner::NarrowTable,
+        VirtualListState::fixed(10_000, px(20.)),
+        cx,
+    );
+    let left = first_cell_x(&nested, cx);
+    for at in [OVER_LIST, OVER_HEADER] {
+        wheel(cx, at, (-100., 0.));
+        assert_eq!(first_cell_x(&nested, cx), left, "the columns fit: no move");
+        assert_eq!(
+            panel_offset(&nested, cx),
+            Point::default(),
+            "the panel did not move"
+        );
+    }
+    // Up and down still work: over the rows they move the rows only.
+    wheel(cx, OVER_LIST, (0., -200.));
+    assert_eq!(nested_first_visible(&nested, cx), 10, "the rows scrolled");
+    assert_eq!(panel_offset(&nested, cx), Point::default());
 }

@@ -120,7 +120,7 @@ pub fn max_scroll(count: usize, row_height: f32, viewport: f32) -> f32 {
 
 /// Whether a scroll of `delta` is mainly up or down: the list keeps it from the
 /// scrollers around it. A mainly sideways one, or a diagonal at 45 degrees, goes on.
-fn mainly_vertical(delta: Point<Pixels>) -> bool {
+pub(super) fn mainly_vertical(delta: Point<Pixels>) -> bool {
     delta.y.abs() > delta.x.abs()
 }
 
