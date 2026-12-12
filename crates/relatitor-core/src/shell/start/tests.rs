@@ -424,3 +424,36 @@ fn schema_profile_names_a_label_and_a_property() {
     assert_eq!(word.to_string(), "schema-profile:Event:startsAt");
     assert_eq!(words(&word.to_string()), vec![word]);
 }
+
+#[test]
+fn layout_words_lay_the_graph_out_and_print_as_they_read() {
+    assert_eq!(
+        words("layout:force, LAYOUT:Hierarchy ,layout: rerun"),
+        vec![
+            StartWord::Layout(StartLayout::Force),
+            StartWord::Layout(StartLayout::Hierarchy),
+            StartWord::Layout(StartLayout::Rerun),
+        ]
+    );
+    for layout in [
+        StartLayout::Force,
+        StartLayout::Hierarchy,
+        StartLayout::Rerun,
+    ] {
+        let word = StartWord::Layout(layout);
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    let bad = errors("layout:grid,layout:,layout,query");
+    let read: Vec<(&str, &str)> = bad
+        .iter()
+        .map(|e| (e.word.as_str(), e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("layout:grid", "the layout is not force, hierarchy or rerun"),
+            ("layout:", "the layout is not force, hierarchy or rerun"),
+            ("layout", "not a start word"),
+        ]
+    );
+}
