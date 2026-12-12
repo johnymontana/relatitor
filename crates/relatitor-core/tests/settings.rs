@@ -14,11 +14,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AppSettings, ColourSlot, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome,
-    Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
-    RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery, SecretKey, SecretValue,
-    Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity, ThemeChoice, TimeGrain,
-    default_root,
+    AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabasePreferences, DocumentMapping,
+    HistoryEntry, HistoryOutcome, Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice,
+    ModelProvider, PropertyRef, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
+    SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
+    ThemeChoice, TimeGrain, default_root,
 };
 use relatitor_core::shell::{Rect, WindowPlacement};
 
@@ -511,6 +511,49 @@ fn a_store_at_an_older_schema_version_is_migrated() {
         [[relate::Value::Int(SCHEMA_VERSION as i64)]],
         "migrated to this build's version"
     );
+}
+
+#[test]
+fn a_zero_timeout_is_saved_as_the_default() {
+    // The timeout is always on (ADR-0048): a zero is written as 30 s.
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    store.update_app(|app| app.default_guardrails.timeout_secs = 0);
+    store.flush().unwrap();
+    drop(store);
+
+    let stored = read_raw(
+        &dir.path().join(STORE_FILE),
+        "MATCH (a:AppSettings) RETURN a.timeout_secs",
+    );
+    assert_eq!(
+        stored,
+        [[relate::Value::Int(i64::from(DEFAULT_TIMEOUT_SECS))]]
+    );
+    let app = SettingsStore::at(dir.path()).load_app();
+    assert_eq!(app.default_guardrails.timeout_secs, 30);
+}
+
+#[test]
+fn a_zero_timeout_in_the_store_is_read_as_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let schema = format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})");
+    write_raw_store(
+        &path,
+        &[
+            &schema,
+            "CREATE (:AppSettings {theme: 'dark', timeout_secs: 0, safe_mode: false, row_limit: 0})",
+        ],
+    );
+
+    let store = SettingsStore::at(dir.path());
+    let app = store.load_app();
+    assert_eq!(store.notice(), None);
+    assert_eq!(app.theme, ThemeChoice::Dark);
+    assert_eq!(app.default_guardrails.timeout_secs, 30);
+    assert!(!app.default_guardrails.safe_mode);
+    assert_eq!(app.default_guardrails.row_limit, 0, "0 is no display limit");
 }
 
 #[test]

@@ -95,7 +95,10 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use app::{AppSettings, Guardrails, MAX_RECENTS, ModelChoice, ModelProvider, ThemeChoice};
+pub use app::{
+    AppSettings, DEFAULT_TIMEOUT_SECS, Guardrails, MAX_RECENTS, ModelChoice, ModelProvider,
+    ThemeChoice,
+};
 pub use database::{
     AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, GraphStyle, HistoryEntry,
     HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices,

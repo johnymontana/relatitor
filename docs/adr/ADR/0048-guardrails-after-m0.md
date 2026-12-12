@@ -44,3 +44,4 @@ The owner decided on 2026-12-11, after M0. This ADR amends ADR-0031 in part: it 
 - 2026-12-11, the upstream request was filed as relatedb/relate issue #1844 (an engine-level row cap for embedders). Until it exists the row limit stays a display limit.
 - 2026-12-11, the schema catalog (#133) keeps the timeout on: each catalog statement runs with the caller's timeout, or 30 s when the caller has none. It runs with no row limit, because a catalog cut short would be wrong, and with the caller's safe mode, so loading it never reopens a snapshot.
 - 2026-12-12, built: the app's query runner (issue #131) turns a statement with no timeout into one with the 30 s default before it runs, and its Stop cancels through the engine's cancel token, showing Stopping until the engine returns.
+- 2026-12-12, the core keeps the timeout on: a zero timeout in the guardrails becomes the 30 s default in RunOptions, and is read and written as 30 s by the settings store (issue #183).

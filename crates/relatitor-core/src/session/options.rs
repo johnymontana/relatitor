@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::result::{Notification, Plan, QueryKind, Value};
-use crate::settings::Guardrails;
+use crate::settings::{DEFAULT_TIMEOUT_SECS, Guardrails};
+
+/// The statement timeout when none is set: 30 s. A statement timeout is
+/// always on; the user can change its length but not remove it (ADR-0048).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TIMEOUT_SECS as u64);
 
 /// Parameter values for a statement, by name. Values always go in as
 /// parameters and are never written into the statement text.
@@ -119,7 +123,11 @@ impl Namespace {
 /// The guardrails one statement runs with (ADR-0031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunOptions {
-    /// Stop the statement after this long. `None` is no limit.
+    /// Stop the statement after this long. The app's options always carry
+    /// one (ADR-0048): options built from [`Guardrails`] turn a zero timeout
+    /// into [`DEFAULT_TIMEOUT`]. `None`, no limit, comes only from
+    /// [`RunOptions::unguarded`], which is for the core's own statements (the
+    /// settings store) and for tests.
     pub timeout: Option<Duration>,
     /// Keep at most this many rows; the result says how many there were.
     /// `None` keeps every row.
@@ -152,8 +160,7 @@ impl RunOptions {
 impl From<&Guardrails> for RunOptions {
     fn from(guardrails: &Guardrails) -> Self {
         Self {
-            timeout: (guardrails.timeout_secs > 0)
-                .then(|| Duration::from_secs(u64::from(guardrails.timeout_secs))),
+            timeout: Some(guardrails.timeout()),
             row_limit: (guardrails.row_limit > 0).then_some(guardrails.row_limit as usize),
             safe_mode: guardrails.safe_mode,
             namespace: Namespace::Data,
@@ -184,13 +191,31 @@ mod tests {
     }
 
     #[test]
-    fn zero_guardrails_mean_no_limit() {
+    fn a_zero_timeout_becomes_the_default() {
         let options = RunOptions::from(&Guardrails {
             timeout_secs: 0,
             safe_mode: false,
             row_limit: 0,
         });
-        assert_eq!(options, RunOptions::unguarded());
+        assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
+        assert_eq!(options.row_limit, None);
+        assert!(!options.safe_mode);
+        assert_eq!(options.namespace, Namespace::Data);
+    }
+
+    #[test]
+    fn a_set_timeout_is_kept() {
+        let options = RunOptions::from(&Guardrails {
+            timeout_secs: 5,
+            ..Guardrails::default()
+        });
+        assert_eq!(options.timeout, Some(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn the_default_timeout_is_thirty_seconds() {
+        assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(DEFAULT_TIMEOUT_SECS, 30);
     }
 
     #[test]

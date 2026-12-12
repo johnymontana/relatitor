@@ -39,7 +39,9 @@ use std::time::Duration;
 
 pub use cancel::CancelToken;
 pub use error::{Rejection, SessionError};
-pub use options::{Explained, Namespace, OpenConfig, Params, RunOptions, SessionKind};
+pub use options::{
+    DEFAULT_TIMEOUT, Explained, Namespace, OpenConfig, Params, RunOptions, SessionKind,
+};
 pub use store::{Location, SnapshotFormat, Store, StoreForm};
 
 use crate::engine::{Engine, EngineSession};
