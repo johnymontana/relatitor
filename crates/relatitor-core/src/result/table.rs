@@ -25,7 +25,7 @@ use super::display::{
     readable_date, readable_datetime, readable_local_datetime, readable_local_time, readable_time,
     relationship_caption,
 };
-use super::set::{Column, ResultSet};
+use super::set::{Column, ColumnType, ResultSet};
 use super::temporal::{Date, DateTime, LocalDateTime, LocalTime, Time};
 use super::value::{Map, Node, Path, Point, Relationship, Value, Vector, VectorCoordinates};
 use crate::graph::{LABEL_SLOTS, LabelSlots};
@@ -550,6 +550,34 @@ const CELL_EXTRA: f32 = 28.;
 /// The longest text [`default_width`] counts, in characters.
 const MAX_COUNTED_CHARS: usize = 60;
 
+// A header, as the app draws it (`relatitor::ui::virtual_table`, issue #313):
+// the name in the CAPTION style (Fira Code 10.5 px, capitals, tracked 0.1 em),
+// the type under it in the SMALL size in the mono face (Fira Code 12 px), the
+// cell padding either side, and room for the sort mark. The app's tests tie
+// these numbers to its typography.
+
+/// The width of one character of a header's name, in logical pixels: Fira
+/// Code's 0.6 em advance at 10.5 px, plus 0.1 em of tracking.
+pub const HEADER_TITLE_CHAR_WIDTH: f32 = 7.35;
+/// The width of one character of a header's type, in logical pixels: Fira
+/// Code's 0.6 em advance at 12 px.
+pub const HEADER_TYPE_CHAR_WIDTH: f32 = 7.2;
+/// The padding of a header cell, left and right together, in logical pixels.
+pub const HEADER_PADDING: f32 = 16.;
+/// The room the sort mark takes, with the gap before it, in logical pixels.
+/// It is always kept, so sorting a column never moves its header text.
+pub const SORT_MARK_ROOM: f32 = 16.;
+/// Spare room in a header, for differences between font renderers.
+const HEADER_SLACK: f32 = 8.;
+
+/// The width a header needs to show `name` and `column_type` whole, with room
+/// for the sort mark, in logical pixels. Not clamped.
+pub fn header_width(name: &str, column_type: &ColumnType) -> f32 {
+    let title = name.chars().count() as f32 * HEADER_TITLE_CHAR_WIDTH;
+    let kind = column_type.as_str().chars().count() as f32 * HEADER_TYPE_CHAR_WIDTH;
+    title.max(kind) + HEADER_PADDING + SORT_MARK_ROOM + HEADER_SLACK
+}
+
 /// About how many characters a value takes in a table cell, as the cell draws
 /// it (the readable date, the chip's label and caption, a list's summary).
 fn display_chars(value: &Value) -> usize {
@@ -580,23 +608,20 @@ fn display_chars(value: &Value) -> usize {
 }
 
 /// The width `column`, the column at `index` in each row, starts at: from its
-/// name, its type and its cells in the first [`WIDTH_SAMPLE_ROWS`] of `rows`,
-/// between [`MIN_COLUMN_WIDTH`] and [`MAX_COLUMN_WIDTH`].
+/// header ([`header_width`]) and its cells in the first [`WIDTH_SAMPLE_ROWS`]
+/// of `rows`, between [`MIN_COLUMN_WIDTH`] and [`MAX_COLUMN_WIDTH`].
 pub fn default_width(column: &Column, index: usize, rows: &[Vec<Value>]) -> f32 {
-    // The type sits under the name, in smaller capitals.
-    let header = column
-        .name
-        .chars()
-        .count()
-        .max(column.column_type.as_str().len());
     let widest = rows
         .iter()
         .take(WIDTH_SAMPLE_ROWS)
         .filter_map(|row| row.get(index))
         .map(display_chars)
-        .fold(header, usize::max)
+        .fold(0, usize::max)
         .min(MAX_COUNTED_CHARS);
-    (widest as f32 * CHAR_WIDTH + CELL_EXTRA).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
+    let cells = widest as f32 * CHAR_WIDTH + CELL_EXTRA;
+    cells
+        .max(header_width(&column.name, &column.column_type))
+        .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
 }
 
 /// The width each column of `result` starts at: see [`default_width`].

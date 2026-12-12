@@ -585,6 +585,47 @@ fn default_widths_stay_in_bounds_and_follow_the_cells() {
 }
 
 #[test]
+fn a_header_has_room_for_its_name_its_type_and_the_sort_mark() {
+    let room = HEADER_PADDING + SORT_MARK_ROOM;
+    // The type is the wider line.
+    let r = header_width("r", &ColumnType::Relationship);
+    assert!(r >= 12. * HEADER_TYPE_CHAR_WIDTH + room, "{r}");
+    let n = header_width("n", &ColumnType::Integer);
+    assert!(n >= 7. * HEADER_TYPE_CHAR_WIDTH + room, "{n}");
+    assert!(n < r);
+    // The name is the wider line.
+    let long = header_width("a_rather_long_column_name", &ColumnType::Integer);
+    assert!(long >= 25. * HEADER_TITLE_CHAR_WIDTH + room, "{long}");
+    // An unknown type counts its characters, not its bytes.
+    let other = header_width("x", &ColumnType::Other("ÉÉÉÉÉÉÉÉÉÉÉÉ".into()));
+    assert_eq!(other, r);
+
+    // The default width is never below the header's, up to the maximum.
+    let cases = [
+        ("r", ColumnType::Relationship, Value::Integer(1)),
+        ("n", ColumnType::Integer, Value::Integer(1)),
+        ("d", ColumnType::Duration, Value::Null),
+        ("when", ColumnType::DateTime, Value::Null),
+        ("a_rather_long_column_name", ColumnType::String, Value::Null),
+        (
+            "a_name_much_too_long_to_fit_in_the_widest_default_column_at_all",
+            ColumnType::String,
+            Value::Null,
+        ),
+    ];
+    for (name, column_type, value) in cases {
+        let needed = header_width(name, &column_type).min(MAX_COLUMN_WIDTH);
+        let column = Column {
+            name: name.into(),
+            column_type,
+        };
+        let width = default_width(&column, 0, &[vec![value]]);
+        assert!(width >= needed, "{name}: {width} < {needed}");
+        assert!((MIN_COLUMN_WIDTH..=MAX_COLUMN_WIDTH).contains(&width));
+    }
+}
+
+#[test]
 fn label_slots_match_the_graph_view() {
     let mut company = person(5, "Acme");
     company.labels = vec!["Company".into()];

@@ -132,7 +132,8 @@ impl ListsDemo {
             notes_focus: cx.focus_handle(),
             table_focus: cx.focus_handle(),
             table_widths: columns().iter().map(|c| f32::from(c.width)).collect(),
-            table_sort: None,
+            // Starts sorted, so the sort mark can be seen without a click.
+            table_sort: Some((3, SortDirection::Descending)),
             count: 0,
             measuring: None,
             frame_stats: None,
@@ -239,7 +240,7 @@ fn columns() -> Vec<Column> {
             0 => Column::new("id", px(72.)).subtitle("STRING"),
             1 => Column::new("label", px(100.)).subtitle("STRING"),
             2 => Column::new("name", px(150.)).subtitle("STRING"),
-            _ => Column::new(format!("p{col:02}"), px(72.))
+            _ => Column::new(format!("p{col:02}"), px(88.))
                 .subtitle("INTEGER")
                 .align_end(),
         })
