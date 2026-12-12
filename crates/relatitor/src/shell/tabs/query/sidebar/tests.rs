@@ -816,20 +816,167 @@ fn keep_parameter_values_off_saves_names_that_load_empty(cx: &mut TestAppContext
     );
     assert!(is_idle(&shell, id, cx));
 
-    // The switch is not remembered: the next save starts with it on.
+    // The switch is remembered: the next save field opens with it off, as it
+    // was saved (issue #322).
     redraw(&shell, cx);
     click("saved-save", Modifiers::none(), cx);
     redraw(&shell, cx);
-    assert!(keep_values(&shell, id, cx));
-    assert!(cx.debug_bounds("saved-values-note").is_some());
+    assert!(!keep_values(&shell, id, cx), "opens as last saved");
+    assert!(cx.debug_bounds("saved-values-note").is_none());
+    assert!(cx.debug_bounds("saved-names-only-note").is_some());
 
-    // The settings store has the names and no value.
+    // The settings store has the names and no value, and the choice.
     settings.flush().unwrap();
+    assert!(
+        !SettingsStore::at(settings_dir.path())
+            .load_app()
+            .saved_query_keeps_values
+    );
     let read = SettingsStore::at(settings_dir.path())
         .load_database(&store_identity(&DatabaseRef::from_path(&path)))
         .unwrap();
     assert_eq!(read.saved_queries, saved_queries(&shell, id, cx));
     assert!(read.saved_queries[0].parameters.is_empty());
+}
+
+/// Clicks the Keep parameter values switch of the open Save name field.
+fn click_keep_values(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    redraw(shell, cx);
+    let at = bounds("saved-keep-values", cx).unwrap();
+    let track = gpui::point(at.origin.x + px(14.), at.center().y);
+    cx.simulate_click(track, Modifiers::none());
+    cx.run_until_parked();
+    redraw(shell, cx);
+}
+
+/// Opens the Save name field, sets the switch to `keep` by clicking it if it
+/// is not, and saves under `name`. Returns how the switch opened.
+fn save_with(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    name: &str,
+    keep: bool,
+    cx: &mut VisualTestContext,
+) -> bool {
+    redraw(shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    redraw(shell, cx);
+    let opened = keep_values(shell, id, cx);
+    if opened != keep {
+        click_keep_values(shell, cx);
+    }
+    assert_eq!(keep_values(shell, id, cx), keep);
+    type_name(shell, id, name, cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    opened
+}
+
+/// How the Save name field's switch opens; the field is cancelled again.
+fn opens_with(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    redraw(shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    redraw(shell, cx);
+    let opened = keep_values(shell, id, cx);
+    cancel(shell, id, cx);
+    opened
+}
+
+/// The name field's Cancel button: closes the field, saves nothing.
+fn cancel(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.cancel_saved_edit(id, cx));
+    redraw(shell, cx);
+}
+
+#[gpui::test]
+fn the_keep_values_switch_is_kept_only_by_a_completed_save(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            "MATCH (p:Person) WHERE p.name = $name RETURN p".into(),
+            Params::from([("name".to_owned(), Value::String("p4".into()))]),
+            cx,
+        )
+    });
+    let stored = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        settings.flush().unwrap();
+        SettingsStore::at(settings_dir.path())
+            .load_app()
+            .saved_query_keeps_values
+    };
+
+    // Turned off and cancelled: nothing is recorded, it opens on again.
+    redraw(&shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    assert!(keep_values(&shell, id, cx), "on until first saved off");
+    click_keep_values(&shell, cx);
+    assert!(!keep_values(&shell, id, cx));
+    cancel(&shell, id, cx);
+    assert!(opens_with(&shell, id, cx), "a cancel keeps nothing");
+    assert!(stored(cx));
+
+    // A name refused leaves the choice as it was.
+    redraw(&shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    click_keep_values(&shell, cx);
+    type_name(&shell, id, "   ", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    let error = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().sidebar.name_error.clone()
+    });
+    assert!(error.is_some(), "an empty name is refused");
+    cancel(&shell, id, cx);
+    assert!(opens_with(&shell, id, cx), "a refused save keeps nothing");
+    assert!(stored(cx));
+
+    // Saved with it off: it opens off, and the store says so.
+    assert!(save_with(&shell, id, "Off", false, cx), "opened on");
+    assert!(!opens_with(&shell, id, cx));
+    assert!(!stored(cx));
+
+    // Turned on and saved: it opens on again.
+    assert!(!save_with(&shell, id, "On", true, cx), "opened off");
+    assert!(opens_with(&shell, id, cx));
+    assert!(stored(cx));
+
+    // Off once more, then a new shell on the same settings folder, as at the
+    // next launch, opens it off.
+    assert!(save_with(&shell, id, "Off again", false, cx));
+    cx.executor().advance_clock(crate::shell::SAVE_DELAY);
+    cx.run_until_parked();
+    settings.flush().unwrap();
+    let reopened = SettingsStore::at(settings_dir.path());
+    let restarted = cx.update(|window, cx| {
+        let store = reopened.clone();
+        window.replace_root(cx, |window, cx| {
+            Shell::new(
+                ShellLayout::default(),
+                Some(store),
+                SurfacePolicy::Never,
+                window,
+                cx,
+            )
+        })
+    });
+    drop(shell);
+    let again = open_query(&restarted, &path, cx);
+    set_editor(&restarted, again, "RETURN $n", cx);
+    assert!(!opens_with(&restarted, again, cx), "kept across a restart");
+}
+
+#[gpui::test]
+fn without_a_settings_store_the_keep_values_switch_opens_on(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    set_editor(&shell, id, "RETURN $n", cx);
+    assert!(save_with(&shell, id, "Off", false, cx));
+    assert!(opens_with(&shell, id, cx), "nothing to keep the choice in");
 }
 
 #[gpui::test]

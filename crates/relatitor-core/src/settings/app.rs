@@ -19,7 +19,7 @@ pub const DEFAULT_TIMEOUT_SECS: u32 = 30;
 ///
 /// Nothing here can hold a secret. The model provider and model name are kept, but the
 /// API key lives in the system keychain behind [`Secrets`](super::Secrets) (ADR-0034).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     /// Follow the system, or force dark or light (ADR-0016).
@@ -37,6 +37,25 @@ pub struct AppSettings {
     /// Whether query history keeps parameter values as well as their names.
     /// Off by default: values can be personal data.
     pub history_stores_values: bool,
+    /// Whether the Save name field's Keep parameter values switch opens on: the
+    /// choice at the last save. On until the person first saves with it off
+    /// (issue #322).
+    pub saved_query_keeps_values: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            recents: Vec::new(),
+            watched_folders: Vec::new(),
+            default_guardrails: Guardrails::default(),
+            model: None,
+            shell: ShellLayout::default(),
+            history_stores_values: false,
+            saved_query_keeps_values: true,
+        }
+    }
 }
 
 impl AppSettings {
@@ -287,5 +306,13 @@ mod tests {
     #[test]
     fn history_keeps_no_values_by_default() {
         assert!(!AppSettings::default().history_stores_values);
+    }
+
+    #[test]
+    fn the_keep_values_switch_opens_on_by_default() {
+        assert!(AppSettings::default().saved_query_keeps_values);
+        // A serialized form without the field reads it as on too.
+        let read: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(read.saved_query_keeps_values);
     }
 }

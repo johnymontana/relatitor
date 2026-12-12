@@ -187,6 +187,7 @@ fn sample_app(dir: &Path) -> AppSettings {
             model: "a-model".into(),
         }),
         history_stores_values: true,
+        saved_query_keeps_values: false,
         ..AppSettings::default()
     };
     app.push_recent(dir.join("old.rl"));
@@ -378,6 +379,54 @@ fn history_is_capped_and_values_need_the_switch() {
             }][..]
         )
     );
+}
+
+#[test]
+fn the_keep_values_choice_is_read_and_written() {
+    // A new store: the switch opens on (issue #322).
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    assert!(store.load_app().saved_query_keeps_values);
+
+    // Off is written and read back by the next launch.
+    store.update_app(|app| app.saved_query_keeps_values = false);
+    store.flush().unwrap();
+    drop(store);
+    let reopened = SettingsStore::at(dir.path());
+    assert!(!reopened.load_app().saved_query_keeps_values);
+    assert_eq!(reopened.notice(), None);
+
+    // And on again.
+    reopened.update_app(|app| app.saved_query_keeps_values = true);
+    reopened.flush().unwrap();
+    drop(reopened);
+    let next = SettingsStore::at(dir.path());
+    assert!(next.load_app().saved_query_keeps_values);
+    drop(next);
+
+    // A store written before the property existed has none: it reads on, and the
+    // rest of its app settings still load.
+    let old = tempfile::tempdir().unwrap();
+    let path = old.path().join(STORE_FILE);
+    let schema = format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})");
+    write_raw_store(
+        &path,
+        &[
+            schema.as_str(),
+            "CREATE (:AppSettings {theme: 'light', history_stores_values: false})",
+        ],
+    );
+    let store = SettingsStore::at(old.path());
+    let app = store.load_app();
+    assert_eq!(store.notice(), None);
+    assert_eq!(app.theme, ThemeChoice::Light);
+    assert!(app.saved_query_keeps_values);
+    drop(store);
+    let stored = read_raw(
+        &path,
+        "MATCH (a:AppSettings) RETURN a.saved_query_keeps_values",
+    );
+    assert_eq!(stored, [[relate::Value::Null]], "reading writes nothing");
 }
 
 #[test]
