@@ -108,7 +108,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **Decisions.** Do not contradict an accepted ADR. If one is wrong or out of date, propose a new ADR that supersedes it, as its own pull request. See `docs/adr/README.md` for the format. Take the next free number and never reuse one.
 - **The ADR vault is read-only to tools.** Query it with `--read-only`. Never open it for writing, so that Relate does not write a manifest into it. Add or change ADRs by editing markdown files.
 - **Crate boundary.** `relatitor-core` has no dependency on GPUI or any windowing crate (ADR-0004). UI code never builds Cypher strings. It asks the core.
-- **Cypher.** Values always go in as parameters, never by string interpolation.
+- **Cypher.** Values always go in as parameters, never by string interpolation. Text copied for the person to paste elsewhere (the inspector's Copy Cypher) may carry an integer element id that the core formats; every statement the app runs still takes values as parameters.
 - **Read-only by default.** A database opens as a read-only snapshot. Only edit mode takes the writer lease (ADR-0006). Listing databases never opens them.
 - **The graph surface.** Rust owns the graph and the page is a view (ADR-0009). Bindings for plain keys are scoped to GPUI focus (ADR-0010). One graph surface per open database, shared by its tabs; closing the database drops it (ADR-0047).
 - **Colour.** Components use role tokens, never a brand colour or a hex value (ADR-0016). Label colours come from the eight slots in order (ADR-0017). Status colours carry an icon or a word.

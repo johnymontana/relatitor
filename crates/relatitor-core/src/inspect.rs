@@ -18,8 +18,9 @@
 //!
 //! Copy as JSON writes an element in the typed form the Raw tab and the
 //! Table's Export JSON use ([`element_json`]). Copy Cypher gives a statement
-//! that matches the element by id, the id as a parameter
-//! ([`match_statement`], [`cypher_to_copy`]).
+//! that matches the element by id, with the integer id written in by the core
+//! so that it runs as pasted ([`cypher_to_copy`]); the app never runs that
+//! text. [`match_statement`] gives the same match with the id as a parameter.
 
 pub mod expand;
 pub mod statements;
@@ -432,18 +433,33 @@ pub fn match_statement(selected: &Selected) -> Option<(&'static str, Params)> {
     Some((statement, id_params(parse_element_id(id)?)))
 }
 
-/// What Copy Cypher puts on the clipboard: a comment that gives the
-/// parameter's value, then the statement, which keeps the id a parameter:
+/// What Copy Cypher puts on the clipboard: a statement that matches the node
+/// or relationship by id, with the id written in, so that it runs as pasted
+/// (in `relate query` or the Query tab):
 ///
 /// ```text
-/// // Parameters: id = 42
-/// MATCH (n) WHERE id(n) = $id RETURN n
+/// MATCH (n) WHERE id(n) = 42 RETURN n LIMIT 1
 /// ```
+///
+/// The text is for the person to paste elsewhere; the app never runs it.
+/// The only value written in is the element's id as an `i64`, which the core
+/// parses ([`parse_element_id`]) and formats: the id string as it came is
+/// never used, and an id that is not an integer gives `None`, as do a label
+/// and a type. `LIMIT 1` lets it run under safe mode, which in Relate 1.6.0
+/// refuses `MATCH … RETURN` without a `LIMIT`. Every statement the app runs
+/// keeps its values as parameters ([`match_statement`]).
 pub fn cypher_to_copy(selected: &Selected) -> Option<String> {
-    let (statement, params) = match_statement(selected)?;
-    let values: Vec<String> = params
-        .iter()
-        .map(|(name, value)| format!("{name} = {}", crate::result::table::cell_text(value)))
-        .collect();
-    Some(format!("// Parameters: {}\n{statement}", values.join(", ")))
+    match selected {
+        Selected::Node(id) => {
+            let id: i64 = parse_element_id(id)?;
+            Some(format!("MATCH (n) WHERE id(n) = {id} RETURN n LIMIT 1"))
+        }
+        Selected::Relationship(id) => {
+            let id: i64 = parse_element_id(id)?;
+            Some(format!(
+                "MATCH ()-[r]->() WHERE id(r) = {id} RETURN r LIMIT 1"
+            ))
+        }
+        Selected::Label(_) | Selected::RelationshipType(_) => None,
+    }
 }

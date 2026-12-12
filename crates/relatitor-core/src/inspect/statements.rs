@@ -44,8 +44,10 @@ pub const EXPAND_TYPE: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
      WITH DISTINCT r, m \
      RETURN r, m ORDER BY id(r) LIMIT $limit";
 
-/// The statement Copy Cypher gives for a node: it matches the node by id.
+/// A node matched by its id, the id a parameter ([`super::match_statement`]).
+/// Copy Cypher's text is formatted from the integer id instead
+/// ([`super::cypher_to_copy`]).
 pub const MATCH_NODE: &str = "MATCH (n) WHERE id(n) = $id RETURN n";
 
-/// The statement Copy Cypher gives for a relationship.
+/// A relationship matched by its id, the id a parameter.
 pub const MATCH_RELATIONSHIP: &str = "MATCH ()-[r]->() WHERE id(r) = $id RETURN r";

@@ -53,7 +53,7 @@ fn options_keep_safe_mode_and_always_have_a_timeout() {
 }
 
 #[test]
-fn copy_cypher_matches_by_id_with_the_id_a_parameter() {
+fn match_statement_keeps_the_id_a_parameter() {
     let (statement, params) = match_statement(&Selected::Node("7".into())).unwrap();
     assert_eq!(statement, "MATCH (n) WHERE id(n) = $id RETURN n");
     assert_eq!(params.get("id"), Some(&Value::Integer(7)));
@@ -62,11 +62,48 @@ fn copy_cypher_matches_by_id_with_the_id_a_parameter() {
     assert_eq!(params.get("id"), Some(&Value::Integer(12)));
     assert_eq!(match_statement(&Selected::Label("Person".into())), None);
     assert_eq!(match_statement(&Selected::Node("x".into())), None);
+}
 
+#[test]
+fn copy_cypher_writes_the_integer_id_in() {
     assert_eq!(
-        cypher_to_copy(&Selected::Node("7".into())).unwrap(),
-        "// Parameters: id = 7\nMATCH (n) WHERE id(n) = $id RETURN n"
+        cypher_to_copy(&Selected::Node("7".into())).as_deref(),
+        Some("MATCH (n) WHERE id(n) = 7 RETURN n LIMIT 1")
     );
+    assert_eq!(
+        cypher_to_copy(&Selected::Relationship("12".into())).as_deref(),
+        Some("MATCH ()-[r]->() WHERE id(r) = 12 RETURN r LIMIT 1")
+    );
+    // The id is parsed and formatted again, never copied as it came.
+    assert_eq!(
+        cypher_to_copy(&Selected::Node(" 7 ".into())).as_deref(),
+        Some("MATCH (n) WHERE id(n) = 7 RETURN n LIMIT 1")
+    );
+    assert_eq!(
+        cypher_to_copy(&Selected::Node("-3".into())).as_deref(),
+        Some("MATCH (n) WHERE id(n) = -3 RETURN n LIMIT 1")
+    );
+    assert_eq!(
+        cypher_to_copy(&Selected::Relationship(i64::MAX.to_string())).as_deref(),
+        Some("MATCH ()-[r]->() WHERE id(r) = 9223372036854775807 RETURN r LIMIT 1")
+    );
+    // An id that is not an integer gives nothing to copy.
+    for id in [
+        "x",
+        "7; DETACH DELETE n",
+        "7 OR true",
+        "",
+        "1e3",
+        "99999999999999999999",
+    ] {
+        assert_eq!(cypher_to_copy(&Selected::Node(id.into())), None, "{id:?}");
+        assert_eq!(
+            cypher_to_copy(&Selected::Relationship(id.into())),
+            None,
+            "{id:?}"
+        );
+    }
+    assert_eq!(cypher_to_copy(&Selected::Label("Person".into())), None);
     assert_eq!(
         cypher_to_copy(&Selected::RelationshipType("KNOWS".into())),
         None
