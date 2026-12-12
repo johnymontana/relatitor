@@ -15,8 +15,10 @@
 //! A statement goes through the user's own path: it is loaded into the Query
 //! editor and run with Run, Explain or Profile, so the guardrails, the
 //! timeout and safe mode apply as they do for a person. The app adds nothing
-//! to it. Nothing here saves a setting: `theme:` changes the theme for this run
-//! only. On macOS the window's number is printed first, for `screencapture -l`.
+//! to it. `theme:` changes the theme for this run only. `colour-by:` changes
+//! the graph style as the style panel does, so it is saved in the settings
+//! folder of the run: pass `--settings-dir` with a temporary folder. On macOS
+//! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
 
@@ -24,8 +26,8 @@ use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseTab, Mode, OpenState, ResultSlot, Selected, StartPopover, StartSelect,
-    StartView, StartWord, parse_start,
+    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected, StartPopover,
+    StartSelect, StartView, StartWord, parse_start,
 };
 
 use super::Shell;
@@ -169,6 +171,7 @@ async fn run_word(
         StartWord::View(_)
             | StartWord::Select(_)
             | StartWord::Style
+            | StartWord::ColourBy { .. }
             | StartWord::Expand
             | StartWord::Hide(_)
             | StartWord::Pin
@@ -250,6 +253,31 @@ async fn run_word(
             }
             Ok(())
         }),
+        StartWord::ColourBy { label, property } => {
+            // The style changes only once the preferences are read.
+            let loaded =
+                until(this, cx, |shell, _, _| {
+                    shell.open_showing().is_none_or(|id| {
+                        shell.route.workspace().get(id).is_none_or(|db| {
+                            matches!(db.preferences(), PreferencesState::Loaded(_))
+                        })
+                    })
+                })
+                .await;
+            if !loaded {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                let (label, property) = (label.clone(), property.clone());
+                shell.change_preferences(
+                    id,
+                    move |p| p.graph_style.set_colour_by(&label, Some(property)),
+                    cx,
+                );
+                Ok(())
+            })
+        }
         StartWord::Expand => {
             let started = update(this, cx, |shell, _, cx| {
                 let id = shell.open_showing().ok_or(NO_DATABASE)?;

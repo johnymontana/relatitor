@@ -23,13 +23,18 @@
 //!
 //! At most one label is coloured by a property at a time
 //! ([`GraphStyle::set_colour_by`]). Its nodes take a colour by their value
-//! instead of the label's slot, and every other node is drawn in the neutral,
-//! so that a colour means one thing at a time. Text and other values form
-//! groups: the [`MAX_COLOUR_GROUPS`] most common values take slots 1 to 5 in
-//! order ([`colour_groups`]) and the rest share the neutral as Other. Numbers
+//! instead of the label's slot. Every other label keeps its own slot, and a
+//! neutral label stays neutral (owner decision, issue #279). Text and other
+//! values form groups: the [`MAX_COLOUR_GROUPS`] most common values, most
+//! first ([`colour_groups`]), and the rest share the neutral as Other. The
+//! groups take label slots so as to clash with the labels in view as little
+//! as possible ([`group_slots`]): first the slots no other label in view uses,
+//! in slot order, then the used slots with the fewest nodes in view. Numbers
 //! take the amounts scale: [`AMOUNT_STEPS`] equal steps from the smallest to
 //! the largest value in the result ([`amount_step`]), drawn in the theme's
-//! `h1` to `h4`. A [`Legend`] is always shown.
+//! `h1` to `h4`, which no label uses. A [`Legend`] is always shown; while a
+//! label is coloured by a property it has two parts, the groups or steps and
+//! the other labels' colours.
 //!
 //! # Size, width and captions
 //!
@@ -151,8 +156,10 @@ pub enum ColourBy {
 }
 
 /// The groups of `values`: the [`MAX_COLOUR_GROUPS`] most common value texts,
-/// most first and then by text, with slots 0 to 4, and whether any value is
-/// left over as Other. Nulls and empty text are not values.
+/// most first and then by text, numbered 0 to 4 in that order, and whether
+/// any value is left over as Other. Nulls and empty text are not values. The
+/// numbers are the groups' order; the slots they draw in come from
+/// [`group_slots`].
 pub fn colour_groups<'a>(
     values: impl IntoIterator<Item = &'a Value>,
 ) -> (Vec<(String, u32)>, bool) {
@@ -173,6 +180,28 @@ pub fn colour_groups<'a>(
         .map(|((text, _), slot)| (text, slot))
         .collect();
     (groups, other)
+}
+
+/// The label slots `count` groups of a property draw in, in group order, so
+/// that they clash as little as possible with the labels in view.
+///
+/// `in_view` maps a slot to how many nodes in view are drawn in it by the
+/// other labels: neither the label coloured by the property (its nodes take
+/// the groups' slots) nor neutral nodes count. The slots go first to those
+/// no other label in view uses, in slot order 0 to 7; then, if groups remain,
+/// to the used slots with the fewest nodes in view, ties by slot. At most
+/// [`MAX_COLOUR_GROUPS`] groups take a slot.
+pub fn group_slots(count: usize, in_view: &BTreeMap<u32, usize>) -> Vec<u32> {
+    let used = |slot: &u32| in_view.get(slot).is_some_and(|n| *n > 0);
+    let free = (0..LABEL_SLOTS).filter(|slot| !used(slot));
+    let mut taken: Vec<(usize, u32)> = (0..LABEL_SLOTS)
+        .filter(used)
+        .map(|slot| (in_view[&slot], slot))
+        .collect();
+    taken.sort_unstable();
+    free.chain(taken.into_iter().map(|(_, slot)| slot))
+        .take(count.min(MAX_COLOUR_GROUPS))
+        .collect()
 }
 
 /// The step of `v` on the amounts scale from `min` to `max`: 1 to
@@ -269,8 +298,14 @@ fn bounds(values: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
 }
 
 /// The colouring `label`'s nodes in `graph` take from `property`: groups for
-/// text and other values, amounts when every value is a number.
-fn colour_by_of(graph: &result::Graph, label: &str, property: &str) -> ColourBy {
+/// text and other values, in the slots [`group_slots`] picks given the other
+/// labels' slots `in_view`; amounts when every value is a number.
+fn colour_by_of(
+    graph: &result::Graph,
+    label: &str,
+    property: &str,
+    in_view: &BTreeMap<u32, usize>,
+) -> ColourBy {
     let values: Vec<&Value> = graph
         .nodes
         .iter()
@@ -290,6 +325,12 @@ fn colour_by_of(graph: &result::Graph, label: &str, property: &str) -> ColourBy 
         };
     }
     let (groups, other) = colour_groups(values);
+    let slots = group_slots(groups.len(), in_view);
+    let groups = groups
+        .into_iter()
+        .zip(slots)
+        .map(|((text, _), slot)| (text, slot))
+        .collect();
     ColourBy::Groups {
         property: property.to_owned(),
         groups,
@@ -311,7 +352,14 @@ pub fn apply_style(
         .iter()
         .find_map(|(label, s)| Some((label.clone(), s.colour_by.clone()?)))
         .map(|(label, property)| {
-            let how = colour_by_of(graph, &label, &property);
+            // The slots the other labels draw in, and how many nodes each.
+            let mut in_view: BTreeMap<u32, usize> = BTreeMap::new();
+            for drawn in model.nodes() {
+                if drawn.labels.first() != Some(&label) && drawn.slot < LABEL_SLOTS {
+                    *in_view.entry(drawn.slot).or_default() += 1;
+                }
+            }
+            let how = colour_by_of(graph, &label, &property, &in_view);
             (label, how)
         });
 
@@ -352,7 +400,8 @@ pub fn apply_style(
         let (slot, amount) = match &colour_by {
             None => (drawn.slot, None),
             Some((label, how)) if first == Some(label) => node_colour(node, how),
-            Some(_) => (LABEL_SLOTS, None),
+            // Other labels keep their own slot, neutral or not.
+            Some(_) => (drawn.slot, None),
         };
         if slot != drawn.slot || amount != drawn.amount || size != drawn.size {
             nodes.push(GraphNode {
@@ -488,21 +537,25 @@ pub enum Legend {
     /// `label`'s nodes coloured by the value of `property`: the groups, and
     /// how many of its nodes are Other (no group, drawn in the neutral).
     /// Other includes the nodes of `label` without the property, or with it
-    /// null.
+    /// null. `labels` are the other labels in view, each in its own slot
+    /// with its node count, as [`Legend::Labels`] has them.
     Groups {
         label: String,
         property: String,
         groups: Vec<GroupChip>,
         other: usize,
+        labels: Vec<LegendChip>,
     },
     /// `label`'s nodes coloured by the number in `property`, on the amounts
     /// scale, and how many of its nodes are Other: those without the
     /// property, with it null, or with no number, drawn in the neutral.
+    /// `labels` are the other labels in view, as for groups.
     Amounts {
         label: String,
         property: String,
         steps: Vec<AmountChip>,
         other: usize,
+        labels: Vec<LegendChip>,
     },
 }
 
@@ -513,13 +566,23 @@ impl Default for Legend {
 }
 
 impl Legend {
-    /// How many entries the legend shows: chips, or groups or steps and
-    /// Other when it has nodes.
+    /// How many entries the legend shows: chips, or groups or steps, Other
+    /// when it has nodes, and the other labels' chips.
     pub fn len(&self) -> usize {
         match self {
             Self::Labels(chips) => chips.len(),
-            Self::Groups { groups, other, .. } => groups.len() + usize::from(*other > 0),
-            Self::Amounts { steps, other, .. } => steps.len() + usize::from(*other > 0),
+            Self::Groups {
+                groups,
+                other,
+                labels,
+                ..
+            } => groups.len() + usize::from(*other > 0) + labels.len(),
+            Self::Amounts {
+                steps,
+                other,
+                labels,
+                ..
+            } => steps.len() + usize::from(*other > 0) + labels.len(),
         }
     }
 
@@ -529,11 +592,17 @@ impl Legend {
 }
 
 /// The legend of `model`, coloured as `colour_by` says: the label chips when
-/// no label is coloured by a property.
+/// no label is coloured by a property; otherwise its groups or steps, and the
+/// chips of the other labels.
 pub fn legend_for(model: &GraphModel, colour_by: Option<&(String, ColourBy)>) -> Legend {
     let Some((label, how)) = colour_by else {
         return Legend::Labels(legend(model));
     };
+    // The other labels, in their own slots, as the label legend has them.
+    let labels: Vec<LegendChip> = legend(model)
+        .into_iter()
+        .filter(|chip| chip.label != *label)
+        .collect();
     let of_label: Vec<&GraphNode> = model
         .nodes()
         .iter()
@@ -554,6 +623,7 @@ pub fn legend_for(model: &GraphModel, colour_by: Option<&(String, ColourBy)>) ->
                 })
                 .collect(),
             other: of_label.iter().filter(|n| n.slot >= LABEL_SLOTS).count(),
+            labels,
         },
         ColourBy::Amounts { property, min, max } => Legend::Amounts {
             label: label.clone(),
@@ -570,6 +640,7 @@ pub fn legend_for(model: &GraphModel, colour_by: Option<&(String, ColourBy)>) ->
                 })
                 .collect(),
             other: of_label.iter().filter(|n| n.amount.is_none()).count(),
+            labels,
         },
     }
 }

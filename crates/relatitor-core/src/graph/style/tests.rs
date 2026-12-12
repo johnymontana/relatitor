@@ -254,6 +254,7 @@ fn colour_by_text_shows_five_groups_other_and_a_legend() {
         property,
         groups,
         other,
+        labels,
     } = &shown.legend
     else {
         panic!("{:?}", shown.legend);
@@ -261,17 +262,34 @@ fn colour_by_text_shows_five_groups_other_and_a_legend() {
     assert_eq!((label.as_str(), property.as_str()), ("City", "country"));
     assert_eq!(groups.len(), MAX_COLOUR_GROUPS);
     assert_eq!(*other, 3);
-    assert_eq!(shown.legend.len(), 6, "five groups and Other");
-    // Ties go by value text: AU, BR, CA, IN, IS take the slots.
+    assert_eq!(
+        labels,
+        &[LegendChip {
+            label: "Person".into(),
+            slot: 0,
+            count: 1
+        }]
+    );
+    assert_eq!(
+        shown.legend.len(),
+        7,
+        "five groups, Other and the Person chip"
+    );
+    // Ties go by value text: AU, BR, CA, IN, IS take the slots, leaving out
+    // Person's slot 0. City's own slot 3 is free.
     assert_eq!(groups[0].value, "AU");
-    assert_eq!(shown.model.node("4").unwrap().slot, 0, "AU");
+    assert_eq!(
+        groups.iter().map(|g| g.slot).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+    assert_eq!(shown.model.node("4").unwrap().slot, 1, "AU");
     assert_eq!(
         shown.model.node("1").unwrap().slot,
         LABEL_SLOTS,
         "PT is Other"
     );
-    // While City is coloured by a property, other labels are neutral.
-    assert_eq!(shown.model.node("100").unwrap().slot, LABEL_SLOTS);
+    // While City is coloured by a property, other labels keep their slots.
+    assert_eq!(shown.model.node("100").unwrap().slot, 0);
 }
 
 #[test]
@@ -445,12 +463,27 @@ fn nodes_without_the_property_count_as_other() {
         Value::Node(node(6, "City", &[])),
     ];
     let shown = result_graph(&rows_of(values), Some(&prefs));
-    let Legend::Amounts { steps, other, .. } = &shown.legend else {
+    let Legend::Amounts {
+        steps,
+        other,
+        labels,
+        ..
+    } = &shown.legend
+    else {
         panic!("{:?}", shown.legend);
     };
     assert_eq!(steps.len(), usize::from(AMOUNT_STEPS));
     assert_eq!(*other, 2, "only the label's own nodes without a number");
-    assert_eq!(shown.legend.len(), 5, "four steps and Other");
+    // City has no saved slot: its chip is in the neutral.
+    assert_eq!(
+        labels,
+        &[LegendChip {
+            label: "City".into(),
+            slot: LABEL_SLOTS,
+            count: 1
+        }]
+    );
+    assert_eq!(shown.legend.len(), 6, "four steps, Other and the City chip");
     for id in ["4", "5"] {
         let n = shown.model.node(id).unwrap();
         assert_eq!((n.slot, n.amount), (LABEL_SLOTS, None), "{id}");
@@ -464,4 +497,179 @@ fn nodes_without_the_property_count_as_other() {
     let shown = result_graph(&rows_of(values), Some(&prefs));
     assert!(matches!(shown.legend, Legend::Amounts { other: 0, .. }));
     assert_eq!(shown.legend.len(), 4);
+}
+
+/// The three labels of the slot tests, in slots 0, 1 and 2.
+fn three_labels() -> DatabasePreferences {
+    let mut prefs = DatabasePreferences::default();
+    prefs.label_colours.assign("Person", slot(0));
+    prefs.label_colours.assign("Company", slot(1));
+    prefs.label_colours.assign("City", slot(2));
+    prefs
+}
+
+/// Two Person nodes with names, two Company nodes and one City node.
+fn people_companies_and_a_city() -> ResultSet {
+    rows_of(vec![
+        Value::Node(node(
+            1,
+            "Person",
+            &[("name", text("Ann")), ("age", Value::Integer(20))],
+        )),
+        Value::Node(node(
+            2,
+            "Person",
+            &[("name", text("Bo")), ("age", Value::Integer(40))],
+        )),
+        Value::Node(node(3, "Company", &[])),
+        Value::Node(node(4, "Company", &[])),
+        Value::Node(node(5, "City", &[])),
+    ])
+}
+
+#[test]
+fn other_labels_keep_their_slots_while_one_is_coloured_by_a_property() {
+    let mut prefs = three_labels();
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("name".into()));
+    let shown = result_graph(&people_companies_and_a_city(), Some(&prefs));
+    let m = &shown.model;
+    assert_eq!(m.node("3").unwrap().slot, 1, "Company keeps its slot");
+    assert_eq!(m.node("4").unwrap().slot, 1, "Company keeps its slot");
+    assert_eq!(m.node("5").unwrap().slot, 2, "City keeps its slot");
+    // Person's groups take the slots no other label in view uses: Person's
+    // own 0, then 3. Ann and Bo tie and go by text.
+    assert_eq!(m.node("1").unwrap().slot, 0, "Ann");
+    assert_eq!(m.node("2").unwrap().slot, 3, "Bo");
+    let Legend::Groups {
+        label,
+        groups,
+        other,
+        labels,
+        ..
+    } = &shown.legend
+    else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!(label, "Person");
+    assert_eq!(
+        groups,
+        &[
+            GroupChip {
+                value: "Ann".into(),
+                slot: 0,
+                count: 1
+            },
+            GroupChip {
+                value: "Bo".into(),
+                slot: 3,
+                count: 1
+            },
+        ]
+    );
+    assert_eq!(*other, 0);
+    // The legend's second part: the other labels with their counts, most
+    // first; the coloured label is left out.
+    assert_eq!(
+        labels,
+        &[
+            LegendChip {
+                label: "Company".into(),
+                slot: 1,
+                count: 2
+            },
+            LegendChip {
+                label: "City".into(),
+                slot: 2,
+                count: 1
+            },
+        ]
+    );
+    assert_eq!(shown.legend.len(), 4, "two groups and two label chips");
+}
+
+#[test]
+fn group_slots_prefer_slots_no_label_in_view_uses() {
+    let in_view = BTreeMap::from([(1, 2), (2, 1)]);
+    assert_eq!(group_slots(5, &in_view), [0, 3, 4, 5, 6]);
+    assert_eq!(group_slots(2, &in_view), [0, 3]);
+    assert_eq!(group_slots(0, &in_view), Vec::<u32>::new());
+    // Nothing else in view: the slots in order.
+    assert_eq!(group_slots(5, &BTreeMap::new()), [0, 1, 2, 3, 4]);
+    // A slot counted with no nodes is free.
+    assert_eq!(group_slots(1, &BTreeMap::from([(0, 0)])), [0]);
+    // Never more than five groups.
+    assert_eq!(group_slots(9, &BTreeMap::new()).len(), MAX_COLOUR_GROUPS);
+}
+
+#[test]
+fn group_slots_fall_back_to_the_least_used_slots() {
+    // Every slot but 3 is in view.
+    let in_view = BTreeMap::from([(0, 9), (1, 4), (2, 1), (4, 1), (5, 7), (6, 4), (7, 2)]);
+    assert_eq!(
+        group_slots(5, &in_view),
+        [3, 2, 4, 7, 1],
+        "the free slot, then the fewest nodes, ties by slot"
+    );
+    // Every slot in view.
+    let full: BTreeMap<u32, usize> = (0..LABEL_SLOTS).map(|s| (s, 10 - s as usize)).collect();
+    assert_eq!(group_slots(3, &full), [7, 6, 5]);
+}
+
+#[test]
+fn a_neutral_label_stays_neutral_while_another_is_coloured_by_a_property() {
+    let mut prefs = three_labels();
+    // City made neutral by hand.
+    prefs.label_colours.clear("City");
+    prefs.graph_style.label_mut("City").neutral = true;
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("name".into()));
+    let shown = result_graph(&people_companies_and_a_city(), Some(&prefs));
+    assert_eq!(shown.model.node("5").unwrap().slot, LABEL_SLOTS);
+    assert_eq!(shown.model.node("3").unwrap().slot, 1);
+    // The neutral does not count as a slot in use: slot 2 is free again.
+    assert_eq!(shown.model.node("1").unwrap().slot, 0, "Ann");
+    assert_eq!(shown.model.node("2").unwrap().slot, 2, "Bo");
+    let Legend::Groups { labels, .. } = &shown.legend else {
+        panic!("{:?}", shown.legend);
+    };
+    assert!(
+        labels
+            .iter()
+            .any(|c| c.label == "City" && c.slot == LABEL_SLOTS)
+    );
+}
+
+#[test]
+fn other_labels_keep_their_slots_on_the_amounts_scale() {
+    let mut prefs = three_labels();
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("age".into()));
+    let shown = result_graph(&people_companies_and_a_city(), Some(&prefs));
+    let m = &shown.model;
+    assert_eq!(
+        (m.node("3").unwrap().slot, m.node("3").unwrap().amount),
+        (1, None)
+    );
+    assert_eq!(
+        (m.node("5").unwrap().slot, m.node("5").unwrap().amount),
+        (2, None)
+    );
+    assert_eq!(m.node("1").unwrap().amount, Some(1));
+    assert_eq!(m.node("2").unwrap().amount, Some(AMOUNT_STEPS));
+    let Legend::Amounts { labels, .. } = &shown.legend else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!(
+        labels
+            .iter()
+            .map(|c| (c.label.as_str(), c.slot, c.count))
+            .collect::<Vec<_>>(),
+        [("Company", 1, 2), ("City", 2, 1)],
+        "the other labels, not Person"
+    );
+    assert_eq!(shown.legend.len(), 6, "four steps and two label chips");
 }
