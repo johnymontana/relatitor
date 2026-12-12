@@ -517,7 +517,47 @@ fn run_is_registered_as_a_global_command_shortcut() {
         crate::shell::MapsTo::Relate("relate query")
     ));
     assert!(crate::shell::registry().get("query.run").is_some());
-    assert_eq!(registered_key_bindings().len(), 1);
+    // Run, then Show completions: Ctrl-Space, and Option-Escape on macOS.
+    let expected = if cfg!(target_os = "macos") { 3 } else { 2 };
+    assert_eq!(registered_key_bindings().len(), expected);
+}
+
+/// Issue #275: the keys that open completion are registered, in the editor's
+/// key context (ADR-0010), so the shortcut map lists them.
+#[test]
+fn completion_shortcuts_are_registered_in_the_editor_context() {
+    let entry = crate::shell::registry()
+        .get("editor.show_completions")
+        .expect("editor.show_completions");
+    assert_eq!(entry.maps_to, crate::shell::MapsTo::AppOnly);
+    assert_eq!(entry.action().name(), gpui::Action::name(&ShowCompletions));
+    let primary = entry.primary_shortcut().expect("a shortcut");
+    assert_eq!(primary.keys, "ctrl-space", "Ctrl-Space stays the primary");
+    assert_eq!(primary.context, Some(CONTEXT));
+    let option_escape = entry
+        .shortcuts
+        .iter()
+        .find(|shortcut| shortcut.keys == "alt-escape");
+    if cfg!(target_os = "macos") {
+        let option_escape = option_escape.expect("Option-Escape on macOS");
+        assert_eq!(option_escape.context, Some(CONTEXT));
+        assert_eq!(option_escape.label, "⌥⎋");
+        assert_eq!(entry.shortcuts.len(), 2);
+    } else {
+        assert!(option_escape.is_none(), "Option-Escape is macOS only");
+        assert_eq!(entry.shortcuts.len(), 1);
+    }
+    // Every binding the registry makes for it is in the editor's context.
+    for binding in crate::shell::registry().bindings_for("editor.show_completions") {
+        assert_eq!(binding.predicate().expect("a context").to_string(), CONTEXT);
+    }
+    // Neither key is still bound by hand.
+    for binding in key_bindings() {
+        assert_ne!(
+            binding.action().name(),
+            gpui::Action::name(&ShowCompletions)
+        );
+    }
 }
 
 // ----- The editor, headless ---------------------------------------------------------
@@ -1160,6 +1200,32 @@ fn only_typing_opens_the_list(cx: &mut TestAppContext) {
     assert!(is_completing(&host, cx));
     cx.simulate_keystrokes("home");
     assert!(!is_completing(&host, cx));
+}
+
+/// Issue #275: on macOS Option-Escape opens the list as Ctrl-Space does, from
+/// the registry's bindings alone, and leaves the text as it was. Escape still
+/// closes it.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn option_escape_opens_the_list_on_macos(cx: &mut TestAppContext) {
+    let (host, cx) = completing("", cx);
+    let editor = editor(&host, cx);
+    editor.update(cx, |editor, cx| editor.set_text("MATCH (m:C", cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end");
+    assert!(!is_completing(&host, cx));
+    cx.simulate_keystrokes("alt-escape");
+    assert!(is_completing(&host, cx), "Option-Escape opens it");
+    assert_eq!(
+        items(&host, cx),
+        Some(vec!["City".into(), "Company".into()])
+    );
+    assert_eq!(text(&host, cx), "MATCH (m:C");
+    cx.simulate_keystrokes("alt-escape");
+    assert!(is_completing(&host, cx), "a second press keeps it open");
+    cx.simulate_keystrokes("escape");
+    assert!(!is_completing(&host, cx), "Escape closes");
+    assert_eq!(text(&host, cx), "MATCH (m:C");
 }
 
 #[gpui::test]

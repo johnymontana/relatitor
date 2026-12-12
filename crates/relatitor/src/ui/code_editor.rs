@@ -130,8 +130,9 @@ macro_rules! command {
     };
 }
 
-/// The editor's keys, each in its own key context (ADR-0010). Run is not here:
-/// it is in the action registry ([`register_actions`]).
+/// The editor's keys, each in its own key context (ADR-0010). Run and Show
+/// completions are not here: they are in the action registry
+/// ([`register_actions`]).
 pub fn key_bindings() -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
     let find = Some(FIND_CONTEXT);
@@ -190,10 +191,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         ]);
     }
     // Completion. The list's keys come last, so they win over the editor's
-    // own for the same keys while the list is open (`completing`).
+    // own for the same keys while the list is open (`completing`). The keys
+    // that open it are in the action registry ([`register_actions`]).
     let completing = Some(COMPLETING_CONTEXT);
     bindings.extend([
-        KeyBinding::new("ctrl-space", ShowCompletions, context),
         KeyBinding::new("down", CompletionNext, completing),
         KeyBinding::new("up", CompletionPrevious, completing),
         KeyBinding::new("tab", AcceptCompletion, completing),

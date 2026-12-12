@@ -67,6 +67,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |
 | `table.copy` | Copy the selected cells (in a result table) | ⌘C |
+| `editor.show_completions` | Show completions: open the completion list at the cursor (in the Cypher editor) | Ctrl-Space; ⌥⎋ on macOS |
 | `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
 | `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
 | `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
