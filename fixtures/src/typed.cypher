@@ -61,5 +61,3 @@ CREATE (:Event {
 MATCH (e:Event), (p:Place)
 WHERE p.id = e.id % 8
 CREATE (e)-[:HELD_IN]->(p);
-
-CREATE (:Broken {name: 'unclosed});
