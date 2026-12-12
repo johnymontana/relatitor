@@ -308,3 +308,24 @@ fn each_word_prints_as_it_reads() {
         assert_eq!(words(&printed), vec![word], "{printed}");
     }
 }
+
+#[test]
+fn save_field_opens_the_name_field_and_prints_as_it_reads() {
+    assert_eq!(
+        words("open:/x,query,run:MATCH (n) WHERE n.name = $name RETURN n;save-field"),
+        vec![
+            StartWord::Open(PathBuf::from("/x")),
+            StartWord::Tab(DatabaseTab::Query),
+            run("MATCH (n) WHERE n.name = $name RETURN n"),
+            StartWord::SaveField,
+        ]
+    );
+    assert_eq!(words("SAVE-FIELD"), vec![StartWord::SaveField]);
+    assert_eq!(StartWord::SaveField.to_string(), "save-field");
+    assert_eq!(words("save-field"), vec![StartWord::SaveField]);
+    assert_eq!(
+        errors("save-field:x")[0].reason,
+        "not a start word",
+        "it takes no value"
+    );
+}

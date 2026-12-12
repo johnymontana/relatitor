@@ -299,16 +299,30 @@ impl Shell {
         params: Params,
         cx: &mut Context<Shell>,
     ) {
+        self.open_in_query_rows(id, statement, rows_for(&params), cx);
+    }
+
+    /// Loads `statement` into database `id`'s Query tab with the Params
+    /// panel's `rows` as given, and shows it, without running anything. For
+    /// a saved statement kept without its values (#273), whose rows are its
+    /// names with no value.
+    pub(in crate::shell) fn open_in_query_rows(
+        &mut self,
+        id: DatabaseId,
+        statement: String,
+        rows: Vec<query::ParamRow>,
+        cx: &mut Context<Shell>,
+    ) {
         if !self.ensure_query_tab(id, cx) {
             return;
         }
         if let Some(tab) = self.query.get_mut(id) {
             tab.editor
                 .update(cx, |editor, cx| editor.set_text(&statement, cx));
-            tab.params.set_rows(&rows_for(&params), cx);
+            tab.params.set_rows(&rows, cx);
             let names = parameter_names(&statement);
             tab.params.sync_names(&names, cx);
-            tab.params.set_open(!params.is_empty() || !names.is_empty());
+            tab.params.set_open(!rows.is_empty() || !names.is_empty());
             tab.notice = None;
         }
         if self.route.workspace_mut().activate(id) {

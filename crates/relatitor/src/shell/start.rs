@@ -140,6 +140,22 @@ async fn until(
     false
 }
 
+/// Opens the Save name field of the database showing, once its saved
+/// statements have been read. False if it did not open in time.
+async fn open_save_field(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    until(this, cx, |shell, window, cx| {
+        let Some(id) = shell.open_showing() else {
+            return false;
+        };
+        shell.start_saving(id, window, cx);
+        shell
+            .query
+            .get(id)
+            .is_some_and(|tab| tab.sidebar.editing.is_some())
+    })
+    .await
+}
+
 /// Runs one word, waiting for what it needs.
 async fn run_word(
     this: &WeakEntity<Shell>,
@@ -157,6 +173,7 @@ async fn run_word(
             | StartWord::Hide(_)
             | StartWord::Pin
             | StartWord::SaveQuery(_)
+            | StartWord::SaveField
             | StartWord::Popover(_)
             | StartWord::SafeMode(_)
     );
@@ -267,19 +284,7 @@ async fn run_word(
             Ok(())
         }),
         StartWord::SaveQuery(name) => {
-            // The name field opens once the saved statements have been read.
-            let opened = until(this, cx, |shell, window, cx| {
-                let Some(id) = shell.open_showing() else {
-                    return false;
-                };
-                shell.start_saving(id, window, cx);
-                shell
-                    .query
-                    .get(id)
-                    .is_some_and(|tab| tab.sidebar.editing.is_some())
-            })
-            .await;
-            if !opened {
+            if !open_save_field(this, cx).await {
                 return Outcome::TimedOut;
             }
             update(this, cx, |shell, _, cx| {
@@ -293,6 +298,13 @@ async fn run_word(
                 shell.submit_saved_name(id, cx);
                 Ok(())
             })
+        }
+        StartWord::SaveField => {
+            if open_save_field(this, cx).await {
+                Outcome::Done
+            } else {
+                Outcome::TimedOut
+            }
         }
         StartWord::Popover(which) => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;

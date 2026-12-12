@@ -1,5 +1,5 @@
 //! Saved statements for one database (issue #34): a name, the statement and
-//! its parameter values, each value with its type.
+//! its parameters, either each value with its type or the names alone.
 //!
 //! They live in the database's preferences
 //! ([`DatabasePreferences::saved_queries`](crate::settings::DatabasePreferences::saved_queries)),
@@ -8,12 +8,15 @@
 //! renaming and deleting; and the conversion between the Params panel's
 //! values and what is saved.
 //!
-//! Parameter values are saved as they are, since a saved statement is meant to
-//! run again with them. A value can be a secret: the sidebar says so beside
-//! the name field.
+//! Parameter values are saved only when the Keep parameter values switch is
+//! on when saving (issue #273; it is on by default), since a saved statement
+//! is meant to run again with them. A value can be a secret: the sidebar says
+//! so beside the name field while the switch is on. With it off, only the
+//! names are saved, and the statement loads with them listed and empty.
 
 use std::fmt;
 
+use super::params::{ParamKind, ParamRow, param_row};
 use crate::session::Params;
 use crate::settings::{SavedParameter, SavedQuery};
 
@@ -71,8 +74,54 @@ pub fn check_name(
     Ok(name.to_owned())
 }
 
-/// The parameters a saved statement runs with, to load into the Params
-/// panel: each name with its value, typed as it was saved.
+/// The saved query `name` for `statement`, with `params` from the Params
+/// panel: their values and types when `keep_values` is on, their names alone,
+/// in name order, when it is off.
+pub fn new_saved_query(
+    name: String,
+    statement: String,
+    params: &Params,
+    keep_values: bool,
+) -> SavedQuery {
+    let (parameters, parameter_names) = if keep_values {
+        (saved_parameters(params), Vec::new())
+    } else {
+        (Vec::new(), params.keys().cloned().collect())
+    };
+    SavedQuery {
+        name,
+        statement,
+        parameters,
+        keeps_values: keep_values,
+        parameter_names,
+    }
+}
+
+/// The Params panel rows a saved statement loads with: each kept value typed
+/// as it was saved, or, when the values were not kept, each name with an
+/// empty string.
+pub fn param_rows_of(query: &SavedQuery) -> Vec<ParamRow> {
+    if query.keeps_values {
+        query
+            .parameters
+            .iter()
+            .map(|saved| param_row(&saved.name, &saved.value))
+            .collect()
+    } else {
+        query
+            .parameter_names
+            .iter()
+            .map(|name| ParamRow {
+                name: name.clone(),
+                kind: ParamKind::String,
+                text: String::new(),
+            })
+            .collect()
+    }
+}
+
+/// The parameters a saved statement runs with: each name with its value,
+/// typed as it was saved. Empty when the values were not kept.
 pub fn params_of(query: &SavedQuery) -> Params {
     query
         .parameters
@@ -146,7 +195,69 @@ mod tests {
             name: name.into(),
             statement: "RETURN 1".into(),
             parameters: Vec::new(),
+            keeps_values: true,
+            parameter_names: Vec::new(),
         }
+    }
+
+    fn two_params() -> Params {
+        Params::from([
+            ("token".to_owned(), Value::String("secret".into())),
+            ("n".to_owned(), Value::Integer(7)),
+        ])
+    }
+
+    #[test]
+    fn a_new_saved_query_keeps_values_or_names() {
+        let kept = new_saved_query("k".into(), "RETURN $n".into(), &two_params(), true);
+        assert!(kept.keeps_values);
+        assert!(kept.parameter_names.is_empty());
+        assert_eq!(params_of(&kept), two_params());
+
+        let names = new_saved_query("n".into(), "RETURN $n".into(), &two_params(), false);
+        assert!(!names.keeps_values);
+        assert!(names.parameters.is_empty(), "no value is kept");
+        assert_eq!(names.parameter_names, ["n", "token"], "in name order");
+        assert!(params_of(&names).is_empty());
+        assert_eq!(names.name, "n");
+        assert_eq!(names.statement, "RETURN $n");
+    }
+
+    #[test]
+    fn param_rows_give_values_or_empty_names() {
+        let kept = new_saved_query("k".into(), "RETURN $n".into(), &two_params(), true);
+        assert_eq!(
+            param_rows_of(&kept),
+            [
+                ParamRow {
+                    name: "n".into(),
+                    kind: ParamKind::Integer,
+                    text: "7".into(),
+                },
+                ParamRow {
+                    name: "token".into(),
+                    kind: ParamKind::String,
+                    text: "secret".into(),
+                },
+            ]
+        );
+        let names = new_saved_query("n".into(), "RETURN $n".into(), &two_params(), false);
+        assert_eq!(
+            param_rows_of(&names),
+            [
+                ParamRow {
+                    name: "n".into(),
+                    kind: ParamKind::String,
+                    text: String::new(),
+                },
+                ParamRow {
+                    name: "token".into(),
+                    kind: ParamKind::String,
+                    text: String::new(),
+                },
+            ]
+        );
+        assert!(param_rows_of(&saved("none")).is_empty());
     }
 
     #[test]
@@ -265,6 +376,8 @@ mod tests {
             name: "typed".into(),
             statement: "RETURN $int, $float".into(),
             parameters: saved_params,
+            keeps_values: true,
+            parameter_names: Vec::new(),
         };
         let back = params_of(&query);
         assert_eq!(back, params);

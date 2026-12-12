@@ -17,10 +17,18 @@ use crate::ui::button::{Button, ButtonKind};
 use crate::ui::interaction::Interactive;
 use crate::ui::list_row::{format_count, row_look};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::switch::Switch;
 
-/// The note under the name field. Parameter values are saved with the
-/// statement, and a value can be a secret (ADR-0034).
+/// The note under the name field while Keep parameter values is on.
+/// Parameter values are saved with the statement, and a value can be a
+/// secret (ADR-0034).
 pub const VALUES_NOTE: &str = "Parameter values are saved with it. Values can hold secrets.";
+
+/// The label of the switch beside the name field when saving (issue #273).
+pub const KEEP_VALUES_LABEL: &str = "Keep parameter values";
+
+/// The note under the name field while Keep parameter values is off.
+pub const NAMES_ONLY_NOTE: &str = "Only the parameter names are saved.";
 
 /// What the section says before the saved statements are read.
 pub const LOADING: &str = "Loading saved queries…";
@@ -129,8 +137,9 @@ pub fn section(
     section.children(rows).into_any_element()
 }
 
-/// The name field, its Save and Cancel buttons, why a name was refused, and
-/// the note that values are saved.
+/// The name field, its Save and Cancel buttons, why a name was refused, and,
+/// when saving, the Keep parameter values switch with a note on what is
+/// saved.
 fn name_field(
     id: DatabaseId,
     edit: SavedEdit,
@@ -165,13 +174,31 @@ fn name_field(
             )
         })
         .when(edit == SavedEdit::New, |this| {
+            let keep = sidebar.keep_values;
+            let (note, selector) = if keep {
+                (VALUES_NOTE, "saved-values-note")
+            } else {
+                (NAMES_ONLY_NOTE, "saved-names-only-note")
+            };
             this.child(
+                div()
+                    .debug_selector(|| "saved-keep-values".into())
+                    .px(px(2.))
+                    .child(
+                        Switch::new("saved-keep-values", keep)
+                            .label(KEEP_VALUES_LABEL)
+                            .on_change(cx.listener(move |shell, on: &bool, _, cx| {
+                                shell.set_saved_keep_values(id, *on, cx)
+                            })),
+                    ),
+            )
+            .child(
                 SMALL
                     .apply(div())
-                    .debug_selector(|| "saved-values-note".into())
+                    .debug_selector(move || selector.into())
                     .px(px(4.))
                     .text_color(theme.muted)
-                    .child(VALUES_NOTE),
+                    .child(note),
             )
         })
         .child(

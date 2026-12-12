@@ -22,9 +22,11 @@
 //! Saved statements are kept in the database's preferences in the settings
 //! store (ADR-0051), with their parameter values, each with its type
 //! (`relatitor_core::query::saved`). Save opens a name field under the
-//! caption; Enter saves. A click on a saved statement loads it and its values
-//! into the editor and runs nothing, as the history does. Rename reuses the
-//! field; Delete asks first.
+//! caption, with a Keep parameter values switch, on each time it opens
+//! (issue #273); with it off only the parameter names are kept. Enter saves.
+//! A click on a saved statement loads it and its values, or its names with
+//! no value, into the editor and runs nothing, as the history does. Rename
+//! reuses the field; Delete asks first.
 
 mod catalog;
 mod saved;
@@ -39,7 +41,7 @@ use gpui::{
 };
 use relatitor_core::query::sample::{label_sample, relationship_type_sample};
 use relatitor_core::query::saved::{
-    self as saved_rules, check_name, default_name, find, params_of, saved_parameters,
+    self as saved_rules, check_name, default_name, find, param_rows_of,
 };
 use relatitor_core::query::{RunKind, params_from_rows};
 use relatitor_core::settings::{DatabasePreferences, SavedQuery};
@@ -52,8 +54,8 @@ use crate::ui::text_input::{InputEvent, TextInput};
 actions!(
     saved_query,
     [
-        /// Save the statement in the editor, with its parameter values, for
-        /// this database. Asks for a name.
+        /// Save the statement in the editor, with its parameter values or
+        /// only their names, for this database. Asks for a name.
         SaveStatement,
     ]
 );
@@ -81,6 +83,9 @@ pub struct SidebarState {
     pub name_error: Option<String>,
     /// Delete was pressed on saved statement `n`: the sidebar asks to confirm.
     pub confirm_delete: Option<usize>,
+    /// The Keep parameter values switch of the Save name field. On each time
+    /// the field opens to save; not remembered between saves (issue #273).
+    pub keep_values: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +109,7 @@ impl SidebarState {
             name_input,
             name_error: None,
             confirm_delete: None,
+            keep_values: true,
             _subscriptions: subscriptions,
         }
     }
@@ -249,8 +255,8 @@ impl Shell {
         else {
             return;
         };
-        let params = params_of(&query);
-        self.open_in_query(id, query.statement, params, cx);
+        let rows = param_rows_of(&query);
+        self.open_in_query_rows(id, query.statement, rows, cx);
     }
 
     /// Lists, or stops listing, the properties of a label or a type.
@@ -299,7 +305,20 @@ impl Shell {
             self.set_query_notice(id, Some(messages::empty_statement_notice()), cx);
             return;
         }
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.sidebar.keep_values = true;
+        }
         self.open_name_field(id, SavedEdit::New, &default_name(&statement), window, cx);
+    }
+
+    /// The Keep parameter values switch of database `id`'s Save name field.
+    pub(in crate::shell) fn set_saved_keep_values(
+        &mut self,
+        id: DatabaseId,
+        on: bool,
+        cx: &mut Context<Shell>,
+    ) {
+        self.update_query_tab(id, cx, |tab, _| tab.sidebar.keep_values = on);
     }
 
     /// Opens the name field to rename saved statement `index`.
@@ -353,7 +372,8 @@ impl Shell {
     }
 
     /// Enter in the name field, or its Save button: saves the editor's
-    /// statement with its parameter values under the name, or renames. A
+    /// statement under the name, with its parameter values or, with Keep
+    /// parameter values off, their names alone; or renames. A
     /// name that is empty, too long or taken is refused with the reason, and
     /// a Params row that is not a value refuses the save as Run does.
     pub(in crate::shell) fn submit_saved_name(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
@@ -395,11 +415,8 @@ impl Shell {
                         return;
                     }
                 };
-                let query = SavedQuery {
-                    name,
-                    statement,
-                    parameters: saved_parameters(&params),
-                };
+                let query =
+                    saved_rules::new_saved_query(name, statement, &params, tab.sidebar.keep_values);
                 Box::new(move |prefs| {
                     // The name was checked against this same list above.
                     let _ = saved_rules::save(&mut prefs.saved_queries, query);

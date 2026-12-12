@@ -76,7 +76,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.quit` | Quit Relatitor | ⌘Q on macOS; none on Windows and Linux |
 | `query.pin_result` | Pin the result: move the current rows into a pinned tab beside the result tabs, at most five; nothing runs again | none |
 | `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
-| `saved_query.save` | Save the statement in the editor, with its parameter values and their types, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |
+| `saved_query.save` | Save the statement in the editor, with its parameter values and their types, or only their names when Keep parameter values is off, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |

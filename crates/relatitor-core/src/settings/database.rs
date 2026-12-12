@@ -294,14 +294,36 @@ pub struct RelationshipStyle {
 }
 
 /// A query the user saved.
+///
+/// Its parameters are kept in one of two forms, chosen by the Keep parameter
+/// values switch when it was saved (issue #273):
+///
+/// - `keeps_values` true: `parameters` holds each name with its value, and
+///   `parameter_names` is empty. A query saved before the switch existed
+///   reads this way.
+/// - `keeps_values` false: `parameters` is empty, and `parameter_names`
+///   holds the names alone. No value of it is in the settings store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedQuery {
     pub name: String,
     /// The Cypher text, with values as parameters.
     pub statement: String,
     /// The parameter values saved with it, in order, each with its type.
+    /// Empty when the values were not kept.
     #[serde(default)]
     pub parameters: Vec<SavedParameter>,
+    /// Whether the parameter values were kept when it was saved.
+    #[serde(default = "keep_values_default")]
+    pub keeps_values: bool,
+    /// The parameter names, in order, when the values were not kept.
+    /// Empty when they were: the names are then in `parameters`.
+    #[serde(default)]
+    pub parameter_names: Vec<String>,
+}
+
+/// A saved query with no record of the switch kept its values.
+fn keep_values_default() -> bool {
+    true
 }
 
 /// One named parameter value, kept with its type: a date stays a date and an
