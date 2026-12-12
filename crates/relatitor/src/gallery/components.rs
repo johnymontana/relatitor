@@ -3,8 +3,9 @@
 //! keyboard.
 
 use gpui::{
-    AnyElement, AppContext as _, Axis, Context, DismissEvent, ElementId, Entity, MouseButton,
-    Pixels, Point, SharedString, Subscription, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, AppContext as _, Axis, Bounds, Context, DismissEvent, ElementId, Entity,
+    MouseButton, Pixels, Point, SharedString, Subscription, Window, anchored, deferred, div, point,
+    prelude::*, px, size,
 };
 
 use crate::icons::Icon;
@@ -18,7 +19,7 @@ use crate::ui::{
     key_value::KeyValueRow,
     list_row::ListRow,
     pill::{Pill, PillTone},
-    popover::{Popover, popover_panel},
+    popover::{GAP, MARGIN, PANEL_WIDTH, PanelSide, Popover, place_panel, popover_panel},
     progress::{InlineProgress, ProgressStatus},
     search_field::SearchField,
     section_caption::SectionCaption,
@@ -780,6 +781,66 @@ impl Gallery {
     }
 }
 
+/// The size of the small window [`placement_frame`] draws.
+const FRAME: (f32, f32) = (300., 230.);
+
+/// An open popover in a small window, placed by the popover's own rule
+/// ([`place_panel`]) with its trigger at `trigger_y`: below the trigger when there
+/// is room, above it when there is not.
+fn placement_frame(theme: &Theme, id: &'static str, trigger_y: f32) -> impl IntoElement {
+    // The trigger's box and the panel's height, in the frame's coordinates.
+    let trigger = Bounds::new(point(px(24.), px(trigger_y)), size(px(112.), px(26.)));
+    let panel = size(px(PANEL_WIDTH), px(84.));
+    let placed = place_panel(
+        trigger,
+        panel,
+        size(px(FRAME.0), px(FRAME.1)),
+        px(GAP),
+        px(MARGIN),
+    );
+    let side = match placed.side {
+        PanelSide::Below => "below",
+        PanelSide::Above => "above",
+    };
+    div()
+        .relative()
+        .flex_none()
+        .w(px(FRAME.0))
+        .h(px(FRAME.1))
+        .rounded(px(8.))
+        .border_1()
+        .border_dashed()
+        .border_color(theme.line_strong)
+        .bg(theme.deep)
+        .child(
+            div()
+                .absolute()
+                .left(trigger.origin.x)
+                .top(trigger.origin.y)
+                .child(Button::new(ElementId::Name(id.into()), "Guardrails").icon(Icon::Shield)),
+        )
+        .child(
+            popover_panel(theme)
+                .absolute()
+                .left(placed.origin.x)
+                .top(placed.origin.y)
+                .h(panel.height)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .child(CAPTION.text("Guardrails")),
+                )
+                .child(KeyValueRow::new("timeout", "30 s").mono())
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.muted)
+                        .child(format!("Opens {side} its trigger")),
+                ),
+        )
+}
+
 /// A tooltip, a popover and a context menu, each shown open in place and live.
 pub fn overlays(gallery: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let theme = cx.theme().clone();
@@ -898,7 +959,19 @@ pub fn overlays(gallery: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>
                     .border_color(theme.line_strong)
                     .child("1000"),
             ),
-        );
+        )
+        .child(
+            SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .child("Beside its trigger, never over it: room below, and none below"),
+        )
+        .child(placement_frame(&theme, "placement-below", 24.))
+        .child(placement_frame(
+            &theme,
+            "placement-above",
+            FRAME.1 - 26. - 18.,
+        ));
     let target = div()
         .id("menu-target")
         .tab_index(0)

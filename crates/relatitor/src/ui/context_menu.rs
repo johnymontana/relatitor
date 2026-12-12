@@ -23,8 +23,10 @@
 //! The menu takes the keyboard focus when it opens. Up and Down move the
 //! highlight, skipping disabled items; Enter picks the highlighted item; Escape or
 //! a click outside closes it. Those keys are bound in the `ContextMenu` key context
-//! only (ADR-0010). Over the graph page the menu is a GPUI element on macOS only
-//! (ADR-0011).
+//! only (ADR-0010). The click outside only closes the menu: it does not also reach
+//! what is under it, so a click on the graph page that closes a menu does not
+//! select or drag anything there. Over the graph page the menu is a GPUI element on
+//! macOS only (ADR-0011).
 
 use std::rc::Rc;
 
@@ -301,7 +303,12 @@ impl Render for ContextMenu {
                 .on_action(cx.listener(Self::select_previous))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
-                .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+                // The click that closes the menu only closes it: it does not also
+                // reach what is under it, such as the graph page (ADR-0011).
+                .on_mouse_down_out(cx.listener(|_, _, _, cx| {
+                    cx.emit(DismissEvent);
+                    cx.stop_propagation();
+                }))
         } else {
             menu
         };
@@ -404,6 +411,87 @@ mod tests {
     fn keys_are_bound_only_in_the_menu_context() {
         for binding in key_bindings() {
             assert_eq!(binding.predicate().expect("a context").to_string(), CONTEXT);
+        }
+    }
+
+    mod clicks {
+        use gpui::{
+            Entity, Modifiers, MouseButton, Subscription, TestAppContext, VisualTestContext,
+            anchored, deferred, point, size,
+        };
+
+        use super::*;
+        use crate::theme;
+        use relatitor_core::settings::ThemeChoice;
+
+        /// A surface that counts the presses it receives, with a menu open over it.
+        struct Surface {
+            menu: Option<Entity<ContextMenu>>,
+            presses: usize,
+            dismissed: usize,
+            _subscription: Option<Subscription>,
+        }
+
+        impl Render for Surface {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("surface")
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.presses += 1),
+                    )
+                    .when_some(self.menu.clone(), |this, menu| {
+                        this.child(
+                            deferred(anchored().position(point(px(40.), px(40.))).child(menu))
+                                .with_priority(2),
+                        )
+                    })
+            }
+        }
+
+        fn open(cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
+            cx.update(|cx| theme::init_for_tests(ThemeChoice::Light, cx));
+            let (surface, cx) = cx.add_window_view(|_, _| Surface {
+                menu: None,
+                presses: 0,
+                dismissed: 0,
+                _subscription: None,
+            });
+            cx.simulate_resize(size(px(800.), px(600.)));
+            surface.update_in(cx, |surface, window, cx| {
+                let menu = ContextMenu::new(window, cx, |menu| {
+                    menu.item(MenuItem::new("Expand neighbours"))
+                        .item(MenuItem::new("Copy id"))
+                });
+                surface._subscription =
+                    Some(cx.subscribe(&menu, |surface, _, _: &DismissEvent, cx| {
+                        surface.menu = None;
+                        surface.dismissed += 1;
+                        cx.notify();
+                    }));
+                surface.menu = Some(menu);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (surface, cx)
+        }
+
+        #[gpui::test]
+        fn a_click_outside_closes_the_menu_and_reaches_nothing_else(cx: &mut TestAppContext) {
+            let (surface, cx) = open(cx);
+            let outside = point(px(600.), px(500.));
+            cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            let (dismissed, presses, open) =
+                surface.read_with(cx, |s, _| (s.dismissed, s.presses, s.menu.is_some()));
+            assert_eq!(dismissed, 1);
+            assert!(!open);
+            assert_eq!(presses, 0, "the closing click also reached the surface");
+            // With the menu closed, the next click reaches the surface.
+            cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(surface.read_with(cx, |s, _| s.presses), 1);
         }
     }
 }

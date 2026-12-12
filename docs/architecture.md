@@ -280,10 +280,10 @@ The popup probe (`--popup-probe-manual`), on a second external display:
 | A right click on the page opens the GPUI menu at that point | Works |
 | Menu: Down, Down, Enter picks item 1; the page gets no keys | Works |
 | Menu: a click on item 0 picks it and does not reach the page | Works |
-| Menu: a click on the page outside closes it | Closes it, and the page also gets the click, with `occlude()` off and on. Still a fault (issue #121) |
+| Menu: a click on the page outside closes it | Closes it, and the page also gets the click, with `occlude()` off and on. Still a fault (issue #121). Fixed in #121, checked in-process: the closing click no longer reaches the page |
 | Popover: typing fills the input; a click into the input keeps focus there; the page gets no keys | Works |
 | Popover: a click on the page outside closes it and does not reach the page | Works, with `occlude()` off and on |
-| Popover covers its own trigger | Still a fault (issue #121) |
+| Popover covers its own trigger | Still a fault (issue #121). Fixed in #121, checked in-process: the panel opens beside its trigger |
 | Tooltip shown by the app: a click on it falls through to the page | Works |
 | GPUI hover tooltip on an element off the page | Works. This was unknown before: the probe's own mouse moves do not drive GPUI hover |
 | GPUI hover tooltip on an element over the page | Works. Also unknown before |
@@ -335,7 +335,7 @@ Still open:
 
 - **Real input on macOS.** A first pass with keys and pointer events from outside the app is done ("Hands-on results" above): plain keys, Command shortcuts, a dead key, right click, the menu, the popover, hover tooltips over the page, and the shell's edges, title bar and saved layout work. Still not checked, because they need a person: Escape on a menu and a popover, a trackpad pinch, the accent menu from a held key, Pinyin and Japanese input, Cmd-Q, a live resize by dragging the window edge with a popup open, the live theme switch, and displays of different scale factors. Issue #119.
 - **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app and with keys from outside it. macOS autocorrection is also on in such a field. Needed before the inline editor. Issue #120.
-- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page; both are confirmed with a pointer from outside the app. The fix for the click is decided (it only closes the menu) and not built. Issue #121.
+- **Popups over the graph.** Both faults found with a pointer from outside the app are fixed in issue #121, and checked only with events made in the app (`--popup-probe`) and in headless GPUI tests: a click that closes a context menu only closes it and the page does not receive it, and a popover's panel opens below its trigger, or above it when there is no room below, without covering it. In-process mouse moves over a menu item on the page reach GPUI with or without `occlude()`, so the menu does not use it. Still to check with a real pointer: the closing click and the menu items' hover highlight over the page (issue #119).
 - **Self-test robustness.** Fixed for another app in front: the self-test activates the app before its stages and takes the key window back if another app takes it during the run (issue #122). Exit 5 came from a covered window: GPUI stops drawing a covered window, so the web view is never hidden, and the page's animation frames stop, so the first render can stall until the timeout. Exit 11 came from a window that was not the key window when the keyboard stages began. With the screen locked it now stops at once with exit 12; that path is unit-tested but has not been seen in a run with the screen really locked.
 - **Fixture tests in CI.** They need the `relate` CLI, which CI does not have, so they skip there. Issue #107.
 - **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them. M1 is verified on macOS only, and the Windows host is M2 (ADR-0050).
