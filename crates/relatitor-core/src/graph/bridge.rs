@@ -85,6 +85,10 @@ pub enum ToPage {
     SetTheme {
         theme: ThemeColours,
     },
+    // Debug commands. Only the self-test (`--selftest`) and the key probe
+    // (`--key-probe`) send the commands below; [`ToPage::is_debug_only`] names
+    // them, and the app's graph surface drops them in any other run. They stay
+    // in this enum so the wire, and its schema check, has one message set.
     /// Self-test only: click a node with DOM mouse events, so the page's own click
     /// handler runs.
     SelftestClick {
@@ -135,6 +139,31 @@ impl ToPage {
         "keyProbe",
         "keyReport",
     ];
+
+    /// Whether only a debug run (the self-test or the key probe) may send this
+    /// command. The app's graph surface drops a debug command in any other run.
+    pub fn is_debug_only(&self) -> bool {
+        match self {
+            Self::SelftestClick { .. }
+            | Self::SelftestDrag
+            | Self::SelftestReload
+            | Self::SelftestThrow { .. }
+            | Self::OfflineReport
+            | Self::KeyProbe { .. }
+            | Self::KeyReport => true,
+            Self::SetGraph { .. }
+            | Self::Add { .. }
+            | Self::Update { .. }
+            | Self::Remove { .. }
+            | Self::SetSelection { .. }
+            | Self::SetStyle { .. }
+            | Self::SetLayout { .. }
+            | Self::Fit { .. }
+            | Self::Zoom { .. }
+            | Self::SetMode { .. }
+            | Self::SetTheme { .. } => false,
+        }
+    }
 
     /// The command's name, as its `cmd` field and its acknowledgement carry it.
     pub fn name(&self) -> &'static str {
@@ -658,6 +687,27 @@ mod tests {
         for cmd in &samples {
             assert_eq!(serde_json::to_value(cmd).unwrap()["cmd"], cmd.body.name());
         }
+    }
+
+    #[test]
+    fn exactly_the_self_test_and_key_probe_commands_are_debug_only() {
+        let debug: Vec<&str> = samples::to_page()
+            .iter()
+            .filter(|c| c.body.is_debug_only())
+            .map(|c| c.body.name())
+            .collect();
+        assert_eq!(
+            debug,
+            [
+                "selftestClick",
+                "selftestDrag",
+                "selftestReload",
+                "selftestThrow",
+                "offlineReport",
+                "keyProbe",
+                "keyReport",
+            ]
+        );
     }
 
     #[test]

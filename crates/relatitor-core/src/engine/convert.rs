@@ -215,13 +215,23 @@ fn date(d: NaiveDate) -> Date {
 fn civil_date(year: i64, month: u32, day: u32) -> Date {
     Date {
         year,
-        month: u8::try_from(month).expect("a month fits in u8"),
-        day: u8::try_from(day).expect("a day fits in u8"),
+        month: small(month),
+        day: small(day),
     }
 }
 
+/// A month, day, hour, minute or second as the result model keeps it.
+///
+/// chrono keeps these fields in range (a month is 1 to 12, a second 0 to 59,
+/// a leap second goes in the nanoseconds), and the engine's civil dates do as
+/// well, so every one fits in a `u8`. A value from the engine is still never
+/// trusted to panic the app: one that does not fit becomes `u8::MAX`, which
+/// shows as an impossible date or time instead of a crash.
+fn small(n: u32) -> u8 {
+    u8::try_from(n).unwrap_or(u8::MAX)
+}
+
 fn local_time(t: NaiveTime) -> LocalTime {
-    let small = |n: u32| u8::try_from(n).expect("an hour, minute or second fits in u8");
     LocalTime {
         hour: small(t.hour()),
         minute: small(t.minute()),
@@ -425,5 +435,33 @@ fn engine_vector_type(t: VectorCoordinateType) -> VectorCoordKind {
         VectorCoordinateType::BFloat16 => VectorCoordKind::BFloat16,
         VectorCoordinateType::Float32 => VectorCoordKind::Float32,
         VectorCoordinateType::Float64 => VectorCoordKind::Float64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_and_time_fields_convert_without_panicking() {
+        let last = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap();
+        assert_eq!(
+            date(last),
+            Date {
+                year: 9999,
+                month: 12,
+                day: 31
+            }
+        );
+        // A leap second: chrono keeps the second at 59 and the extra second
+        // in the nanoseconds.
+        let latest = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_999_999_999).unwrap();
+        let time = local_time(latest);
+        assert_eq!((time.hour, time.minute, time.second), (23, 59, 59));
+        assert_eq!(time.nanosecond, 1_999_999_999);
+        // Out of range from the engine: saturated, not a panic.
+        assert_eq!(civil_date(2026, 255, 256).day, u8::MAX);
+        assert_eq!(civil_date(2026, u32::MAX, 31).month, u8::MAX);
+        assert_eq!(small(59), 59);
     }
 }

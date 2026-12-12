@@ -109,6 +109,13 @@ struct Handle {
 
 impl Handle {
     fn open(store: &Store, config: OpenConfig) -> Result<Self, SessionError> {
+        // `Engine::open` is public, so the writer refusal lives here as well
+        // as in `Session::open`: a writer needs this crate's grant.
+        if !config.may_open() {
+            return Err(SessionError::Unsupported {
+                message: "only edit mode takes the writer lease (ADR-0006)".into(),
+            });
+        }
         let path = store.location.as_path();
         let uri = match path {
             Some(path) => uri(path)?,
@@ -171,10 +178,7 @@ impl RelateSession {
             }
             // Release the old handle before loading the store again.
             self.handle = None;
-            let config = OpenConfig {
-                safe_mode,
-                ..self.config
-            };
+            let config = self.config.with_safe_mode(safe_mode);
             self.handle = Some(Handle::open(&self.store, config)?);
             self.config = config;
         }

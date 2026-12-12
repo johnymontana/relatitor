@@ -31,6 +31,11 @@ impl SessionKind {
 }
 
 /// How an engine opens a store.
+///
+/// Built with [`OpenConfig::new`] and the `with_` setters. A configuration
+/// built outside this crate can name [`SessionKind::Writer`], but the engine
+/// refuses it: only edit mode takes the writer lease (ADR-0006), and only
+/// this crate can grant it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OpenConfig {
     pub kind: SessionKind,
@@ -41,6 +46,10 @@ pub struct OpenConfig {
     /// namespace are available. The app opts in for its own sessions
     /// (ADR-0035).
     pub ontology_preview: bool,
+    /// Set only inside this crate, by the edit mode path
+    /// (`Session::open_writer`). Being private, it also stops other crates
+    /// building an `OpenConfig` from a struct literal.
+    writer_granted: bool,
 }
 
 impl OpenConfig {
@@ -50,7 +59,36 @@ impl OpenConfig {
             kind,
             safe_mode: true,
             ontology_preview: true,
+            writer_granted: false,
         }
+    }
+
+    /// The same configuration with safe mode on or off.
+    pub fn with_safe_mode(self, safe_mode: bool) -> Self {
+        Self { safe_mode, ..self }
+    }
+
+    /// The same configuration with the ontology preview on or off.
+    pub fn with_ontology_preview(self, ontology_preview: bool) -> Self {
+        Self {
+            ontology_preview,
+            ..self
+        }
+    }
+
+    /// A writer configuration holding the grant. Edit mode's path only
+    /// (ADR-0006, ADR-0036).
+    pub(crate) fn granted_writer() -> Self {
+        Self {
+            writer_granted: true,
+            ..Self::new(SessionKind::Writer)
+        }
+    }
+
+    /// Whether an engine may open a store this way: any read-only kind, or a
+    /// writer that this crate granted.
+    pub(crate) fn may_open(&self) -> bool {
+        self.kind.is_read_only() || self.writer_granted
     }
 }
 
@@ -160,5 +198,21 @@ mod tests {
         assert!(SessionKind::default().is_read_only());
         assert!(SessionKind::Live.is_read_only());
         assert!(!SessionKind::Writer.is_read_only());
+    }
+
+    #[test]
+    fn only_a_granted_writer_may_open() {
+        assert!(OpenConfig::new(SessionKind::Snapshot).may_open());
+        assert!(OpenConfig::new(SessionKind::Live).may_open());
+        assert!(!OpenConfig::new(SessionKind::Writer).may_open());
+        let mut changed = OpenConfig::new(SessionKind::Snapshot);
+        changed.kind = SessionKind::Writer;
+        assert!(!changed.may_open());
+        assert!(OpenConfig::granted_writer().may_open());
+        assert!(
+            OpenConfig::granted_writer()
+                .with_safe_mode(false)
+                .may_open()
+        );
     }
 }

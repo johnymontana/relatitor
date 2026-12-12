@@ -194,7 +194,7 @@ What the app does:
 
 | Part | Where |
 |---|---|
-| A keystroke interceptor stops every plain key while the page's focus handle is focused, before GPUI matches it to a binding. A plain key is one without Command or Control. Command shortcuts go on to GPUI's bindings | `crates/relatitor/src/graph/keys.rs`, installed by `GraphSurface` |
+| A keystroke interceptor stops every plain key while the page's focus handle is focused, before GPUI matches it to a binding. A command shortcut holds Command, or Control, except Control with a letter on macOS; every other key is plain. Command shortcuts go on to GPUI's bindings. A modifier going down alone is stopped but not reported | `crates/relatitor/src/graph/keys.rs`, installed by `GraphSurface` |
 | Plain keys are bound only inside a component's key context; a binding with no context must be a command shortcut. Tests check both | `crates/relatitor/src/ui/tests.rs`, `graph/keys.rs` |
 | The graph surface has its own key context, `GraphPage`, for bindings that belong to the graph | `graph/keys.rs` (`PAGE_CONTEXT`), set in `graph/mod.rs` |
 | The page sends `unhandledKey` for a key it did not use: not typed in a text field, not part of an input method composition, not stopped with `preventDefault`. Rust can act on it (for example Delete on a selection, later, in edit mode). Bridge version 2 | `relatitor-core/src/graph/bridge.rs`, `web/src/main.js` |
@@ -202,7 +202,7 @@ What the app does:
 
 Leaving the page by keyboard (Tab or Escape back to GPUI) is not built: those keys are plain, so they reach Rust only as `unhandledKey`.
 
-Today Control counts as a command key on every platform, so a Ctrl key bound in GPUI fires while the page has the keyboard, as a Cmd key does. Decided, not yet built (ADR-0010): on macOS a Control-letter key counts as a plain key while the page has focus, because Control-letter keys are text-editing keys there. On Windows and Linux Control stays the command key.
+Control (ADR-0010, built in #123). On macOS, Control with a letter (Control-A, Control-K and the rest) is a plain key, because those are text-editing keys there: while the page has the keyboard the interceptor stops it, so a GPUI binding on it does not fire. Control with anything else (Tab, a digit, an arrow) is a command shortcut. On Windows and Linux Control is the command key, so Control with a letter is a command shortcut there. `is_command` in `graph/keys.rs` is the one definition; unit tests check both platforms' rules, and the self-test checks Control-K in the page and from a GPUI element on macOS (in-process). The page does not report a modifier key going down by itself as `unhandledKey`, and the interceptor does not report one as kept from bindings.
 
 #### Results
 
@@ -295,7 +295,7 @@ The shell (`cargo run -p relatitor`, with the settings file backed up and put ba
 |---|---|
 | Clicking tabs | Works |
 | Dragging the inspector's edge | Works; the width is saved |
-| Dragging the sidebar's edge | Works; the width is saved. The grab strip lies inside the panel only: a press one or two points to the right of the line lands on the graph and does nothing (issue #123) |
+| Dragging the sidebar's edge | Works; the width is saved. The grab strip lies inside the panel only: a press one or two points to the right of the line lands on the graph and does nothing (issue #123). Since #123 the strip straddles the line, half over the content and painted above it; a unit test drags it from the line, and it has not been checked by hand |
 | Dragging the window by its title bar | Works; the position is saved |
 | Double click on the title bar | Zooms the window, and a second one restores it. The graph is laid out again each time |
 | A new launch restores position, size and both panel widths | Works. Checked by starting a second copy of the app from the saved file, not by quitting and starting again |

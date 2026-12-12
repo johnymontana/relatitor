@@ -93,10 +93,7 @@ impl Session {
         location: &Location,
         safe_mode: bool,
     ) -> Result<Self, SessionError> {
-        let config = OpenConfig {
-            safe_mode,
-            ..OpenConfig::new(SessionKind::Writer)
-        };
+        let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
         Self::open_any(engine, location, config)
     }
 
