@@ -35,7 +35,7 @@ const ENDLESS: &str = "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETUR
 /// How long a test waits in real time before it gives up.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+pub(super) fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
         theme::init_for_tests(ThemeChoice::Dark, cx);
         ui::init(cx);
@@ -57,7 +57,7 @@ fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext
 
 /// A temporary folder, removed when dropped. (The app crate has no
 /// `tempfile`.)
-struct TempFolder(PathBuf);
+pub(super) struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new() -> Self {
@@ -82,7 +82,7 @@ impl Drop for TempFolder {
 
 /// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
 /// message, when the fixtures are not built.
-fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -105,7 +105,11 @@ fn basic_copy() -> Option<(TempFolder, PathBuf)> {
 }
 
 /// Opens `path` and shows its Query tab, so its QueryTab is made.
-fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+pub(super) fn open_query(
+    shell: &Entity<Shell>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
     let id = shell.update(cx, |s, cx| {
         s.open_database(DatabaseRef::from_path(path), cx)
     });
@@ -131,7 +135,11 @@ fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) ->
     id
 }
 
-fn runner_state(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> RunState {
+pub(super) fn runner_state(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> RunState {
     shell.read_with(cx, |s, cx| {
         s.query.get(id).unwrap().runner.read(cx).state().clone()
     })
@@ -155,11 +163,20 @@ fn notice_text(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext
     notice(shell, id, cx).map(|n| n.text).unwrap_or_default()
 }
 
-fn slot(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> ResultSlot {
+pub(super) fn slot(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> ResultSlot {
     shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone())
 }
 
-fn set_statement(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+pub(super) fn set_statement(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
     shell.update(cx, |s, cx| {
         let editor = s.query.get(id).unwrap().editor.clone();
         editor.update(cx, |e, cx| e.set_text(text, cx));
@@ -167,7 +184,12 @@ fn set_statement(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut Vis
     cx.run_until_parked();
 }
 
-fn run(shell: &Entity<Shell>, id: DatabaseId, kind: RunKind, cx: &mut VisualTestContext) {
+pub(super) fn run(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    kind: RunKind,
+    cx: &mut VisualTestContext,
+) {
     shell.update(cx, |s, cx| s.run_query(id, kind, cx));
     cx.run_until_parked();
 }
@@ -186,7 +208,11 @@ fn settle(cx: &mut VisualTestContext, mut until: impl FnMut(&mut VisualTestConte
     }
 }
 
-fn settle_runner(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> RunState {
+pub(super) fn settle_runner(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> RunState {
     settle(cx, |cx| !runner_state(shell, id, cx).is_busy());
     runner_state(shell, id, cx)
 }
@@ -202,11 +228,11 @@ fn focus_editor(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContex
     cx.run_until_parked();
 }
 
-fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+pub(super) fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
 
-fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(super) fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
 }

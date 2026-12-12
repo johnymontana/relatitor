@@ -46,3 +46,6 @@ pub use summary::{ResultSummary, plan_line, status_line, took_text, truncation_n
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod explain_tests;

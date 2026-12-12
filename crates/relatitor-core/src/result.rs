@@ -25,7 +25,7 @@ pub use display::{
 };
 pub use graph::Graph;
 pub use notification::{Category, Notification, Severity};
-pub use plan::{Operator, Plan};
+pub use plan::{Operator, Plan, PlanRow};
 pub use set::{Column, ColumnType, QueryKind, ResultSet, Timings};
 pub use temporal::{Date, DateTime, Duration, LocalDateTime, LocalTime, Time};
 pub use value::{
