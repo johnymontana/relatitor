@@ -83,7 +83,7 @@ fn people_and_company() -> ResultSet {
 
 #[test]
 fn a_result_of_paths_becomes_the_model_with_both_ends_of_each_relationship() {
-    let graph = result_graph(&people_and_company());
+    let graph = result_graph(&people_and_company(), None);
     let model = &graph.model;
     let node_ids: Vec<&str> = model.nodes().iter().map(|n| n.id.as_str()).collect();
     assert_eq!(node_ids, ["1", "3", "2", "4"]);
@@ -104,20 +104,23 @@ fn a_result_of_paths_becomes_the_model_with_both_ends_of_each_relationship() {
 
 #[test]
 fn a_relationship_whose_end_is_missing_is_left_out() {
-    let graph = result_graph(&rows(
-        &["a", "r"],
-        vec![vec![
-            Value::Node(node(1, &["A"], &[])),
-            Value::Relationship(rel(7, 1, 99, "TO")),
-        ]],
-    ));
+    let graph = result_graph(
+        &rows(
+            &["a", "r"],
+            vec![vec![
+                Value::Node(node(1, &["A"], &[])),
+                Value::Relationship(rel(7, 1, 99, "TO")),
+            ]],
+        ),
+        None,
+    );
     assert_eq!(graph.model.nodes().len(), 1);
     assert!(graph.model.relationships().is_empty());
 }
 
 #[test]
 fn a_result_with_no_elements_is_an_empty_graph() {
-    let graph = result_graph(&rows(&["n"], vec![vec![Value::Integer(3)]]));
+    let graph = result_graph(&rows(&["n"], vec![vec![Value::Integer(3)]]), None);
     assert!(graph.model.nodes().is_empty());
     assert!(graph.captions.is_empty());
     assert!(legend(&graph.model).is_empty());
@@ -157,7 +160,7 @@ fn each_label_takes_its_own_caption_key() {
     assert_eq!(keys.get("Point"), None);
     assert_eq!(keys.get("Tag"), None);
 
-    let shown = graph_of(&graph);
+    let shown = graph_of(&graph, None);
     let caption = |id: &str| shown.model.node(id).unwrap().caption.clone();
     assert_eq!(caption("3"), "Metropolis", "the label's key, not `name`");
     assert_eq!(caption("6"), "Lisbon");
@@ -198,7 +201,7 @@ fn a_key_most_nodes_have_wins_over_an_earlier_one_few_have() {
 
 #[test]
 fn captions_are_cut_on_the_node_and_kept_whole_for_search() {
-    let graph = result_graph(&people_and_company());
+    let graph = result_graph(&people_and_company(), None);
     let acme = graph.model.node("3").unwrap();
     assert_eq!(acme.caption, "Acme Analytical Engines…");
     assert_eq!(acme.caption.chars().count(), CAPTION_MAX_CHARS);
@@ -228,7 +231,7 @@ fn the_legend_lists_labels_by_node_count_then_name_with_slots() {
         Value::Node(node(5, &["City"], &[])),
         Value::Node(node(6, &[], &[])),
     ]);
-    let model = result_graph(&graph).model;
+    let model = result_graph(&graph, None).model;
     assert_eq!(
         legend(&model),
         [
@@ -258,7 +261,7 @@ fn the_legend_lists_labels_by_node_count_then_name_with_slots() {
 
 #[test]
 fn a_label_selects_every_node_that_carries_it() {
-    let model = result_graph(&people_and_company()).model;
+    let model = result_graph(&people_and_company(), None).model;
     assert_eq!(
         ids(&label_selection(&model, "Person").nodes),
         ["1", "2", "4"]
@@ -270,7 +273,7 @@ fn a_label_selects_every_node_that_carries_it() {
 
 #[test]
 fn search_matches_the_full_caption_ignoring_case() {
-    let graph = result_graph(&people_and_company());
+    let graph = result_graph(&people_and_company(), None);
     let find = |text: &str| search(&graph.model, &graph.captions, text);
     assert_eq!(ids(&find("al").nodes), ["3", "2"]);
     assert_eq!(ids(&find("e").nodes), ["1", "3", "4"]);
@@ -285,29 +288,29 @@ fn search_matches_the_full_caption_ignoring_case() {
 
 #[test]
 fn same_elements_ignores_order_and_captions() {
-    let a = result_graph(&people_and_company()).model;
+    let a = result_graph(&people_and_company(), None).model;
     let mut reordered = people_and_company();
     reordered.rows.reverse();
-    let b = result_graph(&reordered).model;
+    let b = result_graph(&reordered, None).model;
     assert_ne!(a, b, "the order differs");
     assert!(same_elements(&a, &b));
 
     let mut fewer = people_and_company();
     fewer.rows.pop();
-    assert!(!same_elements(&a, &result_graph(&fewer).model));
+    assert!(!same_elements(&a, &result_graph(&fewer, None).model));
     // The same nodes with a relationship fewer differ too.
     let mut no_rel = people_and_company();
     no_rel.rows[0] = vec![
         Value::Node(node(1, &["Person"], &[])),
         Value::Node(node(3, &["Company"], &[])),
     ];
-    assert!(!same_elements(&a, &result_graph(&no_rel).model));
+    assert!(!same_elements(&a, &result_graph(&no_rel, None).model));
     assert!(same_elements(&GraphModel::new(), &GraphModel::new()));
 }
 
 #[test]
 fn each_kind_of_inspector_element_selects_its_graph_elements() {
-    let model = result_graph(&people_and_company()).model;
+    let model = result_graph(&people_and_company(), None).model;
     assert!(selection_for(None, &model).is_empty());
     assert_eq!(
         selection_for(Some(&Selected::Node("2".into())), &model),
@@ -329,7 +332,7 @@ fn each_kind_of_inspector_element_selects_its_graph_elements() {
 
 #[test]
 fn the_graph_follows_the_inspector_but_keeps_a_box_of_nodes() {
-    let mut model = result_graph(&people_and_company()).model;
+    let mut model = result_graph(&people_and_company(), None).model;
     // In step: nothing selected anywhere.
     assert_eq!(mirror(None, &model), None);
     // The table picks a node: the graph selects it.

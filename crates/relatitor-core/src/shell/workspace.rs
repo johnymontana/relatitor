@@ -25,6 +25,7 @@ use crate::engine::Engine;
 use crate::graph::GraphModel;
 use crate::query::{QueryFailure, QueryResult};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
+use crate::settings::{DatabasePreferences, LabelColours};
 
 /// One open database, for as long as it is open. Ids are never reused within a
 /// workspace, so a late reply for a closed database cannot reach a new one.
@@ -92,6 +93,8 @@ pub struct OpenDatabase {
     query_graph: GraphModel,
     /// What the Overview read of this store (issue #18).
     catalog: CatalogState,
+    /// This store's saved preferences: label colours and graph style (issue #30).
+    preferences: PreferencesState,
 }
 
 impl OpenDatabase {
@@ -108,6 +111,7 @@ impl OpenDatabase {
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
+            preferences: PreferencesState::NotLoaded,
         }
     }
 
@@ -224,6 +228,47 @@ impl OpenDatabase {
     pub fn set_catalog(&mut self, state: CatalogState) {
         self.catalog = state;
     }
+
+    /// Where reading this store's saved preferences stands (issue #30).
+    pub fn preferences(&self) -> &PreferencesState {
+        &self.preferences
+    }
+
+    pub fn set_preferences(&mut self, state: PreferencesState) {
+        self.preferences = state;
+    }
+
+    /// The preferences, once they are loaded, to change them.
+    pub fn preferences_mut(&mut self) -> Option<&mut DatabasePreferences> {
+        match &mut self.preferences {
+            PreferencesState::Loaded(prefs) => Some(prefs),
+            _ => None,
+        }
+    }
+
+    /// Which label has which colour slot (ADR-0017), once the preferences are
+    /// loaded. Pass it to `graph::style::label_slot`.
+    pub fn label_colours(&self) -> Option<&LabelColours> {
+        match &self.preferences {
+            PreferencesState::Loaded(prefs) => Some(&prefs.label_colours),
+            _ => None,
+        }
+    }
+}
+
+/// Where reading a store's saved preferences stands. They are read from the
+/// settings store off the UI thread when the database is first shown
+/// (issue #30).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum PreferencesState {
+    /// Not asked for yet.
+    #[default]
+    NotLoaded,
+    /// Being read.
+    Loading,
+    /// Read, or the defaults when there is no settings store or nothing was
+    /// saved.
+    Loaded(Box<DatabasePreferences>),
 }
 
 /// Every database the window has open, in the order they were opened, and the

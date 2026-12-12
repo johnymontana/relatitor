@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "toPage": [
     {
       "reqId": 1,
@@ -14,7 +14,8 @@
           "caption": "Ada",
           "slot": 0,
           "size": 25.0,
-          "pinned": null
+          "pinned": null,
+          "amount": null
         },
         {
           "id": "2",
@@ -27,7 +28,8 @@
           "pinned": {
             "x": 12.5,
             "y": -3.0
-          }
+          },
+          "amount": 3
         }
       ],
       "relationships": [
@@ -36,7 +38,8 @@
           "from": "9007199254740993",
           "to": "2",
           "type": "LIVES_IN",
-          "caption": "LIVES_IN"
+          "caption": "LIVES_IN",
+          "width": 2.5
         }
       ],
       "selection": {
@@ -61,7 +64,8 @@
           "caption": "Ada",
           "slot": 0,
           "size": 25.0,
-          "pinned": null
+          "pinned": null,
+          "amount": null
         },
         {
           "id": "2",
@@ -74,7 +78,8 @@
           "pinned": {
             "x": 12.5,
             "y": -3.0
-          }
+          },
+          "amount": 3
         }
       ],
       "relationships": [
@@ -83,7 +88,8 @@
           "from": "9007199254740993",
           "to": "2",
           "type": "LIVES_IN",
-          "caption": "LIVES_IN"
+          "caption": "LIVES_IN",
+          "width": 2.5
         }
       ]
     },
@@ -100,7 +106,8 @@
           "caption": "Ada",
           "slot": 0,
           "size": 25.0,
-          "pinned": null
+          "pinned": null,
+          "amount": null
         },
         {
           "id": "2",
@@ -113,7 +120,8 @@
           "pinned": {
             "x": 12.5,
             "y": -3.0
-          }
+          },
+          "amount": 3
         }
       ],
       "relationships": []
@@ -187,6 +195,10 @@
         "labelFills": [
           "var(--c1)",
           "var(--c-other)"
+        ],
+        "amountFills": [
+          "var(--h1)",
+          "var(--h4)"
         ]
       }
     },
@@ -226,7 +238,7 @@
   "fromPage": [
     {
       "t": "ready",
-      "version": 3,
+      "version": 4,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,

@@ -1,0 +1,406 @@
+use super::*;
+use crate::catalog::{CatalogSource, Count, LabelEntry};
+use crate::graph::result_view::{graph_of, result_graph};
+use crate::result::{Column, ColumnType, Map, Node, QueryKind, Relationship, ResultSet, Timings};
+use crate::settings::DatabasePreferences;
+
+fn slot(i: u8) -> ColourSlot {
+    ColourSlot::new(i).unwrap()
+}
+
+fn catalog(labels: &[(&str, Option<u64>)]) -> Catalog {
+    let mut labels: Vec<LabelEntry> = labels
+        .iter()
+        .map(|(name, count)| LabelEntry {
+            name: (*name).to_owned(),
+            count: count.map_or(Count::Unknown, Count::Known),
+            properties: Vec::new(),
+        })
+        .collect();
+    labels.sort_by(|a, b| a.name.cmp(&b.name));
+    Catalog {
+        source: CatalogSource::Open,
+        nodes: Count::Unknown,
+        relationships: Count::Unknown,
+        labels,
+        relationship_types: Vec::new(),
+        indexes: Vec::new(),
+        constraints: Vec::new(),
+    }
+}
+
+fn slots_of(colours: &LabelColours) -> Vec<(&str, u8)> {
+    colours.iter().map(|(l, s)| (l, s.index())).collect()
+}
+
+fn node(id: i64, label: &str, pairs: &[(&str, Value)]) -> Node {
+    Node {
+        id,
+        labels: vec![label.to_owned()],
+        properties: pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+    }
+}
+
+fn rel(id: i64, start: i64, end: i64, rel_type: &str, pairs: &[(&str, Value)]) -> Relationship {
+    Relationship {
+        id,
+        start,
+        end,
+        rel_type: rel_type.to_owned(),
+        properties: pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect::<Map>(),
+    }
+}
+
+fn rows_of(values: Vec<Value>) -> ResultSet {
+    ResultSet {
+        columns: vec![Column {
+            name: "n".into(),
+            column_type: ColumnType::Any,
+        }],
+        kept_rows: values.len() as u64,
+        total_rows: values.len() as u64,
+        rows: values.into_iter().map(|v| vec![v]).collect(),
+        truncated: false,
+        query_kind: QueryKind::Read,
+        timings: Timings::default(),
+        plan: None,
+        notifications: Vec::new(),
+    }
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+#[test]
+fn the_first_open_takes_slots_by_node_count_then_name() {
+    let catalog = catalog(&[
+        ("City", Some(10)),
+        ("Company", Some(10)),
+        ("Person", Some(30)),
+        ("Ghost", None),
+    ]);
+    let colours = assign_label_colours(&LabelColours::default(), &catalog);
+    assert_eq!(
+        slots_of(&colours),
+        [("City", 1), ("Company", 2), ("Ghost", 3), ("Person", 0)],
+        "Person has the most; City and Company tie and go by name; unknown is last"
+    );
+    // The same catalog twice gives the same colours, and assigning again moves nothing.
+    assert_eq!(
+        assign_label_colours(&LabelColours::default(), &catalog),
+        colours
+    );
+    assert_eq!(assign_label_colours(&colours, &catalog), colours);
+}
+
+#[test]
+fn saved_slots_are_kept_when_counts_change() {
+    let saved: LabelColours = [("Person".to_owned(), slot(0)), ("City".to_owned(), slot(1))]
+        .into_iter()
+        .collect();
+    // City now has far more nodes than Person: nobody moves.
+    let catalog = catalog(&[("City", Some(500)), ("Person", Some(3))]);
+    assert_eq!(assign_label_colours(&saved, &catalog), saved);
+}
+
+#[test]
+fn a_new_label_takes_a_free_slot_and_nobody_moves() {
+    let saved: LabelColours = [("Person".to_owned(), slot(0)), ("City".to_owned(), slot(2))]
+        .into_iter()
+        .collect();
+    let catalog = catalog(&[
+        ("City", Some(10)),
+        ("Person", Some(30)),
+        ("Topic", Some(1000)),
+        ("Tag", Some(5)),
+    ]);
+    let colours = assign_label_colours(&saved, &catalog);
+    assert_eq!(
+        slots_of(&colours),
+        [("City", 2), ("Person", 0), ("Tag", 3), ("Topic", 1)],
+        "the free slots in order, by count"
+    );
+    // A saved label no longer in the catalog keeps its slot too.
+    let gone = assign_label_colours(&saved, &self::catalog(&[("New", Some(1))]));
+    assert_eq!(slots_of(&gone), [("City", 2), ("New", 1), ("Person", 0)]);
+}
+
+#[test]
+fn the_ninth_label_is_neutral() {
+    let names: Vec<(String, Option<u64>)> = (0..9)
+        .map(|i| (format!("L{i}"), Some(100 - i as u64)))
+        .collect();
+    let borrowed: Vec<(&str, Option<u64>)> = names.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    let colours = assign_label_colours(&LabelColours::default(), &catalog(&borrowed));
+    for i in 0..8u8 {
+        assert_eq!(colours.slot(&format!("L{i}")), Some(slot(i)));
+    }
+    assert_eq!(colours.slot("L8"), None);
+    assert_eq!(label_slot(Some(&colours), &["L8".into()]), LABEL_SLOTS);
+}
+
+#[test]
+fn a_label_made_neutral_does_not_take_a_slot_back() {
+    let catalog = catalog(&[("A", Some(3)), ("B", Some(2))]);
+    let mut colours = assign_label_colours(&LabelColours::default(), &catalog);
+    colours.clear("A");
+    let neutral = BTreeSet::from(["A".to_owned()]);
+    let again = assign_label_colours_except(&colours, &catalog, &neutral);
+    assert_eq!(slots_of(&again), [("B", 1)]);
+}
+
+#[test]
+fn label_slot_reads_the_first_label() {
+    let colours: LabelColours = [("City".to_owned(), slot(4))].into_iter().collect();
+    let labels = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        label_slot(None, &labels(&["City"])),
+        LABEL_SLOTS,
+        "not loaded"
+    );
+    assert_eq!(label_slot(Some(&colours), &labels(&["City", "Place"])), 4);
+    assert_eq!(
+        label_slot(Some(&colours), &labels(&["Place", "City"])),
+        LABEL_SLOTS,
+        "the first label decides"
+    );
+    assert_eq!(label_slot(Some(&colours), &[]), LABEL_SLOTS);
+    assert_eq!(slot_map(&colours).get("City"), Some(&4));
+}
+
+#[test]
+fn hiding_a_label_does_not_change_any_other_colour() {
+    let prefs = DatabasePreferences {
+        label_colours: [
+            ("Person".to_owned(), slot(0)),
+            ("City".to_owned(), slot(1)),
+            ("Company".to_owned(), slot(2)),
+        ]
+        .into_iter()
+        .collect(),
+        ..DatabasePreferences::default()
+    };
+    let all = rows_of(vec![
+        Value::Node(node(1, "Person", &[])),
+        Value::Node(node(2, "Person", &[])),
+        Value::Node(node(3, "City", &[])),
+        Value::Node(node(4, "Company", &[])),
+        Value::Node(node(5, "Company", &[])),
+        Value::Node(node(6, "Company", &[])),
+    ]);
+    // The same result without the Company nodes, as a filter would show it.
+    let fewer = rows_of(all.rows[..3].iter().map(|r| r[0].clone()).collect());
+    let a = result_graph(&all, Some(&prefs)).model;
+    let b = result_graph(&fewer, Some(&prefs)).model;
+    for id in ["1", "2", "3"] {
+        assert_eq!(a.node(id).unwrap().slot, b.node(id).unwrap().slot, "{id}");
+    }
+    assert_eq!(a.node("1").unwrap().slot, 0);
+    assert_eq!(a.node("3").unwrap().slot, 1);
+    assert_eq!(a.node("4").unwrap().slot, 2);
+    // Ranking by count in the result would have moved them.
+    let unsaved = result_graph(&all, None).model;
+    assert_eq!(unsaved.node("4").unwrap().slot, 0);
+}
+
+#[test]
+fn eight_values_make_five_groups_and_other() {
+    let values: Vec<Value> = ["a", "b", "c", "d", "e", "f", "g", "h", "a", "b", "a"]
+        .iter()
+        .map(|v| text(v))
+        .collect();
+    let (groups, other) = colour_groups(&values);
+    assert_eq!(
+        groups,
+        [
+            ("a".to_owned(), 0),
+            ("b".to_owned(), 1),
+            ("c".to_owned(), 2),
+            ("d".to_owned(), 3),
+            ("e".to_owned(), 4)
+        ]
+    );
+    assert!(other);
+    let (few, other) = colour_groups(&[text("x"), Value::Null, text("")]);
+    assert_eq!(few, [("x".to_owned(), 0)]);
+    assert!(!other);
+}
+
+#[test]
+fn colour_by_text_shows_five_groups_other_and_a_legend() {
+    let mut prefs = DatabasePreferences::default();
+    prefs.label_colours.assign("City", slot(3));
+    prefs.label_colours.assign("Person", slot(0));
+    prefs
+        .graph_style
+        .set_colour_by("City", Some("country".into()));
+    let countries = ["PT", "KE", "JP", "AU", "BR", "IS", "CA", "IN"];
+    let mut values: Vec<Value> = countries
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Value::Node(node(i as i64 + 1, "City", &[("country", text(c))])))
+        .collect();
+    values.push(Value::Node(node(100, "Person", &[])));
+    let shown = result_graph(&rows_of(values), Some(&prefs));
+    let Legend::Groups {
+        label,
+        property,
+        groups,
+        other,
+    } = &shown.legend
+    else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!((label.as_str(), property.as_str()), ("City", "country"));
+    assert_eq!(groups.len(), MAX_COLOUR_GROUPS);
+    assert_eq!(*other, 3);
+    assert_eq!(shown.legend.len(), 6, "five groups and Other");
+    // Ties go by value text: AU, BR, CA, IN, IS take the slots.
+    assert_eq!(groups[0].value, "AU");
+    assert_eq!(shown.model.node("4").unwrap().slot, 0, "AU");
+    assert_eq!(
+        shown.model.node("1").unwrap().slot,
+        LABEL_SLOTS,
+        "PT is Other"
+    );
+    // While City is coloured by a property, other labels are neutral.
+    assert_eq!(shown.model.node("100").unwrap().slot, LABEL_SLOTS);
+}
+
+#[test]
+fn colour_by_a_number_uses_the_amounts_steps() {
+    assert_eq!(amount_step(0., 0., 100.), 1);
+    assert_eq!(amount_step(24.9, 0., 100.), 1);
+    assert_eq!(amount_step(25., 0., 100.), 2);
+    assert_eq!(amount_step(74., 0., 100.), 3);
+    assert_eq!(amount_step(100., 0., 100.), 4);
+    assert_eq!(amount_step(7., 7., 7.), 4, "equal bounds");
+    assert_eq!(amount_range(1, 0., 100.), (0., 25.));
+    assert_eq!(amount_range(4, 0., 100.), (75., 100.));
+
+    let mut prefs = DatabasePreferences::default();
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("age".into()));
+    let values = [20, 30, 40, 50, 60]
+        .iter()
+        .enumerate()
+        .map(|(i, age)| {
+            Value::Node(node(
+                i as i64 + 1,
+                "Person",
+                &[("age", Value::Integer(*age))],
+            ))
+        })
+        .chain([Value::Node(node(9, "Person", &[]))])
+        .collect();
+    let shown = result_graph(&rows_of(values), Some(&prefs));
+    let amounts: Vec<Option<u8>> = shown.model.nodes().iter().map(|n| n.amount).collect();
+    assert_eq!(amounts, [Some(1), Some(2), Some(3), Some(4), Some(4), None]);
+    let Legend::Amounts { steps, .. } = &shown.legend else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!(
+        steps.iter().map(|s| s.count).collect::<Vec<_>>(),
+        [1, 1, 1, 2]
+    );
+    assert_eq!((steps[0].from, steps[3].to), (20., 60.));
+    assert_eq!(steps[0].range(), "20–30");
+    assert_eq!(short_number(1. / 3.), "0.33");
+    assert_eq!(short_number(2.5), "2.5");
+    assert_eq!(short_number(-4.), "-4");
+}
+
+#[test]
+fn sizes_and_widths_stay_in_their_bounds() {
+    const { assert!(MIN_NODE_SIZE >= DEFAULT_NODE_SIZE * 0.8) };
+    assert_eq!(node_size(0., 0., 10.), MIN_NODE_SIZE);
+    assert_eq!(node_size(10., 0., 10.), MAX_NODE_SIZE);
+    assert_eq!(node_size(-5., 0., 10.), MIN_NODE_SIZE, "held inside");
+    // Area, not diameter: half the range is more than half the diameter.
+    assert!(node_size(5., 0., 10.) > (MIN_NODE_SIZE + MAX_NODE_SIZE) / 2.);
+    assert_eq!(scaled(5., 0., 10., 1., 3.), 2.);
+    assert_eq!(scaled(5., 5., 5., 1., 3.), 2., "equal bounds: the middle");
+    let fixed = LabelStyle {
+        size: Some(500.),
+        ..LabelStyle::default()
+    };
+    assert_eq!(fixed_node_size(Some(&fixed)), MAX_NODE_SIZE);
+    assert_eq!(fixed_node_size(None), DEFAULT_NODE_SIZE);
+    let thin = RelationshipStyle {
+        width: Some(0.),
+        ..RelationshipStyle::default()
+    };
+    assert_eq!(fixed_rel_width(Some(&thin)), MIN_REL_WIDTH);
+    assert_eq!(fixed_rel_width(None), DEFAULT_REL_WIDTH);
+}
+
+#[test]
+fn a_style_sizes_nodes_widens_relationships_and_sets_captions() {
+    let mut prefs = DatabasePreferences::default();
+    prefs.graph_style.label_mut("Person").size_by = Some("age".into());
+    prefs.graph_style.label_mut("Person").caption = Some("age".into());
+    prefs.graph_style.label_mut("City").size = Some(40.);
+    let knows = prefs.graph_style.relationship_mut("KNOWS");
+    knows.width_by = Some("weight".into());
+    knows.caption = Some("weight".into());
+    prefs.graph_style.relationship_mut("LIVES_IN").width = Some(3.);
+    let graph = result::Graph {
+        nodes: vec![
+            node(
+                1,
+                "Person",
+                &[("age", Value::Integer(20)), ("name", text("A"))],
+            ),
+            node(
+                2,
+                "Person",
+                &[("age", Value::Integer(60)), ("name", text("B"))],
+            ),
+            node(3, "City", &[("name", text("Lisbon"))]),
+        ],
+        relationships: vec![
+            rel(10, 1, 2, "KNOWS", &[("weight", Value::Float(0.5))]),
+            rel(11, 2, 1, "KNOWS", &[("weight", Value::Float(1.5))]),
+            rel(12, 1, 3, "LIVES_IN", &[]),
+        ],
+    };
+    let shown = graph_of(&graph, Some(&prefs));
+    let m = &shown.model;
+    assert_eq!(m.node("1").unwrap().size, MIN_NODE_SIZE);
+    assert_eq!(m.node("2").unwrap().size, MAX_NODE_SIZE);
+    assert_eq!(m.node("3").unwrap().size, 40.);
+    assert_eq!(
+        m.node("1").unwrap().caption,
+        "20",
+        "the chosen caption wins over name"
+    );
+    assert_eq!(m.node("3").unwrap().caption, "Lisbon");
+    assert_eq!(m.relationship("10").unwrap().width, MIN_REL_WIDTH);
+    assert_eq!(m.relationship("11").unwrap().width, MAX_REL_WIDTH);
+    assert_eq!(m.relationship("11").unwrap().caption, "1.5");
+    assert_eq!(m.relationship("12").unwrap().width, 3.);
+    assert_eq!(m.relationship("12").unwrap().caption, "LIVES_IN");
+    assert!(matches!(shown.legend, Legend::Labels(_)));
+}
+
+#[test]
+fn only_number_properties_size_or_widen() {
+    let prop = |types: &[&str]| PropertyEntry {
+        name: "p".into(),
+        types: types.iter().map(|t| (*t).to_owned()).collect(),
+        mandatory: None,
+    };
+    assert!(is_number_property(&prop(&["INTEGER NOT NULL"])));
+    assert!(is_number_property(&prop(&["FLOAT", "INTEGER"])));
+    assert!(!is_number_property(&prop(&["INTEGER", "STRING"])));
+    assert!(!is_number_property(&prop(&["STRING NOT NULL"])));
+    assert!(!is_number_property(&prop(&[])));
+}

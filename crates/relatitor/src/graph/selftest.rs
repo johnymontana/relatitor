@@ -595,6 +595,7 @@ impl SelfTest {
             slot: LABEL_SLOTS,
             size: DEFAULT_NODE_SIZE,
             pinned: None,
+            amount: None,
         };
         let rel = GraphRelationship {
             id: "selftest-link".into(),
@@ -602,6 +603,7 @@ impl SelfTest {
             to: node.id.clone(),
             rel_type: "LINKS_TO".into(),
             caption: "LINKS_TO".into(),
+            width: 1.,
         };
         st("tx add");
         self.stage = Stage::AddAck;

@@ -48,7 +48,14 @@ pub fn theme_colours(theme: &Theme) -> ThemeColours {
         label_fills: (0..=LABEL_SLOTS)
             .map(|slot| css_colour(theme.label(slot).fill))
             .collect(),
+        amount_fills: amount_fills(theme).into_iter().map(css_colour).collect(),
     }
+}
+
+/// The amounts scale a node coloured by a number takes, steps 1 to 4: the
+/// theme's `h1` to `h4` (issue #30). The legend draws the same.
+pub fn amount_fills(theme: &Theme) -> [Rgba; 4] {
+    [theme.h1, theme.h2, theme.h3, theme.h4]
 }
 
 fn node(slots: &mut LabelSlots, id: String, label: &str, caption: String) -> GraphNode {
@@ -60,6 +67,7 @@ fn node(slots: &mut LabelSlots, id: String, label: &str, caption: String) -> Gra
         caption,
         size: DEFAULT_NODE_SIZE,
         pinned: None,
+        amount: None,
     }
 }
 
@@ -70,6 +78,7 @@ fn relationship(id: String, from: &str, to: &str, rel_type: &str) -> GraphRelati
         to: to.into(),
         rel_type: rel_type.into(),
         caption: rel_type.into(),
+        width: 1.,
     }
 }
 
@@ -201,6 +210,10 @@ mod tests {
             assert_eq!(page.label_fills[0], css_colour(theme.c1));
             assert_eq!(page.label_fills[7], css_colour(theme.c8));
             assert_eq!(page.label_fills[8], css_colour(theme.c_other));
+            assert_eq!(
+                page.amount_fills,
+                [theme.h1, theme.h2, theme.h3, theme.h4].map(css_colour)
+            );
         }
         let dark = theme_colours(&Theme::dark());
         let light = theme_colours(&Theme::light());
@@ -210,6 +223,19 @@ mod tests {
         );
         assert_ne!(dark.canvas, light.canvas);
         assert_ne!(dark.text, light.text);
+        // Each theme has its own label and amounts palettes (ADR-0017, issue #30).
+        for slot in 0..=LABEL_SLOTS {
+            assert_ne!(
+                dark.label_fills[slot], light.label_fills[slot],
+                "slot {slot}"
+            );
+        }
+        for step in 0..4 {
+            assert_ne!(
+                dark.amount_fills[step], light.amount_fills[step],
+                "step {step}"
+            );
+        }
     }
 
     #[test]

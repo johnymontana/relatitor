@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bridge::ToPage;
 use crate::result::{self, Value};
+use crate::settings::LabelColours;
 
 /// A node's size when nothing sets one, in NVL's units (its own default).
 pub const DEFAULT_NODE_SIZE: f64 = 25.;
@@ -47,6 +48,10 @@ pub struct GraphNode {
     pub size: f64,
     /// Where the node is held, if it is pinned. The layout leaves a pinned node alone.
     pub pinned: Option<Point>,
+    /// The node's step on the amounts scale, 1 to 4, when its label is coloured
+    /// by a number (issue #30). When set, the page draws the step's colour
+    /// instead of the slot's.
+    pub amount: Option<u8>,
 }
 
 /// A relationship as the graph surface shows it.
@@ -61,6 +66,8 @@ pub struct GraphRelationship {
     #[serde(rename = "type")]
     pub rel_type: String,
     pub caption: String,
+    /// The line width, in NVL's units (1 when nothing sets one).
+    pub width: f64,
 }
 
 /// The selected nodes and relationships, by id.
@@ -118,9 +125,14 @@ impl std::error::Error for ModelError {}
 /// Label colour slots (ADR-0017). Labels take slots by node count when first
 /// assigned; once a label has a slot it keeps it, and a label seen later takes the
 /// next one.
+///
+/// Slots made [`from_colours`](Self::from_colours), a database's saved
+/// assignment, are closed: a label not in them is neutral and takes no slot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelSlots {
     slots: BTreeMap<String, u32>,
+    /// Whether a label without a slot stays neutral instead of taking the next.
+    closed: bool,
 }
 
 impl LabelSlots {
@@ -140,8 +152,25 @@ impl LabelSlots {
         slots
     }
 
-    /// The slot of `label`, giving it the next free one if it has none.
+    /// The saved assignment of a database (issue #30): each label in `colours`
+    /// has its slot, and any other label is neutral ([`LABEL_SLOTS`]).
+    pub fn from_colours(colours: &LabelColours) -> Self {
+        Self {
+            slots: colours
+                .iter()
+                .map(|(label, slot)| (label.to_owned(), slot.graph_slot()))
+                .collect(),
+            closed: true,
+        }
+    }
+
+    /// The slot of `label`, giving it the next free one if it has none. In
+    /// closed slots ([`from_colours`](Self::from_colours)) a label without one is
+    /// neutral.
     pub fn slot(&mut self, label: &str) -> u32 {
+        if self.closed {
+            return self.slots.get(label).copied().unwrap_or(LABEL_SLOTS);
+        }
         let next = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
         *self.slots.entry(label.to_string()).or_insert(next)
     }
@@ -177,13 +206,23 @@ impl GraphModel {
     /// slots by node count. A relationship whose start or end node is not in the
     /// result is left out: the surface can only draw both ends.
     pub fn from_result(graph: &result::Graph) -> Self {
-        let mut model = Self {
-            slots: LabelSlots::assign(
+        Self::from_result_with(
+            graph,
+            LabelSlots::assign(
                 graph
                     .nodes
                     .iter()
                     .filter_map(|n| n.labels.first().map(String::as_str)),
             ),
+        )
+    }
+
+    /// As [`from_result`](Self::from_result), with labels taking their colour from
+    /// `slots`, such as a database's saved assignment
+    /// ([`LabelSlots::from_colours`]).
+    pub fn from_result_with(graph: &result::Graph, slots: LabelSlots) -> Self {
+        let mut model = Self {
+            slots,
             ..Self::default()
         };
         let nodes: Vec<GraphNode> = graph
@@ -222,6 +261,7 @@ impl GraphModel {
             slot: self.slots.slot_for(&node.labels),
             size: DEFAULT_NODE_SIZE,
             pinned: None,
+            amount: None,
         }
     }
 
@@ -233,6 +273,7 @@ impl GraphModel {
             to: rel.end.to_string(),
             rel_type: rel.rel_type.clone(),
             caption: rel.rel_type.clone(),
+            width: 1.,
         }
     }
 
@@ -476,6 +517,7 @@ mod tests {
             slot: 0,
             size: DEFAULT_NODE_SIZE,
             pinned: None,
+            amount: None,
         }
     }
 
@@ -486,6 +528,7 @@ mod tests {
             to: to.into(),
             rel_type: "LINKS".into(),
             caption: "LINKS".into(),
+            width: 1.,
         }
     }
 
@@ -519,6 +562,20 @@ mod tests {
         assert_eq!(slots.slot("City"), 0);
         assert_eq!(slots.slot_for(&[]), LABEL_SLOTS);
         assert_eq!(slots.slot_for(&["River".into(), "City".into()]), 1);
+    }
+
+    #[test]
+    fn saved_colours_are_closed_slots() {
+        use crate::settings::ColourSlot;
+        let colours: LabelColours = [("City".to_owned(), ColourSlot::new(3).unwrap())]
+            .into_iter()
+            .collect();
+        let mut slots = LabelSlots::from_colours(&colours);
+        assert_eq!(slots.slot("City"), 3);
+        // A label not saved is neutral, and asking again does not give it a slot.
+        assert_eq!(slots.slot("River"), LABEL_SLOTS);
+        assert_eq!(slots.slot("River"), LABEL_SLOTS);
+        assert_eq!(slots, LabelSlots::from_colours(&colours));
     }
 
     #[test]

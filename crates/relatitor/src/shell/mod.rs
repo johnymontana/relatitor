@@ -35,6 +35,7 @@ mod pages;
 mod panel;
 mod registry;
 mod status_bar;
+mod style;
 mod surfaces;
 mod tabs;
 
@@ -108,7 +109,7 @@ actions!(
 
 /// How long the layout waits after the last change before it is written, so a
 /// live resize or a drag writes the file once.
-const SAVE_DELAY: Duration = Duration::from_millis(400);
+pub(crate) const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 /// How far one arrow key moves a focused panel edge, in logical pixels.
 pub const EDGE_STEP: f32 = 16.;
@@ -576,6 +577,7 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
+        style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
         self.prepare_surface(window, cx);

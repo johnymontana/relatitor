@@ -218,4 +218,17 @@ NVL 2.1.2 draws node captions itself and does not use the label inks (`--k1` to 
 
 Below 4.5 to 1 (WCAG AA for body text): slots 2, 5, 7 and 8 in dark, and slot 1 and the neutral in light. No slot falls below 3 to 1 (AA for large text) in either theme; the lowest is 4.2, slot 2 in dark.
 
-NVL's choice also differs from the design ink on five fills: slot 7 in dark, and slots 1, 2, 4 and 6 in light, where NVL draws near-black and the design ink is cream. Captions on the graph therefore do not always match the label colours drawn elsewhere, such as legend pills. #30 uses this result.
+NVL's choice also differs from the design ink on five fills: slot 7 in dark, and slots 1, 2, 4 and 6 in light, where NVL draws near-black and the design ink is cream. Captions on the graph therefore do not always match the label colours drawn elsewhere, such as legend pills. #30 uses this result: the label fills are unchanged, and the slots below 4.5 to 1 stay as recorded above.
+
+### Amounts
+
+A label coloured by a number (issue #30) draws its nodes in the amounts scale, `--h1` to `--h4`, one step each. NVL picks the caption colour on these fills too.
+
+| Step | Dark fill | NVL caption | Ratio | Light fill | NVL caption | Ratio |
+|---|---|---|---|---|---|---|
+| 1 | `#0f617d` | `#FFFFFF` | 6.9 | `#bde7ef` | `#1A1B1D` | 13.0 |
+| 2 | `#1488a2` | `#1A1B1D` | 4.2 | `#73c6d9` | `#1A1B1D` | 8.9 |
+| 3 | `#41b7c7` | `#1A1B1D` | 7.2 | `#239abc` | `#1A1B1D` | 5.3 |
+| 4 | `#8fe3e8` | `#1A1B1D` | 11.8 | `#064163` | `#FFFFFF` | 10.8 |
+
+Below 4.5 to 1: step 2 in dark. None falls below 3 to 1 in either theme. `crates/relatitor/src/theme/token_tests.rs` checks this table's numbers.

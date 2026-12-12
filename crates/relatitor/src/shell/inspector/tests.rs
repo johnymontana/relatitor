@@ -12,18 +12,20 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::Count;
+use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::Selection;
 use relatitor_core::graph::result_view::result_graph;
 use relatitor_core::inspect::NEIGHBOUR_PAGE;
 use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
 use relatitor_core::result::{Node, Value};
 use relatitor_core::session::{Params, RunOptions};
-use relatitor_core::settings::ThemeChoice;
+use relatitor_core::settings::{ColourSlot, DatabasePreferences, ThemeChoice};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, Selected, SelectedElements,
-    ShellLayout,
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, Selected,
+    SelectedElements, ShellLayout,
 };
 
+use super::chip_slot;
 use super::many::count_title;
 use super::node::{group_title, identical_notes, more_text};
 use super::schema_type::{count_text, property_text};
@@ -310,7 +312,7 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
         Value::Node(n) => n.clone(),
         other => panic!("not a node: {other:?}"),
     };
-    let model = result_graph(&rows).model;
+    let model = result_graph(&rows, None).model;
     shell.update(cx, |s, cx| {
         let db = s.route.workspace_mut().get_mut(id).unwrap();
         db.set_result(ResultSlot::Ready(Box::new(QueryResult {
@@ -654,4 +656,35 @@ fn the_inspector_registers_its_copy_actions() {
             .unwrap_or_else(|| panic!("{id} is registered"));
         assert!(entry.shortcuts.is_empty());
     }
+}
+
+/// Once the database's preferences are loaded, a label chip takes the label's
+/// saved slot (issue #30), as the graph and the table do, here slot 4 where
+/// the count order would give Person the first; a label with no saved slot is
+/// neutral.
+#[gpui::test]
+fn a_label_chip_takes_the_saved_slot(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let slot_of = |label: &str, shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        let labels = [label.to_owned()];
+        shell.read_with(cx, |s, _| {
+            chip_slot(s.workspace().get(id).expect("open"), &labels)
+        })
+    };
+    let person = ColourSlot::new(3).expect("a slot");
+    let mut prefs = DatabasePreferences::default();
+    prefs.label_colours.assign("Person", person);
+    shell.update(cx, |s, _| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .expect("open")
+            .set_preferences(PreferencesState::Loaded(Box::new(prefs)));
+    });
+    assert_eq!(slot_of("Person", &shell, cx), person.graph_slot());
+    assert_eq!(slot_of("Nowhere", &shell, cx), LABEL_SLOTS);
 }

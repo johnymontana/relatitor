@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 3;
+pub const BRIDGE_VERSION: u32 = 4;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +263,9 @@ pub struct ThemeColours {
     pub select_halo: String,
     /// The label fills in slot order, then the neutral.
     pub label_fills: Vec<String>,
+    /// The amounts scale, `h1` to `h4`: the fills of a node's amount steps 1 to
+    /// 4 when its label is coloured by a number (issue #30).
+    pub amount_fills: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +486,7 @@ pub mod samples {
                 slot: 0,
                 size: DEFAULT_NODE_SIZE,
                 pinned: None,
+                amount: None,
             },
             GraphNode {
                 id: "2".into(),
@@ -491,6 +495,7 @@ pub mod samples {
                 slot: 1,
                 size: 40.,
                 pinned: Some(Point { x: 12.5, y: -3. }),
+                amount: Some(3),
             },
         ]
     }
@@ -502,6 +507,7 @@ pub mod samples {
             to: "2".into(),
             rel_type: "LIVES_IN".into(),
             caption: "LIVES_IN".into(),
+            width: 2.5,
         }]
     }
 
@@ -559,6 +565,7 @@ pub mod samples {
                     select: "var(--select)".into(),
                     select_halo: "var(--select-halo)".into(),
                     label_fills: vec!["var(--c1)".into(), "var(--c-other)".into()],
+                    amount_fills: vec!["var(--h1)".into(), "var(--h4)".into()],
                 },
             },
             ToPage::SelftestClick { node: "2".into() },
@@ -793,7 +800,11 @@ mod tests {
         let theme = serde_json::to_value(&samples::to_page()[11]).unwrap();
         assert!(theme["theme"]["selectHalo"].is_string());
         assert!(theme["theme"]["labelFills"].is_array());
+        assert!(theme["theme"]["amountFills"].is_array());
         assert_eq!(theme["theme"]["appearance"], "dark");
+        assert!(node["amount"].is_null());
+        assert_eq!(cmd["nodes"][1]["amount"], 3);
+        assert_eq!(cmd["relationships"][0]["width"], 2.5);
     }
 
     #[test]

@@ -20,8 +20,18 @@
 //!
 //! Tools act only while the surface holds the Query graph, since the surface
 //! is shared with the Overview (ADR-0047).
+//!
+//! Styling (issue #30). Once the database's preferences are loaded
+//! (`shell::style`), labels take their saved colour slots and the saved graph
+//! style draws captions, sizes, widths and colour by a property
+//! (`relatitor_core::graph::style`). The Style button at the end of the tools
+//! row opens the style panel ([`style_panel`]); each change there is saved and
+//! [`restyle`] redraws the graph in place, keeping the viewport and the moved
+//! nodes. The legend shows the labels, or the groups or amounts of the label
+//! coloured by a property.
 
 mod legend;
+mod style_panel;
 mod tools;
 
 #[cfg(test)]
@@ -31,12 +41,14 @@ use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, Entity, Subscription, Window, actions, div, prelude::*};
 use relatitor_core::graph::bridge::Mode;
-use relatitor_core::graph::result_view::{
-    self, LegendChip, ResultGraph, legend as legend_of, mirror_all, same_elements,
-};
-use relatitor_core::graph::{GraphNode, Selection};
+use relatitor_core::graph::result_view::{self, ResultGraph, mirror_all, same_elements};
+use relatitor_core::graph::style::Legend;
+use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, Selection};
 use relatitor_core::query::{QueryResult, RunKind};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, ResultSlot, Selected, SelectedElements};
+use relatitor_core::settings::DatabasePreferences;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseTab, PreferencesState, ResultSlot, Selected, SelectedElements,
+};
 
 use crate::icons::Icon;
 use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
@@ -58,6 +70,8 @@ actions!(
         /// Switch a drag on the graph between drawing a selection box and
         /// panning.
         ToggleSelectMode,
+        /// Open or close the graph style panel.
+        OpenStylePanel,
     ]
 );
 
@@ -69,7 +83,7 @@ pub const ZOOM_STEP: f64 = 1.25;
 #[derive(Default)]
 pub struct GraphView {
     /// The legend of the graph showing.
-    legend: Vec<LegendChip>,
+    legend: Legend,
     /// Each node's full caption, by id, for the search.
     captions: HashMap<String, String>,
     /// The search field, made once.
@@ -79,20 +93,41 @@ pub struct GraphView {
     /// Whether a drag on the canvas draws a selection box instead of panning.
     select_mode: bool,
     _subscriptions: Vec<Subscription>,
+    /// Whether the style panel is open (issue #30).
+    style_open: bool,
+    /// What the style panel shows: a label or a relationship type.
+    style_target: Option<style_panel::StyleTarget>,
 }
 
 impl GraphView {
-    pub fn legend(&self) -> &[LegendChip] {
+    pub fn legend(&self) -> &Legend {
         &self.legend
+    }
+
+    /// Whether the style panel is open.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
+    pub fn style_open(&self) -> bool {
+        self.style_open
     }
 }
 
 /// The graph of a finished statement: the rows of a Run or a Profile; an
-/// Explain runs nothing and has none.
-fn graph_of_result(result: &QueryResult) -> ResultGraph {
+/// Explain runs nothing and has none. Drawn with the database's preferences
+/// when they are loaded.
+fn graph_of_result(result: &QueryResult, prefs: Option<&DatabasePreferences>) -> ResultGraph {
     match result.output.rows() {
-        Some(rows) if result.request.kind != RunKind::Explain => result_view::result_graph(rows),
+        Some(rows) if result.request.kind != RunKind::Explain => {
+            result_view::result_graph(rows, prefs)
+        }
         _ => ResultGraph::default(),
+    }
+}
+
+/// The preferences of `state`, once they are loaded.
+fn loaded(state: &PreferencesState) -> Option<&DatabasePreferences> {
+    match state {
+        PreferencesState::Loaded(prefs) => Some(prefs),
+        _ => None,
     }
 }
 
@@ -107,8 +142,11 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let ResultSlot::Ready(result) = db.result() else {
         return;
     };
-    let ResultGraph { model, captions } = graph_of_result(result);
-    let legend = legend_of(&model);
+    let ResultGraph {
+        model,
+        captions,
+        legend,
+    } = graph_of_result(result, loaded(db.preferences()));
     let same = !model.nodes().is_empty()
         && db
             .graph(DatabaseTab::Query)
@@ -127,7 +165,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             .unwrap_or_default();
         let count = (!text.trim().is_empty())
             .then(|| result_view::search(&model, &captions, &text).nodes.len());
-        refresh_captions(shell, id, model.nodes(), cx);
+        restyle_in_place(shell, id, &model, cx);
         count
     } else {
         shell.set_graph(id, DatabaseTab::Query, model, cx);
@@ -144,12 +182,13 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
 }
 
-/// Gives the nodes of database `id`'s Query graph the captions of `nodes`,
-/// for a result with the same elements, so the viewport and positions stay.
-fn refresh_captions(
+/// Gives the elements of database `id`'s Query graph the captions, colours,
+/// sizes and widths of the same elements in `styled`, so the viewport and the
+/// moved nodes stay. Elements `styled` does not hold are left as they are.
+fn restyle_in_place(
     shell: &mut Shell,
     id: DatabaseId,
-    nodes: &[GraphNode],
+    styled: &GraphModel,
     cx: &mut Context<Shell>,
 ) {
     let shows_query = shell.surfaces.tab_of(id) == Some(DatabaseTab::Query);
@@ -161,26 +200,70 @@ fn refresh_captions(
     else {
         return;
     };
-    let changed: Vec<GraphNode> = nodes
+    let nodes: Vec<GraphNode> = styled
+        .nodes()
         .iter()
         .filter_map(|new| {
             let old = model.node(&new.id)?;
-            (old.caption != new.caption).then(|| GraphNode {
+            let restyled = GraphNode {
                 caption: new.caption.clone(),
+                slot: new.slot,
+                size: new.size,
+                amount: new.amount,
                 ..old.clone()
-            })
+            };
+            (&restyled != old).then_some(restyled)
         })
         .collect();
-    if changed.is_empty() || model.update(changed.clone(), Vec::new()).is_err() {
+    let relationships: Vec<GraphRelationship> = styled
+        .relationships()
+        .iter()
+        .filter_map(|new| {
+            let old = model.relationship(&new.id)?;
+            let restyled = GraphRelationship {
+                caption: new.caption.clone(),
+                width: new.width,
+                ..old.clone()
+            };
+            (&restyled != old).then_some(restyled)
+        })
+        .collect();
+    if (nodes.is_empty() && relationships.is_empty())
+        || model.update(nodes.clone(), relationships.clone()).is_err()
+    {
         return;
     }
     if shows_query && let Some(surface) = shell.surfaces.get(id).cloned() {
         surface.update(cx, |surface, _| {
-            if let Err(err) = surface.update(changed, Vec::new()) {
-                log::warn!("graph view: could not refresh captions: {err}");
+            if let Err(err) = surface.update(nodes, relationships) {
+                log::warn!("graph view: could not restyle the graph: {err}");
             }
         });
     }
+}
+
+/// Draws database `id`'s Query graph again with its preferences, in place:
+/// after they load, after the slots are assigned, and after each change in
+/// the style panel. The legend and the captions for the search follow.
+pub(in crate::shell) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route.workspace().get(id) else {
+        return;
+    };
+    let ResultSlot::Ready(result) = db.result() else {
+        return;
+    };
+    let ResultGraph {
+        model,
+        captions,
+        legend,
+    } = graph_of_result(result, loaded(db.preferences()));
+    restyle_in_place(shell, id, &model, cx);
+    if let Some(tab) = shell.query.get_mut(id) {
+        let view = &mut tab.views.graph;
+        view.legend = legend;
+        view.captions = captions;
+    }
+    cx.notify();
 }
 
 /// Before the Query tab of database `id` is drawn: makes the search field
@@ -462,6 +545,9 @@ pub fn render(
         .on_action(cx.listener(move |shell, _: &ToggleSelectMode, _, cx| {
             shell.toggle_graph_select_mode(id, DatabaseTab::Query, cx)
         }))
+        .on_action(
+            cx.listener(move |shell, _: &OpenStylePanel, _, cx| shell.toggle_style_panel(id, cx)),
+        )
         .when(has_nodes, |this| {
             this.child(graph_tools(shell, id, DatabaseTab::Query, cx))
                 .child(legend::legend_row(shell, id, cx))
@@ -498,6 +584,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<ToggleSelectMode>(
         "graph.toggle_select",
         "Switch between box select and pan on the graph",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<OpenStylePanel>(
+        "graph.style",
+        "Open the graph style panel",
         Database,
         AppOnly,
     ))

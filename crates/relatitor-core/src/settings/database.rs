@@ -222,8 +222,9 @@ impl FromIterator<(String, ColourSlot)> for LabelColours {
     }
 }
 
-/// Graph styling per label and relationship type (ADR-0031).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Graph styling per label and relationship type (ADR-0031). How a result is
+/// drawn with it is `crate::graph::style`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GraphStyle {
     /// Style per node label.
@@ -232,8 +233,39 @@ pub struct GraphStyle {
     pub relationships: BTreeMap<String, RelationshipStyle>,
 }
 
+impl GraphStyle {
+    /// Colours `label`'s nodes by `property`, or by the label's slot again with
+    /// `None`. At most one label is coloured by a property at a time, so any
+    /// other label's colour-by is cleared.
+    pub fn set_colour_by(&mut self, label: &str, property: Option<String>) {
+        for (other, style) in &mut self.labels {
+            if other != label {
+                style.colour_by = None;
+            }
+        }
+        self.labels.entry(label.to_owned()).or_default().colour_by = property;
+    }
+
+    /// The label coloured by a property, and the property, if one is.
+    pub fn colour_by(&self) -> Option<(&str, &str)> {
+        self.labels
+            .iter()
+            .find_map(|(label, style)| Some((label.as_str(), style.colour_by.as_deref()?)))
+    }
+
+    /// The style of `label`, made if it has none.
+    pub fn label_mut(&mut self, label: &str) -> &mut LabelStyle {
+        self.labels.entry(label.to_owned()).or_default()
+    }
+
+    /// The style of relationship type `rel_type`, made if it has none.
+    pub fn relationship_mut(&mut self, rel_type: &str) -> &mut RelationshipStyle {
+        self.relationships.entry(rel_type.to_owned()).or_default()
+    }
+}
+
 /// How nodes with one label are drawn.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LabelStyle {
     /// The property shown as the caption.
@@ -242,16 +274,23 @@ pub struct LabelStyle {
     pub size_by: Option<String>,
     /// The property that sets node colour, instead of the label's slot.
     pub colour_by: Option<String>,
+    /// A fixed node size, in NVL's units, when no property sets it (issue #30).
+    pub size: Option<f64>,
+    /// The user made this label neutral: it does not take a free colour slot
+    /// when the slots are assigned again (issue #30).
+    pub neutral: bool,
 }
 
 /// How relationships of one type are drawn.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RelationshipStyle {
     /// The property shown as the caption.
     pub caption: Option<String>,
     /// The property that sets line width.
     pub width_by: Option<String>,
+    /// A fixed line width, in NVL's units, when no property sets it (issue #30).
+    pub width: Option<f64>,
 }
 
 /// A query the user saved.
@@ -476,6 +515,20 @@ mod tests {
         );
         let missing = dir.path().join("missing.rl");
         assert_eq!(StoreIdentity::from_path(&missing, None).path, missing);
+    }
+
+    #[test]
+    fn one_label_at_a_time_is_coloured_by_a_property() {
+        let mut style = GraphStyle::default();
+        style.set_colour_by("Person", Some("age".into()));
+        assert_eq!(style.colour_by(), Some(("Person", "age")));
+        style.label_mut("City").caption = Some("name".into());
+        style.set_colour_by("City", Some("country".into()));
+        assert_eq!(style.colour_by(), Some(("City", "country")));
+        assert_eq!(style.labels["Person"].colour_by, None);
+        assert_eq!(style.labels["City"].caption.as_deref(), Some("name"));
+        style.set_colour_by("City", None);
+        assert_eq!(style.colour_by(), None);
     }
 
     #[test]

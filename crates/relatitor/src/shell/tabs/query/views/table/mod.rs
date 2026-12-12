@@ -22,7 +22,9 @@
 //!   click reverses it. The handle at a header's right edge resizes it.
 //! - Cells are [`ValueView`](crate::ui::value_view::ValueView)s (see
 //!   [`cells`]). A node or relationship shows a chip coloured from its label's
-//!   slot, the same slot the graph view gives it; clicking the chip selects
+//!   slot, the same slot the graph view gives it: the database's saved slot
+//!   once its preferences are loaded (issue #30, [`ResultTable::set_slots`]),
+//!   and until then the slot by count in the result; clicking the chip selects
 //!   that element ([`Shell::select_result_element`]). A double click shows a
 //!   long value whole, and another folds it.
 //! - A click selects a cell; Shift-click selects the rows from the last one
@@ -45,6 +47,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Modifiers, Pixels,
     WeakEntity, Window, actions, div, prelude::*, px,
 };
+use relatitor_core::graph::style::slot_map;
 use relatitor_core::query::{QueryResult, ResultSummary, RunKind, truncation_note};
 use relatitor_core::result::table::{
     SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order, to_tsv,
@@ -177,6 +180,22 @@ impl ResultTable {
             database,
             shell,
         }
+    }
+
+    /// Colours the chips from `slots`, label to slot, such as the database's
+    /// saved colours (`relatitor_core::graph::style::slot_map`). A label not
+    /// in it is neutral.
+    pub fn set_slots(&mut self, slots: Rc<BTreeMap<String, u32>>, cx: &mut Context<Self>) {
+        if self.slots != slots {
+            self.slots = slots;
+            cx.notify();
+        }
+    }
+
+    /// The slots the chips are coloured from.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
+    pub fn slots(&self) -> &BTreeMap<String, u32> {
+        &self.slots
     }
 
     /// Sorts by `column`: ascending the first time, then the other way each
@@ -565,6 +584,28 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let table = rows.map(|rows| cx.new(|cx| ResultTable::new(Arc::new(rows), id, weak, cx)));
     if let Some(tab) = shell.query.get_mut(id) {
         tab.views.table.table = table;
+    }
+    restyle(shell, id, cx);
+}
+
+/// Colours database `id`'s table chips from its saved label colours, once
+/// they are loaded (issue #30).
+pub fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(colours) = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.label_colours())
+    else {
+        return;
+    };
+    let slots = Rc::new(slot_map(colours));
+    if let Some(table) = shell
+        .query
+        .get(id)
+        .and_then(|tab| tab.views.table.table.clone())
+    {
+        table.update(cx, |table, cx| table.set_slots(slots, cx));
     }
 }
 

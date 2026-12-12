@@ -80,3 +80,4 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result) | none |
 | `database.next` | Show the next open database | none |
 | `database.previous` | Show the previous open database | none |
+| `graph.style` | Open the graph style panel: per label its colour slot, caption, size and colour by a property; per relationship type its caption and width. Saved in the app's settings store, not in Relate (Query result) | none |
