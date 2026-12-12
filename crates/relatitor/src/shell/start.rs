@@ -303,16 +303,21 @@ async fn run_word(
             let mut started = None;
             let outcome = update(this, cx, |shell, _, cx| {
                 let id = shell.open_showing().ok_or(NO_DATABASE)?;
-                shell.start_schema_profile(id, label, property, cx)?;
-                started = Some(id);
+                let at = shell.start_schema_profile(id, label, property, cx)?;
+                started = Some((id, at));
                 Ok(())
             });
-            let Some(id) = started else {
+            let Some((id, at)) = started else {
                 return outcome;
             };
-            until(this, cx, |shell, _, _| shell.schema_profile_ended(id))
-                .await
-                .into()
+            let ended = until(this, cx, |shell, _, _| shell.schema_profile_ended(id)).await;
+            // The row's words can be wider than the window: print them too.
+            if let Ok(Some(words)) =
+                this.read_with(cx, |shell, cx| shell.schema_found_words(id, at, cx))
+            {
+                eprintln!("relatitor: start: schema profile found: {words}");
+            }
+            ended.into()
         }
         StartWord::Expand => {
             let started = update(this, cx, |shell, _, cx| {

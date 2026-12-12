@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, SharedString, div, prelude::*, px};
-use relatitor_core::catalog::{Mark, Profile, marks_with, profile_details, share_text};
+use relatitor_core::catalog::{
+    Count, Mark, Owner, Profile, marks_with, profile_details, share_text,
+};
+use relatitor_core::result::Tz;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
@@ -55,6 +58,18 @@ pub fn profile_failure(err: &SessionError) -> String {
         ),
         SessionError::Closed => "The database closed before the profile ran.".to_owned(),
         other => format!("The profile failed: {other}"),
+    }
+}
+
+/// What a finished profile shows in its row: the share, then the details,
+/// with zoned date-times on `zone`'s clock (issue #294).
+pub fn found_words(profile: &Profile, owner: &Owner, count: Count, zone: Option<Tz>) -> String {
+    let share = share_text(profile, owner, count);
+    let details = profile_details(profile, zone);
+    if details.is_empty() {
+        share
+    } else {
+        format!("{share} · {details}")
     }
 }
 
@@ -201,18 +216,9 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
                             });
                         let found = match s.profiles.get(&at) {
                             Some(Ok(p)) => {
-                                let count = s.rows.counts.get(at).copied();
-                                let share = share_text(
-                                    p,
-                                    &row.owner,
-                                    count.unwrap_or(relatitor_core::catalog::Count::Unknown),
-                                );
-                                let details = profile_details(p, zone);
-                                let words = if details.is_empty() {
-                                    share
-                                } else {
-                                    format!("{share} · {details}")
-                                };
+                                let count =
+                                    s.rows.counts.get(at).copied().unwrap_or(Count::Unknown);
+                                let words = found_words(p, &row.owner, count, zone);
                                 Some(
                                     div()
                                         .id(("schema-found", at))

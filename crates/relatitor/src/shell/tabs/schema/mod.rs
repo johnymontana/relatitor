@@ -72,14 +72,15 @@ impl Shell {
     }
 
     /// Filters the Schema tab of `id` to `label`, so the row is in view, and
-    /// profiles its `property` as the row's Profile button does.
+    /// profiles its `property` as the row's Profile button does. Returns the
+    /// row profiled.
     pub(crate) fn start_schema_profile(
         &mut self,
         id: DatabaseId,
         label: &str,
         property: &str,
         cx: &mut Context<Shell>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<usize, &'static str> {
         let tab = self
             .schema
             .get(id)
@@ -96,7 +97,7 @@ impl Shell {
         state::start_profile(self, id, at, cx);
         let tab = self.schema.get(id).ok_or("the Schema tab is gone")?;
         if tab.profiling == Some(at) {
-            Ok(())
+            Ok(at)
         } else {
             Err("the profile did not start; the Schema tab's notice says why")
         }
@@ -107,6 +108,32 @@ impl Shell {
         self.schema
             .get(id)
             .is_none_or(|tab| tab.profiling.is_none())
+    }
+
+    /// What row `at` of the Schema tab of `id` shows once profiled, as the
+    /// table draws it, on the device's clock; `None` before it has finished.
+    /// The start word prints it, since a long line is cut in the window.
+    pub(crate) fn schema_found_words(
+        &self,
+        id: DatabaseId,
+        at: usize,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        let tab = self.schema.get(id)?;
+        let profile = tab.profiles.get(&at)?.as_ref().ok()?;
+        let row = tab.rows().get(at)?;
+        let count = tab
+            .rows
+            .counts
+            .get(at)
+            .copied()
+            .unwrap_or(relatitor_core::catalog::Count::Unknown);
+        Some(table::found_words(
+            profile,
+            &row.owner,
+            count,
+            crate::device_zone::zone(cx),
+        ))
     }
 }
 

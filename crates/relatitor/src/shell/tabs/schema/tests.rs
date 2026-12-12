@@ -435,12 +435,12 @@ fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
             .start_schema_profile(id, "Event", "nothing", cx)),
         Err("the label has no such property in the Schema tab")
     );
-    shell
+    let at = shell
         .update(cx, |s, cx| {
             s.start_schema_profile(id, "Event", "startsAt", cx)
         })
         .expect("the profile starts");
-    let at = row_of(&shell, id, "Event", "startsAt", cx);
+    assert_eq!(at, row_of(&shell, id, "Event", "startsAt", cx));
     assert!(
         visible(&shell, id, cx).contains(&at),
         "filtered to the label, so the row is in view"
@@ -459,12 +459,14 @@ fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
         profile.max,
         Some(relatitor_core::result::Value::DateTime(_))
     ));
-    let details = cx.update(|_, cx| {
-        relatitor_core::catalog::profile_details(&profile, crate::device_zone::zone(cx))
-    });
+    // The words the row draws: share, distinct, then the range.
+    let details = cx
+        .update(|_, cx| shell.read(cx).schema_found_words(id, at, cx))
+        .expect("the row's words");
+    assert!(details.starts_with("100% of 20 nodes · "), "{details}");
     let (lo, hi) = details
         .split(" · ")
-        .nth(1)
+        .nth(2)
         .and_then(|range| range.split_once(" to "))
         .unwrap_or_else(|| panic!("a range in {details:?}"));
     assert!(lo.ends_with(" +09:00"), "{details}");
