@@ -492,7 +492,20 @@ fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
             ..Guardrails::default()
         },
     );
-    assert!(options.safe_mode, "every session opens with safe mode on");
+    assert!(options.safe_mode, "a snapshot opens with safe mode on");
+    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
+
+    // A session open with safe mode off (the Query tab's pill) is loaded with
+    // it off, so the Overview never reopens the store.
+    let off = relatitor_core::session::Session::open(
+        &relatitor_core::engine::RelateEngine,
+        &relatitor_core::session::Location::Memory,
+        relatitor_core::session::OpenConfig::new(relatitor_core::session::SessionKind::Snapshot)
+            .with_safe_mode(false),
+    )
+    .unwrap();
+    let options = catalog_run_options(&off, &Guardrails::default());
+    assert!(!options.safe_mode, "the session's own safe mode");
     assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 }
 

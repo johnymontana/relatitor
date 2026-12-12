@@ -93,18 +93,13 @@ impl QueryGuardrails {
     /// "all rows". Values past the largest allowed are brought down to it.
     pub fn from_defaults(defaults: &Guardrails) -> Self {
         let fallback = Guardrails::default();
-        let timeout_secs = if defaults.timeout_secs == 0 {
-            fallback.timeout_secs
-        } else {
-            defaults.timeout_secs
-        };
         let row_limit = if defaults.row_limit == 0 {
             fallback.row_limit
         } else {
             defaults.row_limit
         };
         Self {
-            timeout: Duration::from_secs(u64::from(timeout_secs)).min(MAX_TIMEOUT),
+            timeout: defaults.timeout().min(MAX_TIMEOUT),
             row_limit: (row_limit as usize).min(MAX_ROW_LIMIT),
             namespace: Namespace::Data,
         }

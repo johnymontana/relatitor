@@ -49,8 +49,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// time moves.
 pub const ELAPSED_TICK: Duration = Duration::from_millis(100);
 
-/// The timeout a statement gets when none is set: the default of ADR-0048.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The timeout a statement gets when none is set: the default of ADR-0048,
+/// the core's one constant (issue #196).
+pub use relatitor_core::session::DEFAULT_TIMEOUT;
 
 /// Where a runner's statement is.
 #[derive(Debug, Clone, PartialEq)]
