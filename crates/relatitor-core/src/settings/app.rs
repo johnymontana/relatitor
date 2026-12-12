@@ -1,6 +1,7 @@
 //! Settings that belong to the app on this device, not to one database.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,10 @@ use crate::shell::ShellLayout;
 
 /// How many recently opened databases are remembered.
 pub const MAX_RECENTS: usize = 20;
+
+/// The default statement timeout, in seconds (ADR-0048). A timeout is always
+/// on: a zero in the settings is read as this.
+pub const DEFAULT_TIMEOUT_SECS: u32 = 30;
 
 /// The app's own settings. Stored in the settings store, `settings.rl` in the
 /// settings folder (ADR-0051).
@@ -93,7 +98,8 @@ pub enum ThemeChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guardrails {
-    /// Statement timeout in seconds. The design sets 30 s.
+    /// Statement timeout in seconds, 30 s by default. Never 0: a timeout is
+    /// always on, and 0 is read as [`DEFAULT_TIMEOUT_SECS`] (ADR-0048).
     pub timeout_secs: u32,
     /// Refuse an unbounded `MATCH` (Relate's `--safe`).
     pub safe_mode: bool,
@@ -101,10 +107,32 @@ pub struct Guardrails {
     pub row_limit: u32,
 }
 
+impl Guardrails {
+    /// The statement timeout. A zero `timeout_secs` gives the default, so the
+    /// timeout is never off (ADR-0048).
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.sanitized().timeout_secs))
+    }
+
+    /// The same guardrails with a zero timeout turned into
+    /// [`DEFAULT_TIMEOUT_SECS`]. Nothing else changes: a zero row limit still
+    /// means no display limit.
+    pub fn sanitized(self) -> Self {
+        Self {
+            timeout_secs: if self.timeout_secs == 0 {
+                DEFAULT_TIMEOUT_SECS
+            } else {
+                self.timeout_secs
+            },
+            ..self
+        }
+    }
+}
+
 impl Default for Guardrails {
     fn default() -> Self {
         Self {
-            timeout_secs: 30,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
             safe_mode: true,
             row_limit: 1000,
         }
@@ -216,6 +244,44 @@ mod tests {
         // Keychain entries are named after these (ADR-0034).
         assert_eq!(ModelProvider::Anthropic.as_str(), "anthropic");
         assert_eq!(ModelProvider::OpenAi.as_str(), "openai");
+    }
+
+    #[test]
+    fn sanitized_turns_a_zero_timeout_into_the_default() {
+        let zero = Guardrails {
+            timeout_secs: 0,
+            safe_mode: false,
+            row_limit: 0,
+        };
+        assert_eq!(
+            zero.sanitized(),
+            Guardrails {
+                timeout_secs: DEFAULT_TIMEOUT_SECS,
+                safe_mode: false,
+                row_limit: 0,
+            }
+        );
+        let set = Guardrails {
+            timeout_secs: 5,
+            safe_mode: true,
+            row_limit: 10,
+        };
+        assert_eq!(set.sanitized(), set);
+    }
+
+    #[test]
+    fn timeout_of_zero_guardrails_is_the_default() {
+        let zero = Guardrails {
+            timeout_secs: 0,
+            ..Guardrails::default()
+        };
+        assert_eq!(zero.timeout(), Duration::from_secs(30));
+        let set = Guardrails {
+            timeout_secs: 7,
+            ..Guardrails::default()
+        };
+        assert_eq!(set.timeout(), Duration::from_secs(7));
+        assert_eq!(Guardrails::default().timeout(), Duration::from_secs(30));
     }
 
     #[test]

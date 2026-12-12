@@ -107,8 +107,11 @@ pub(super) fn read_app(session: &dyn Rows) -> Result<AppSettings, SessionError> 
             .unwrap_or_default();
         let defaults = Guardrails::default();
         app.default_guardrails = Guardrails {
+            // A zero timeout is read as the default: the timeout is always on
+            // (ADR-0048).
             timeout_secs: int(at(1))
                 .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
                 .unwrap_or(defaults.timeout_secs),
             safe_mode: boolean(at(2)).unwrap_or(defaults.safe_mode),
             row_limit: int(at(3))
@@ -168,7 +171,8 @@ pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
         ),
         None => (Value::Null, Value::Null),
     };
-    let guardrails = app.default_guardrails;
+    // A zero timeout is written as the default (ADR-0048).
+    let guardrails = app.default_guardrails.sanitized();
     vec![
         statement(DELETE_APP, []),
         statement(DELETE_RECENTS, []),
