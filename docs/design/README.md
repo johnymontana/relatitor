@@ -12,7 +12,7 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 ## Status
 
-Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. No screen beyond the shell exists yet. Each tab and panel shows what it will hold and the milestone that builds it. M1 is next.
+Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. M1 is in progress: the Overview and Schema tabs and the Query tab, with its editor, completion, guardrails, parameters and result views, are built ([screens.md](screens.md) marks each part "Built"). Each tab and panel not built yet shows what it will hold and the milestone that builds it.
 
 Settled: the 51 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
 
