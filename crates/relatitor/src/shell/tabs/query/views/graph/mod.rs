@@ -238,8 +238,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             .as_ref()
             .map(|search| search.read(cx).text().to_owned())
             .unwrap_or_default();
-        let count = (!text.trim().is_empty())
-            .then(|| result_view::search(&model, &captions, &text).nodes.len());
+        let count = match_count(&model, &captions, &text);
         explore::apply_view(shell, id, &model, cx);
         count
     } else {
@@ -458,6 +457,16 @@ fn select_on_graph(
         surface.update(cx, |surface, _| surface.select(selection));
     }
     cx.notify();
+}
+
+/// How many nodes of `model` the search `text` finds against `captions`, or
+/// None when there is no search text. The search field's count shows it.
+fn match_count(
+    model: &GraphModel,
+    captions: &HashMap<String, String>,
+    text: &str,
+) -> Option<usize> {
+    (!text.trim().is_empty()).then(|| result_view::search(model, captions, text).nodes.len())
 }
 
 impl Shell {

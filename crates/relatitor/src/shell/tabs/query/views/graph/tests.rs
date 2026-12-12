@@ -1151,3 +1151,104 @@ fn the_exploring_actions_are_registered_without_shortcuts() {
         "Showing the first 100 neighbours. Expand a relationship group in the inspector for others."
     );
 }
+
+// ---- the search count follows a caption change (issue #250) ----------------
+
+/// Sets the search field's text and searches, as typing would.
+fn type_search(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        let search = s.query.get(id).unwrap().views.graph.search.clone().unwrap();
+        search.update(cx, |input, cx| input.set_text(text, cx));
+        s.search_graph(id, text, cx);
+    });
+    redraw(shell, cx);
+}
+
+/// Sets the caption property of `label` as the style panel's caption chips
+/// do: None is Auto.
+fn caption_by(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    label: &str,
+    property: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
+    let label = label.to_owned();
+    let property = property.map(str::to_owned);
+    shell.update(cx, |s, cx| {
+        s.change_preferences(
+            id,
+            move |p| p.graph_style.label_mut(&label).caption = property,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_caption_change_recounts_the_search_matches(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .is_some_and(|db| db.label_colours().is_some())),
+        "the preferences are loaded, so the style panel can change them"
+    );
+
+    // People are captioned by name: "Person 00" and so on.
+    type_search(&shell, id, "person", cx);
+    assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(10)));
+    let selected = query_graph(&shell, id, cx).selection().clone();
+    assert_eq!(selected.nodes.len(), 10);
+
+    // Captioned by age, no person's caption holds "person": the count says so
+    // at once, with no new result, and the selection is left alone.
+    caption_by(&shell, id, "Person", Some("age"), cx);
+    assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(0)));
+    assert_eq!(query_graph(&shell, id, cx).selection(), &selected);
+
+    // Back to Auto: the names again.
+    caption_by(&shell, id, "Person", None, cx);
+    assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(10)));
+
+    // With no search text there is no count, whatever the captions.
+    type_search(&shell, id, " ", cx);
+    assert_eq!(search_state(&shell, id, cx).1, None);
+    caption_by(&shell, id, "Person", Some("age"), cx);
+    assert_eq!(search_state(&shell, id, cx).1, None);
+}
+
+#[test]
+fn match_count_counts_only_with_search_text() {
+    use relatitor_core::graph::GraphNode;
+    use std::collections::HashMap;
+
+    let mut model = GraphModel::new();
+    let node = |id: &str, caption: &str| GraphNode {
+        id: id.into(),
+        labels: vec!["Person".into()],
+        caption: caption.into(),
+        slot: 0,
+        size: 1.,
+        pinned: None,
+        amount: None,
+    };
+    model
+        .add(vec![node("1", "Ada"), node("2", "Grace")], Vec::new())
+        .unwrap();
+    let mut captions = HashMap::new();
+    assert_eq!(super::match_count(&model, &captions, ""), None);
+    assert_eq!(super::match_count(&model, &captions, "  "), None);
+    assert_eq!(super::match_count(&model, &captions, "a"), Some(2));
+    assert_eq!(super::match_count(&model, &captions, "ADA"), Some(1));
+    // The full captions win over the drawn ones.
+    captions.insert("2".to_owned(), "Grace Hopper".to_owned());
+    assert_eq!(super::match_count(&model, &captions, "hop"), Some(1));
+    assert_eq!(super::match_count(&model, &captions, "zz"), Some(0));
+}
