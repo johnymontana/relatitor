@@ -241,3 +241,121 @@ fn each_theme_knows_its_appearance() {
     assert_eq!(Theme::for_appearance(Appearance::Dark), Theme::dark());
     assert_eq!(Theme::for_appearance(Appearance::Light), Theme::light());
 }
+
+/// The two caption colours NVL 2.1.2 chooses between (`Mi` and `Ni` in
+/// `@neo4j-nvl/base`): for each node fill it draws the caption in whichever has the
+/// higher contrast (`textColorForBackground`, tinycolor's `mostReadable`). NVL
+/// ignores the theme's label inks (ADR-0017); these are its own.
+const NVL_CAPTION_DARK: Rgba = gpui::Rgba {
+    r: 0x1a as f32 / 255.,
+    g: 0x1b as f32 / 255.,
+    b: 0x1d as f32 / 255.,
+    a: 1.,
+};
+const NVL_CAPTION_LIGHT: Rgba = gpui::Rgba {
+    r: 1.,
+    g: 1.,
+    b: 1.,
+    a: 1.,
+};
+
+/// WCAG 2 relative luminance of an opaque colour.
+fn luminance(c: Rgba) -> f32 {
+    let channel = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+/// WCAG 2 contrast ratio between two opaque colours, 1 to 21.
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The caption colour NVL draws on `fill`, and its contrast.
+fn nvl_caption(fill: Rgba) -> (&'static str, f32) {
+    let dark = contrast(fill, NVL_CAPTION_DARK);
+    let light = contrast(fill, NVL_CAPTION_LIGHT);
+    if dark >= light {
+        ("#1A1B1D", dark)
+    } else {
+        ("#FFFFFF", light)
+    }
+}
+
+#[test]
+fn contrast_follows_wcag() {
+    let black = gpui::Rgba {
+        r: 0.,
+        g: 0.,
+        b: 0.,
+        a: 1.,
+    };
+    assert!((contrast(black, NVL_CAPTION_LIGHT) - 21.).abs() < 0.01);
+    assert!((contrast(NVL_CAPTION_LIGHT, NVL_CAPTION_LIGHT) - 1.).abs() < 0.001);
+}
+
+/// NVL's caption contrast on every label slot and the neutral, in both themes,
+/// as recorded in `docs/design/tokens.md`, "NVL caption contrast (issue #123)".
+/// Each entry: the caption colour NVL picks, and the ratio to one decimal.
+#[test]
+fn nvl_caption_contrast_is_as_recorded() {
+    let recorded: [(Theme, [(&str, f32); LABEL_SLOTS + 1]); 2] = [
+        (Theme::dark(), RECORDED_DARK),
+        (Theme::light(), RECORDED_LIGHT),
+    ];
+    for (theme, expected) in recorded {
+        let measured: Vec<(&str, f32)> = (0..=LABEL_SLOTS)
+            .map(|slot| {
+                let (ink, ratio) = nvl_caption(theme.label(slot).fill);
+                (ink, (ratio * 10.).round() / 10.)
+            })
+            .collect();
+        assert_eq!(measured, expected, "{:?}", theme.appearance);
+    }
+}
+
+const RECORDED_DARK: [(&str, f32); LABEL_SLOTS + 1] = [
+    ("#1A1B1D", 6.6),
+    ("#FFFFFF", 4.2),
+    ("#1A1B1D", 6.0),
+    ("#1A1B1D", 6.7),
+    ("#FFFFFF", 4.3),
+    ("#1A1B1D", 6.3),
+    ("#1A1B1D", 4.4),
+    ("#FFFFFF", 4.3),
+    ("#1A1B1D", 5.4),
+];
+const RECORDED_LIGHT: [(&str, f32); LABEL_SLOTS + 1] = [
+    ("#1A1B1D", 4.4),
+    ("#1A1B1D", 5.0),
+    ("#FFFFFF", 6.5),
+    ("#1A1B1D", 5.0),
+    ("#FFFFFF", 6.6),
+    ("#1A1B1D", 4.7),
+    ("#FFFFFF", 6.1),
+    ("#FFFFFF", 6.5),
+    ("#FFFFFF", 4.4),
+];
+
+/// The slots (1 to 8, then 9 for the neutral) where NVL's caption falls below WCAG
+/// AA for body text, 4.5 to 1, and below 3 to 1, measured without rounding.
+#[test]
+fn nvl_caption_slots_below_aa_are_as_recorded() {
+    let below = |theme: &Theme, limit: f32| -> Vec<usize> {
+        (0..=LABEL_SLOTS)
+            .filter(|&slot| nvl_caption(theme.label(slot).fill).1 < limit)
+            .map(|slot| slot + 1)
+            .collect()
+    };
+    let (dark, light) = (Theme::dark(), Theme::light());
+    assert_eq!(below(&dark, 4.5), [2, 5, 7, 8]);
+    assert_eq!(below(&light, 4.5), [1, 9]);
+    assert_eq!(below(&dark, 3.), Vec::<usize>::new());
+    assert_eq!(below(&light, 3.), Vec::<usize>::new());
+}

@@ -199,3 +199,23 @@ The app's copy of every token is in `crates/relatitor/src/theme/tokens.rs`, with
   color-scheme:dark;
 }
 ```
+
+## NVL caption contrast (issue #123)
+
+NVL 2.1.2 draws node captions itself and does not use the label inks (`--k1` to `--k-other`). For each node fill it picks whichever of its own two caption colours, near-black `#1A1B1D` or white `#FFFFFF`, has the higher contrast (`textColorForBackground` in `@neo4j-nvl/base`). The page passes only the fill, so the caption colour is NVL's, not the theme's. The table gives the colour NVL picks on each label fill and the WCAG 2 contrast ratio, to one decimal. `crates/relatitor/src/theme/token_tests.rs` computes these and fails if they change.
+
+| Slot | Dark fill | NVL caption | Ratio | Design ink | Light fill | NVL caption | Ratio | Design ink |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `#06b1c0` | `#1A1B1D` | 6.6 | `#002B43` | `#008ca7` | `#1A1B1D` | 4.4 | `#FCF9F6` |
+| 2 | `#c16302` | `#FFFFFF` | 4.2 | `#FCF9F6` | `#db6b04` | `#1A1B1D` | 5.0 | `#FCF9F6` |
+| 3 | `#ac85eb` | `#1A1B1D` | 6.0 | `#002B43` | `#7444b4` | `#FFFFFF` | 6.5 | `#FCF9F6` |
+| 4 | `#6bb251` | `#1A1B1D` | 6.7 | `#002B43` | `#2f9f3d` | `#1A1B1D` | 5.0 | `#FCF9F6` |
+| 5 | `#c1558a` | `#FFFFFF` | 4.3 | `#FCF9F6` | `#a62b6d` | `#FFFFFF` | 6.6 | `#FCF9F6` |
+| 6 | `#c19600` | `#1A1B1D` | 6.3 | `#002B43` | `#ae7c02` | `#1A1B1D` | 4.7 | `#FCF9F6` |
+| 7 | `#2784d5` | `#1A1B1D` | 4.4 | `#FCF9F6` | `#0161bd` | `#FFFFFF` | 6.1 | `#FCF9F6` |
+| 8 | `#ca5551` | `#FFFFFF` | 4.3 | `#FCF9F6` | `#b02a2d` | `#FFFFFF` | 6.5 | `#FCF9F6` |
+| Neutral | `#7d93a0` | `#1A1B1D` | 5.4 | `#002B43` | `#7b7876` | `#FFFFFF` | 4.4 | `#FCF9F6` |
+
+Below 4.5 to 1 (WCAG AA for body text): slots 2, 5, 7 and 8 in dark, and slot 1 and the neutral in light. No slot falls below 3 to 1 (AA for large text) in either theme; the lowest is 4.2, slot 2 in dark.
+
+NVL's choice also differs from the design ink on five fills: slot 7 in dark, and slots 1, 2, 4 and 6 in light, where NVL draws near-black and the design ink is cream. Captions on the graph therefore do not always match the label colours drawn elsewhere, such as legend pills. #30 uses this result.
