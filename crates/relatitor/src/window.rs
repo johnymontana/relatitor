@@ -29,14 +29,12 @@ pub fn window_title() -> SharedString {
 #[cfg(debug_assertions)]
 const START_VAR: &str = "RELATITOR_SHELL_START";
 
-/// The settings store and the layout saved in it, or defaults if there is none.
-fn saved_layout() -> (Option<SettingsStore>, ShellLayout) {
-    let store = match SettingsStore::open_default() {
-        Ok(store) => store,
-        Err(err) => {
-            log::warn!("shell: settings unavailable, sizes will not be saved: {err}");
-            return (None, ShellLayout::default());
-        }
+/// The settings store for this run ([`crate::settings_dir`]) and the layout saved
+/// in it, or defaults if there is none.
+fn saved_layout(cx: &App) -> (Option<SettingsStore>, ShellLayout) {
+    let Some(store) = crate::settings_dir::store(cx) else {
+        log::warn!("shell: settings unavailable, sizes will not be saved");
+        return (None, ShellLayout::default());
     };
     let layout = match store.load_app() {
         Ok(loaded) => loaded.value.shell.sanitized(),
@@ -110,7 +108,7 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
 /// Opens the main window.
 pub fn open_main_window(cx: &mut App) {
     cx.bind_keys(shell::key_bindings());
-    let (store, layout) = saved_layout();
+    let (store, layout) = saved_layout(cx);
     let options = window_options(opening_bounds(layout.window.as_ref(), cx));
     cx.open_window(options, move |window, cx| {
         let appearance = theme::observe_system_appearance(window);

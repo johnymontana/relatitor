@@ -1,11 +1,19 @@
 //! The app's own state on this device: app settings and per-database preferences.
 //!
-//! Files live in the platform config folder ([`SettingsStore::open_default`]):
+//! Files live in one settings folder ([`SettingsStore::open`]):
 //!
 //! ```text
 //! settings.json                 app settings
 //! databases/<key>.json          preferences for one store, see StoreIdentity::key
 //! ```
+//!
+//! The folder is the platform config folder ([`default_root`]) unless it is
+//! overridden for a run, by the app's `--settings-dir` flag or the
+//! [`SETTINGS_DIR_ENV`] environment variable; the flag wins ([`resolve_root`],
+//! issue #126). Tests, manual checks and agent runs use the override with a
+//! temporary folder, so that they never touch the real one. The override always
+//! names a folder, never a file: the Relate settings store of ADR-0051 (issue #137)
+//! keeps its `.rl` file inside it. The keychain is not affected by it.
 //!
 //! Each file carries a `schema_version`, is written atomically and is migrated when
 //! loaded. A file that cannot be used is moved aside as `<name>.corrupt-<seconds>`,
@@ -29,7 +37,9 @@ mod database;
 mod file;
 mod secrets;
 
+use std::ffi::OsStr;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -60,6 +70,79 @@ pub const DATABASE_SCHEMA_VERSION: u64 = file::current_version(DATABASE_MIGRATIO
 
 const APP_FILE: &str = "settings.json";
 const DATABASES_DIR: &str = "databases";
+
+/// The environment variable that overrides the settings folder for a run. The
+/// app's `--settings-dir` flag does the same and wins over it.
+pub const SETTINGS_DIR_ENV: &str = "RELATITOR_SETTINGS_DIR";
+
+/// Where the settings folder for a run came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootSource {
+    /// The app's `--settings-dir` flag.
+    Flag,
+    /// The [`SETTINGS_DIR_ENV`] environment variable.
+    Environment,
+    /// The platform config folder, [`default_root`].
+    Platform,
+}
+
+impl RootSource {
+    /// Whether the folder was given for this run rather than being the platform's.
+    pub fn is_override(self) -> bool {
+        !matches!(self, Self::Platform)
+    }
+}
+
+impl fmt::Display for RootSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Flag => "--settings-dir",
+            Self::Environment => SETTINGS_DIR_ENV,
+            Self::Platform => "the platform",
+        })
+    }
+}
+
+/// The settings folder for a run, and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRoot {
+    /// The folder. Absolute when it came from an override; not canonicalized,
+    /// because it may not exist yet.
+    pub path: PathBuf,
+    /// Where the folder came from.
+    pub source: RootSource,
+}
+
+/// Chooses the settings folder for a run. Reads nothing from the process: the
+/// caller passes the flag's value, the environment variable's value and the
+/// current folder, so every rule can be tested on any platform.
+///
+/// - The flag wins over the environment variable.
+/// - An empty environment variable is ignored.
+/// - A relative path is taken from `cwd`.
+/// - With neither, the platform config folder, or [`SettingsError::NoConfigDir`].
+pub fn resolve_root(
+    flag: Option<&Path>,
+    env: Option<&OsStr>,
+    cwd: &Path,
+) -> Result<SettingsRoot, SettingsError> {
+    let given = flag.map(|path| (path, RootSource::Flag)).or_else(|| {
+        env.filter(|value| !value.is_empty())
+            .map(|value| (Path::new(value), RootSource::Environment))
+    });
+    match given {
+        Some((path, source)) => Ok(SettingsRoot {
+            path: cwd.join(path),
+            source,
+        }),
+        None => default_root()
+            .map(|path| SettingsRoot {
+                path,
+                source: RootSource::Platform,
+            })
+            .ok_or(SettingsError::NoConfigDir),
+    }
+}
 
 /// Why settings could not be read or written.
 #[derive(Debug)]
@@ -99,13 +182,35 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// A store in the platform config folder: a `Relatitor` folder under Application
-    /// Support on macOS, the roaming app data folder on Windows, or the XDG config
-    /// folder on Linux. Nothing is created until something is saved.
-    pub fn open_default() -> Result<Self, SettingsError> {
-        default_root()
-            .map(Self::at)
-            .ok_or(SettingsError::NoConfigDir)
+    /// The store for this run. `flag` is the app's `--settings-dir` value; the
+    /// [`SETTINGS_DIR_ENV`] variable is read from the process environment and a
+    /// relative path is taken from the current folder. See [`Self::open_with`].
+    pub fn open(flag: Option<&Path>) -> Result<(Self, RootSource), SettingsError> {
+        let env = std::env::var_os(SETTINGS_DIR_ENV);
+        // Without a current folder a relative override stays relative, which the
+        // operating system resolves the same way when the folder is used.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        Self::open_with(flag, env.as_deref(), &cwd)
+    }
+
+    /// The store in the folder [`resolve_root`] chooses. An overridden folder is
+    /// created, with its parents, if it is missing. The platform config folder (a
+    /// `Relatitor` folder under Application Support on macOS, the roaming app data
+    /// folder on Windows, or the XDG config folder on Linux) is not: nothing is
+    /// created there until something is saved.
+    pub fn open_with(
+        flag: Option<&Path>,
+        env: Option<&OsStr>,
+        cwd: &Path,
+    ) -> Result<(Self, RootSource), SettingsError> {
+        let SettingsRoot { path, source } = resolve_root(flag, env, cwd)?;
+        if source.is_override() {
+            fs::create_dir_all(&path).map_err(|source| SettingsError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Ok((Self::at(path), source))
     }
 
     /// A store in `root`. Tests use a temporary folder.
@@ -202,6 +307,80 @@ mod tests {
             let root = root.to_string_lossy().to_lowercase();
             assert!(root.contains("relatitor"), "{root:?}");
         }
+    }
+
+    /// An absolute folder on every platform, for the resolver tests. Nothing is
+    /// created there: the resolver only joins paths.
+    fn cwd() -> PathBuf {
+        std::env::temp_dir().join("relatitor-resolve-cwd")
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_environment() {
+        let flag = cwd().join("from-flag");
+        let env = cwd().join("from-env");
+        let root = resolve_root(Some(&flag), Some(env.as_os_str()), &cwd()).unwrap();
+        assert_eq!(root.path, flag);
+        assert_eq!(root.source, RootSource::Flag);
+    }
+
+    #[test]
+    fn the_environment_is_used_without_a_flag() {
+        let env = cwd().join("from-env");
+        let root = resolve_root(None, Some(env.as_os_str()), &cwd()).unwrap();
+        assert_eq!(root.path, env);
+        assert_eq!(root.source, RootSource::Environment);
+    }
+
+    #[test]
+    fn an_empty_environment_variable_is_ignored() {
+        let root = resolve_root(None, Some(OsStr::new("")), &cwd());
+        match default_root() {
+            Some(platform) => {
+                let root = root.unwrap();
+                assert_eq!(root.path, platform);
+                assert_eq!(root.source, RootSource::Platform);
+            }
+            None => assert!(matches!(root, Err(SettingsError::NoConfigDir))),
+        }
+    }
+
+    #[test]
+    fn relative_paths_are_taken_from_the_current_folder() {
+        let rel = Path::new("rel").join("settings");
+        let root = resolve_root(Some(&rel), None, &cwd()).unwrap();
+        assert_eq!(root.path, cwd().join("rel").join("settings"));
+        assert!(root.path.is_absolute());
+
+        let root = resolve_root(None, Some(rel.as_os_str()), &cwd()).unwrap();
+        assert_eq!(root.path, cwd().join("rel").join("settings"));
+        assert_eq!(root.source, RootSource::Environment);
+    }
+
+    #[test]
+    fn without_an_override_the_platform_folder_is_used() {
+        let root = resolve_root(None, None, &cwd());
+        match default_root() {
+            Some(platform) => {
+                let root = root.unwrap();
+                assert_eq!(root.path, platform);
+                assert_eq!(root.source, RootSource::Platform);
+                assert!(!root.source.is_override());
+            }
+            None => assert!(matches!(root, Err(SettingsError::NoConfigDir))),
+        }
+    }
+
+    #[test]
+    fn sources_name_themselves_for_the_start_up_line() {
+        assert_eq!(RootSource::Flag.to_string(), "--settings-dir");
+        assert_eq!(
+            RootSource::Environment.to_string(),
+            "RELATITOR_SETTINGS_DIR"
+        );
+        assert_eq!(RootSource::Platform.to_string(), "the platform");
+        assert!(RootSource::Flag.is_override());
+        assert!(RootSource::Environment.is_override());
     }
 
     #[test]

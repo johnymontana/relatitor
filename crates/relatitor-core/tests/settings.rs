@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use relatitor_core::settings::{
     AppSettings, ColourSlot, DatabasePreferences, DocumentMapping, Lens, MemorySecrets,
-    ModelChoice, ModelProvider, PropertyRef, SavedQuery, SecretKey, SecretValue, Secrets,
-    SettingsStore, StoreIdentity, ThemeChoice,
+    ModelChoice, ModelProvider, PropertyRef, RootSource, SavedQuery, SecretKey, SecretValue,
+    Secrets, SettingsError, SettingsStore, StoreIdentity, ThemeChoice, default_root,
 };
 use relatitor_core::shell::{Rect, ShellLayout, WindowPlacement};
 
@@ -296,6 +296,103 @@ fn api_keys_go_through_secrets_not_settings() {
         secrets.get(key).unwrap().unwrap().expose(),
         "sk-kept-in-the-keychain"
     );
+}
+
+/// What is in a folder: each file's path below it, its size and a hash of its bytes,
+/// in order. `None` when the folder does not exist. Only reads.
+fn snapshot(root: &std::path::Path) -> Option<Vec<(std::path::PathBuf, u64, u64)>> {
+    use std::hash::{DefaultHasher, Hasher};
+    if !root.exists() {
+        return None;
+    }
+    let mut files: Vec<_> = walk(root)
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap_or_default();
+            let mut hasher = DefaultHasher::new();
+            hasher.write(&bytes);
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            (relative, bytes.len() as u64, hasher.finish())
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+#[test]
+fn an_override_folder_is_created_and_holds_everything_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("nested").join("new");
+    assert!(!dir.exists());
+    let real = default_root();
+    let before = real.as_deref().and_then(snapshot);
+
+    let (store, source) = SettingsStore::open_with(Some(&dir), None, tmp.path()).unwrap();
+    assert_eq!(source, RootSource::Flag);
+    assert_eq!(store.root(), dir);
+    assert!(dir.is_dir(), "the folder is created when it is missing");
+
+    let mut app = AppSettings::default();
+    app.shell.sidebar.width = 280.;
+    app.push_recent(tmp.path().join("news.rl"));
+    store.save_app(&app).unwrap();
+    let id = StoreIdentity::new(tmp.path().join("news.rl"), Some("store-1".into()));
+    store.save_database(&id, &sample_preferences()).unwrap();
+
+    assert!(dir.join("settings.json").is_file());
+    assert!(store.database_path(&id).starts_with(&dir));
+    assert!(store.database_path(&id).is_file());
+    let loaded = store.load_app().unwrap().value;
+    assert_eq!(loaded.shell.sidebar.width, 280.);
+    assert_eq!(loaded.recents.len(), 1);
+
+    // The real settings folder is read, never written: its listing and every
+    // file's bytes are the same as before.
+    assert_eq!(real.as_deref().and_then(snapshot), before);
+}
+
+#[test]
+fn an_override_from_the_environment_or_a_relative_path_is_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_dir = tmp.path().join("from-env");
+    let (store, source) =
+        SettingsStore::open_with(None, Some(env_dir.as_os_str()), tmp.path()).unwrap();
+    assert_eq!(source, RootSource::Environment);
+    assert_eq!(store.root(), env_dir);
+    assert!(env_dir.is_dir());
+
+    // Both given: only the flag's folder is used and created.
+    let flag_dir = tmp.path().join("from-flag");
+    let unused = tmp.path().join("unused-env");
+    let (store, source) =
+        SettingsStore::open_with(Some(&flag_dir), Some(unused.as_os_str()), tmp.path()).unwrap();
+    assert_eq!(source, RootSource::Flag);
+    assert_eq!(store.root(), flag_dir);
+    assert!(flag_dir.is_dir());
+    assert!(!unused.exists());
+
+    // A relative path is taken from the current folder.
+    let relative = std::path::Path::new("rel").join("settings");
+    let (store, _) = SettingsStore::open_with(Some(&relative), None, tmp.path()).unwrap();
+    assert_eq!(store.root(), tmp.path().join("rel").join("settings"));
+    store.save_app(&AppSettings::default()).unwrap();
+    assert!(
+        tmp.path()
+            .join("rel")
+            .join("settings")
+            .join("settings.json")
+            .is_file()
+    );
+}
+
+#[test]
+fn an_override_that_names_a_file_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings.rl");
+    fs::write(&file, b"not a folder").unwrap();
+    let err = SettingsStore::open_with(Some(&file), None, tmp.path()).unwrap_err();
+    assert!(matches!(err, SettingsError::Io { .. }), "{err}");
+    assert_eq!(fs::read(&file).unwrap(), b"not a folder");
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

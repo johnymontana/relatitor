@@ -7,23 +7,27 @@ mod gallery;
 mod graph;
 mod icons;
 mod popup_probe;
+mod settings_dir;
 mod shell;
 mod theme;
 mod typography;
 mod ui;
 mod window;
 
+use std::path::PathBuf;
+
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
 
 actions!(relatitor, [Quit]);
 
-const USAGE: &str =
-    "usage: relatitor [--gallery [section]] [--theme auto|dark|light] [--selftest ...]
+const USAGE: &str = "usage: relatitor [--gallery [section]] [--theme auto|dark|light] [--settings-dir DIR] [--selftest ...]
 
   --gallery [section]     open the theme gallery (a debug view) instead of the main window,
                           showing one section if named (see the gallery's switcher)
   --theme auto|dark|light use this theme for this run only; the saved choice is unchanged
+  --settings-dir DIR      keep settings in DIR for this run (created if missing);
+                          RELATITOR_SETTINGS_DIR does the same, the flag wins
   --key-probe             open the keyboard probe: what GPUI and the graph page each receive";
 
 /// What the command line asks for.
@@ -35,6 +39,8 @@ struct Args {
     gallery_section: Option<usize>,
     /// A theme for this run only.
     theme: Option<ThemeChoice>,
+    /// The settings folder for this run (`--settings-dir`), see [`settings_dir`].
+    settings_dir: Option<PathBuf>,
     /// Run the graph surface self-test instead of opening the main window.
     selftest: Option<graph::SelfTestOptions>,
     /// Open the keyboard probe (ADR-0010) instead of the main window.
@@ -69,6 +75,13 @@ impl Args {
                         "light" => ThemeChoice::Light,
                         other => return Err(format!("unknown theme {other:?}")),
                     });
+                }
+                "--settings-dir" => {
+                    let value = args
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .ok_or("--settings-dir needs a folder")?;
+                    parsed.settings_dir = Some(PathBuf::from(value));
                 }
                 flag if flag.starts_with("--selftest") => parsed
                     .selftest
@@ -106,6 +119,7 @@ fn main() {
     let app = gpui_platform::application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         typography::register_fonts(cx);
+        settings_dir::init(args.settings_dir.clone(), cx);
         theme::init(args.theme, cx);
         ui::init(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
@@ -153,6 +167,7 @@ mod tests {
                 gallery: true,
                 gallery_section: None,
                 theme: Some(ThemeChoice::Light),
+                settings_dir: None,
                 selftest: None,
                 key_probe: false,
                 popup_probe: None,
@@ -197,6 +212,44 @@ mod tests {
         let args = parse(&["--popup-probe", "--popup-probe-manual"]).unwrap();
         assert!(args.popup_probe.unwrap().manual);
         assert!(parse(&["--popup-probe-shots"]).is_err());
+    }
+
+    #[test]
+    fn settings_dir_flag() {
+        let args = parse(&["--settings-dir", "rel/settings"]).unwrap();
+        assert_eq!(args.settings_dir, Some(PathBuf::from("rel/settings")));
+        assert_eq!(
+            parse(&["--settings-dir"]),
+            Err("--settings-dir needs a folder".to_string())
+        );
+        assert!(parse(&["--settings-dir", ""]).is_err());
+    }
+
+    #[test]
+    fn settings_dir_goes_with_every_mode() {
+        let dir = Some(PathBuf::from("s"));
+        let args = parse(&["--selftest", "--settings-dir", "s"]).unwrap();
+        assert!(args.selftest.is_some());
+        assert_eq!(args.settings_dir, dir);
+        let args = parse(&["--settings-dir", "s", "--key-probe"]).unwrap();
+        assert!(args.key_probe);
+        assert_eq!(args.settings_dir, dir);
+        let args = parse(&["--popup-probe", "--settings-dir", "s"]).unwrap();
+        assert!(args.popup_probe.is_some());
+        assert_eq!(args.settings_dir, dir);
+        let args = parse(&["--gallery", "--settings-dir", "s"]).unwrap();
+        assert!(args.gallery);
+        assert_eq!(args.gallery_section, None, "the folder is not a section");
+        assert_eq!(args.settings_dir, dir);
+        let args = parse(&["--gallery", "buttons", "--settings-dir", "s"]).unwrap();
+        assert!(args.gallery_section.is_some());
+        assert_eq!(args.settings_dir, dir);
+    }
+
+    #[test]
+    fn the_usage_names_the_flag_and_the_variable() {
+        assert!(USAGE.contains("--settings-dir DIR"));
+        assert!(USAGE.contains(relatitor_core::settings::SETTINGS_DIR_ENV));
     }
 
     #[test]
