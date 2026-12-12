@@ -7,7 +7,8 @@
 #   cargo fmt --all --check
 #   cargo clippy --workspace --all-targets -- -D warnings
 #   cargo build --workspace
-#   cargo test --workspace
+#   cargo run -p relatitor-core --example build_fixtures   (scripts/build-fixtures.sh)
+#   cargo test --workspace                                 (RELATITOR_REQUIRE_FIXTURES=1)
 #
 # A formatting error, a clippy warning, a build error or a failing test fails the
 # job. Clippy and the tests still run after an earlier step fails, so one run
@@ -18,9 +19,14 @@
 # `allowed-to-fail: true` on its matrix entry and write the reason next to it.
 #
 # The toolchain comes from rust-toolchain.toml (ADR-0003). The workspace does not
-# build the graph surface spike. The `relate` CLI is not installed on the runners,
-# so any test that needs a fixture built with it must skip, with a message saying
-# why, when the CLI is missing.
+# build the graph surface spike.
+#
+# Test fixtures (issue #107): the job builds them into fixtures/out with the
+# embedded engine before the tests, and the tests run with
+# RELATITOR_REQUIRE_FIXTURES=1, so a missing fixture fails the run instead of
+# skipping, and a broken fixture source fails the fixture build step. The `relate`
+# CLI is not installed on the runners: only the checks that compare with the CLI
+# skip, with a message saying why.
 #
 # Release builds, signing and packaging are out of scope here.
 
@@ -156,6 +162,14 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo build --workspace --locked
 
+      # The fixtures, built in process with the embedded engine (no relate CLI).
+      # A statement that fails in fixtures/src fails this step.
+      - name: Build the test fixtures
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo run -p relatitor-core --example build_fixtures --locked
+
       - name: Test
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        env:
+          RELATITOR_REQUIRE_FIXTURES: "1"
         run: cargo test --workspace --locked
