@@ -12,16 +12,21 @@
 //!   engine produces every row; [`convert::result_set`] keeps at most the
 //!   limit and records how many there were.
 //! - **Safe mode.** `OpenOptions::safe_mode`, fixed when a store is opened.
-//!   When a statement asks for the other setting, a read-only session on disk
-//!   opens the store again with it. A store in memory, and a writer, cannot
-//!   be reopened without losing data or the lease, so they refuse the change.
+//!   When a statement asks for the other setting, or the session is asked to
+//!   reopen ([`EngineSession::reopen`]), a read-only session on disk opens the
+//!   store again with it, which for a snapshot loads the store as it is now.
+//!   A store in memory, and a writer, cannot be reopened without losing data
+//!   or the lease, so they refuse the change. Each (re)open records when the
+//!   store was loaded ([`EngineSession::loaded_at`]).
 //! - **Namespace.** `Connection::set_namespace`, between statements.
 //! - **Read-only.** A read-only open refuses writes, and the session also
 //!   sets the connection's access mode to read, so a write is refused before
-//!   any work with a typed code.
+//!   any work with a typed code. Safe mode checks a statement's shape first,
+//!   so a write it refuses on a read-only session is classified and reported
+//!   as the read-only refusal it also is.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use relate::{AccessMode, Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures};
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
@@ -115,6 +120,7 @@ impl Engine for RelateEngine {
             store: store.clone(),
             config,
             handle: Some(handle),
+            loaded_at: SystemTime::now(),
         }))
     }
 }
@@ -265,30 +271,47 @@ struct RelateSession {
     config: OpenConfig,
     /// `None` after a reopen failed; the next statement tries again.
     handle: Option<Handle>,
+    /// When the store was last loaded: at open, and at each reopen.
+    loaded_at: SystemTime,
 }
 
 impl RelateSession {
     /// The open handle, reopened first if safe mode has to change.
     fn handle(&mut self, safe_mode: bool) -> Result<&mut Handle, SessionError> {
         if safe_mode != self.config.safe_mode || self.handle.is_none() {
-            let reopenable =
-                self.config.kind.is_read_only() && self.store.form != StoreForm::Memory;
-            if !reopenable && self.handle.is_some() {
-                return Err(SessionError::Unsupported {
-                    message: format!(
-                        "safe mode is {} for this session and can only change when the store \
-                         is opened again; a store in memory or a writer cannot be",
-                        if self.config.safe_mode { "on" } else { "off" }
-                    ),
-                });
+            if !self.reopenable() && self.handle.is_some() {
+                return Err(self.cannot_reopen());
             }
-            // Release the old handle before loading the store again.
-            self.handle = None;
-            let config = self.config.with_safe_mode(safe_mode);
-            self.handle = Some(Handle::open(&self.store, config)?);
-            self.config = config;
+            self.open_again(safe_mode)?;
         }
         Ok(self.handle.as_mut().expect("the handle was just opened"))
+    }
+
+    /// Whether the store can be opened again without losing anything: a
+    /// read-only session on a store on disk.
+    fn reopenable(&self) -> bool {
+        self.config.kind.is_read_only() && self.store.form != StoreForm::Memory
+    }
+
+    fn cannot_reopen(&self) -> SessionError {
+        SessionError::Unsupported {
+            message: format!(
+                "safe mode is {} for this session and can only change when the store \
+                 is opened again; a store in memory or a writer cannot be",
+                if self.config.safe_mode { "on" } else { "off" }
+            ),
+        }
+    }
+
+    /// Releases the handle and opens the store again with `safe_mode`.
+    fn open_again(&mut self, safe_mode: bool) -> Result<(), SessionError> {
+        // Release the old handle before loading the store again.
+        self.handle = None;
+        let config = self.config.with_safe_mode(safe_mode);
+        self.handle = Some(Handle::open(&self.store, config)?);
+        self.config = config;
+        self.loaded_at = SystemTime::now();
+        Ok(())
     }
 
     fn path(&self) -> Option<PathBuf> {
@@ -297,6 +320,21 @@ impl RelateSession {
 }
 
 impl EngineSession for RelateSession {
+    fn safe_mode(&self) -> bool {
+        self.config.safe_mode
+    }
+
+    fn loaded_at(&self) -> SystemTime {
+        self.loaded_at
+    }
+
+    fn reopen(&mut self, safe_mode: bool) -> Result<(), SessionError> {
+        if !self.reopenable() {
+            return Err(self.cannot_reopen());
+        }
+        self.open_again(safe_mode)
+    }
+
     fn run(
         &mut self,
         statement: &str,
@@ -306,6 +344,7 @@ impl EngineSession for RelateSession {
     ) -> Result<ResultSet, SessionError> {
         let params = engine_params(params)?;
         let path = self.path();
+        let read_only = self.config.kind.is_read_only();
         let handle = self.handle(options.safe_mode)?;
         set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
         handle.conn.set_statement_timeout(options.timeout);
@@ -315,9 +354,34 @@ impl EngineSession for RelateSession {
         cancel.on_cancel(move || engine_token.cancel());
         let result = handle
             .conn
-            .query_with_params_cancellable(statement, params, token)
-            .map_err(|err| session_error(&err, path.as_deref()))?;
-        Ok(convert::result_set(&result, options.row_limit))
+            .query_with_params_cancellable(statement, params.clone(), token)
+            .map_err(|err| session_error(&err, path.as_deref()));
+        match result {
+            Ok(result) => Ok(convert::result_set(&result, options.row_limit)),
+            // Safe mode checks a statement's shape before the read-only access
+            // mode checks that it writes, so `CREATE (n)` on a read-only
+            // session is refused by safe mode first. Whatever its shape, a
+            // write cannot run here: say so, as the engine does with safe
+            // mode off.
+            Err(
+                err @ SessionError::Rejected {
+                    reason: Rejection::SafeMode,
+                    ..
+                },
+            ) if read_only => {
+                if writes(&mut handle.conn, statement, params) {
+                    Err(SessionError::Rejected {
+                        reason: Rejection::ReadOnly,
+                        code: Some("Neo.ClientError.Statement.AccessMode".into()),
+                        message: "the statement writes, and the session is read-only".into(),
+                        span: None,
+                    })
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError> {
@@ -380,6 +444,41 @@ impl EngineSession for RelateSession {
             .map(|_| ())
             .map_err(|err| session_error(&err, path.as_deref()))
     }
+}
+
+/// Whether `statement` writes: the engine's classification when it gives one,
+/// otherwise a write clause among its keywords. Safe mode refuses to classify
+/// the shapes it refuses to run (Relate 1.6.0), so for those the keywords
+/// decide: `CREATE`, `MERGE`, `SET`, `DELETE`, `DETACH`, `REMOVE` or `DROP`,
+/// read with the tokenizer, so a word in a string or a comment does not count.
+/// The read access mode is lifted while the statement is classified, as for
+/// Explain; a read-only store still cannot be written, and classifying changes
+/// nothing.
+fn writes(
+    conn: &mut relate::Connection,
+    statement: &str,
+    params: std::collections::BTreeMap<String, relate::Value>,
+) -> bool {
+    conn.set_access_mode(AccessMode::Write);
+    let classified = conn.classify(statement, params);
+    conn.set_access_mode(AccessMode::Read);
+    match classified {
+        Ok(result) => convert::query_kind(result.header.query_type).writes(),
+        Err(_) => has_write_clause(statement),
+    }
+}
+
+/// Whether `statement` has a write clause among its keywords.
+fn has_write_clause(statement: &str) -> bool {
+    const WRITES: [&str; 7] = [
+        "CREATE", "MERGE", "SET", "DELETE", "DETACH", "REMOVE", "DROP",
+    ];
+    crate::cypher::tokenize(statement).into_iter().any(|token| {
+        token.kind == crate::cypher::TokenKind::Keyword
+            && WRITES
+                .iter()
+                .any(|w| statement[token.range.clone()].eq_ignore_ascii_case(w))
+    })
 }
 
 fn engine_params(
@@ -527,6 +626,15 @@ mod tests {
             text.contains("9999") && text.contains(ENGINE_VERSION),
             "{text}"
         );
+    }
+
+    #[test]
+    fn write_clauses_are_read_from_keywords_only() {
+        assert!(has_write_clause("CREATE (n)"));
+        assert!(has_write_clause("match (n) detach delete n"));
+        assert!(has_write_clause("MATCH (n) SET n.x = 1"));
+        assert!(!has_write_clause("MATCH (n) RETURN n"));
+        assert!(!has_write_clause("RETURN 'CREATE' AS word // SET"));
     }
 
     #[test]

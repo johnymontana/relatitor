@@ -1,0 +1,233 @@
+//! The toolbar's guardrails (ADR-0031, ADR-0048): a statement timeout that is
+//! always on, a row limit that only trims what is kept and shown, and the
+//! namespace. Safe mode belongs to the session, since changing it opens the
+//! store again ([`Session::set_safe_mode`](crate::session::Session::set_safe_mode)).
+//!
+//! The presets and the largest values allowed are provisional: the design
+//! gives the defaults (30 s, 1,000 rows) but no list.
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::result::group_thousands;
+use crate::session::{Namespace, RunOptions};
+use crate::settings::Guardrails;
+
+/// The timeouts the timeout pill offers.
+pub const TIMEOUT_PRESETS: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+
+/// The row limits the row limit pill offers.
+pub const ROW_LIMIT_PRESETS: [usize; 4] = [100, 1_000, 10_000, 100_000];
+
+/// The longest timeout allowed.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// The largest row limit allowed.
+pub const MAX_ROW_LIMIT: usize = 1_000_000;
+
+/// The guardrails of one Query tab. The timeout is always on: there is no
+/// way to build these without one (ADR-0048).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryGuardrails {
+    /// More than zero, at most [`MAX_TIMEOUT`].
+    pub timeout: Duration,
+    /// More than zero, at most [`MAX_ROW_LIMIT`]. A display limit: the engine
+    /// still produces every row.
+    pub row_limit: usize,
+    pub namespace: Namespace,
+}
+
+impl Default for QueryGuardrails {
+    fn default() -> Self {
+        Self::from_defaults(&Guardrails::default())
+    }
+}
+
+/// Why a guardrail value was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardrailError {
+    /// No timeout, or zero: the timeout cannot be removed (ADR-0048).
+    TimeoutRequired,
+    /// The text is not a length of time.
+    NotADuration,
+    /// Longer than [`MAX_TIMEOUT`].
+    TooLong,
+    /// No row limit, or zero.
+    RowLimitRequired,
+    /// The text is not a whole number.
+    NotACount,
+    /// More than [`MAX_ROW_LIMIT`].
+    TooManyRows,
+}
+
+impl fmt::Display for GuardrailError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TimeoutRequired => {
+                f.write_str("A statement always has a timeout. Give a length, such as 30 s.")
+            }
+            Self::NotADuration => f.write_str("Give a length such as 45, 45 s or 2 min."),
+            Self::TooLong => write!(f, "The longest timeout is {}.", duration_text(MAX_TIMEOUT)),
+            Self::RowLimitRequired => f.write_str("Give a number of rows, 1 or more."),
+            Self::NotACount => f.write_str("Give a whole number of rows, such as 1,000."),
+            Self::TooManyRows => write!(
+                f,
+                "At most {} rows can be shown.",
+                group_thousands(MAX_ROW_LIMIT)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GuardrailError {}
+
+impl QueryGuardrails {
+    /// The guardrails a new Query tab starts with, from the saved defaults. A
+    /// zero or missing timeout becomes the default 30 s and a zero row limit
+    /// the default 1,000: the timeout is never off, and the pill offers no
+    /// "all rows". Values past the largest allowed are brought down to it.
+    pub fn from_defaults(defaults: &Guardrails) -> Self {
+        let fallback = Guardrails::default();
+        let row_limit = if defaults.row_limit == 0 {
+            fallback.row_limit
+        } else {
+            defaults.row_limit
+        };
+        Self {
+            timeout: defaults.timeout().min(MAX_TIMEOUT),
+            row_limit: (row_limit as usize).min(MAX_ROW_LIMIT),
+            namespace: Namespace::Data,
+        }
+    }
+
+    /// The options a statement runs with, with the session's `safe_mode` so
+    /// the store is not opened again. The timeout is always `Some`.
+    pub fn run_options(&self, safe_mode: bool) -> RunOptions {
+        RunOptions {
+            timeout: Some(self.timeout),
+            row_limit: Some(self.row_limit),
+            safe_mode,
+            namespace: self.namespace,
+        }
+    }
+
+    /// The same guardrails with timeout `d`, if it is allowed.
+    pub fn with_timeout(self, d: Duration) -> Result<Self, GuardrailError> {
+        if d.is_zero() {
+            Err(GuardrailError::TimeoutRequired)
+        } else if d > MAX_TIMEOUT {
+            Err(GuardrailError::TooLong)
+        } else {
+            Ok(Self { timeout: d, ..self })
+        }
+    }
+
+    /// The same guardrails with row limit `n`, if it is allowed.
+    pub fn with_row_limit(self, n: usize) -> Result<Self, GuardrailError> {
+        if n == 0 {
+            Err(GuardrailError::RowLimitRequired)
+        } else if n > MAX_ROW_LIMIT {
+            Err(GuardrailError::TooManyRows)
+        } else {
+            Ok(Self {
+                row_limit: n,
+                ..self
+            })
+        }
+    }
+
+    /// The same guardrails in `namespace`.
+    pub fn with_namespace(self, namespace: Namespace) -> Self {
+        Self { namespace, ..self }
+    }
+}
+
+/// The timeout `text` gives: `45` (seconds), `45 s`, `500 ms`, `2 min` or
+/// `1 h`. Empty or zero is refused: the timeout cannot be removed.
+pub fn parse_timeout(text: &str) -> Result<Duration, GuardrailError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(GuardrailError::TimeoutRequired);
+    }
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    if number.is_empty() {
+        return Err(GuardrailError::NotADuration);
+    }
+    let Ok(count) = number.parse::<u64>() else {
+        // More digits than fit is longer than any timeout.
+        return Err(GuardrailError::TooLong);
+    };
+    let millis_per = match unit.trim().to_ascii_lowercase().as_str() {
+        "ms" => 1,
+        "" | "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000,
+        _ => return Err(GuardrailError::NotADuration),
+    };
+    let millis = count
+        .checked_mul(millis_per)
+        .ok_or(GuardrailError::TooLong)?;
+    let duration = Duration::from_millis(millis);
+    QueryGuardrails::default()
+        .with_timeout(duration)
+        .map(|g| g.timeout)
+}
+
+/// The row limit `text` gives, such as `1000` or `1,000`. Zero, empty and
+/// more than [`MAX_ROW_LIMIT`] are refused.
+pub fn parse_row_limit(text: &str) -> Result<usize, GuardrailError> {
+    let digits: String = text
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ',' | '_' | ' ' | '\u{a0}' | '\u{202f}'))
+        .collect();
+    if digits.is_empty() {
+        return Err(GuardrailError::RowLimitRequired);
+    }
+    if !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(GuardrailError::NotACount);
+    }
+    let Ok(n) = digits.parse::<usize>() else {
+        return Err(GuardrailError::TooManyRows);
+    };
+    QueryGuardrails::default()
+        .with_row_limit(n)
+        .map(|g| g.row_limit)
+}
+
+/// A length of time in short words: `500 ms`, `30 s`, `2 min`, `1 h`, or
+/// `90 s` when it is not a whole number of minutes.
+pub fn duration_text(d: Duration) -> String {
+    let millis = d.as_millis();
+    if !millis.is_multiple_of(1_000) {
+        return format!("{millis} ms");
+    }
+    let secs = d.as_secs();
+    if secs != 0 && secs.is_multiple_of(3_600) {
+        format!("{} h", secs / 3_600)
+    } else if secs != 0 && secs.is_multiple_of(60) {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{secs} s")
+    }
+}
+
+/// The timeout pill's words: `Timeout 30 s`.
+pub fn timeout_label(d: Duration) -> String {
+    format!("Timeout {}", duration_text(d))
+}
+
+/// The row limit pill's words: `Show first 1,000 rows`. A display limit,
+/// never described as protection (ADR-0048).
+pub fn row_limit_label(n: usize) -> String {
+    let rows = if n == 1 { "row" } else { "rows" };
+    format!("Show first {} {rows}", group_thousands(n))
+}

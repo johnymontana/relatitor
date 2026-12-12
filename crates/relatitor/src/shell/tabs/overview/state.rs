@@ -93,18 +93,14 @@ impl OverviewTab {
     }
 }
 
-/// Today every session opens with safe mode on (`OpenConfig::new`), so this
-/// is the session's safe mode. Loading with the session's own setting never
-/// reopens the store, which would refresh a snapshot (ADR-0048).
-fn session_safe_mode(_: &Session) -> bool {
-    true
-}
-
 /// The options the Overview's statements run with: the default guardrails'
-/// timeout, never the Query tab's, and the session's own safe mode.
+/// timeout, never the Query tab's, and the session's own safe mode
+/// ([`Session::safe_mode`]), which the Query tab's pill can change. Loading
+/// with the session's own setting never reopens the store, which would
+/// refresh a snapshot (ADR-0048).
 pub fn catalog_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
     RunOptions {
-        safe_mode: session_safe_mode(session),
+        safe_mode: session.safe_mode(),
         ..RunOptions::from(defaults)
     }
 }

@@ -36,6 +36,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Context, EventEmitter, Task};
+use relatitor_core::query::{self, QueryOutput, QueryRequest};
 use relatitor_core::result::ResultSet;
 use relatitor_core::session::{
     CancelToken, Explained, Params, Pending, RunOptions, Session, SessionError,
@@ -48,8 +49,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// time moves.
 pub const ELAPSED_TICK: Duration = Duration::from_millis(100);
 
-/// The timeout a statement gets when none is set: the default of ADR-0048.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The timeout a statement gets when none is set: the default of ADR-0048,
+/// the core's one constant (issue #196).
+pub use relatitor_core::session::DEFAULT_TIMEOUT;
 
 /// Where a runner's statement is.
 #[derive(Debug, Clone, PartialEq)]
@@ -281,6 +283,22 @@ pub fn explain_statement(
     cx: &mut Context<QueryRunner<Explained>>,
 ) -> Result<(), RunRefused> {
     runner.start(cx, || session.explain(statement, params))
+}
+
+/// Sends the Query tab's `request` to `session` through `runner`: Run,
+/// Explain or Profile ([`query::start`]), with a timeout always on (see
+/// [`guarded`]). Values go in as parameters only.
+pub fn run_query(
+    runner: &mut QueryRunner<QueryOutput>,
+    session: &Session,
+    request: QueryRequest,
+    cx: &mut Context<QueryRunner<QueryOutput>>,
+) -> Result<(), RunRefused> {
+    let request = QueryRequest {
+        options: guarded(request.options),
+        ..request
+    };
+    runner.start(cx, || query::start(session, &request))
 }
 
 #[cfg(test)]

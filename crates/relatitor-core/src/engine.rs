@@ -21,6 +21,8 @@ mod embedded;
 
 pub use embedded::RelateEngine;
 
+use std::time::SystemTime;
+
 use crate::catalog::ColdCatalog;
 use crate::result::ResultSet;
 use crate::session::{
@@ -70,6 +72,19 @@ pub trait Engine: Send + Sync {
 
 /// One open store. A session calls it from one thread at a time.
 pub trait EngineSession: Send {
+    /// Whether safe mode is on for the store as it is open now.
+    fn safe_mode(&self) -> bool;
+
+    /// When the store was last loaded: when it was opened, or opened again
+    /// for a change of safe mode. A snapshot holds the store as it was then.
+    fn loaded_at(&self) -> SystemTime;
+
+    /// Opens the store again with `safe_mode`, even when safe mode is already
+    /// that, so a snapshot loads the store as it is now. A store in memory and
+    /// a writer cannot be opened again without losing data or the lease: they
+    /// refuse with [`SessionError::Unsupported`] and stay as they are.
+    fn reopen(&mut self, safe_mode: bool) -> Result<(), SessionError>;
+
     /// Runs one statement with its parameters. The statement text never has
     /// values written into it; they are in `params`.
     ///

@@ -22,7 +22,7 @@ use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{Session, StoreForm};
 use relatitor_core::settings::AppSettings;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, Mode, OpenState, Route, absolute, open_session_as, store_candidates,
+    DatabaseId, DatabaseRef, Mode, OpenState, Route, absolute, open_session_with, store_candidates,
 };
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
@@ -199,8 +199,11 @@ impl Shell {
         let id = db.id();
         let database = db.database().clone();
         let mode = toggled(db.mode());
-        let opening =
-            cx.background_spawn(async move { open_session_as(&RelateEngine, &database, mode) });
+        // The new session keeps the safe mode the old one had.
+        let safe_mode = db.session().is_none_or(Session::safe_mode);
+        let opening = cx.background_spawn(async move {
+            open_session_with(&RelateEngine, &database, mode, safe_mode)
+        });
         cx.spawn(async move |this, cx| {
             let mut result = Some(opening.await);
             let unwanted = this
