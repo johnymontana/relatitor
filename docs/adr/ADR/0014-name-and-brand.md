@@ -32,3 +32,4 @@ The name is Relatitor, and it is final. The interface uses the Relate brand iden
 
 - Colours beyond the ten are allowed only for data and states (ADR-0017, ADR-0018).
 - Brand asset files are not committed to the public repository until their owner confirms they may be published.
+- On 2026-12-11, ADR-0044 settled which brand files are committed: the white logo and the app icon files in `assets/brand/`. Every other brand kit file, including the mascot, stays out of the repository. This narrows the consequence above.
