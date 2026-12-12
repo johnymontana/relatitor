@@ -3,6 +3,12 @@
 //! error's underline and the caret. It registers the input handler while the
 //! editor has the focus.
 //!
+//! Everything in the text area is drawn `scroll_x` to the left and clipped at
+//! the gutter, so a long line scrolls sideways under a fixed gutter. The
+//! current line's wash spans the whole width. The sideways scroll is settled
+//! here, once the lines are shaped: kept in range, and moved to show the caret
+//! when it has moved.
+//!
 //! Each line is shaped with `shape_line` in the mono style (Fira Code, with
 //! ligatures; GPUI has no letter spacing), one text run per token piece. The
 //! colours follow the design brief: keywords in the accent, labels and
@@ -12,15 +18,16 @@
 use std::ops::Range;
 
 use gpui::{
-    App, BorderStyle, Bounds, ElementId, ElementInputHandler, Entity, Font, GlobalElementId, Hsla,
-    LayoutId, PaintQuad, Pixels, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, outline, point, prelude::*, px, relative, size,
+    App, BorderStyle, Bounds, ContentMask, ElementId, ElementInputHandler, Entity, Font,
+    GlobalElementId, Hsla, LayoutId, PaintQuad, Pixels, Rgba, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, prelude::*, px, relative,
+    size,
 };
 use relatitor_core::cypher::{Token, TokenKind, matching_bracket};
 
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
-use super::{CodeEditor, Layout, PADDING_Y};
+use super::{CodeEditor, Layout, PADDING_Y, REVEAL_MARGIN_CHARS, max_scroll_x, reveal_x};
 
 /// Space between the line numbers and the text.
 const GUTTER_GAP: f32 = 12.;
@@ -153,7 +160,12 @@ pub struct Prepaint {
     lines: Vec<ShapedLine>,
     numbers: Vec<(Pixels, ShapedLine)>,
     text_left: Pixels,
+    scroll_x: Pixels,
+    content_width: Pixels,
     line_height: Pixels,
+    /// The current line's wash, across the gutter too.
+    wash: Option<PaintQuad>,
+    /// Find matches, the selection and bracket outlines, in the text area.
     under: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
 }
@@ -247,9 +259,34 @@ impl Element for EditorElement {
             numbers.push((gutter_right - shaped.width, shaped));
         }
 
+        let char_width = widest / digits as f32;
+        let selection = buffer.selection();
+        let cursor = buffer.cursor();
+        let cursor_line = buffer.line_of(cursor);
+        let cursor_x =
+            lines[cursor_line].x_for_index(cursor - buffer.line_range(cursor_line).start);
+
+        // The sideways scroll: shows the caret if it moved, and stays in range
+        // for the text as it is now.
+        let margin = char_width * REVEAL_MARGIN_CHARS;
+        let content_width = lines
+            .iter()
+            .fold(px(0.), |widest, line| widest.max(line.width))
+            + margin;
+        let visible_width = bounds.right() - text_left;
+        let mut scroll_x = editor.scroll_x;
+        let reveal = editor.pending_reveal;
+        if reveal {
+            scroll_x = reveal_x(scroll_x, cursor_x, visible_width, margin);
+        }
+        scroll_x = scroll_x
+            .min(max_scroll_x(content_width, visible_width))
+            .max(px(0.));
+        // Where the text starts once scrolled; every x in the text area is from here.
+        let origin_x = text_left - scroll_x;
+
         // Rectangles over `range`, one per line it is on; a line break inside
         // the range shows as a little width past the line's end.
-        let char_width = widest / digits as f32;
         let spans = |range: &Range<usize>| -> Vec<Bounds<Pixels>> {
             let first = buffer.line_of(range.start);
             let last = buffer.line_of(range.end);
@@ -264,26 +301,23 @@ impl Element for EditorElement {
                         right += char_width / 2.;
                     }
                     Bounds::from_corners(
-                        point(text_left + shaped.x_for_index(start), top(line)),
-                        point(text_left + right, top(line) + line_height),
+                        point(origin_x + shaped.x_for_index(start), top(line)),
+                        point(origin_x + right, top(line) + line_height),
                     )
                 })
                 .collect()
         };
 
-        let mut under = Vec::new();
-        let selection = buffer.selection();
-        let cursor = buffer.cursor();
-        let cursor_line = buffer.line_of(cursor);
-        if self.focused && selection.is_empty() {
-            under.push(fill(
+        let wash = (self.focused && selection.is_empty()).then(|| {
+            fill(
                 Bounds::from_corners(
                     point(bounds.left(), top(cursor_line)),
                     point(bounds.right(), top(cursor_line) + line_height),
                 ),
                 with_alpha(theme.accent, 0.06),
-            ));
-        }
+            )
+        });
+        let mut under = Vec::new();
         for (index, found) in editor.find.matches.iter().enumerate() {
             for each in spans(found) {
                 under.push(fill(each, theme.select_wash));
@@ -310,22 +344,30 @@ impl Element for EditorElement {
         }
 
         let caret = self.focused.then(|| {
-            let line_start = buffer.line_range(cursor_line).start;
-            let x = lines[cursor_line].x_for_index(cursor - line_start);
             fill(
                 Bounds::new(
-                    point(text_left + x, top(cursor_line)),
+                    point(origin_x + cursor_x, top(cursor_line)),
                     size(px(1.5), line_height),
                 ),
                 Hsla::from(theme.accent),
             )
         });
 
+        if reveal || scroll_x != editor.scroll_x {
+            self.editor.update(cx, |editor, _| {
+                editor.scroll_x = scroll_x;
+                editor.pending_reveal = false;
+            });
+        }
+
         Prepaint {
             lines,
             numbers,
             text_left,
+            scroll_x,
+            content_width,
             line_height,
+            wash,
             under,
             caret,
         }
@@ -347,8 +389,8 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        for quad in prepaint.under.drain(..) {
-            window.paint_quad(quad);
+        if let Some(wash) = prepaint.wash.take() {
+            window.paint_quad(wash);
         }
         let line_height = prepaint.line_height;
         let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
@@ -364,24 +406,38 @@ impl Element for EditorElement {
                 log::warn!("code editor: could not paint a line number: {err}");
             }
         }
-        for (line, shaped) in prepaint.lines.iter().enumerate() {
-            if let Err(err) = shaped.paint(
-                point(prepaint.text_left, top(line)),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            ) {
-                log::warn!("code editor: could not paint a line: {err}");
+        // The text area, clipped at the gutter so scrolled text never covers
+        // the line numbers.
+        let text_area = Bounds::from_corners(
+            point(prepaint.text_left, bounds.top()),
+            bounds.bottom_right(),
+        );
+        let origin_x = prepaint.text_left - prepaint.scroll_x;
+        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            for quad in prepaint.under.drain(..) {
+                window.paint_quad(quad);
             }
-        }
-        if let Some(caret) = prepaint.caret.take() {
-            window.paint_quad(caret);
-        }
+            for (line, shaped) in prepaint.lines.iter().enumerate() {
+                if let Err(err) = shaped.paint(
+                    point(origin_x, top(line)),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("code editor: could not paint a line: {err}");
+                }
+            }
+            if let Some(caret) = prepaint.caret.take() {
+                window.paint_quad(caret);
+            }
+        });
         let layout = Layout {
             bounds,
             text_left: prepaint.text_left,
+            scroll_x: prepaint.scroll_x,
+            content_width: prepaint.content_width,
             line_height,
             lines: std::mem::take(&mut prepaint.lines),
         };

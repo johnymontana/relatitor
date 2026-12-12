@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Entity, FocusHandle, Subscription, TestAppContext, VisualTestContext, font,
+    ClipboardItem, Entity, FocusHandle, Modifiers, ScrollDelta, ScrollEvent, Subscription,
+    TestAppContext, VisualTestContext, font,
 };
 use relatitor_core::cypher::{ErrorPosition, TokenKind};
 use relatitor_core::settings::ThemeChoice;
@@ -774,4 +775,211 @@ fn the_api_for_completion_inserts_at_the_cursor(cx: &mut TestAppContext) {
     assert_eq!(text(&host, cx), "RETURN 1");
     cx.simulate_keystrokes(&command("z"));
     assert_eq!(text(&host, cx), "MATCH (n:Person)");
+}
+
+// ----- Long lines (issue #170) -------------------------------------------------------
+
+#[test]
+fn the_caret_is_revealed_with_a_margin_and_the_least_move() {
+    let (visible, margin) = (px(400.), px(20.));
+    // In view already: no move.
+    assert_eq!(reveal_x(px(0.), px(100.), visible, margin), px(0.));
+    // Past the right edge: just enough to show it, the margin from the edge.
+    assert_eq!(reveal_x(px(0.), px(1000.), visible, margin), px(620.));
+    // Before the left edge: the margin from the left.
+    assert_eq!(reveal_x(px(620.), px(300.), visible, margin), px(280.));
+    // At the start of the line: below 0, which the caller clamps.
+    assert!(reveal_x(px(620.), px(0.), visible, margin) < px(0.));
+}
+
+#[test]
+fn text_that_fits_does_not_scroll_sideways() {
+    assert_eq!(max_scroll_x(px(300.), px(400.)), px(0.));
+    assert_eq!(max_scroll_x(px(1000.), px(400.)), px(600.));
+    assert_eq!(max_scroll_x(px(1000.), px(-5.)), px(1000.));
+}
+
+/// A panel 300 px tall that scrolls up and down, holding 100 px of space, an
+/// editor 400 px wide, then 600 px more of space. The editor's text starts 100
+/// px down the window.
+struct Narrow {
+    editor: Entity<CodeEditor>,
+    panel: ScrollHandle,
+}
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .id("panel")
+                .w(px(400.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.panel)
+                .child(div().h(px(100.)).flex_none())
+                .child(self.editor.clone())
+                .child(div().h(px(600.)).flex_none()),
+        )
+    }
+}
+
+/// A statement of 500 characters on one line.
+fn long_line() -> String {
+    let line = format!("RETURN {}", "n".repeat(493));
+    assert_eq!(line.chars().count(), 500);
+    line
+}
+
+fn open_narrow<'a>(
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Narrow>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        crate::ui::init(cx);
+        cx.bind_keys(registered_key_bindings());
+    });
+    let text = text.to_owned();
+    let (narrow, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| CodeEditor::new(cx).with_text(&text));
+        window.focus(&editor.focus_handle(cx), cx);
+        Narrow {
+            editor,
+            panel: ScrollHandle::new(),
+        }
+    });
+    cx.run_until_parked();
+    (narrow, cx)
+}
+
+fn narrow_editor(narrow: &Entity<Narrow>, cx: &mut VisualTestContext) -> Entity<CodeEditor> {
+    narrow.read_with(cx, |narrow, _| narrow.editor.clone())
+}
+
+fn scroll_x(editor: &Entity<CodeEditor>, cx: &mut VisualTestContext) -> Pixels {
+    editor.read_with(cx, |e, _| e.scroll_x)
+}
+
+/// The text area as last drawn: from the gutter's edge to the editor's right.
+fn text_area(editor: &Entity<CodeEditor>, cx: &mut VisualTestContext) -> (Pixels, Pixels) {
+    editor.read_with(cx, |e, _| {
+        let layout = e.layout.as_ref().expect("drawn");
+        (layout.text_left, layout.bounds.right())
+    })
+}
+
+/// Scrolls by `delta` pixels with the pointer at `at`, then lets the view redraw.
+fn wheel(cx: &mut VisualTestContext, at: (f32, f32), delta: (f32, f32)) {
+    cx.simulate_event(ScrollEvent {
+        position: point(px(at.0), px(at.1)),
+        delta: ScrollDelta::Pixels(point(px(delta.0), px(delta.1))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+/// Acceptance for #170: on a 500-character line, moving the caret to the end
+/// shows it, and Home brings the line's start back.
+#[gpui::test]
+fn the_caret_at_the_end_of_a_long_line_is_in_view(cx: &mut TestAppContext) {
+    let (narrow, cx) = open_narrow(&long_line(), cx);
+    let editor = narrow_editor(&narrow, cx);
+    cx.simulate_keystrokes("home");
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 0);
+    assert_eq!(scroll_x(&editor, cx), px(0.));
+    let (left, right) = text_area(&editor, cx);
+    let line_width = editor.read_with(cx, |e, _| e.layout.as_ref().unwrap().lines[0].width);
+    assert!(
+        left + line_width > right,
+        "the line is wider than the editor: {line_width:?} in {left:?}..{right:?}"
+    );
+
+    cx.simulate_keystrokes("end");
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 500);
+    assert!(scroll_x(&editor, cx) > px(0.), "the text scrolled sideways");
+    let caret = editor
+        .read_with(cx, |e, _| e.cursor_bounds())
+        .expect("drawn");
+    assert!(
+        caret.left() >= left && caret.right() <= right,
+        "the caret {caret:?} is inside the text area {left:?}..{right:?}"
+    );
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(scroll_x(&editor, cx), px(0.), "back to the start");
+    let caret = editor
+        .read_with(cx, |e, _| e.cursor_bounds())
+        .expect("drawn");
+    assert_eq!(caret.left(), left);
+}
+
+#[gpui::test]
+fn typing_at_the_end_of_a_long_line_keeps_the_caret_in_view(cx: &mut TestAppContext) {
+    let (narrow, cx) = open_narrow("RETURN ", cx);
+    let editor = narrow_editor(&narrow, cx);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(&"n".repeat(300));
+    let (left, right) = text_area(&editor, cx);
+    let caret = editor
+        .read_with(cx, |e, _| e.cursor_bounds())
+        .expect("drawn");
+    assert!(caret.left() >= left && caret.right() <= right);
+    assert!(scroll_x(&editor, cx) > px(0.));
+    // Taking the text away brings the scroll back in range.
+    editor.update(cx, |editor, cx| editor.set_text("RETURN 1", cx));
+    cx.run_until_parked();
+    assert_eq!(scroll_x(&editor, cx), px(0.));
+}
+
+#[gpui::test]
+fn a_sideways_scroll_moves_the_text_and_not_the_panel(cx: &mut TestAppContext) {
+    let (narrow, cx) = open_narrow(&long_line(), cx);
+    let editor = narrow_editor(&narrow, cx);
+    let panel = |narrow: &Entity<Narrow>, cx: &mut VisualTestContext| {
+        narrow.read_with(cx, |n, _| n.panel.offset())
+    };
+    // The editor's first line is about 110 px down the window.
+    wheel(cx, (200., 112.), (-120., 0.));
+    assert_eq!(scroll_x(&editor, cx), px(120.));
+    assert_eq!(panel(&narrow, cx), point(px(0.), px(0.)), "the panel stays");
+    wheel(cx, (200., 112.), (-80., 10.));
+    assert_eq!(scroll_x(&editor, cx), px(200.), "mainly sideways");
+    assert_eq!(panel(&narrow, cx), point(px(0.), px(0.)));
+    wheel(cx, (200., 112.), (500., 0.));
+    assert_eq!(scroll_x(&editor, cx), px(0.), "not past the start");
+    wheel(cx, (200., 112.), (-100_000., 0.));
+    let max = editor.read_with(cx, |e, _| e.layout.as_ref().unwrap().max_scroll_x());
+    assert!(max > px(0.));
+    assert_eq!(scroll_x(&editor, cx), max, "not past the end");
+    // A mainly vertical scroll is not the editor's: the panel takes it.
+    wheel(cx, (200., 112.), (0., -50.));
+    assert_eq!(scroll_x(&editor, cx), max);
+    assert!(panel(&narrow, cx).y < px(0.), "the panel scrolled");
+}
+
+#[gpui::test]
+fn a_click_after_a_sideways_scroll_lands_where_it_points(cx: &mut TestAppContext) {
+    let (narrow, cx) = open_narrow(&long_line(), cx);
+    let editor = narrow_editor(&narrow, cx);
+    cx.simulate_keystrokes("home end");
+    assert!(scroll_x(&editor, cx) > px(0.));
+    let target = 480;
+    let (at, top, left, right) = editor.read_with(cx, |e, _| {
+        let layout = e.layout.as_ref().unwrap();
+        let x = layout.text_origin_x() + layout.lines[0].x_for_index(target);
+        (
+            x,
+            line_top(layout, 0),
+            layout.text_left,
+            layout.bounds.right(),
+        )
+    });
+    assert!(left < at && at < right, "{at:?} is in view");
+    cx.simulate_click(point(at + px(1.), top + px(4.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), target);
+    // A click on the gutter goes to the first column in view, not the line start.
+    cx.simulate_click(point(left - px(4.), top + px(4.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.cursor()) > 0);
 }

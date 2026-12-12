@@ -22,6 +22,11 @@
 //! so it acts only while an editor has the focus. It emits [`EditorEvent::Run`]
 //! and runs nothing itself.
 //!
+//! A long line scrolls sideways: the line-number gutter stays where it is, and
+//! only the text moves. Moving the caret keeps it in view, a mainly sideways
+//! wheel or trackpad scroll moves the text, and up and down stay with the
+//! editor's vertical scroll (issue #170).
+//!
 //! The highlighting comes from `relatitor_core::cypher::tokenize`, which is for
 //! display only. The editor never builds Cypher; it holds the text.
 
@@ -39,8 +44,8 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollHandle, ShapedLine, Subscription, UTF16Selection, Window, actions, div,
-    point, prelude::*, px, size,
+    Pixels, Point, ScrollEvent, ScrollHandle, ShapedLine, Subscription, UTF16Selection, Window,
+    actions, div, point, prelude::*, px, size,
 };
 use relatitor_core::cypher::{ErrorPosition, Token, tokenize};
 
@@ -100,6 +105,10 @@ pub const FIND_CONTEXT: &str = "CodeEditorFind";
 
 /// Space above the first line and below the last, in logical pixels.
 const PADDING_Y: f32 = 8.;
+
+/// How many characters of room the caret keeps from the text area's left and
+/// right edges when it moves, and past the end of the longest line.
+const REVEAL_MARGIN_CHARS: f32 = 2.;
 
 /// `keys` with the platform's command modifier: Cmd on macOS, Ctrl elsewhere.
 macro_rules! command {
@@ -196,11 +205,47 @@ pub struct SyntaxError {
 struct Layout {
     /// The element's bounds in the window.
     bounds: Bounds<Pixels>,
-    /// Where the text starts, after the gutter.
+    /// Where the text area starts, after the gutter. The text is drawn from
+    /// `text_left - scroll_x`.
     text_left: Pixels,
+    /// How far the text was scrolled sideways.
+    scroll_x: Pixels,
+    /// The width the text needs: the longest line, with room for the caret.
+    content_width: Pixels,
     line_height: Pixels,
     /// Each line as shaped, and the text it was shaped from.
     lines: Vec<ShapedLine>,
+}
+
+impl Layout {
+    /// Where the text starts in the window, after the sideways scroll.
+    fn text_origin_x(&self) -> Pixels {
+        self.text_left - self.scroll_x
+    }
+
+    /// The furthest the text can scroll sideways.
+    fn max_scroll_x(&self) -> Pixels {
+        max_scroll_x(self.content_width, self.bounds.right() - self.text_left)
+    }
+}
+
+/// The furthest text `content_width` wide can scroll in a text area
+/// `visible_width` wide.
+fn max_scroll_x(content_width: Pixels, visible_width: Pixels) -> Pixels {
+    (content_width - visible_width.max(px(0.))).max(px(0.))
+}
+
+/// The sideways scroll that keeps a caret at `caret_x` (from the start of the
+/// text) in a text area `visible_width` wide, at least `margin` from either
+/// edge, moving as little as it can from `scroll_x`. The caller clamps it.
+fn reveal_x(scroll_x: Pixels, caret_x: Pixels, visible_width: Pixels, margin: Pixels) -> Pixels {
+    if caret_x < scroll_x + margin {
+        caret_x - margin
+    } else if caret_x > scroll_x + visible_width - margin {
+        caret_x - visible_width + margin
+    } else {
+        scroll_x
+    }
 }
 
 /// The find row's state.
@@ -221,7 +266,14 @@ pub struct CodeEditor {
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
+    /// Vertical scrolling.
     scroll: ScrollHandle,
+    /// How far the text is scrolled sideways, 0 or more. Kept in range when
+    /// the editor is drawn.
+    scroll_x: Pixels,
+    /// The caret moved: the next paint scrolls sideways to show it, once the
+    /// lines are shaped.
+    pending_reveal: bool,
     max_lines: Option<usize>,
     is_selecting: bool,
     /// Escape was the last key: the next Tab moves the focus on.
@@ -250,6 +302,8 @@ impl CodeEditor {
             find_input,
             layout: None,
             scroll: ScrollHandle::new(),
+            scroll_x: px(0.),
+            pending_reveal: false,
             max_lines: None,
             is_selecting: false,
             tab_leaves: false,
@@ -324,7 +378,7 @@ impl CodeEditor {
         let shaped = layout.lines.get(line)?;
         let x = shaped.x_for_index(cursor - self.buffer.line_range(line).start);
         Some(Bounds::new(
-            point(layout.text_left + x, line_top(layout, line)),
+            point(layout.text_origin_x() + x, line_top(layout, line)),
             size(px(1.5), layout.line_height),
         ))
     }
@@ -750,7 +804,8 @@ impl CodeEditor {
         };
         let line = line_at(layout, position.y, self.buffer.line_count());
         let range = self.buffer.line_range(line);
-        let x = position.x - layout.text_left;
+        // Over the gutter counts as the first column in view.
+        let x = position.x.max(layout.text_left) - layout.text_origin_x();
         if x <= px(0.) {
             return range.start;
         }
@@ -761,8 +816,27 @@ impl CodeEditor {
         (range.start + index).min(range.end)
     }
 
-    /// Scrolls so the cursor's line shows, when the editor scrolls at all.
-    fn scroll_to_cursor(&self) {
+    /// A mainly sideways scroll moves the text sideways and goes no further, so
+    /// a vertical scroller around the editor does not move too. A mainly
+    /// vertical one is left to the text area's vertical scroll.
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(MONO.line_height_px()));
+        if delta.x.abs() <= delta.y.abs() {
+            return;
+        }
+        let max = self.layout.as_ref().map_or(px(0.), Layout::max_scroll_x);
+        let next = (self.scroll_x - delta.x).max(px(0.)).min(max);
+        if next != self.scroll_x {
+            self.scroll_x = next;
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    /// Scrolls so the cursor's line shows, when the editor scrolls at all, and
+    /// asks the next paint to bring the caret into view sideways.
+    fn scroll_to_cursor(&mut self) {
+        self.pending_reveal = true;
         let viewport = self.scroll.bounds();
         if viewport.size.height <= px(0.) {
             return;
@@ -901,9 +975,10 @@ impl EntityInputHandler for CodeEditor {
         let start = shaped.x_for_index(range.start - line_range.start);
         let end = shaped.x_for_index(range.end.min(line_range.end) - line_range.start);
         let top = line_top(layout, line);
+        let left = layout.text_origin_x();
         Some(Bounds::from_corners(
-            point(layout.text_left + start, top),
-            point(layout.text_left + end.max(start), top + layout.line_height),
+            point(left + start, top),
+            point(left + end.max(start), top + layout.line_height),
         ))
     }
 
@@ -934,7 +1009,11 @@ impl Render for CodeEditor {
                 this.max_h(px(lines as f32 * line_height + 2. * PADDING_Y))
             })
             .overflow_y_scroll()
+            // A sideways delta is the editor's own (`on_scroll`); without this,
+            // the vertical scroll would turn it into an up or down move.
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
