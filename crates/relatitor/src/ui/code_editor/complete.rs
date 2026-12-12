@@ -5,7 +5,9 @@
 //!
 //! It opens on typing only, never on [`CodeEditor::set_text`] or
 //! [`CodeEditor::insert_at_cursor`]: after `:`, `.` or `$`, once the word has
-//! two characters, and on Ctrl-Space. Each edit refreshes it; it closes when
+//! two characters, and on [`ShowCompletions`]: Ctrl-Space, and Option-Escape
+//! on macOS, registered as `editor.show_completions` in the action registry
+//! (`actions.rs`). Each edit refreshes it; it closes when
 //! nothing matches, when the caret leaves the word, on any other edit, and on
 //! Escape. While it is open the editor's key context has `completing`, and
 //! Up, Down, Tab, Enter and Escape act on the list ([`COMPLETING_CONTEXT`]);

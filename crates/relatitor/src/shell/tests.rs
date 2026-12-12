@@ -159,6 +159,41 @@ fn the_rule_refuses_a_plain_key_with_no_context() {
     ));
 }
 
+/// Issue #275: the shortcut map (Settings, keyboard shortcuts) lists the keys
+/// that open completion, in the editor's group; Option-Escape on macOS only.
+#[test]
+fn the_shortcut_map_lists_the_completion_keys() {
+    let rows: Vec<_> = shortcuts::rows(registry())
+        .into_iter()
+        .filter(|row| row.id == "editor.show_completions")
+        .collect();
+    let keys: Vec<&str> = rows.iter().map(|row| row.keys).collect();
+    assert!(keys.contains(&"ctrl-space"), "{keys:?}");
+    assert_eq!(
+        keys.contains(&"alt-escape"),
+        cfg!(target_os = "macos"),
+        "{keys:?}"
+    );
+    for row in &rows {
+        assert_eq!(row.context, Some(ui::code_editor::CONTEXT));
+        assert_eq!(row.title, "Show completions");
+    }
+    // The window binds them, in the editor's key context.
+    let bound: Vec<String> = key_bindings()
+        .iter()
+        .filter(|binding| {
+            binding.action().name() == gpui::Action::name(&ui::code_editor::ShowCompletions)
+        })
+        .map(|binding| binding.predicate().expect("a context").to_string())
+        .collect();
+    assert_eq!(bound.len(), rows.len());
+    assert!(
+        bound
+            .iter()
+            .all(|context| context == ui::code_editor::CONTEXT)
+    );
+}
+
 #[gpui::test]
 fn every_tab_is_reachable_by_mouse(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {

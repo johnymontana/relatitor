@@ -3,7 +3,8 @@
 //! one. Explain (or Cmd-Enter in an editor) explains the text on an in-memory
 //! store, off the UI thread, and shows the engine's error at its position.
 //! Every editor completes from a small fixed source (issue #22): type `:` in
-//! a pattern, `m.`, `$` or two letters, or press Ctrl-Space.
+//! a pattern, `m.`, `$` or two letters, or press Ctrl-Space (or Option-Escape
+//! on macOS).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -221,7 +222,7 @@ pub fn editor(gallery: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) 
     let theme = cx.theme().clone();
     let keys = if cfg!(target_os = "macos") {
         "⌘↵ explains here (in the app it runs) · Tab indents · Esc then Tab leaves · \
-         ⌘/ comments · ⌘F finds · ⌘Z and ⇧⌘Z undo and redo · ⌃Space completes"
+         ⌘/ comments · ⌘F finds · ⌘Z and ⇧⌘Z undo and redo · ⌃Space or ⌥⎋ completes"
     } else {
         "Ctrl+Enter explains here (in the app it runs) · Tab indents · Esc then Tab leaves · \
          Ctrl+/ comments · Ctrl+F finds · Ctrl+Z and Ctrl+Y undo and redo · Ctrl+Space completes"
