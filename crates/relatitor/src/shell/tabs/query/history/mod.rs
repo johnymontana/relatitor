@@ -14,8 +14,8 @@
 //! rows into a [`Pin`] of their own: a whole `ResultSet` behind an `Arc`, its
 //! statement, when it was pinned and the snapshot it is of. Pinned tabs sit
 //! beside the result tabs (`pins.rs`); a new statement does not touch them, and
-//! closing one drops its result. At most [`MAX_PINS`] at once. A pin reads as a
-//! table only.
+//! closing one drops its result. At most [`MAX_PINS`](relatitor_core::query::history::MAX_PINS) at once: one more closes
+//! the oldest and says so (issue #280). A pin reads as a table only.
 
 mod pins;
 mod sidebar;
@@ -27,8 +27,8 @@ use std::time::SystemTime;
 
 use gpui::{AppContext as _, Context, Entity, InteractiveElement, Subscription, actions, px};
 use relatitor_core::query::history::{
-    MAX_PINS, entry_for, entry_words, filter, first_line, merge_loaded, params_of, store_identity,
-    when_text,
+    clock_text, entry_for, entry_words, filter, first_line, merge_loaded, params_of,
+    store_identity, when_text,
 };
 use relatitor_core::query::{QueryFailure, QueryResult};
 use relatitor_core::settings::{HistoryEntry, HistoryOutcome, MAX_HISTORY_PER_DATABASE};
@@ -253,12 +253,16 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     ))
 }
 
-/// The notice when a sixth result is pinned.
-pub fn too_many_pins_notice() -> QueryNotice {
+/// The notice when a result is pinned with [`MAX_PINS`](relatitor_core::query::history::MAX_PINS) pinned already: the
+/// oldest pin, pinned at `pinned_at`, was closed to make room (issue #280).
+pub fn replaced_oldest_pin_notice(pinned_at: SystemTime) -> QueryNotice {
     QueryNotice {
         icon: Icon::Pin,
-        tone: PillTone::Warning,
-        text: format!("{MAX_PINS} results are pinned already. Close a pinned result first."),
+        tone: PillTone::Neutral,
+        text: format!(
+            "Pinned. The oldest pinned result, from {}, was closed to make room.",
+            clock_text(pinned_at)
+        ),
         detail: None,
     }
 }

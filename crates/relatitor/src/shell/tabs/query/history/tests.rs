@@ -422,7 +422,7 @@ fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_sixth_pin_is_refused_and_a_plan_cannot_be_pinned(cx: &mut TestAppContext) {
+fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppContext) {
     let (_db_dir, path) = small_store();
     let settings_dir = TempFolder::new("settings");
     let settings = SettingsStore::at(settings_dir.path());
@@ -449,19 +449,69 @@ fn the_sixth_pin_is_refused_and_a_plan_cannot_be_pinned(cx: &mut TestAppContext)
         pin(&shell, id, cx);
     }
     assert_eq!(pin_count(&shell, id, cx), MAX_PINS);
-    run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
-    pin(&shell, id, cx);
-    assert_eq!(pin_count(&shell, id, cx), MAX_PINS, "the sixth is refused");
-    let notice = shell.read_with(cx, |s, _| {
-        s.query.get(id).unwrap().notice.clone().unwrap().text
+    let (oldest, oldest_at) = shell.read_with(cx, |s, _| {
+        let first = &s.query.get(id).unwrap().history.pins[0];
+        (first.id, first.pinned_at)
     });
-    assert!(notice.contains("Close a pinned result first"), "{notice}");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().notice.clone()),
+        None,
+        "no notice while there is room"
+    );
+
+    // With five pinned, the Pin button is still live: a click on it pins the
+    // sixth.
+    run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
+    redraw(&shell, cx);
+    let at = cx
+        .debug_bounds("query-pin")
+        .expect("the Pin button is drawn");
+    // Five pin tabs give up width before the Pin button does: it stays
+    // inside the result tab row, in view.
+    let bar = cx.debug_bounds("query-pins").expect("the pin bar is drawn");
+    assert!(
+        at.left() >= bar.left() && at.right() <= bar.right(),
+        "Pin is in view with five pins: {at:?} in {bar:?}"
+    );
+    cx.simulate_click(at.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(pin_count(&shell, id, cx), MAX_PINS, "still five pinned");
+    shell.read_with(cx, |s, _| {
+        let history = &s.query.get(id).unwrap().history;
+        assert!(
+            history.pins.iter().all(|pin| pin.id != oldest),
+            "the oldest pin is closed"
+        );
+        let newest = history.pins.last().unwrap();
+        assert_eq!(newest.statement, "RETURN 'sixth' AS n");
+        assert_eq!(history.shown_pin, Some(newest.id), "the new pin shows");
+        let statements: Vec<&str> = history.pins.iter().map(|p| p.statement.as_str()).collect();
+        assert_eq!(
+            statements,
+            [
+                "RETURN 1 AS n",
+                "RETURN 2 AS n",
+                "RETURN 3 AS n",
+                "RETURN 4 AS n",
+                "RETURN 'sixth' AS n"
+            ]
+        );
+    });
+    let notice = shell.read_with(cx, |s, _| s.query.get(id).unwrap().notice.clone().unwrap());
+    assert_eq!(
+        notice.text,
+        format!(
+            "Pinned. The oldest pinned result, from {}, was closed to make room.",
+            relatitor_core::query::history::clock_text(oldest_at)
+        )
+    );
     assert!(
         matches!(
             shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
-            ResultSlot::Ready(_)
+            ResultSlot::Empty
         ),
-        "the result stays in the main view"
+        "the result moved into the pin"
     );
 }
 

@@ -19,8 +19,15 @@ use crate::shell::DatabaseRef;
 
 /// How many results can be pinned at once in one database's Query tab. A
 /// pinned result is a whole `ResultSet` in memory, with no row limit from the
-/// engine, so the number is capped. Provisional.
+/// engine, so the number is capped. Provisional. Pinning one more when the cap
+/// is reached closes the oldest pin first (issue #280): see [`pins_to_drop`].
 pub const MAX_PINS: usize = 5;
+
+/// How many of the oldest pins are closed before one more is pinned, when
+/// `pinned` are pinned now, so that at most [`MAX_PINS`] remain after it.
+pub fn pins_to_drop(pinned: usize) -> usize {
+    (pinned + 1).saturating_sub(MAX_PINS)
+}
 
 /// The identity a database's history is kept under: its canonical path. No
 /// store reports an id the app can read yet, so the id is `None`.
@@ -265,6 +272,19 @@ mod tests {
     use crate::query::{QueryOutput, QueryRequest, RunKind};
     use crate::result::{QueryKind, ResultSet, Timings};
     use crate::session::{Explained, Rejection, RunOptions};
+
+    #[test]
+    fn pins_to_drop_makes_room_for_one_more() {
+        for pinned in 0..MAX_PINS {
+            assert_eq!(pins_to_drop(pinned), 0, "{pinned} pinned");
+        }
+        assert_eq!(pins_to_drop(MAX_PINS), 1);
+        // More than the cap cannot happen, but would still end at the cap.
+        assert_eq!(pins_to_drop(MAX_PINS + 2), 3);
+        for pinned in 0..=MAX_PINS + 2 {
+            assert!(pinned - pins_to_drop(pinned) < MAX_PINS, "{pinned} pinned");
+        }
+    }
 
     fn request(statement: &str, params: Params) -> QueryRequest {
         QueryRequest {
