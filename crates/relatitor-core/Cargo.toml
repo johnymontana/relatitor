@@ -22,7 +22,7 @@ relate-model = "=1.6.0"
 chrono = { version = "0.4", default-features = false }
 directories = "6"
 keyring = "4.2"
-log = "0.4"
+log.workspace = true
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a float written to JSON reads back as the same float.
 serde_json = { version = "1", features = ["float_roundtrip"] }
