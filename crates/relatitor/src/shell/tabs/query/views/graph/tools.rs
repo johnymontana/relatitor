@@ -8,6 +8,11 @@
 //! The row is written for any tab that draws a graph (the Overview's schema
 //! graph is issue #19). Its buttons act only while the database's surface
 //! holds that tab's graph (ADR-0047), and are disabled otherwise.
+//!
+//! The tools come in groups that wrap onto a further line as a whole when the
+//! row is narrow, as it is at 1280 wide with both side panels open. The
+//! counts and the search are one group at the right, and are never squeezed
+//! or clipped (issue #267).
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::graph::bridge::Layout;
@@ -21,6 +26,13 @@ use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
 use crate::ui::segmented::{Segment, SegmentedControl};
+
+/// The width of the search field: room for its icon, the whole "Search
+/// captions" placeholder and the clear button (issue #267).
+pub const SEARCH_WIDTH: f32 = 220.;
+
+/// The space between two groups of tools on a line.
+const GROUP_GAP: f32 = 16.;
 
 /// The match count beside the search: `3 matches`, `No matches`.
 pub fn matches_text(matches: usize) -> String {
@@ -54,89 +66,124 @@ pub(in crate::shell) fn graph_tools(
             view_counts_text(nodes, relationships)
         });
 
+    let mut groups: Vec<AnyElement> =
+        vec![
+            group()
+                .debug_selector(|| "graph-zoom".into())
+                .child(
+                    Button::icon_only("graph-zoom-in", Icon::ZoomIn, "Zoom in")
+                        .disabled(!live)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.zoom_graph(id, tab, ZOOM_STEP, cx)
+                        })),
+                )
+                .child(
+                    Button::icon_only("graph-zoom-out", Icon::ZoomOut, "Zoom out")
+                        .disabled(!live)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.zoom_graph(id, tab, 1. / ZOOM_STEP, cx)
+                        })),
+                )
+                .child(
+                    Button::icon_only("graph-fit", Icon::Fit, "Fit the graph into view")
+                        .disabled(!live)
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.fit_graph(id, tab, cx))),
+                )
+                .into_any_element(),
+            group()
+                .debug_selector(|| "graph-drag-mode".into())
+                .child(
+                    SegmentedControl::new("graph-drag-mode")
+                        .option(Segment::new("Pan").disabled(!live))
+                        .option(Segment::new("Select").icon(Icon::Select).disabled(!live))
+                        .selected(usize::from(select))
+                        .on_select(cx.listener(move |shell, index: &usize, _, cx| {
+                            shell.set_graph_select_mode(id, tab, *index == 1, cx)
+                        })),
+                )
+                .into_any_element(),
+        ];
+    if tab == DatabaseTab::Query {
+        groups.push(
+            group()
+                .child(super::style_panel::style_button(shell, id, cx))
+                .into_any_element(),
+        );
+        groups.extend(explore_tools(shell, id, cx));
+    }
+
+    // The count of what is in view and the search keep their full width: as
+    // one group they move to a line of their own, at the right, when the
+    // tools before them leave too little room, and the search moves under
+    // the counts when even that line is too narrow (issue #267).
+    let find = (counts.is_some() || search.is_some()).then(|| {
+        div()
+            .debug_selector(|| "graph-find".into())
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap_x(px(8.))
+            .gap_y(px(6.))
+            .ml_auto()
+            .when_some(counts, |this, text| {
+                this.child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "graph-counts".into())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(theme.muted)
+                        .child(text),
+                )
+            })
+            .when_some(search, |this, (input, matches)| {
+                this.when_some(matches, |this, n| {
+                    this.child(
+                        SMALL
+                            .apply(div())
+                            .debug_selector(|| "graph-search-matches".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted)
+                            .child(matches_text(n)),
+                    )
+                })
+                .when_some(input, |this, input| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "graph-search".into())
+                            .flex_none()
+                            .w(px(SEARCH_WIDTH))
+                            .child(input),
+                    )
+                })
+            })
+    });
+
     div()
         .id("graph-tools")
         .debug_selector(|| "graph-tools".into())
         .flex()
         .flex_none()
+        .flex_wrap()
         .items_center()
-        .gap(px(4.))
+        .gap_x(px(GROUP_GAP))
+        .gap_y(px(6.))
         .px(px(12.))
         .py(px(6.))
         .bg(theme.ground)
         .border_b_1()
         .border_color(theme.line)
-        .child(
-            Button::icon_only("graph-zoom-in", Icon::ZoomIn, "Zoom in")
-                .disabled(!live)
-                .on_click(
-                    cx.listener(move |shell, _, _, cx| shell.zoom_graph(id, tab, ZOOM_STEP, cx)),
-                ),
-        )
-        .child(
-            Button::icon_only("graph-zoom-out", Icon::ZoomOut, "Zoom out")
-                .disabled(!live)
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.zoom_graph(id, tab, 1. / ZOOM_STEP, cx)
-                })),
-        )
-        .child(
-            Button::icon_only("graph-fit", Icon::Fit, "Fit the graph into view")
-                .disabled(!live)
-                .on_click(cx.listener(move |shell, _, _, cx| shell.fit_graph(id, tab, cx))),
-        )
-        .child(div().w(px(8.)))
-        .child(
-            div().debug_selector(|| "graph-drag-mode".into()).child(
-                SegmentedControl::new("graph-drag-mode")
-                    .option(Segment::new("Pan").disabled(!live))
-                    .option(Segment::new("Select").icon(Icon::Select).disabled(!live))
-                    .selected(usize::from(select))
-                    .on_select(cx.listener(move |shell, index: &usize, _, cx| {
-                        shell.set_graph_select_mode(id, tab, *index == 1, cx)
-                    })),
-            ),
-        )
-        .when(tab == DatabaseTab::Query, |this| {
-            this.child(div().w(px(8.)))
-                .child(super::style_panel::style_button(shell, id, cx))
-                .child(div().w(px(8.)))
-                .children(explore_tools(shell, id, cx))
-        })
-        .child(div().flex_1())
-        .when_some(counts, |this, text| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .debug_selector(|| "graph-counts".into())
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_color(theme.muted)
-                    .child(text),
-            )
-        })
-        .when_some(search, |this, (input, matches)| {
-            this.when_some(matches, |this, n| {
-                this.child(
-                    SMALL
-                        .apply(div())
-                        .debug_selector(|| "graph-search-matches".into())
-                        .text_color(theme.muted)
-                        .child(matches_text(n)),
-                )
-            })
-            .when_some(input, |this, input| {
-                this.child(
-                    div()
-                        .debug_selector(|| "graph-search".into())
-                        .w(px(220.))
-                        .child(input),
-                )
-            })
-        })
+        .children(groups)
+        .children(find)
         .into_any_element()
+}
+
+/// One group of tools that stays together on a line: its members sit 4 apart,
+/// and the row wraps only between groups.
+fn group() -> gpui::Div {
+    div().flex().flex_none().items_center().gap(px(4.))
 }
 
 /// The Query graph's exploring tools (issue #33): Expand, Remove from view,
@@ -162,7 +209,7 @@ fn explore_tools(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Vec<
         .get(id)
         .is_some_and(|t| t.views.graph.base.is_some());
     let layout = shell.graph_layout(id);
-    vec![
+    let selection_tools = [
         div()
             .debug_selector(|| "graph-expand".into())
             .child(
@@ -183,7 +230,8 @@ fn explore_tools(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Vec<
                 .on_click(cx.listener(move |shell, _, _, cx| shell.remove_from_view(id, cx))),
             )
             .into_any_element(),
-        div().w(px(8.)).into_any_element(),
+    ];
+    let layout_tools = [
         div()
             .debug_selector(|| "graph-layout".into())
             .child(
@@ -220,5 +268,12 @@ fn explore_tools(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Vec<
                     .on_click(cx.listener(move |shell, _, _, cx| shell.reset_graph_view(id, cx))),
             )
             .into_any_element(),
+    ];
+    vec![
+        group().children(selection_tools).into_any_element(),
+        group().children(layout_tools).into_any_element(),
     ]
 }
+
+#[cfg(test)]
+mod tests;

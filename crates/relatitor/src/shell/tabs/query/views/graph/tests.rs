@@ -33,7 +33,7 @@ const PATHS: &str = "MATCH p=(:Person)-[:WORKS_AT]->(:Company) RETURN p LIMIT 10
 /// How long a test waits in real time before it gives up.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+pub(super) fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
         theme::init_for_tests(ThemeChoice::Dark, cx);
         ui::init(cx);
@@ -54,7 +54,7 @@ fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext
 }
 
 /// A temporary folder, removed when dropped.
-struct TempFolder(PathBuf);
+pub(super) struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new() -> Self {
@@ -77,7 +77,7 @@ impl Drop for TempFolder {
 
 /// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
 /// message, when the fixtures are not built.
-fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -100,7 +100,11 @@ fn basic_copy() -> Option<(TempFolder, PathBuf)> {
 }
 
 /// Opens `path` and shows its Query tab.
-fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+pub(super) fn open_query(
+    shell: &Entity<Shell>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
     let id = shell.update(cx, |s, cx| {
         s.open_database(DatabaseRef::from_path(path), cx)
     });
@@ -125,7 +129,7 @@ fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) ->
 
 /// Runs `statement` (as `kind`) in database `id`'s Query tab and waits for it
 /// to end.
-fn run(
+pub(super) fn run(
     shell: &Entity<Shell>,
     id: DatabaseId,
     statement: &str,
