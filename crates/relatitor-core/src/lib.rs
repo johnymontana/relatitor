@@ -6,6 +6,7 @@
 //! "Layers" section of `docs/architecture.md`.
 
 pub mod about;
+pub mod catalog;
 pub mod cypher;
 pub mod engine;
 pub mod geo;

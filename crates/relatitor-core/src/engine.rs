@@ -21,6 +21,7 @@ mod embedded;
 
 pub use embedded::RelateEngine;
 
+use crate::catalog::ColdCatalog;
 use crate::result::ResultSet;
 use crate::session::{
     CancelToken, Explained, Location, OpenConfig, Params, RunOptions, SessionError, Store,
@@ -42,6 +43,17 @@ pub trait Engine: Send + Sync {
     /// Describes a store without opening it and without taking a lock, the
     /// way `relate info` does (ADR-0006).
     fn describe(&self, location: &Location) -> Result<Store, SessionError>;
+
+    /// What a store's own metadata says about its contents, read the way
+    /// [`describe`](Self::describe) reads, without opening the store or
+    /// taking a lock (ADR-0037): totals, indexes and constraints. `Ok(None)`
+    /// when the cold read has none, as for a JSON or Markdown codec store, a
+    /// store with no checkpoint yet, or a store in memory. The default is
+    /// `Ok(None)`, for an engine with no cold read.
+    fn describe_catalog(&self, location: &Location) -> Result<Option<ColdCatalog>, SessionError> {
+        let _ = location;
+        Ok(None)
+    }
 
     /// Opens a store that [`describe`](Self::describe) returned.
     ///
