@@ -16,7 +16,9 @@ Each file is an unchanged copy from the Relate brand kit, v1.0, November 2026. S
 | `relate-app-icon-32.png` | The app icon, 32 x 32 | Bundle icon size | `03_Favicon/PNG/favicon-32x32.png` |
 | `relate-app-icon-512.png` | The app icon, 512 x 512 | Bundle icon size | `03_Favicon/PNG/android-chrome-512x512.png` |
 
-The kit has no app icon PNG larger than 512 px. Sizes a bundle needs beyond these (a macOS `.icns` also wants 64, 128, 256 and 1024 px) are rendered from `relate-app-icon.svg` at build time. Rendering at a size is the only change allowed.
+So far the app embeds only `relate-app-icon.svg`, drawn in the title bar (`crates/relatitor/src/assets.rs`). The logo and the PNGs are committed for the dark band and the desktop bundle icons, which are not built yet.
+
+The kit has no app icon PNG larger than 512 px. Sizes a bundle needs beyond these (a macOS `.icns` also wants 64, 128, 256 and 1024 px) are to be rendered from `relate-app-icon.svg` at build time; that step is not written yet. Rendering at a size is the only change allowed.
 
 The files carry the content credential (C2PA) metadata that came with the kit. Leave it in place.
 

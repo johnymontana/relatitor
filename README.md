@@ -2,7 +2,35 @@
 
 A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
 
-**Status: M0 Foundations is built; M1 is next.** The workspace, CI on three platforms, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
+**Status: M0 Foundations is built; M1 is next.** The workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
+
+## What works today
+
+- The app opens its main window: title bar, rail, database header, tabs and side panels. Each tab shows an empty state that names the milestone it arrives in. The Query tab shows a small sample graph drawn by NVL.
+- The app does not open a database yet. The core crate can open a store read-only and run parameterized Cypher with timeouts, row limits and safe mode, and its tests do; the screens that use it come in M1.
+- Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
+- A gallery of every colour token and component, and debug modes that check the graph surface: see [`AGENTS.md`](AGENTS.md), "Commands".
+
+## Platforms
+
+| Platform | State |
+|---|---|
+| macOS | Builds, runs and hosts the graph surface. Checked by the self-test and probes, which use events made inside the app. A pass with a real keyboard, pointer and trackpad is issue #119 |
+| Windows | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
+| Linux | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
+| Web | Not started (M6) |
+
+## Build and run
+
+You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on macOS Node and npm for the graph surface page. From the repository root:
+
+```sh
+(cd crates/relatitor/web && npm ci && npm run build)  # macOS only: the graph surface page
+cargo run -p relatitor                                 # open the app
+cargo test --workspace                                 # run the tests
+```
+
+[`AGENTS.md`](AGENTS.md) lists every command, the debug modes and what each needs.
 
 ## What it will do
 
@@ -38,7 +66,10 @@ See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [
 | [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |
 | [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
 | [`design/relatitor-design-brief/`](design/relatitor-design-brief/index.html) | The illustrated design brief: one HTML page with mockups of every screen in both themes. Download it and open it in a browser |
-| [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | Prototype: an NVL graph inside a GPUI window |
+| [`crates/relatitor/`](crates/relatitor) | The GPUI app: shell, components, theme and the graph surface, with its web page in `web/` |
+| [`crates/relatitor-core/`](crates/relatitor-core) | Everything with no UI: engine, sessions, results, settings, the graph model and bridge, the shell's state |
+| [`fixtures/`](fixtures/README.md) | Sources of the small test databases, and how to build them |
+| [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | The first prototype of the graph surface, kept as a record. The app's surface replaced it |
 | [`assets/brand/`](assets/brand/README.md) | The Relate logo and app icon the app uses. Relate brand files, not covered by the Apache licence |
 
 ## Decisions
@@ -53,13 +84,13 @@ relate query "MATCH (a:ADR)-[:IN_AREA]->(r:Area {name: 'map'}) RETURN a.id, a.ti
 
 - **Relate** is the database this tool is for. Relatitor uses the Relate brand identity.
 - **NVL**, the Neo4j Visualization Library, draws the graph. NVL's licence allows use only with Neo4j products. Neo4j has given permission for its use in Relatitor. NVL is not included in this repository.
-- **Natural Earth** provides the basemap data, which is in the public domain. Made with Natural Earth.
-- **Fira Code** and **Public Sans** are used under the SIL Open Font License.
+- **Natural Earth** will provide the basemap data (M2), which is in the public domain. Made with Natural Earth.
+- **Fira Code** and **Public Sans** are embedded in the app under the SIL Open Font License 1.1. See [`assets/fonts/`](assets/fonts/README.md).
 
 ## Licence
 
 Apache License 2.0. See [`LICENSE`](LICENSE).
 
-The licence covers Relatitor's code and documents. It does not grant rights to the Relate name, logo or mascot, and it does not cover NVL, which is not part of this repository.
+The licence covers Relatitor's code and documents. It does not grant rights to the Relate name, logo or mascot. It does not cover NVL, which is not part of this repository, or the fonts, which keep their own licence.
 
 The Relate logo and app icon in [`assets/brand/`](assets/brand/README.md) are the Relate brand, committed so that the app can be built from a fresh clone. They are not covered by the Apache licence. Read that folder's README for the usage rules. The rest of the Relate brand kit is not in this repository (ADR-0044).

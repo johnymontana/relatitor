@@ -1,11 +1,13 @@
 # Contributing
 
-Work is planned as GitHub issues grouped into milestones M0 to M6. Each issue is written to be picked up on its own.
+Work is planned as GitHub issues grouped into milestones M0 to M6. Each issue is written to be picked up on its own. New issues use the task template in `.github/ISSUE_TEMPLATE/task.md`.
 
 1. Pick an issue whose dependencies are closed.
 2. Read [AGENTS.md](AGENTS.md), the ADRs the issue names and the design sections it names.
-3. Open one pull request per issue. Put `Closes #N` in the description, list what you ran, and say which acceptance criteria are met.
+3. Work on a branch. Open one pull request per issue. Put `Closes #N` in the description, list what you ran and what happened, and say which acceptance criteria are met and which are not, with the reason.
 4. Anything visible is checked in the dark and the light theme.
+5. CI builds, lints and tests the workspace on macOS, Windows and Linux. Every check must pass.
+6. Each pull request is reviewed before it is merged. Small points a review leaves for later go into an issue, not into the pull request.
 
 ## Changing a decision
 

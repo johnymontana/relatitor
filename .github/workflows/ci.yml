@@ -1,7 +1,8 @@
 # Build, test and lint the workspace on macOS, Windows and Linux (issue #2).
 #
-# One job per platform, so a pull request shows one check per platform. Each job
-# runs the same steps, in the same order as the commands in AGENTS.md:
+# One job per platform, so a pull request shows one check per platform. The macOS
+# job first builds the graph surface web bundle and runs its npm test. Then each
+# job runs the same steps, in the same order as the commands in AGENTS.md:
 #
 #   cargo fmt --all --check
 #   cargo clippy --workspace --all-targets -- -D warnings
@@ -71,7 +72,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # GPUI needs X11, Wayland, xkbcommon, Vulkan, fontconfig, freetype and ALSA
-      # headers. wry needs WebKitGTK 4.1 and GTK 3 (ADR-0008, ADR-0012).
+      # headers. WebKitGTK 4.1 and GTK 3 are for wry on Linux (ADR-0008, ADR-0012).
+      # wry is a macOS-only dependency so far, so they are installed ahead of the
+      # Linux graph surface host and nothing built here uses them yet.
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |

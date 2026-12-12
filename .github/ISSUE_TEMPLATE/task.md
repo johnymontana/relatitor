@@ -28,3 +28,6 @@ One or two sentences: what exists when this is done.
 ## Depends on
 
 -
+
+---
+Read [`AGENTS.md`](https://github.com/johnymontana/relatitor/blob/main/AGENTS.md) before starting. One pull request per issue.

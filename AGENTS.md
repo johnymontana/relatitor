@@ -8,7 +8,13 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next. The build plan is in GitHub milestones M0 to M6 and their issues. The graph surface prototype is still in `spikes/nvl-gpui-desktop`.
+The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next. The build plan is in GitHub milestones M0 to M6 and their issues.
+
+What the app does today: it opens the shell with empty states that name the milestone each screen arrives in, and the Query tab shows a small sample graph. It does not open a database yet; the core can, and its tests do. The graph surface is hosted on macOS only. Windows and Linux build and pass the tests in CI and draw a labelled placeholder where the graph goes; the app has not been run on them.
+
+Work left open by M0 is in issues #107 (fixture tests in CI), #119 (hands-on input pass on macOS), #120 (copy, paste and undo in in-page text fields), #121 (popover and context menu faults over the graph), #122 (self-test robustness) and #123 (review nits). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
+
+The graph surface prototype is still in `spikes/nvl-gpui-desktop`, as a record. The app's graph surface is in `crates/relatitor/src/graph/` and `crates/relatitor/web/`.
 
 ## Read before you write
 
@@ -21,17 +27,37 @@ The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is bu
 
 ```
 AGENTS.md                 this file
+CLAUDE.md                 points to this file
+CONTRIBUTING.md           the workflow in short
 README.md
-Cargo.toml                the workspace; gpui is pinned here (ADR-0003)
+Cargo.toml                the workspace; gpui and wry are pinned here (ADR-0003)
 rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
+.github/
+  workflows/ci.yml        CI on macOS, Windows and Linux
+  ISSUE_TEMPLATE/task.md  the issue template
 assets/
-  brand/                  the Relate logo and app icon the app uses; not Apache-licensed (ADR-0044)
+  brand/                  the Relate logo and app icon; not Apache-licensed (ADR-0044)
   fonts/                  Public Sans and Fira Code, embedded in the app; SIL OFL 1.1, see its README
   icons/                  the icon set: stroke SVGs on a 24 px grid, drawn in the text colour
 crates/
-  relatitor/              the GPUI app (binary): src/shell, src/ui, src/graph, src/theme; web/ is the graph surface page
-  relatitor-core/         logic with no UI dependency (library, ADR-0004): engine, session, result, settings, graph bridge
+  relatitor/              the GPUI app (binary)
+    src/shell/            the main window's frame: title bar, rail, header, tabs, panels
+    src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers)
+    src/graph/            the graph surface: web view host, bridge, keys, self-test, key probe
+    src/theme/            role tokens, dark and light; the only place colours are written
+    src/gallery.rs        the theme and component gallery (--gallery)
+    src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
+    web/                  the graph surface page: NVL, bridge.ts, the schema test
+    tests/                bridge schema, colour literals, graph self-test (ignored by default)
+  relatitor-core/         logic with no UI dependency (library, ADR-0004)
+    src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
+    src/session.rs, session/ open a store, run and explain statements on a session thread
+    src/result.rs, result/   the typed result model: values, result sets, plans, notifications
+    src/settings/            settings files, and the keychain for secrets
+    src/graph/               the graph model Rust owns, and the bridge messages
+    src/shell.rs, shell/     the shell's route and layout, without UI
+    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
@@ -46,6 +72,7 @@ docs/
 design/
   relatitor-design-brief/ the illustrated brief: one HTML page of mockups, both themes
 fixtures/
+  README.md               what each fixture holds, and how tests find them
   src/                    Cypher and ontology sources of the test fixtures
   out/                    built fixtures (ignored by git)
 scripts/
@@ -77,12 +104,15 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **Serve.** Bind to loopback. Never expose unauthenticated Bolt beyond loopback (ADR-0040).
 - **AI features.** Only schema and ontology go to a model by default (ADR-0033). API keys live in the system keychain and never in a file or a log (ADR-0034).
 - **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
+- **Engine crates.** `relate`, `relate-storage` and `relate-model` are pinned to `=1.6.0` and move together. An engine upgrade is its own pull request: it updates `ENGINE_VERSION` by hand and re-runs the tests that match engine message text (ADR-0045).
+- **Features with no engine crate.** Serve, import, Neo4j pull and push, and extensions exist only in the `relate` CLI. How the app reaches them is not decided. Do not start an issue for them until it is (ADR-0045).
 
 ## Toolchain
 
 - Rust 1.100.1, pinned by `rust-toolchain.toml`. gpui 0.3.0 does not build on Rust 1.97.
 - gpui 0.3.0, wry 0.58.2, NVL 2.1.2. Do not upgrade these in passing (ADR-0003).
-- Node and npm, only to build the graph surface web bundle.
+- The Relate engine crates, `=1.6.0` (ADR-0045), in `crates/relatitor-core/Cargo.toml`.
+- Node and npm, only to build the graph surface web bundle and run its tests. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`.
 - The `relate` CLI, to query the ADR vault and to build test fixtures. Check `relate --version` first. The design was verified against v1.6.0.
 
 ## Commands
@@ -91,28 +121,53 @@ The workspace, from the repository root:
 
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)  # the graph surface web bundle; needed before any cargo build on macOS
-(cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check
+(cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check: tsc, then node --test
 cargo build --workspace                                # build both crates
-cargo test --workspace                                 # unit tests and the UI-dependency check
+cargo test --workspace                                 # unit tests, the bridge and colour checks, the UI-dependency check
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
 cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix
+scripts/build-fixtures.sh                              # build the test fixtures; needs the relate CLI (fixtures/README.md)
 cargo run -p relatitor                                 # open the app window
-cargo run -p relatitor -- --gallery                    # the theme gallery: every token as a swatch
-cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
-cargo run -p relatitor -- --selftest                   # graph surface self-test, macOS GUI session only: prints SELFTEST PASS, exits 0
-cargo test -p relatitor --test graph_selftest -- --ignored --test-threads=1  # the same, as a test
-cargo run -p relatitor -- --key-probe                  # keyboard probe: what GPUI and the graph page each receive (ADR-0010)
-cargo run -p relatitor -- --popup-probe                # popups over the graph (ADR-0011), macOS GUI session only: prints PROBE lines, exits 0
-cargo run -p relatitor -- --popup-probe-manual         # the same window for a person to drive; logs which side got each click and key
+cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
+cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
+cargo run -p relatitor -- --gallery buttons            # one gallery section; an unknown name lists the sections
 ```
 
+Debug modes. Each needs a macOS GUI session with the screen unlocked; off macOS the self-test and the popup probe print a FAIL line and exit 1.
+
+```sh
+cargo run -p relatitor -- --selftest                   # graph surface self-test: prints SELFTEST lines, then SELFTEST PASS, exits 0
+cargo run -p relatitor -- --selftest --selftest-timeout 8 --selftest-sabotage  # must time out: exit 2
+cargo test -p relatitor --test graph_selftest -- --ignored --test-threads=1  # both runs above, as tests
+cargo run -p relatitor -- --key-probe                  # keyboard probe for a person: what GPUI and the graph page each receive (ADR-0010)
+cargo run -p relatitor -- --popup-probe                # popups over the graph (ADR-0011): prints PROBE lines, ends with DONE, exits 0
+cargo run -p relatitor -- --popup-probe --popup-probe-shots DIR  # the same, saving captures of the probe window to DIR
+cargo run -p relatitor -- --popup-probe-manual         # the probe window for a person to drive; logs which side got each click and key
+```
+
+`--selftest-allow-drag-fallback` makes the self-test accept NVL's API fallback when the real drag handler does not fire. A bad argument prints the full usage and exits 2.
+
+The self-test and the popup probe drive the window with events made inside the app, not with a real keyboard or pointer. The self-test's keyboard stages need its window to be the key window: with another app in front it can fail with exit 5 or 11, and with the screen locked it times out (issue #122). The popup probe exits 1 when it cannot run and 2 after 180 s. Its findings are reported, not judged: a finding that is not as needed still ends in exit 0, so read the `PROBE check` and `summary` lines.
+
+Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Nothing is saved |
+| `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
+| `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture or a missing `relate` CLI fails a test instead of skipping it |
+
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
+
+Running the app writes `settings.json` in the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. Tests do not write to this folder: core tests use `SettingsStore::at` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store. The ignored self-test runs the app binary, which reads the saved theme but saves nothing. If you run the main window to check something, it changes your own settings file.
+
+Build output and git worktrees. Each worktree should have its own cargo target folder, which is what cargo does by default (`target/` in the worktree). A target folder shared between worktrees, through `CARGO_TARGET_DIR` or a `build.target-dir` setting, can link a crate built from another worktree. Tests then give wrong results, and tests that embed a path at compile time (`env!("CARGO_MANIFEST_DIR")`, used by the bridge schema, colour, fixture and font tests) fail once that worktree is removed. Use a target folder per worktree, or run `cargo clean -p relatitor-core -p relatitor` first.
 
 The bridge messages between Rust and the page are defined twice, as serde types in `crates/relatitor-core/src/graph/bridge.rs` and as TypeScript types in `crates/relatitor/web/src/bridge.ts`, with a version number the page reports at ready. `web/test/bridge-samples.json` holds one sample of every message, written by Rust: `cargo test` fails when it is out of date, and `npm test` fails when the TypeScript schema does not match it. After changing a message on purpose, change both files, bump `BRIDGE_VERSION` in both, then run `RELATITOR_BLESS=1 cargo test -p relatitor --test bridge_schema` and `npm test`.
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if a hex colour or a `rgb(`, `rgba(` or `hsla(` call appears anywhere else in the app crate (ADR-0016).
 
-CI (`.github/workflows/ci.yml`) builds the web bundle on macOS, then runs the format, clippy, build and test commands on macOS, Windows and Linux for every pull request, with the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing.
+CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. On macOS it first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. The `relate` CLI is not installed there, so a test that needs a fixture must skip with a clear message when the CLI is missing. Nothing that opens a window runs in CI, and the app is never started on Windows or Linux.
 
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 
@@ -133,7 +188,9 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 ## Data
 
-- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI : run `scripts/build-fixtures.sh`, and see `fixtures/README.md` for what each fixture holds and how tests find them.
+- Sample databases are not in the repository. Tests use small fixtures that a script builds with the `relate` CLI: run `scripts/build-fixtures.sh`, and see `fixtures/README.md` for what each fixture holds and how tests find them.
+- CI does not install the `relate` CLI, so fixture tests skip there and run only on a machine that has built the fixtures. Issue #107 is to build them with the embedded engine so they run in CI.
+- Most core tests need no fixture: they build stores in a temporary folder or in memory.
 - Never write to a database you did not create for the test. Copy it first.
 - Never commit a database or an API key.
 - Brand files: only those in `assets/brand/` are committed (ADR-0044). Do not edit them, and do not add other files from the brand kit.
@@ -142,4 +199,5 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
 - The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit, including the mascot, is not. The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
-- Natural Earth source downloads. The build script fetches them (see the basemap issues in M2).
+- Natural Earth source downloads. A build script will fetch them; it is not written yet (see the basemap issues in M2).
+- Built fixtures (`fixtures/out/`), the web bundle (`web/dist/`) and `node_modules/`. Each is built locally.
