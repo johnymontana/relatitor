@@ -309,7 +309,21 @@ fn the_smallest_window_keeps_the_layout_intact(cx: &mut TestAppContext) {
             b.right() <= right.left(),
             "{tab:?} is cut off: {b:?} {right:?} {sidebar:?}"
         );
+        assert!(b.bottom() <= sidebar.bottom(), "{tab:?} {b:?}");
     }
+    // The status bar is inside the window, along its bottom, and the panels end
+    // above it.
+    let status = bounds("status-bar", cx).expect("the status bar");
+    assert!(
+        (status.bottom() - px(MIN_WINDOW.1)).abs() < px(0.5),
+        "{status:?}"
+    );
+    assert_eq!(status.size.width, px(MIN_WINDOW.0));
+    let height = relatitor_core::shell::STATUS_BAR_HEIGHT;
+    assert!(status.size.height >= px(height - 0.5));
+    assert!(sidebar.bottom() <= status.top() + px(0.5), "{sidebar:?}");
+    assert!(right.bottom() <= status.top() + px(0.5), "{right:?}");
+    assert!(bounds("status-item-engine-version", cx).is_some());
 }
 
 #[gpui::test]

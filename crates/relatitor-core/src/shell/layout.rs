@@ -47,14 +47,19 @@ pub const INSPECTOR: PanelLimits = PanelLimits {
     max: 520.,
 };
 
+/// The height of the status bar along the bottom of the window (ADR-0049). It is
+/// fixed and not saved.
+pub const STATUS_BAR_HEIGHT: f32 = 24.;
+
 /// The size a window opens at the first time.
 pub const DEFAULT_WINDOW: (f32, f32) = (1280., 800.);
 
 /// The smallest window: the rail, both panels at their narrowest and the narrowest
-/// main content side by side, and room under the header and tabs.
+/// main content side by side; 560 down for the title bar, header, tabs and room
+/// under them, and the status bar below.
 pub const MIN_WINDOW: (f32, f32) = (
     RAIL_WIDTH + SIDEBAR.min + INSPECTOR.min + MIN_CENTRE_WIDTH,
-    560.,
+    560. + STATUS_BAR_HEIGHT,
 );
 
 /// How much of a saved window must be on a screen, across and down from its top
@@ -268,6 +273,8 @@ mod tests {
             MIN_WINDOW.0,
             RAIL_WIDTH + SIDEBAR.min + INSPECTOR.min + MIN_CENTRE_WIDTH
         );
+        assert_eq!(MIN_WINDOW, (968., 584.));
+        assert_eq!(MIN_WINDOW.1, 560. + STATUS_BAR_HEIGHT);
         assert!(MIN_WINDOW.0 <= DEFAULT_WINDOW.0 && MIN_WINDOW.1 <= DEFAULT_WINDOW.1);
         let (sidebar, right) = fit_panels(MIN_WINDOW.0, Some(SIDEBAR.max), Some(INSPECTOR.max));
         let (sidebar, right) = (sidebar.unwrap(), right.unwrap());

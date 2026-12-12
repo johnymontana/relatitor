@@ -2,7 +2,7 @@
 
 Every action in Relatitor maps to something Relate already does (ADR-0007). This table is that mapping. Verified against Relate v1.6.0.
 
-The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. Its tab, scope and panel actions are listed in the last section. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`. It moves to the status bar when that is built (ADR-0049).
+The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. Its tab, scope and panel actions are listed in the last section. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version on the status bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check` (ADR-0049).
 
 | Relate | In Relatitor | Milestone |
 |---|---|---|

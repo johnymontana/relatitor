@@ -2,11 +2,13 @@
 //! "Shell").
 //!
 //! ```text
-//! ┌──────────────────────── title bar: icon, name, search, engine pill ─┐
+//! ┌──────────────────────────────── title bar: icon, name, search ──────┐
 //! │rail│ sidebar │ database header: breadcrumb, mode pill  │ inspector  │
 //! │    │ (Query) │ tabs: Overview Query Ask Explore ...    │ or Ask     │
 //! │    │         │ the tab's content                       │            │
-//! └────┴─────────┴─────────────────────────────────────────┴────────────┘
+//! ├────┴─────────┴─────────────────────────────────────────┴────────────┤
+//! │ status bar: a message                            engine version ... │
+//! └─────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
 //! [`Shell`] is the main window's root view. What it shows is one [`Route`] from
@@ -28,6 +30,7 @@ mod chrome;
 mod pages;
 mod panel;
 mod registry;
+mod status_bar;
 
 use std::time::Duration;
 
@@ -53,6 +56,8 @@ pub use panel::Side;
 pub use registry::{
     ActionEntry, ActionRegistry, ActionScope, MapsTo, Provider, RegistryError, Shortcut, registry,
 };
+#[allow(unused_imports)] // Issues #88 and #137 are the first users outside the shell.
+pub use status_bar::{StatusBar, StatusItem, StatusItemError, StatusMessage};
 
 actions!(
     shell,
@@ -128,6 +133,8 @@ pub struct Shell {
     graph: Option<Entity<GraphSurface>>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
+    /// The status bar along the bottom (ADR-0049).
+    status: status_bar::StatusBar,
 }
 
 impl Shell {
@@ -174,6 +181,7 @@ impl Shell {
                 pending: None,
             },
             _subscriptions: subscriptions,
+            status: status_bar::StatusBar::new(),
         }
     }
 
@@ -210,6 +218,23 @@ impl Shell {
 
     pub fn layout(&self) -> &ShellLayout {
         &self.layout
+    }
+
+    /// What the status bar shows.
+    #[cfg_attr(not(test), allow(dead_code))] // Issue #88 is the first user.
+    pub fn status_bar(&self) -> &StatusBar {
+        &self.status
+    }
+
+    /// Changes the status bar, such as adding or removing an item, and redraws.
+    #[cfg_attr(not(test), allow(dead_code))] // Issue #88 is the first user.
+    pub fn update_status_bar(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut StatusBar),
+    ) {
+        change(&mut self.status);
+        cx.notify();
     }
 
     fn navigate(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Route)) {
@@ -416,6 +441,7 @@ impl Render for Shell {
         .text_color(theme.text)
         .child(chrome::title_bar(&self.search, &theme))
         .child(body)
+        .child(self.status.render(cx))
     }
 }
 
