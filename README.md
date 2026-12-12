@@ -8,6 +8,7 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 
 - The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. Each tab shows an empty state that names the milestone it arrives in.
 - It opens a Relate database read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line (`relatitor PATH`), or from the recents on the home screen. The mode pill shows `Read-only · snapshot`; a directory store can switch to `Read-only · live` to follow its writer. Several databases can be open at once, each with its own tabs and graph surface. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
+- Settings ends with an About section: the app, engine and NVL versions, and the credits. The app menu's About Relatitor shows it.
 - Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
 - A gallery of every colour token and component, and debug modes that check the graph surface: see [`AGENTS.md`](AGENTS.md), "Commands".
 
@@ -29,6 +30,8 @@ You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on 
 cargo run -p relatitor                                 # open the app
 cargo test --workspace                                 # run the tests
 ```
+
+On macOS, `scripts/package-macos.sh` builds `dist/Relatitor.app` and a zip of it; [`docs/release.md`](docs/release.md) covers signing and releases.
 
 [`AGENTS.md`](AGENTS.md) lists every command, the debug modes and what each needs.
 

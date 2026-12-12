@@ -154,7 +154,11 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu {
             name: relatitor_core::about::APP_NAME.into(),
-            items: vec![MenuItem::action("Quit", Quit)],
+            items: vec![
+                MenuItem::action("About Relatitor", shell::ShowAbout),
+                MenuItem::separator(),
+                MenuItem::action("Quit", Quit),
+            ],
             disabled: false,
         }]);
 

@@ -280,7 +280,8 @@ pub fn settings(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
                         .apply(div())
                         .text_color(theme.muted)
                         .child("Auto follows the system's light or dark appearance."),
-                ),
+                )
+                .child(super::about::section()),
         )
 }
 

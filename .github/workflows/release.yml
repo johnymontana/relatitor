@@ -1,0 +1,167 @@
+# Build the macOS app bundle as a workflow artifact (issue #38). See docs/release.md.
+#
+# One job on macOS. It runs scripts/package-macos.sh, which builds the web bundle
+# and the release binary, renders the app icon from assets/brand, assembles
+# dist/Relatitor.app, signs it, notarises it when it can, and zips it. The zip is
+# uploaded as an artifact of the run. Nothing is published: there is no GitHub
+# release, and this workflow creates no tag.
+#
+# When it runs:
+#   - on a pushed tag v*, the release build. The tag must be v<workspace version>
+#     (Cargo.toml, [workspace.package]); bump the version before tagging.
+#   - by hand (workflow_dispatch), from any branch.
+#   - on a pull request that changes the packaging, so the unsigned path is
+#     checked without a tag. ci.yml is unchanged and does not package.
+#
+# Signing. The owner adds these repository secrets; nobody else handles them:
+#   MACOS_CERTIFICATE_P12_BASE64  the Developer ID Application certificate and key, .p12, base64
+#   MACOS_CERTIFICATE_PASSWORD    the .p12's password
+#   MACOS_SIGNING_IDENTITY        the identity codesign uses, "Developer ID Application: ..."
+#   APPLE_ID                      the Apple ID notarytool signs in with
+#   APPLE_TEAM_ID                 the developer team id
+#   APPLE_APP_SPECIFIC_PASSWORD   an app-specific password for that Apple ID
+# With the certificate secret present, a tag or manual run imports the certificate
+# into a temporary keychain, signs with the hardened runtime and, with the three
+# Apple secrets too, notarises and staples. Without it, or on a pull request, the
+# build is signed ad-hoc (unsigned) and still uploaded. Secrets go to the steps
+# that need them through env only, and are never printed.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/package-macos.sh
+      - packaging/**
+      - .github/workflows/release.yml
+      - crates/relatitor/examples/app_icon.rs
+      - crates/relatitor/build.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  macos:
+    name: macOS app bundle
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # 'true' when the certificate secret exists. Pull requests never sign.
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' }}
+      SIGN: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_P12_BASE64 != '' }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A tag names the version it releases: v<workspace version>.
+      - name: Check the tag against the workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error file=Cargo.toml::the tag $TAG does not match the workspace version $version; bump [workspace.package] version and tag v<version>"
+            exit 1
+          fi
+          echo "Releasing version $version"
+
+      # The channel is read from rust-toolchain.toml, as in ci.yml.
+      - name: Install the Rust toolchain
+        id: toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          if [ -z "$channel" ]; then
+            echo "::error file=rust-toolchain.toml::no channel found"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      # Its own key, so release output does not replace CI's cache; it starts from
+      # CI's macOS cache when it has none of its own.
+      - name: Cache cargo registry and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-release-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-release-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
+            cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/relatitor/web/package-lock.json
+
+      # Only on a tag or a manual run, and only when the certificate secret exists.
+      # The keychain's password is random, made here, and masked.
+      - name: Import the signing certificate
+        if: github.event_name != 'pull_request' && env.HAS_SIGNING == 'true'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/relatitor-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          echo "::add-mask::$keychain_password"
+          certificate="$RUNNER_TEMP/relatitor-signing.p12"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          existing="$(security list-keychains -d user | tr -d '"' | xargs)"
+          # shellcheck disable=SC2086 # the list is split on purpose
+          security list-keychains -d user -s "$keychain" $existing
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+
+      # The secrets reach the script only when signing; otherwise they are empty
+      # and the script signs ad-hoc.
+      - name: Package
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ env.SIGN == 'true' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ env.SIGN == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ env.SIGN == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ env.SIGN == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+        run: scripts/package-macos.sh
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relatitor-macos
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Delete the signing keychain
+        if: always() && env.KEYCHAIN_PATH != ''
+        run: security delete-keychain "$KEYCHAIN_PATH"

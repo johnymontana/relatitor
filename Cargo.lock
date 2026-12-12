@@ -5751,6 +5751,7 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "relatitor-core",
+ "resvg",
  "serde",
  "serde_json",
  "unicode-segmentation",

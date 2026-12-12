@@ -366,6 +366,7 @@ pub type Provider = fn(&mut ActionRegistry) -> Result<(), RegistryError>;
 /// Every provider, in the order its actions are registered.
 pub const PROVIDERS: &[Provider] = &[
     shell_actions,
+    super::about::register_actions,
     crate::ui::code_editor::register_actions,
     super::surfaces::register_actions,
     super::open::register_actions,

@@ -31,6 +31,19 @@ gpui_renderer_wgpu = "=0.3.0"
 # The same pinned gpui with its headless test platform, for the keyboard tests of
 # the shared components.
 gpui = { workspace = true, features = ["test-support"] }
+# Renders the app icon for the macOS bundle (examples/app_icon.rs, issue #38). The
+# same version gpui already uses, so it adds no new crate to Cargo.lock.
+resvg = { version = "=0.49.0", default-features = false }
+
+# Reads the NVL version from web/package.json for the About section.
+[build-dependencies]
+serde_json = "1"
+
+# Renders the macOS iconset; only scripts/package-macos.sh runs it. Its unit tests
+# run with `cargo test` on every platform.
+[[example]]
+name = "app_icon"
+test = true
 
 [lints]
 workspace = true

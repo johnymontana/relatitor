@@ -1,0 +1,67 @@
+# Releasing Relatitor
+
+How the macOS app bundle is built, signed and released (issue #38). Windows packaging is issue #135 (M2). There are no Linux packages yet.
+
+## What a build is
+
+`scripts/package-macos.sh` makes:
+
+- `dist/Relatitor.app`: the release binary as `Contents/MacOS/relatitor`, the icon as `Contents/Resources/AppIcon.icns`, and `Contents/Info.plist` from `packaging/macos/Info.plist.in`.
+- `dist/Relatitor-<version>-macos-<arch>.zip`: the bundle, zipped with `ditto`. `<arch>` is the build machine's (`arm64` on Apple silicon); there is no universal binary.
+
+The binary embeds everything it needs: the Relate engine (ADR-0005), the graph surface page and NVL (ADR-0008), the fonts and the icons. It links only system libraries, and the script fails if it links anything else. The person running the app needs no Rust, Node or `relate` CLI.
+
+The icon is rendered at build time from `assets/brand/relate-app-icon.svg` by `crates/relatitor/examples/app_icon.rs`, at 16 to 1024 px, and `iconutil` turns the set into `AppIcon.icns`. The artwork is only scaled (ADR-0044). Nothing the script writes is committed: `dist/` is ignored.
+
+The bundle identifier is set once, at the top of the script. It is provisional until the owner confirms it, and must not change after the first signed release.
+
+## Building one locally
+
+On macOS, with the Rust toolchain and Node:
+
+```sh
+scripts/package-macos.sh
+```
+
+Without the signing variables below it signs the bundle ad-hoc. That build runs on the machine that built it. On another Mac, Gatekeeper blocks a downloaded ad-hoc build the first time: try to open it, then choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open).
+
+## The release workflow
+
+`.github/workflows/release.yml` runs the script on a macOS runner and uploads the zip as an artifact of the run, named `relatitor-macos`. It runs:
+
+- on a pushed tag `v*`: the release build;
+- by hand, from the Actions tab (workflow_dispatch);
+- on a pull request that changes the packaging (the script, `packaging/`, the workflow, the icon example or `crates/relatitor/build.rs`). Pull requests always build unsigned.
+
+It publishes nothing: there is no GitHub release. To publish one, download the artifact from the run and attach it to a release by hand, with notes from `.github/release-notes-template.md`.
+
+## Secrets
+
+The owner adds these as repository secrets (Settings, Secrets and variables, Actions). Nobody else creates, reads or handles them, and the workflow never prints them.
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERTIFICATE_P12_BASE64` | The Developer ID Application certificate with its private key, exported as `.p12` and base64-encoded |
+| `MACOS_CERTIFICATE_PASSWORD` | The password of that `.p12` |
+| `MACOS_SIGNING_IDENTITY` | The identity `codesign -s` uses, as `security find-identity -v -p codesigning` lists it: `Developer ID Application: <name> (<team id>)` |
+| `APPLE_ID` | The Apple ID `notarytool` submits with |
+| `APPLE_TEAM_ID` | The developer team id |
+| `APPLE_APP_SPECIFIC_PASSWORD` | An app-specific password for that Apple ID |
+
+What each run does with them:
+
+- **Certificate secret present, tag or manual run.** The certificate goes into a temporary keychain with a random password; the bundle is signed with the hardened runtime and a secure timestamp, with `packaging/macos/entitlements.plist` (empty so far). With the three Apple secrets too, it is notarised (`xcrun notarytool submit --wait`) and the ticket stapled. The keychain is deleted at the end, also when a step fails.
+- **No certificate secret, or a pull request.** The bundle is signed ad-hoc and still uploaded. The script says so in its output.
+
+The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in your login keychain, and the three Apple variables turn on notarisation.
+
+## Cutting a release
+
+1. Bump `version` under `[workspace.package]` in `Cargo.toml` (it is `0.0.0` now). Run `cargo build --workspace` so `Cargo.lock` follows, and merge that through a pull request.
+2. Tag the merge commit `v<version>`, for example `v0.1.0`, and push the tag. The workflow fails if the tag does not match the workspace version.
+3. When the run is green, download the `relatitor-macos` artifact. Check the summary at the end of the Package step: it says whether the build was signed and notarised.
+4. Write the notes from `.github/release-notes-template.md`.
+
+## Not covered
+
+Auto-update, a DMG, a universal (Apple silicon and Intel) binary, opening `.rl` files from Finder, Linux packages and Windows packaging (issue #135).

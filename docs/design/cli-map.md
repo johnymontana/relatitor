@@ -59,6 +59,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_fleet` | Show fleet home | none |
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |
+| `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
