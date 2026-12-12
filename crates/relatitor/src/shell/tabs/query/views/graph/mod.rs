@@ -36,7 +36,8 @@
 //! the selected elements from the view, hide a label from its legend chip,
 //! choose a force-directed or hierarchical layout, run the layout again, and
 //! reset the view to the result. A result with the same elements keeps the
-//! exploration; any other result starts afresh. The page says where the
+//! exploration; any other result starts afresh but keeps the hidden labels
+//! (issue #281). The page says where the
 //! pointer rests, and the view draws a tip there.
 
 mod explore;
@@ -200,7 +201,8 @@ fn loaded(state: &PreferencesState) -> Option<&DatabasePreferences> {
 /// keeps the graph and what was explored in it (issue #33); a failed
 /// statement leaves the graph as it is. A replaced graph also empties the
 /// search field and hides its count (issue #214), and starts a new
-/// exploration.
+/// exploration that keeps only the hidden labels (issue #281): what was
+/// added, removed and pinned belonged to the graph before.
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
@@ -220,7 +222,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
                 &GraphModel::from_result(&base),
             )
         });
-    let kept = Exploration::default();
+    let kept = view.exploration.for_new_result();
     let exploration = if same { &view.exploration } else { &kept };
     let ResultGraph {
         model,
@@ -261,7 +263,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         view.full_counts = full_counts;
         view.base = Some(base);
         if !same {
-            view.exploration.clear();
+            view.exploration = kept;
             view.pending = None;
             view.notice = None;
             view.hover = None;

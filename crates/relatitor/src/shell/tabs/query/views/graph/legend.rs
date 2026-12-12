@@ -25,7 +25,10 @@
 //! Every chip that names a label has an eye beside its words, its own hit
 //! target (issue #33): it hides that label's nodes from the view, or shows
 //! them again. A hidden label keeps its chip, which says "hidden" in the
-//! muted text with the eye pressed, not by colour alone.
+//! muted text with the eye pressed, not by colour alone. Hidden labels stay
+//! hidden across results while the database is open, and a hidden label's
+//! chip stays when a result holds none of its nodes, with no count, so that
+//! it can be shown again (issue #281).
 
 use gpui::{AnyElement, Context, Div, Stateful, div, prelude::*, px};
 use relatitor_core::graph::LABEL_SLOTS;
@@ -42,16 +45,20 @@ use crate::typography::{CAPTION, SMALL};
 use crate::ui::tooltip::Tooltip;
 
 /// What a chip says after its label: its count, whether it is showing, and
-/// whether its nodes are hidden.
+/// whether its nodes are hidden. A hidden label the graph holds none of
+/// (issue #281) has no count: its chip says only "hidden".
 pub fn chip_count(chip: &LegendChip, showing: bool, hidden: bool) -> String {
-    let mut text = group_thousands(chip.count);
+    let mut parts = Vec::with_capacity(3);
+    if chip.count > 0 || !hidden {
+        parts.push(group_thousands(chip.count));
+    }
     if showing {
-        text.push_str(" · selected");
+        parts.push("selected".to_owned());
     }
     if hidden {
-        text.push_str(" · hidden");
+        parts.push("hidden".to_owned());
     }
-    text
+    parts.join(" · ")
 }
 
 /// The eye's tooltip: what a click on it does.

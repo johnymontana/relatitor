@@ -517,6 +517,11 @@ fn counts_read_as_words() {
     assert_eq!(chip_count(&chip, true, false), "12,408 · selected");
     assert_eq!(chip_count(&chip, false, true), "12,408 · hidden");
     assert_eq!(chip_count(&chip, true, true), "12,408 · selected · hidden");
+    // A hidden label the graph holds none of has no count (issue #281).
+    let none = relatitor_core::graph::result_view::LegendChip { count: 0, ..chip };
+    assert_eq!(chip_count(&none, false, true), "hidden");
+    assert_eq!(chip_count(&none, true, true), "selected · hidden");
+    assert_eq!(chip_count(&none, false, false), "0");
     assert_eq!(
         super::legend::eye_tip("Person", false),
         "Hide Person from the graph"
@@ -1333,4 +1338,114 @@ fn match_count_counts_only_with_search_text() {
     captions.insert("2".to_owned(), "Grace Hopper".to_owned());
     assert_eq!(super::match_count(&model, &captions, "hop"), Some(1));
     assert_eq!(super::match_count(&model, &captions, "zz"), Some(0));
+}
+
+/// The chip of `label` in database `id`'s legend, if it has one.
+fn legend_chip(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    label: &str,
+    cx: &mut VisualTestContext,
+) -> Option<relatitor_core::graph::result_view::LegendChip> {
+    let legend = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.legend().clone()
+    });
+    let chips = match legend {
+        Legend::Labels(chips) => chips,
+        Legend::Groups { labels, .. } | Legend::Amounts { labels, .. } => labels,
+    };
+    chips.into_iter().find(|c| c.label == label)
+}
+
+fn is_hidden(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    label: &str,
+    cx: &mut VisualTestContext,
+) -> bool {
+    shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .views
+            .graph
+            .exploration()
+            .is_hidden(label)
+    })
+}
+
+#[gpui::test]
+fn a_hidden_label_stays_hidden_across_results(cx: &mut TestAppContext) {
+    // Issue #281: hidden labels are kept while the database is open; what
+    // was added, removed and pinned still starts afresh.
+    const B: &str = "MATCH (p:Person)-[:WORKS_AT]->(c:Company) RETURN p, c LIMIT 3";
+    const C: &str = "MATCH (p:Person) RETURN p LIMIT 4";
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+
+    // A: people and companies. Hide Company, then expand a person.
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    shell.update(cx, |s, cx| s.toggle_label_hidden(id, "Company", cx));
+    redraw(&shell, cx);
+    let a = query_graph(&shell, id, cx);
+    assert!(a.nodes().iter().all(|n| n.labels != ["Company"]));
+    let person = first_with_label(&a, "Person");
+    select_on_page(&shell, id, Selection::of_nodes([person]), cx);
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    settle_expansion(&shell, id, cx);
+    let expanded = query_graph(&shell, id, cx);
+    assert!(
+        expanded.nodes().len() > a.nodes().len(),
+        "the expansion added neighbours"
+    );
+
+    // B, a different statement that holds companies: they stay hidden, and
+    // the expansion made on A is gone.
+    run(&shell, id, B, RunKind::Run, cx);
+    let b = query_graph(&shell, id, cx);
+    assert!(!b.nodes().is_empty());
+    assert!(b.nodes().iter().all(|n| n.labels == ["Person"]));
+    assert!(b.nodes().len() <= 3, "only B's people: {}", b.nodes().len());
+    assert!(is_hidden(&shell, id, "Company", cx));
+    shell.read_with(cx, |s, _| {
+        let exploration = s.query.get(id).unwrap().views.graph.exploration();
+        assert!(exploration.added().nodes.is_empty());
+        assert!(exploration.added().relationships.is_empty());
+    });
+    let chip = legend_chip(&shell, id, "Company", cx).expect("Company keeps its chip");
+    assert!(chip.count > 0);
+    assert!(chip_count(&chip, false, true).ends_with(" · hidden"));
+    assert!(cx.debug_bounds("legend-chip-Company").is_some());
+
+    // C holds no company: the chip is still drawn, with no count, so that
+    // the label can be shown again.
+    run(&shell, id, C, RunKind::Run, cx);
+    assert!(is_hidden(&shell, id, "Company", cx));
+    let chip = legend_chip(&shell, id, "Company", cx).expect("the hidden chip stays");
+    assert_eq!(chip.count, 0);
+    assert_eq!(chip_count(&chip, false, true), "hidden");
+    assert!(cx.debug_bounds("legend-chip-Company").is_some());
+
+    // Its eye shows it again; with no company in C, the chip then goes.
+    let eye = cx
+        .debug_bounds("legend-eye-Company")
+        .expect("the eye is drawn");
+    cx.simulate_click(eye.center(), gpui::Modifiers::none());
+    redraw(&shell, cx);
+    assert!(!is_hidden(&shell, id, "Company", cx));
+    assert!(legend_chip(&shell, id, "Company", cx).is_none());
+    assert!(cx.debug_bounds("legend-chip-Company").is_none());
+
+    // B again: its companies are in the graph.
+    run(&shell, id, B, RunKind::Run, cx);
+    assert!(
+        query_graph(&shell, id, cx)
+            .nodes()
+            .iter()
+            .any(|n| n.labels == ["Company"])
+    );
+    assert!(exploration_empty(&shell, id, cx));
 }
