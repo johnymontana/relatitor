@@ -131,3 +131,5 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0049](ADR/0049-status-bar.md) | The shell has a status bar | engine |
 | [ADR-0050](ADR/0050-m1-scope-and-order.md) | M1 is verified on macOS, the action registry and settings store come first, and the input pass comes before popup work | planning |
 | [ADR-0051](ADR/0051-settings-in-a-relate-store.md) | User settings live in a Relate store, not in settings.json | engine |
+| [ADR-0052](ADR/0052-neo4j-connections-in-settings-passwords-in-keychain.md) | Neo4j and Aura connections live in the settings store, and their passwords only in the system keychain | operate |
+| [ADR-0053](ADR/0053-credentials-reach-the-cli-in-the-child-environment.md) | Credentials reach the relate CLI only in the child process's environment | operate, engine |
