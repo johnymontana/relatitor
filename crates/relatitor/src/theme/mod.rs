@@ -14,7 +14,7 @@ mod tokens;
 #[cfg(test)]
 mod token_tests;
 
-use gpui::{App, Global, Subscription, Window, WindowAppearance};
+use gpui::{App, Global, Rgba, Subscription, Window, WindowAppearance};
 use relatitor_core::settings::{SettingsStore, ThemeChoice};
 
 pub use tokens::{LABEL_SLOTS, Theme, TokenGroup};
@@ -105,6 +105,30 @@ impl ThemeState {
     }
 }
 
+/// `a` moved toward `b` by `amount` (0 is `a`, 1 is `b`), channel by channel, as CSS
+/// `color-mix(in srgb, b amount, a)` does. Components derive their hover and
+/// pressed shades from role tokens with this, so the shades follow the theme.
+pub fn mix(a: Rgba, b: Rgba, amount: f32) -> Rgba {
+    let t = amount.clamp(0., 1.);
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    Rgba {
+        r: lerp(a.r, b.r),
+        g: lerp(a.g, b.g),
+        b: lerp(a.b, b.b),
+        a: lerp(a.a, b.a),
+    }
+}
+
+/// `colour` with its alpha multiplied by `alpha`, as CSS
+/// `color-mix(in srgb, colour alpha, transparent)` does. An alpha of 0 gives a
+/// fully transparent colour.
+pub fn with_alpha(colour: Rgba, alpha: f32) -> Rgba {
+    Rgba {
+        a: colour.a * alpha.clamp(0., 1.),
+        ..colour
+    }
+}
+
 /// Read access to the current theme from any GPUI context.
 pub trait ActiveTheme {
     fn theme(&self) -> &Theme;
@@ -142,6 +166,15 @@ pub fn init(session_choice: Option<ThemeChoice>, cx: &mut App) {
         });
     let choice = session_choice.unwrap_or(saved);
     cx.set_global(ThemeSettings(store));
+    cx.set_global(ThemeState::new(choice, cx.window_appearance().into()));
+    pin_window_appearance(choice, cx);
+}
+
+/// Sets up the theme global for headless tests: `choice` is used as given and
+/// nothing is read from or saved to disk.
+#[cfg(test)]
+pub fn init_for_tests(choice: ThemeChoice, cx: &mut App) {
+    cx.set_global(ThemeSettings(None));
     cx.set_global(ThemeState::new(choice, cx.window_appearance().into()));
     pin_window_appearance(choice, cx);
 }
@@ -253,6 +286,33 @@ mod tests {
         assert!(state.set_choice(ThemeChoice::Auto));
         assert_eq!(state.theme(), &Theme::dark());
         assert_eq!(state.choice(), ThemeChoice::Auto);
+    }
+
+    #[test]
+    fn mixing_goes_from_one_colour_to_the_other() {
+        let close = |a: Rgba, b: Rgba| {
+            [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                .iter()
+                .all(|(x, y)| (x - y).abs() < 1e-6)
+        };
+        let theme = Theme::dark();
+        assert!(close(mix(theme.ground, theme.text, 0.), theme.ground));
+        assert!(close(mix(theme.ground, theme.text, 1.), theme.text));
+        assert!(close(mix(theme.ground, theme.text, 7.), theme.text));
+        let half = mix(theme.ground, theme.text, 0.5);
+        assert!((half.r - (theme.ground.r + theme.text.r) / 2.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn alpha_scales_only_the_alpha() {
+        let theme = Theme::light();
+        let faded = with_alpha(theme.accent, 0.45);
+        assert_eq!(
+            (faded.r, faded.g, faded.b),
+            (theme.accent.r, theme.accent.g, theme.accent.b)
+        );
+        assert!((faded.a - 0.45).abs() < 1e-6);
+        assert_eq!(with_alpha(theme.accent, 0.).a, 0.);
     }
 
     #[test]
