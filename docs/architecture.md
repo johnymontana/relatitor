@@ -292,7 +292,7 @@ The popup probe (`--popup-probe-manual`), on a second external display:
 | Tooltip shown by the app: a click on it falls through to the page | Works |
 | GPUI hover tooltip on an element off the page | Works. This was unknown before: the probe's own mouse moves do not drive GPUI hover |
 | GPUI hover tooltip on an element over the page | Works. Also unknown before |
-| Escape closes the menu and the popover | Not checked: the tool's Escape reached neither GPUI nor the page |
+| Escape closes the menu and the popover | Not checked: the tool's Escape reached neither GPUI nor the page. The popover: checked headless (issue #171), not by a person; a popover opened by a click that does not move the focus now takes the focus into its panel |
 | Resizing the window by its edge with a popup open | Not checked |
 
 The shell (`cargo run -p relatitor`, with the settings file backed up and put back afterwards):
