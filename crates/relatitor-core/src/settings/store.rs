@@ -335,6 +335,19 @@ impl SettingsStore {
         self.queue(state);
     }
 
+    /// Queues the removal of one store's history: the entries saved, and those
+    /// queued and not written yet. Entries recorded after this call are kept,
+    /// and so are its other preferences.
+    pub fn clear_history(&self, id: &StoreIdentity) {
+        self.ensure_loaded();
+        let mut state = lock(&self.inner.shared.state);
+        if !state.saves_allowed() {
+            return;
+        }
+        state.pending.clear_history(id);
+        self.queue(state);
+    }
+
     /// The history of one store, newest first, including entries queued and
     /// not written yet. Reads the store; call it off the UI thread.
     pub fn history(&self, id: &StoreIdentity) -> Result<Vec<HistoryEntry>, SettingsError> {
@@ -343,6 +356,8 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         let (mut entries, readable): (Vec<HistoryEntry>, bool) = {
             let state = lock(&shared.state);
+            // A clear not written yet: what the store holds is going.
+            let cleared = state.pending.cleared.contains_key(&id.key());
             let queued = state
                 .pending
                 .history
@@ -351,7 +366,7 @@ impl SettingsStore {
                 .filter(|(queued_id, _)| queued_id == id)
                 .map(|(_, entry)| entry.clone())
                 .collect();
-            (queued, state.readable)
+            (queued, state.readable && !cleared)
         };
         if readable && shared.store_path().exists() {
             let session = shared.open_snapshot().map_err(SettingsError::Engine)?;

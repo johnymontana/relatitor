@@ -578,7 +578,7 @@ impl Render for Shell {
         let centre = match self.route.scope() {
             Scope::Database => pages::database(self, window, cx).into_any_element(),
             Scope::Fleet => pages::fleet(self, cx).into_any_element(),
-            Scope::Settings => pages::settings(cx).into_any_element(),
+            Scope::Settings => pages::settings(self, cx).into_any_element(),
         };
 
         let body = div()
@@ -591,7 +591,7 @@ impl Render for Shell {
                 this.child(panel::side_panel(
                     Side::Left,
                     width,
-                    pages::sidebar(&theme).into_any_element(),
+                    pages::sidebar(self, cx).into_any_element(),
                     cx,
                 ))
             })

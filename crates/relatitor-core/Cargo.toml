@@ -19,7 +19,8 @@ relate-storage = "=1.6.0"
 # re-export. Same version as `relate`.
 relate-model = "=1.6.0"
 # The date and time types inside `relate::Value`. The engine already depends on it.
-chrono = { version = "0.4", default-features = false }
+# `clock` reads the local time zone, for the clock times of the query history.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 directories = "6"
 keyring = "4.2"
 log.workspace = true

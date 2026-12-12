@@ -23,14 +23,15 @@
 //! ([`Shell::set_query_safe_mode`]); every statement runs with the session's
 //! current setting, so nothing else reopens it.
 //!
-//! The seams for the next issues: the result views in [`views`] (#24, #25, #27,
-//! #28), `history.rs` (#29), `editor.rs` (completion, #22), `namespace.rs`
-//! (#35), and [`Shell::open_in_query`], which loads a statement without running
-//! it (the history, the Overview findings).
+//! The history and the pinned results are in [`history`] (#29). The seams for
+//! the next issues: the result views in [`views`] (#24, #25, #27, #28),
+//! `editor.rs` (completion, #22), `namespace.rs` (#35), and
+//! [`Shell::open_in_query`], which loads a statement without running it (the
+//! history, the Overview findings).
 
 mod actions;
 mod editor;
-mod history;
+pub(in crate::shell) mod history;
 mod messages;
 pub(in crate::shell) mod namespace;
 mod params;
@@ -127,11 +128,16 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     };
     let theme = cx.theme().clone();
     let shell_entity = cx.entity().downgrade();
-    let selected = ResultView::ALL
-        .iter()
-        .position(|view| *view == tab.view)
-        .unwrap_or(0);
-    let result_tabs = ResultView::ALL
+    // A pinned result showing takes the main view; no result tab is selected.
+    let pinned = tab.history.shown();
+    let selected = match pinned {
+        Some(_) => usize::MAX,
+        None => ResultView::ALL
+            .iter()
+            .position(|view| *view == tab.view)
+            .unwrap_or(0),
+    };
+    let tab_bar = ResultView::ALL
         .iter()
         .fold(
             TabBar::new("result-tabs", TabBarKind::Secondary),
@@ -145,14 +151,22 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                     .ok();
             }
         });
+    // The pinned tabs and the Pin button sit beside the result tabs.
+    let result_tabs = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(tab_bar)
+        .child(history::pin_bar(shell, id, tab, cx));
     let slot = shell
         .route()
         .workspace()
         .get(id)
         .map_or(&ResultSlot::Empty, |db| db.result());
-    let result = match slot {
-        ResultSlot::Ready(result) => views::render(tab.view, shell, id, result, window, cx),
-        ResultSlot::Failed(failure) => super::graph_or(shell, DatabaseTab::Query, || {
+    let result = match (pinned, slot) {
+        (Some(pin), _) => history::pin_view(shell, id, pin, cx),
+        (None, ResultSlot::Ready(result)) => views::render(tab.view, shell, id, result, window, cx),
+        (None, ResultSlot::Failed(failure)) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(
                     Icon::Warning,
@@ -161,7 +175,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .message("The notice above the result says why."),
             )
         }),
-        ResultSlot::Empty => super::graph_or(shell, DatabaseTab::Query, || {
+        (None, ResultSlot::Empty) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(Icon::Code, "Run a statement to see its result")
                     .message("Run with ⌘↵ in the editor, or the Run button. Explain plans it without running it."),
@@ -175,6 +189,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex()
         .flex_col()
         .min_h_0()
+        .map(|this| history::on_actions(this, id, cx))
         .on_action(cx.listener(move |shell, _: &ExplainStatement, _, cx| {
             shell.run_query(id, RunKind::Explain, cx)
         }))
@@ -237,6 +252,7 @@ impl Shell {
         };
         let tab = QueryTab::new(db, &defaults, cx);
         self.query.by_database.insert(id, tab);
+        history::load(self, id, cx);
         true
     }
 
@@ -548,7 +564,10 @@ impl Shell {
     }
 
     fn show_result_view(&mut self, id: DatabaseId, view: ResultView, cx: &mut Context<Shell>) {
-        self.update_query_tab(id, cx, |tab, _| tab.view = view);
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.view = view;
+            tab.history.shown_pin = None;
+        });
     }
 
     fn toggle_query_popover(

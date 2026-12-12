@@ -27,6 +27,7 @@
 //! into the text.
 
 mod guardrails;
+pub mod history;
 mod params;
 pub mod raw;
 mod request;

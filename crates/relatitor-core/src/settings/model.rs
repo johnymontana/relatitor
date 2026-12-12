@@ -622,6 +622,14 @@ const CREATE_HISTORY: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS it
      parameter_values_json: item.parameter_values_json})";
 const TRIM_HISTORY: &str = "MATCH (:Database {key: $key})-[:HAS_HISTORY]->(h:HistoryEntry) \
      WITH h ORDER BY h.seq DESC SKIP $keep DETACH DELETE h";
+pub(super) const CLEAR_HISTORY: &str =
+    "MATCH (:Database {key: $key})-[:HAS_HISTORY]->(h:HistoryEntry) DETACH DELETE h";
+
+/// The statement that removes every history entry saved for `id`. Its other
+/// preferences are kept.
+pub(super) fn clear_history(id: &StoreIdentity) -> Statement {
+    statement(CLEAR_HISTORY, [("key", Value::String(id.key()))])
+}
 
 /// The highest history sequence number saved for `id`, or 0.
 pub(super) fn read_last_history_seq(
@@ -947,7 +955,8 @@ mod tests {
         let statements = app_statements(&app)
             .into_iter()
             .chain(database_statements(&id, &prefs))
-            .chain(history_statements(&id, &[], 1, 10));
+            .chain(history_statements(&id, &[], 1, 10))
+            .chain([clear_history(&id)]);
         for (text, _) in statements {
             assert!(!text.contains("O'Brien"), "{text}");
             assert!(!text.contains("it's"), "{text}");

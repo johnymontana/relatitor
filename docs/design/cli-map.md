@@ -65,6 +65,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_settings` | Show the settings page | ⌘, |
 | `table.copy` | Copy the selected cells (in a result table) | ⌘C |
 | `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
+| `query.pin_result` | Pin the result: move the current rows into a pinned tab beside the result tabs, at most five; nothing runs again | none |
+| `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
