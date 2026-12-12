@@ -443,6 +443,10 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
         s.query.get(id).unwrap().notice.clone().unwrap().text
     });
     assert!(notice.contains("Only a result with rows"), "{notice}");
+    // With nothing pinned there is no row of pins, and Pin is still drawn.
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("query-pins").is_none(), "no pin row");
+    assert!(cx.debug_bounds("query-pin").is_some(), "Pin is drawn");
 
     for n in 0..MAX_PINS {
         run(&shell, id, &format!("RETURN {n} AS n"), Params::new(), cx);
@@ -463,16 +467,7 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
     // sixth.
     run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
     redraw(&shell, cx);
-    let at = cx
-        .debug_bounds("query-pin")
-        .expect("the Pin button is drawn");
-    // Five pin tabs give up width before the Pin button does: it stays
-    // inside the result tab row, in view.
-    let bar = cx.debug_bounds("query-pins").expect("the pin bar is drawn");
-    assert!(
-        at.left() >= bar.left() && at.right() <= bar.right(),
-        "Pin is in view with five pins: {at:?} in {bar:?}"
-    );
+    let at = five_pins_are_readable(&shell, id, cx);
     cx.simulate_click(at.center(), Modifiers::none());
     cx.run_until_parked();
 
@@ -513,6 +508,133 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
         ),
         "the result moved into the pin"
     );
+}
+
+/// Checks the result tab row and the pin row with five pins, in the window of
+/// 1280 by 800 with the sidebar and the inspector open (issue #310): Pin is in
+/// the result tab row and in the window, and each pin tab is whole, in the
+/// pin row, on one line, with its time drawn. Returns where Pin is.
+fn five_pins_are_readable(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    let window = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.)));
+    let inside = |inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>| {
+        inner.left() >= outer.left()
+            && inner.right() <= outer.right()
+            && inner.top() >= outer.top()
+            && inner.bottom() <= outer.bottom()
+    };
+    assert!(cx.debug_bounds("sidebar").is_some(), "the sidebar is open");
+    assert!(
+        cx.debug_bounds("right-panel").is_some(),
+        "the inspector is open"
+    );
+
+    let row = cx
+        .debug_bounds("query-result-row")
+        .expect("the result tab row is drawn");
+    let pin = cx
+        .debug_bounds("query-pin")
+        .expect("the Pin button is drawn");
+    assert!(
+        inside(pin, row),
+        "Pin is in the result tab row: {pin:?} in {row:?}"
+    );
+    assert!(inside(pin, window), "Pin is in the window: {pin:?}");
+
+    let pins_row = cx.debug_bounds("query-pins").expect("the pin row is drawn");
+    assert!(
+        pins_row.top() >= row.bottom(),
+        "the pins are under the result tabs: {pins_row:?} under {row:?}"
+    );
+    assert!(inside(pins_row, window), "the pin row is in the window");
+
+    let (ids, labels): (Vec<u64>, Vec<String>) = shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .history
+            .pins
+            .iter()
+            .map(|pin| (pin.id.0, super::pins::pin_tab_label(pin)))
+            .unzip()
+    });
+    assert_eq!(ids.len(), MAX_PINS);
+    let tabs: Vec<_> = ids
+        .iter()
+        .map(|n| {
+            let tab = cx
+                .debug_bounds(Box::leak(format!("pin-tab-{n}").into_boxed_str()))
+                .unwrap_or_else(|| panic!("pin tab {n} is drawn"));
+            let label = cx
+                .debug_bounds(Box::leak(format!("pin-tab-label-{n}").into_boxed_str()))
+                .unwrap_or_else(|| panic!("the time of pin {n} is drawn"));
+            assert!(inside(tab, pins_row), "pin tab {n} is in the pin row");
+            assert!(
+                label.size.width > px(0.) && label.size.height > px(0.),
+                "the time of pin {n} is visible: {label:?}"
+            );
+            assert!(inside(label, tab), "the time of pin {n} is inside its tab");
+            tab
+        })
+        .collect();
+    for pair in tabs.windows(2) {
+        assert!(
+            pair[0].right() <= pair[1].left(),
+            "pin tabs are in order and do not overlap: {pair:?}"
+        );
+        assert_eq!(pair[0].top(), pair[1].top(), "five pins sit on one line");
+    }
+    for label in &labels {
+        assert!(
+            !label.contains("Pinned"),
+            "the tab shows the time only: {label}"
+        );
+    }
+    pin
+}
+
+#[test]
+fn a_pin_tooltip_names_the_pin_and_its_statement() {
+    use super::pins::tooltip_text;
+    assert_eq!(
+        tooltip_text("Pinned · 14:02", "RETURN 1 AS n"),
+        "Pinned · 14:02 · RETURN 1 AS n"
+    );
+    assert_eq!(
+        tooltip_text("Pinned · 14:02", "MATCH (n)\nRETURN n"),
+        "Pinned · 14:02 · MATCH (n) …"
+    );
+    let long = format!("RETURN '{}'", "x".repeat(200));
+    let text = tooltip_text("Pinned · 14:02", &long);
+    assert!(text.ends_with('…'), "{text}");
+    assert_eq!(
+        text.chars().count(),
+        "Pinned · 14:02 · ".chars().count() + 80
+    );
+}
+
+#[gpui::test]
+fn a_pin_tab_shows_the_time_it_was_pinned(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, "RETURN 1 AS n", Params::new(), cx);
+    pin(&shell, id, cx);
+    shell.read_with(cx, |s, _| {
+        let pin = &s.query.get(id).unwrap().history.pins[0];
+        let time = relatitor_core::query::history::clock_text(pin.pinned_at);
+        assert_eq!(super::pins::pin_tab_label(pin), time);
+        assert_eq!(super::pins::pin_label(pin), format!("Pinned · {time}"));
+        assert_eq!(
+            super::pins::pin_tooltip(pin),
+            format!("Pinned · {time} · RETURN 1 AS n")
+        );
+    });
 }
 
 #[gpui::test]

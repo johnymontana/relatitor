@@ -1,5 +1,6 @@
-//! Pinned results (issue #29): the Pin button and the pinned tabs beside the
-//! result tabs, and the view of a pinned result.
+//! Pinned results (issue #29): the Pin button at the end of the result tabs,
+//! the pinned tabs in a row of their own under them (issue #310), and the
+//! view of a pinned result.
 //!
 //! A pin holds its `ResultSet` behind an `Arc` and a table entity drawn from
 //! it. Nothing else holds either, so closing the pin frees the result. Pinning
@@ -55,38 +56,82 @@ pub struct Pin {
     pub table: Entity<ResultTable>,
 }
 
-/// The label of a pinned tab: `Pinned · 14:02`.
+/// The name of a pinned tab, for its tooltip: `Pinned · 14:02`.
 pub fn pin_label(pin: &Pin) -> String {
     format!("Pinned · {}", clock_text(pin.pinned_at))
 }
 
-/// The pinned tabs, each with a close button, and the Pin button at the end
-/// of the result tab row.
-pub fn pin_bar(
-    shell: &Shell,
-    id: DatabaseId,
-    tab: &QueryTab,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    let shown = tab.history.shown_pin;
+/// The words on a pinned tab: the time it was pinned, `14:02`. The pin icon
+/// before it says it is a pin, and the tooltip names it in full (issue #310).
+pub fn pin_tab_label(pin: &Pin) -> String {
+    clock_text(pin.pinned_at)
+}
+
+/// The longest statement line a pin's tooltip shows, in characters.
+const TOOLTIP_STATEMENT_CHARS: usize = 80;
+
+/// The tooltip of a pinned tab: its name, then the first line of its
+/// statement: `Pinned · 14:02 · RETURN 1 AS n`.
+pub fn pin_tooltip(pin: &Pin) -> String {
+    tooltip_text(&pin_label(pin), &pin.statement)
+}
+
+/// `label · statement`, with the statement's first line cut with `…` past
+/// [`TOOLTIP_STATEMENT_CHARS`].
+pub fn tooltip_text(label: &str, statement: &str) -> String {
+    let line = first_line(statement);
+    let line = if line.chars().count() > TOOLTIP_STATEMENT_CHARS {
+        let cut: String = line.chars().take(TOOLTIP_STATEMENT_CHARS - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        line
+    };
+    format!("{label} · {line}")
+}
+
+/// The Pin button, at the right of the result tab row.
+pub fn pin_button(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyElement {
     let can_pin = matches!(
         shell.route.workspace().get(id).map(|db| db.result()),
         Some(ResultSlot::Ready(result)) if matches!(result.output, QueryOutput::Rows(_))
     );
+    div()
+        .id("query-pin")
+        .debug_selector(|| "query-pin".into())
+        .flex_none()
+        .tooltip(crate::ui::tooltip::Tooltip::text(
+            "Pin the result into its own tab",
+            None,
+        ))
+        .child(
+            Button::new("query-pin-button", "Pin")
+                .icon(Icon::Pin)
+                .disabled(!can_pin)
+                .on_click(cx.listener(move |shell, _, _, cx| shell.pin_result(id, cx))),
+        )
+        .into_any_element()
+}
+
+/// The pinned tabs, each with a close button, in a row of their own under the
+/// result tabs; `None` when nothing is pinned.
+///
+/// Each tab keeps its whole width and shows the time it was pinned, so five
+/// pins stay readable in a narrow centre column. Should they not fit on one
+/// line, the row wraps rather than cutting a label (issue #310).
+pub fn pin_row(tab: &QueryTab, id: DatabaseId, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    if tab.history.pins.is_empty() {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let shown = tab.history.shown_pin;
     let tabs = tab.history.pins.iter().map(|pin| {
         let pin_id = pin.id;
         let selected = shown == Some(pin_id);
         let label = div()
             .id(("pin-tab", pin_id.0))
             .debug_selector(move || format!("pin-tab-{}", pin_id.0))
-            // The label can be cut to nothing in a narrow window; the tooltip
-            // still names the pin.
-            .tooltip(crate::ui::tooltip::Tooltip::text(pin_label(pin), None))
-            // A tab gives up width before the Pin button does: with five
-            // pins in a narrow window its label is cut, down to the icon and
-            // the close button, and Pin stays in view (issue #280).
-            .min_w_0()
+            .tooltip(crate::ui::tooltip::Tooltip::text(pin_tooltip(pin), None))
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -97,7 +142,13 @@ pub fn pin_bar(
             .rounded(px(5.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .child(div().flex_none().child(icon(Icon::Pin).size(px(12.))))
-            .child(div().min_w_0().truncate().child(pin_label(pin)))
+            .child(
+                div()
+                    .debug_selector(move || format!("pin-tab-label-{}", pin_id.0))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(pin_tab_label(pin)),
+            )
             .on_click(cx.listener(move |shell, _, _, cx| shell.show_pin(id, pin_id, cx)))
             .child(
                 div().flex_none().child(
@@ -120,32 +171,16 @@ pub fn pin_bar(
             )
             .into_any_element()
     });
-    div()
-        .debug_selector(|| "query-pins".into())
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(4.))
-        .children(tabs)
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("query-pin")
-                .debug_selector(|| "query-pin".into())
-                .flex_none()
-                .tooltip(crate::ui::tooltip::Tooltip::text(
-                    "Pin the result into its own tab",
-                    None,
-                ))
-                .child(
-                    Button::new("query-pin-button", "Pin")
-                        .icon(Icon::Pin)
-                        .disabled(!can_pin)
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.pin_result(id, cx))),
-                ),
-        )
-        .into_any_element()
+    Some(
+        div()
+            .debug_selector(|| "query-pins".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .children(tabs)
+            .into_any_element(),
+    )
 }
 
 /// The view of a pinned result: its statement, when it was pinned and the

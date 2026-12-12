@@ -158,13 +158,17 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                     .ok();
             }
         });
-    // The pinned tabs and the Pin button sit beside the result tabs.
+    // Pin sits at the right of the result tabs; the pinned tabs have a row of
+    // their own under them, so their times stay readable (issue #310).
     let result_tabs = div()
+        .debug_selector(|| "query-result-row".into())
         .flex()
         .items_center()
         .gap(px(8.))
         .child(tab_bar)
-        .child(history::pin_bar(shell, id, tab, cx));
+        .child(div().flex_1())
+        .child(history::pin_button(shell, id, cx));
+    let pin_row = history::pin_row(tab, id, cx);
     let slot = shell
         .route()
         .workspace()
@@ -235,7 +239,8 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .px(px(12.))
                 .pt(px(6.))
                 .bg(theme.ground)
-                .child(result_tabs),
+                .child(result_tabs)
+                .when_some(pin_row, |this, row| this.child(div().pt(px(4.)).child(row))),
         )
         .child(div().flex_1().min_h_0().child(result))
         .child(status_line::render(shell, id, tab, cx))
