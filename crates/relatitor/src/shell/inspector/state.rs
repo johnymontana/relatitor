@@ -5,10 +5,15 @@
 //! which cancels anything they were reading, and the new element is read
 //! through the session off the UI thread (`relatitor_core::inspect`). While it
 //! reads, a node the last result holds is shown at once from the result.
+//!
+//! While the database showing follows its writer live, the element shown is
+//! read again every [`LIVE_REFRESH`] (issue #248): the engine tells a live
+//! reader nothing when the writer commits, so the inspector asks.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, SystemTime};
 
-use gpui::{AppContext as _, ClipboardItem, Context, Entity, Subscription, px};
+use gpui::{AppContext as _, ClipboardItem, Context, Entity, Subscription, Task, px};
 use relatitor_core::graph::explore::Direction;
 use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship};
 use relatitor_core::inspect::expand::ExpandRequest;
@@ -16,7 +21,9 @@ use relatitor_core::inspect::{
     self, Neighbour, NeighbourGroup, NodeDetails, RelationshipDetails, parse_element_id,
 };
 use relatitor_core::result::{self, Value};
-use relatitor_core::session::{RunOptions, Session};
+#[cfg(test)]
+use relatitor_core::session::SessionError;
+use relatitor_core::session::{RunOptions, Session, SessionKind};
 use relatitor_core::settings::Guardrails;
 use relatitor_core::shell::{
     DatabaseId, DatabaseTab, OpenState, ResultSlot, RightPanel, Scope, Selected,
@@ -34,6 +41,10 @@ pub const ROW_HEIGHT: f32 = 26.;
 
 /// The most rows the relationship list shows before it scrolls.
 pub const VISIBLE_ROWS: usize = 12;
+
+/// How often the inspector reads the element it shows again while the
+/// database showing follows its writer live (issue #248).
+pub const LIVE_REFRESH: Duration = Duration::from_secs(2);
 
 /// The inspector of every open database, by id.
 #[derive(Default)]
@@ -133,11 +144,16 @@ pub enum RelRow {
     Neighbour(usize, usize),
     /// "Show more" under an open group that has more than it has read.
     More(usize),
+    /// Why the last page of group `g` could not be read, under its Show more
+    /// row (issue #248).
+    MoreError(usize),
 }
 
 /// The rows of the relationship list: each group's heading, and for an open
 /// group the neighbours it has read and a Show more row while there are more.
-pub fn relationship_rows(groups: &[GroupView]) -> Vec<RelRow> {
+/// `failed` is the group whose last page failed, if one did: its Show more
+/// row has the error under it.
+pub fn relationship_rows(groups: &[GroupView], failed: Option<usize>) -> Vec<RelRow> {
     let mut rows = Vec::new();
     for (g, group) in groups.iter().enumerate() {
         rows.push(RelRow::Header(g));
@@ -145,10 +161,34 @@ pub fn relationship_rows(groups: &[GroupView]) -> Vec<RelRow> {
             rows.extend((0..group.loaded.len()).map(|n| RelRow::Neighbour(g, n)));
             if group.remaining() > 0 {
                 rows.push(RelRow::More(g));
+                if failed == Some(g) {
+                    rows.push(RelRow::MoreError(g));
+                }
             }
         }
     }
     rows
+}
+
+/// How a read of a page of neighbours ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageOutcome {
+    /// The page, to add to the group.
+    Loaded(Vec<Neighbour>),
+    /// It failed or timed out: why, in words.
+    Failed(String),
+    /// It was stopped: a newer selection replaced it. Nothing to say.
+    Stopped,
+}
+
+/// How a page read that ended in `run`, with `page` its result if it
+/// finished, ended.
+pub fn page_outcome(run: &RunState, page: Option<Vec<Neighbour>>) -> PageOutcome {
+    match (page, ended(run)) {
+        (Some(page), _) => PageOutcome::Loaded(page),
+        (None, Some(why)) => PageOutcome::Failed(why),
+        (None, None) => PageOutcome::Stopped,
+    }
 }
 
 /// One database's inspector.
@@ -160,6 +200,9 @@ pub struct InspectorState {
     pub(super) groups: Vec<GroupView>,
     /// The group whose next page is being read.
     pub(super) loading_group: Option<usize>,
+    /// The group whose last page could not be read, and why (issue #248).
+    /// Show more clears it and tries again.
+    pub(super) page_error: Option<(usize, String)>,
     /// The relationship list.
     pub(super) rows: VirtualListState,
     /// The list of a selection of several elements.
@@ -169,6 +212,23 @@ pub struct InspectorState {
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
+    /// The session the state was made for: when it loaded the store and how
+    /// it holds it. A new session (a switch to live or back) makes the state
+    /// again.
+    session_for: Option<(SystemTime, SessionKind)>,
+    /// Reads the element again every [`LIVE_REFRESH`] while the session
+    /// follows its writer live. None for a snapshot, which cannot change.
+    /// Dropping the state drops it.
+    #[cfg_attr(not(test), allow(dead_code))] // Held for its drop; the tests read it.
+    pub(super) refresh: Option<Task<()>>,
+    /// The node or relationship runner is reading the element again, not for
+    /// the first time.
+    refreshing: bool,
+    /// A failed read again has been logged; cleared when one succeeds.
+    refresh_warned: bool,
+    /// The next page read fails with this, without reading (tests only).
+    #[cfg(test)]
+    pub(super) fail_next_page: Option<SessionError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -195,8 +255,63 @@ impl InspectorState {
     }
 
     fn set_rows(&mut self) {
-        self.rows.set_count(relationship_rows(&self.groups).len());
+        let failed = self.page_error.as_ref().map(|(g, _)| *g);
+        self.rows
+            .set_count(relationship_rows(&self.groups, failed).len());
     }
+
+    /// Records how the page read for `loading_group` ended: a page is added
+    /// to its group, a failure is kept to show under Show more, and the rows
+    /// already read stay either way.
+    fn page_ended(&mut self, run: &RunState, page: Option<Vec<Neighbour>>) {
+        let g = self.loading_group.take();
+        match (page_outcome(run, page), g) {
+            (PageOutcome::Loaded(page), Some(g)) => {
+                if let Some(group) = self.groups.get_mut(g) {
+                    group.loaded.extend(page);
+                }
+                self.page_error = None;
+            }
+            (PageOutcome::Failed(why), Some(g)) => self.page_error = Some((g, why)),
+            _ => {}
+        }
+        self.set_rows();
+    }
+}
+
+/// The groups of a node as first read: the first groups open with their
+/// first page.
+fn groups_from(details: &NodeDetails) -> Vec<GroupView> {
+    details
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(g, group)| {
+            let loaded = details.first_pages.get(g).cloned();
+            GroupView {
+                group: group.clone(),
+                open: loaded.is_some(),
+                loaded: loaded.unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Whether `old` and `new` list the same groups, by type and direction, in
+/// the same order.
+fn same_groups(old: &[GroupView], new: &[NeighbourGroup]) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.group.rel_type == b.rel_type && a.group.outgoing == b.outgoing)
+}
+
+/// The session database `id` has, as [`InspectorState::session_for`] keeps
+/// it.
+fn session_key(shell: &Shell, id: DatabaseId) -> Option<(SystemTime, SessionKind)> {
+    let session = shell.route.workspace().get(id)?.session()?;
+    Some((session.snapshot_time(), session.kind()))
 }
 
 /// The options the inspector's statements run with: the default guardrails'
@@ -245,8 +360,9 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     ) {
         crate::shell::tabs::ensure_catalog(shell, id, cx);
     }
+    let session = session_key(shell, id);
     match shell.inspector.get_mut(id) {
-        Some(state) if state.showing == selected => {
+        Some(state) if state.showing == selected && state.session_for == session => {
             if state.many.count() != many {
                 state.many.set_count(many);
             }
@@ -305,6 +421,22 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
         _ => Details::Nothing,
     };
     let session_options = db.session().map(options);
+    let session_for = session_key(shell, id);
+    let follows_live = session_for.is_some_and(|(_, kind)| kind == SessionKind::Live);
+    // Only a node or relationship being read is read again.
+    let refresh = (follows_live && matches!(details, Details::Loading { .. })).then(|| {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIVE_REFRESH).await;
+                if this
+                    .update(cx, |shell, cx| refresh_live(shell, id, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    });
     // The new state replaces the old one, whose runners' drop cancels them.
     shell.inspector.by_database.insert(
         id,
@@ -313,12 +445,19 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             details,
             groups: Vec::new(),
             loading_group: None,
+            page_error: None,
             rows: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             many: VirtualListState::fixed(many, px(ROW_HEIGHT)),
             open_values: HashSet::new(),
             node: node.clone(),
             relationship: relationship.clone(),
             more,
+            session_for,
+            refresh,
+            refreshing: false,
+            refresh_warned: false,
+            #[cfg(test)]
+            fail_next_page: None,
             _subscriptions: subscriptions,
         },
     );
@@ -356,6 +495,88 @@ fn ended(state: &RunState) -> Option<String> {
     }
 }
 
+/// Reads the element database `id`'s inspector shows again, when the
+/// database shows, follows its writer live, the inspector shows one node or
+/// relationship and reads nothing else (issue #248).
+fn refresh_live(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    if shell.route.scope() != Scope::Database
+        || shell.route.panels(&shell.layout).right != Some(RightPanel::Inspector)
+        || shell.route.workspace().active().map(|db| db.id()) != Some(id)
+    {
+        return;
+    }
+    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
+        return;
+    };
+    if session.kind() != SessionKind::Live {
+        return;
+    }
+    let Some(state) = shell.inspector.by_database.get_mut(&id) else {
+        return;
+    };
+    if state.is_busy(cx) {
+        return;
+    }
+    let Some(Some(element)) = (match &state.showing {
+        Some(Selected::Node(key) | Selected::Relationship(key)) => Some(parse_element_id(key)),
+        _ => None,
+    }) else {
+        return;
+    };
+    let options = options(session);
+    let started = match state.details {
+        Details::Node(_) => state.node.update(cx, |runner, cx| {
+            runner.start(cx, || inspect::load_node(session, element, options))
+        }),
+        Details::Relationship(_) => state.relationship.update(cx, |runner, cx| {
+            runner.start(cx, || inspect::load_relationship(session, element, options))
+        }),
+        _ => return,
+    };
+    if started.is_ok() {
+        state.refreshing = true;
+    }
+}
+
+/// A read again that failed: the details shown stay, so a hiccup does not
+/// blank the panel, and it is logged once until one succeeds.
+fn refresh_failed(state: &mut InspectorState, why: &str) {
+    if !state.refresh_warned {
+        log::warn!("inspector: reading the element again failed: {why}");
+        state.refresh_warned = true;
+    }
+}
+
+/// Puts a node read again in place of the one shown. When the node has the
+/// same groups, they keep what is open and the pages read, with the new
+/// counts, and a group that has read only its first page takes the new
+/// first page; otherwise the groups start again.
+fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Context<Shell>) {
+    if matches!(&state.details, Details::Node(old) if *old == details) {
+        return;
+    }
+    if same_groups(&state.groups, &details.groups) {
+        for (g, view) in state.groups.iter_mut().enumerate() {
+            view.group = details.groups[g].clone();
+            if let Some(first) = details.first_pages.get(g)
+                && !view.loaded.is_empty()
+                && view.loaded.len() <= inspect::NEIGHBOUR_PAGE
+            {
+                view.loaded = first.clone();
+            }
+        }
+    } else {
+        // A page being read belongs to the old groups.
+        if state.loading_group.take().is_some() {
+            state.more.update(cx, |runner, cx| runner.stop(cx));
+        }
+        state.groups = groups_from(&details);
+        state.page_error = None;
+    }
+    state.details = Details::Node(details);
+    state.set_rows();
+}
+
 fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(state) = shell.inspector.get_mut(id) else {
         return;
@@ -363,28 +584,22 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let (run, result) = state.node.update(cx, |runner, _| {
         (runner.state().clone(), runner.take_result())
     });
-    state.details = match (result, ended(&run)) {
-        (Some(Some(details)), _) => {
-            state.groups = details
-                .groups
-                .iter()
-                .enumerate()
-                .map(|(g, group)| {
-                    let loaded = details.first_pages.get(g).cloned();
-                    GroupView {
-                        group: group.clone(),
-                        open: loaded.is_some(),
-                        loaded: loaded.unwrap_or_default(),
-                    }
-                })
-                .collect();
-            state.set_rows();
-            Details::Node(details)
+    let refreshing = std::mem::take(&mut state.refreshing);
+    match (result, ended(&run)) {
+        (Some(Some(details)), _) if refreshing => {
+            state.refresh_warned = false;
+            refreshed_node(state, details, cx);
         }
-        (Some(None), _) => Details::NotFound,
-        (None, Some(why)) => Details::Failed(why),
+        (Some(Some(details)), _) => {
+            state.groups = groups_from(&details);
+            state.set_rows();
+            state.details = Details::Node(details);
+        }
+        (Some(None), _) => state.details = Details::NotFound,
+        (None, Some(why)) if refreshing => refresh_failed(state, &why),
+        (None, Some(why)) => state.details = Details::Failed(why),
         (None, None) => return,
-    };
+    }
     cx.notify();
 }
 
@@ -395,12 +610,19 @@ fn relationship_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let (run, result) = state.relationship.update(cx, |runner, _| {
         (runner.state().clone(), runner.take_result())
     });
-    state.details = match (result, ended(&run)) {
-        (Some(Some(details)), _) => Details::Relationship(details),
-        (Some(None), _) => Details::NotFound,
-        (None, Some(why)) => Details::Failed(why),
+    let refreshing = std::mem::take(&mut state.refreshing);
+    match (result, ended(&run)) {
+        (Some(Some(details)), _) => {
+            state.refresh_warned = false;
+            if !matches!(&state.details, Details::Relationship(old) if *old == details) {
+                state.details = Details::Relationship(details);
+            }
+        }
+        (Some(None), _) => state.details = Details::NotFound,
+        (None, Some(why)) if refreshing => refresh_failed(state, &why),
+        (None, Some(why)) => state.details = Details::Failed(why),
         (None, None) => return,
-    };
+    }
     cx.notify();
 }
 
@@ -408,14 +630,10 @@ fn more_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(state) = shell.inspector.get_mut(id) else {
         return;
     };
-    let page = state.more.update(cx, |runner, _| runner.take_result());
-    if let (Some(page), Some(g)) = (page, state.loading_group)
-        && let Some(group) = state.groups.get_mut(g)
-    {
-        group.loaded.extend(page);
-    }
-    state.loading_group = None;
-    state.set_rows();
+    let (run, page) = state.more.update(cx, |runner, _| {
+        (runner.state().clone(), runner.take_result())
+    });
+    state.page_ended(&run, page);
     cx.notify();
 }
 
@@ -439,6 +657,21 @@ impl Shell {
             return;
         }
         let (node, skip, group) = (details.node.id, group.loaded.len(), group.group.clone());
+        // Trying again: the last failure is no longer the news.
+        if state
+            .page_error
+            .as_ref()
+            .is_some_and(|(failed, _)| *failed == g)
+        {
+            state.page_error = None;
+        }
+        #[cfg(test)]
+        if let Some(err) = state.fail_next_page.take() {
+            state.loading_group = Some(g);
+            state.page_ended(&RunState::Failed(err), None);
+            cx.notify();
+            return;
+        }
         let options = options(session);
         let started = state.more.update(cx, |runner, cx| {
             runner.start(cx, || {
@@ -447,8 +680,8 @@ impl Shell {
         });
         if started.is_ok() {
             state.loading_group = Some(g);
-            state.set_rows();
         }
+        state.set_rows();
         cx.notify();
     }
 

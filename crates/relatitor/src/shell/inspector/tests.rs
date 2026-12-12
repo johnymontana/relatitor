@@ -19,19 +19,22 @@ use relatitor_core::graph::result_view::result_graph;
 use relatitor_core::inspect::NEIGHBOUR_PAGE;
 use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
 use relatitor_core::result::{Node, Value};
-use relatitor_core::session::{Params, RunOptions};
+use relatitor_core::session::{Params, RunOptions, SessionError};
 use relatitor_core::settings::{ColourSlot, DatabasePreferences, ThemeChoice};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, Selected,
+    DatabaseId, DatabaseRef, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected,
     SelectedElements, ShellLayout,
 };
 
 use super::chip_slot;
 use super::many::count_title;
-use super::node::{group_title, identical_notes, more_text};
+use super::node::{group_title, identical_notes, more_error_text, more_text};
 use super::schema_type::{count_text, property_text};
-use super::state::{Details, GroupView, RelRow, missing_from, relationship_rows};
-use crate::query_runner::POLL_INTERVAL;
+use super::state::{
+    Details, GroupView, LIVE_REFRESH, PageOutcome, RelRow, missing_from, page_outcome,
+    relationship_rows,
+};
+use crate::query_runner::{POLL_INTERVAL, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings, registry};
 use crate::theme;
 use crate::ui;
@@ -492,7 +495,7 @@ fn a_node_with_500_relationships_reads_a_page_per_click(cx: &mut TestAppContext)
     assert_eq!(groups[0].group.count, 500);
     assert_eq!(groups[0].loaded.len(), NEIGHBOUR_PAGE, "capped at a page");
     assert!(groups[0].open);
-    let rows = relationship_rows(&groups);
+    let rows = relationship_rows(&groups, None);
     assert!(rows.contains(&RelRow::More(0)), "with Show more");
     assert!(drawn("inspector-relationships".into(), cx));
     assert!(drawn("inspector-group-0".into(), cx));
@@ -573,7 +576,7 @@ fn the_relationship_rows_follow_the_groups() {
         group("SELF", true, 1, true, 1),
     ];
     assert_eq!(
-        relationship_rows(&groups),
+        relationship_rows(&groups, None),
         [
             RelRow::Header(0),
             RelRow::Neighbour(0, 0),
@@ -583,6 +586,29 @@ fn the_relationship_rows_follow_the_groups() {
             RelRow::Header(2),
             RelRow::Neighbour(2, 0),
         ]
+    );
+    // A failed page: its error under the group's Show more.
+    assert_eq!(
+        relationship_rows(&groups, Some(0)),
+        [
+            RelRow::Header(0),
+            RelRow::Neighbour(0, 0),
+            RelRow::Neighbour(0, 1),
+            RelRow::More(0),
+            RelRow::MoreError(0),
+            RelRow::Header(1),
+            RelRow::Header(2),
+            RelRow::Neighbour(2, 0),
+        ]
+    );
+    // Not under a closed group, nor one with nothing more to read.
+    assert_eq!(
+        relationship_rows(&groups, Some(1)),
+        relationship_rows(&groups, None)
+    );
+    assert_eq!(
+        relationship_rows(&groups, Some(2)),
+        relationship_rows(&groups, None)
     );
     assert_eq!(group_title(&groups[0]), "→ LINKS");
     assert_eq!(group_title(&groups[1]), "← OWNS");
@@ -804,4 +830,267 @@ fn a_box_on_the_page_shows_how_many_are_selected(cx: &mut TestAppContext) {
         SelectedElements::from_graph(&Selection::of_nodes(three))
     );
     assert_eq!(count_title(3), "3 selected");
+}
+
+// ---- a failed page, and following a store live (issue #248) ---------------
+
+/// Draws the shell again, so a test sees what a state change draws.
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_failed_page_shows_why_and_show_more_tries_again(cx: &mut TestAppContext) {
+    let (_dir, path) = hub_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .expect("the hub");
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    read(&shell, id, cx);
+    let loaded = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.inspector.get(id).unwrap().groups()[0].loaded.clone()
+        })
+    };
+    let first_page = loaded(&shell, cx);
+    assert_eq!(first_page.len(), NEIGHBOUR_PAGE);
+
+    // The next page fails, with the engine's words.
+    let failure = SessionError::Engine {
+        message: "the disk went away".into(),
+    };
+    let words = failure.to_string();
+    shell.update(cx, |s, cx| {
+        s.inspector.get_mut(id).unwrap().fail_next_page = Some(failure);
+        s.inspector_show_more(id, 0, cx);
+    });
+    read(&shell, id, cx);
+    let (error, rows) = shell.read_with(cx, |s, _| {
+        let state = s.inspector.get(id).unwrap();
+        (
+            state.page_error.clone(),
+            relationship_rows(state.groups(), state.page_error.as_ref().map(|e| e.0)),
+        )
+    });
+    assert_eq!(error, Some((0, words.clone())));
+    assert_eq!(loaded(&shell, cx), first_page, "the rows read stay");
+    // The end of the group: the last neighbours, Show more, the error under it.
+    let more = rows
+        .iter()
+        .position(|r| *r == RelRow::More(0))
+        .expect("Show more stays");
+    assert_eq!(rows[more + 1], RelRow::MoreError(0));
+    shell.update(cx, |s, _| {
+        s.inspector.get(id).unwrap().rows.scroll_to(more - 3);
+    });
+    redraw(&shell, cx);
+    assert!(drawn("inspector-more-error-0".into(), cx));
+    assert!(drawn(
+        format!(
+            "inspector-neighbour-{}",
+            first_page[NEIGHBOUR_PAGE - 1].relationship.id
+        ),
+        cx
+    ));
+    assert_eq!(
+        more_error_text(&words),
+        format!("Could not read more: {words}")
+    );
+
+    // Show more again: this time it reads, and the error goes.
+    click("inspector-more-0".into(), cx);
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+    assert_eq!(loaded(&shell, cx).len(), 2 * NEIGHBOUR_PAGE);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().page_error.clone()),
+        None
+    );
+    assert!(!drawn("inspector-more-error-0".into(), cx));
+}
+
+#[test]
+fn a_page_ends_loaded_failed_or_stopped() {
+    let page = vec![relatitor_core::inspect::Neighbour {
+        relationship: relatitor_core::result::Relationship {
+            id: 1,
+            start: 0,
+            end: 2,
+            rel_type: "LINKS".into(),
+            properties: Default::default(),
+        },
+        node: Node {
+            id: 2,
+            labels: Vec::new(),
+            properties: Default::default(),
+        },
+    }];
+    let finished = RunState::Finished {
+        took: Duration::ZERO,
+    };
+    assert_eq!(
+        page_outcome(&finished, Some(page.clone())),
+        PageOutcome::Loaded(page)
+    );
+    let failure = SessionError::Engine {
+        message: "boom".into(),
+    };
+    assert_eq!(
+        page_outcome(&RunState::Failed(failure.clone()), None),
+        PageOutcome::Failed(failure.to_string())
+    );
+    assert_eq!(
+        page_outcome(
+            &RunState::TimedOut {
+                limit: Duration::from_secs(30)
+            },
+            None
+        ),
+        PageOutcome::Failed("Reading stopped after 30 s, the timeout.".into())
+    );
+    // Stopped: a newer selection replaced it, so there is nothing to say.
+    assert_eq!(
+        page_outcome(&RunState::Cancelled, None),
+        PageOutcome::Stopped
+    );
+    assert_eq!(page_outcome(&finished, None), PageOutcome::Stopped);
+}
+
+/// A directory store of two people, one of whom knows the other.
+fn people_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new();
+    let path = dir.path().join("people");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    let statement = "CREATE (:Person {id: 1, name: 'Ada'})\
+                     -[:KNOWS {since: 2020}]->(:Person {id: 2, name: 'Bob'})";
+    conn.query(statement)
+        .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
+}
+
+/// Lets the live read again come round, by the test clock, until `done`
+/// holds for what the inspector of `id` shows.
+fn refreshed_until(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Details) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(LIVE_REFRESH);
+        cx.run_until_parked();
+        read(shell, id, cx);
+        if done(&details(shell, id, cx)) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "{what} did not show");
+        // The engine is real: give the live reader a moment to see the commit.
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn property(details: &Details, key: &str) -> Option<Value> {
+    match details {
+        Details::Node(d) => d.node.properties.get(key).cloned(),
+        Details::Relationship(d) => d.relationship.properties.get(key).cloned(),
+        _ => None,
+    }
+}
+
+#[gpui::test]
+fn a_live_store_updates_the_selected_node(cx: &mut TestAppContext) {
+    let (_dir, path) = people_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    let rows = query(
+        &shell,
+        id,
+        "MATCH (a:Person {id: 1})-[k:KNOWS]->() RETURN a, k LIMIT 1",
+        cx,
+    );
+    let (ada, knows) = match (&rows[0][0], &rows[0][1]) {
+        (Value::Node(a), Value::Relationship(k)) => (a.clone(), k.clone()),
+        other => panic!("a node and a relationship, not {other:?}"),
+    };
+    let refreshes = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().refresh.is_some())
+    };
+
+    // A snapshot cannot change: nothing is read again.
+    select(&shell, id, Some(Selected::Node(ada.id.to_string())), cx);
+    read(&shell, id, cx);
+    assert_eq!(
+        property(&details(&shell, id, cx), "name"),
+        Some(Value::String("Ada".into()))
+    );
+    assert!(!refreshes(&shell, cx));
+
+    // Following live: the inspector is made again for the new session.
+    shell.update(cx, |s, cx| s.toggle_live(cx));
+    settle(&shell, cx, "live", |s, _| {
+        s.route().mode() == Mode::ReadOnlyLive
+    });
+    read(&shell, id, cx);
+    assert!(refreshes(&shell, cx));
+    assert_eq!(
+        property(&details(&shell, id, cx), "name"),
+        Some(Value::String("Ada".into()))
+    );
+
+    // A writer changes the node: the inspector shows the new name.
+    let writer = relate::Database::open(path.to_str().expect("UTF-8")).expect("open the writer");
+    writer
+        .connect()
+        .expect("connect the writer")
+        .query("MATCH (p:Person {id: 1}) SET p.name = 'Grace'")
+        .expect("write");
+    refreshed_until(&shell, id, cx, "the new name", |d| {
+        property(d, "name") == Some(Value::String("Grace".into()))
+    });
+    assert!(drawn("inspector-node".into(), cx));
+    // The groups stay: one KNOWS, open, with Bob.
+    let groups = shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().groups().to_vec());
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].open);
+    assert_eq!(groups[0].loaded.len(), 1);
+
+    // And a relationship.
+    select(
+        &shell,
+        id,
+        Some(Selected::Relationship(knows.id.to_string())),
+        cx,
+    );
+    read(&shell, id, cx);
+    assert!(refreshes(&shell, cx));
+    assert_eq!(
+        property(&details(&shell, id, cx), "since"),
+        Some(Value::Integer(2020))
+    );
+    writer
+        .connect()
+        .expect("connect the writer")
+        .query("MATCH ()-[k:KNOWS]->() SET k.since = 2021")
+        .expect("write");
+    refreshed_until(&shell, id, cx, "the new year", |d| {
+        property(d, "since") == Some(Value::Integer(2021))
+    });
+    assert!(drawn("inspector-relationship".into(), cx));
+
+    // The writer goes before the reader.
+    drop(writer);
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
 }
