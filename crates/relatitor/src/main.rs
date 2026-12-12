@@ -6,6 +6,7 @@ mod assets;
 mod gallery;
 mod graph;
 mod icons;
+mod popup_probe;
 mod shell;
 mod theme;
 mod typography;
@@ -38,6 +39,8 @@ struct Args {
     selftest: Option<graph::SelfTestOptions>,
     /// Open the keyboard probe (ADR-0010) instead of the main window.
     key_probe: bool,
+    /// Run the popup probe (issue #15) instead of opening the main window.
+    popup_probe: Option<popup_probe::ProbeOptions>,
 }
 
 impl Args {
@@ -72,6 +75,10 @@ impl Args {
                     .get_or_insert_default()
                     .parse_flag(flag, &mut args)?,
                 "--key-probe" => parsed.key_probe = true,
+                flag if flag.starts_with("--popup-probe") => parsed
+                    .popup_probe
+                    .get_or_insert_default()
+                    .parse_flag(flag, &mut args)?,
                 // Older macOS passes a process serial number to apps opened from Finder.
                 other if other.starts_with("-psn_") => {}
                 other => return Err(format!("unknown argument {other:?}")),
@@ -86,8 +93,9 @@ fn main() {
         Ok(args) => args,
         Err(err) => {
             eprintln!(
-                "relatitor: {err}\n\n{USAGE}\n{}",
-                graph::SelfTestOptions::USAGE
+                "relatitor: {err}\n\n{USAGE}\n{}\n{}",
+                graph::SelfTestOptions::USAGE,
+                popup_probe::ProbeOptions::USAGE
             );
             std::process::exit(2);
         }
@@ -108,7 +116,9 @@ fn main() {
             disabled: false,
         }]);
 
-        if let Some(options) = args.selftest.clone() {
+        if let Some(options) = args.popup_probe.clone() {
+            popup_probe::run(options, cx);
+        } else if let Some(options) = args.selftest.clone() {
             graph::run_selftest(options, cx);
         } else if args.key_probe {
             graph::probe::open_window(cx);
@@ -145,6 +155,7 @@ mod tests {
                 theme: Some(ThemeChoice::Light),
                 selftest: None,
                 key_probe: false,
+                popup_probe: None,
             })
         );
         assert_eq!(
@@ -179,6 +190,13 @@ mod tests {
             std::time::Duration::from_secs(8)
         );
         assert!(parse(&["--selftest-timeout"]).is_err());
+    }
+
+    #[test]
+    fn popup_probe_flags() {
+        let args = parse(&["--popup-probe", "--popup-probe-manual"]).unwrap();
+        assert!(args.popup_probe.unwrap().manual);
+        assert!(parse(&["--popup-probe-shots"]).is_err());
     }
 
     #[test]
