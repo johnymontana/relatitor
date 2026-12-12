@@ -41,3 +41,4 @@ The owner decided on 2026-12-11, after M0. This ADR amends ADR-0031 in part: it 
 - ADR-0031's "a statement timeout, safe mode and a row limit are on by default" stands. The timeout is now also never off.
 - A large result still costs memory up to the end of the statement. The timeout and Stop end it.
 - An upstream request for an engine option that limits rows may be filed separately. This ADR does not record that one was filed.
+- 2026-12-11, the upstream request was filed as relatedb/relate issue #1844 (an engine-level row cap for embedders). Until it exists the row limit stays a display limit.
