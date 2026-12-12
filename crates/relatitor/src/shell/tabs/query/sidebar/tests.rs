@@ -1020,6 +1020,148 @@ fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
 }
 
+/// Issue #193: a saved statement that kept a date loads with a Date row,
+/// not a string; a Date row that does not read is refused with a message
+/// before anything runs; and Run sends a date, which comes back as one. In
+/// both themes, with the Params panel drawn.
+fn a_saved_date_loads_as_a_date_row_and_runs_as_a_date(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::query::RunKind;
+    use relatitor_core::result::Date;
+
+    use crate::query_runner::RunState;
+    use crate::shell::tabs::query::tests::{notice_text, run, runner_state, settle_runner, slot};
+
+    let may_day = Value::Date(Date {
+        year: 2024,
+        month: 5,
+        day: 1,
+    });
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell_in(choice, None, cx);
+    let id = open_query(&shell, &path, cx);
+    let saved = SavedQuery {
+        name: "When".into(),
+        statement: "RETURN $d AS d".into(),
+        parameters: vec![SavedParameter {
+            name: "d".into(),
+            value: may_day.clone(),
+        }],
+        keeps_values: true,
+        parameter_names: Vec::new(),
+    };
+    shell.update(cx, |s, cx| {
+        s.change_preferences(id, move |prefs| prefs.saved_queries.push(saved), cx)
+    });
+    redraw(&shell, cx);
+    click("saved-row-0", Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, id, cx), "RETURN $d AS d");
+    let rows = param_rows(&shell, id, cx);
+    assert_eq!(
+        rows,
+        [ParamRow {
+            name: "d".into(),
+            kind: ParamKind::Date,
+            text: "2024-05-01".into(),
+        }]
+    );
+    // The value field shows an example of a date while it is empty.
+    let placeholder = shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        tab.params.rows()[0]
+            .value
+            .read(cx)
+            .placeholder_text()
+            .to_string()
+    });
+    assert_eq!(placeholder, "2024-05-01");
+
+    // An entry that is not a date is refused with a message; nothing runs.
+    shell.update(cx, |s, cx| {
+        let tab = s.query.get_mut(id).unwrap();
+        tab.params.set_open(true);
+        tab.params.set_rows(
+            &[ParamRow {
+                name: "d".into(),
+                kind: ParamKind::Date,
+                text: "tomorrow".into(),
+            }],
+            cx,
+        );
+    });
+    run(&shell, id, RunKind::Run, cx);
+    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
+    assert_eq!(
+        notice_text(&shell, id, cx),
+        "Parameter $d is not a date, such as 2024-05-01."
+    );
+    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    redraw(&shell, cx);
+    assert!(bounds("query-notice", cx).is_some());
+    assert!(bounds("query-params-panel", cx).is_some());
+
+    // The saved value again: Run sends a date and gets a date back.
+    click("saved-row-0", Modifiers::none(), cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(result.request.params["d"], may_day);
+    assert_eq!(
+        result.output.rows().unwrap().rows,
+        [[may_day.clone()]],
+        "the engine got a date, not text"
+    );
+}
+
+#[gpui::test]
+fn a_saved_date_loads_as_a_date_row_and_runs_as_a_date_in_dark(cx: &mut TestAppContext) {
+    a_saved_date_loads_as_a_date_row_and_runs_as_a_date(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_saved_date_loads_as_a_date_row_and_runs_as_a_date_in_light(cx: &mut TestAppContext) {
+    a_saved_date_loads_as_a_date_row_and_runs_as_a_date(ThemeChoice::Light, cx);
+}
+
+/// Choosing a kind changes the value field's placeholder to an example of
+/// it (issue #193).
+#[gpui::test]
+fn choosing_a_temporal_kind_shows_an_example(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    set_editor(&shell, id, "RETURN $when AS when", cx);
+    let placeholder = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.query.get(id).unwrap().params.rows()[0]
+                .value
+                .read(cx)
+                .placeholder_text()
+                .to_string()
+        })
+    };
+    assert_eq!(placeholder(&shell, cx), "value");
+    for (kind, example) in [
+        (ParamKind::Date, "2024-05-01"),
+        (ParamKind::Datetime, "2024-05-01T09:30:00+02:00"),
+        (ParamKind::Duration, "P1DT2H30M"),
+        (ParamKind::Integer, "value"),
+    ] {
+        shell.update(cx, |s, cx| {
+            s.query.get_mut(id).unwrap().params.set_kind(0, kind, cx)
+        });
+        assert_eq!(placeholder(&shell, cx), example, "{kind:?}");
+    }
+}
+
 #[test]
 fn saving_is_registered_as_an_app_only_sidebar_action_with_no_shortcut() {
     let entry = registry()

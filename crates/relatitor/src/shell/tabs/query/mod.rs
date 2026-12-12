@@ -622,7 +622,7 @@ impl Shell {
         kind: query::ParamKind,
         cx: &mut Context<Shell>,
     ) {
-        self.update_query_tab(id, cx, |tab, _| tab.params.set_kind(at, kind));
+        self.update_query_tab(id, cx, |tab, cx| tab.params.set_kind(at, kind, cx));
     }
 
     pub(in crate::shell) fn show_result_view(

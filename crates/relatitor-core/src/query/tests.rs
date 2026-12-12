@@ -523,6 +523,159 @@ fn a_param_row_gives_its_value_back() {
     }
 }
 
+/// Dates, datetimes and durations as the engine gives them back: each gets
+/// its own kind and reads back as the same value (issue #193).
+#[test]
+fn a_temporal_param_row_gives_its_value_back() {
+    use crate::result::{Date, DateTime, Duration, LocalDateTime, LocalTime};
+    let day = |year, month, day| Date { year, month, day };
+    let noon = LocalTime {
+        hour: 12,
+        minute: 0,
+        second: 0,
+        nanosecond: 0,
+    };
+    let precise = LocalTime {
+        hour: 23,
+        minute: 59,
+        second: 58,
+        nanosecond: 123_456_789,
+    };
+    let zoned = |offset_seconds: i32, zone: Option<&str>| {
+        Value::DateTime(DateTime {
+            date: day(2024, 1, 15),
+            time: noon,
+            offset_seconds,
+            zone: zone.map(str::to_owned),
+        })
+    };
+    let mut cases = vec![
+        (Value::Date(day(2024, 5, 1)), ParamKind::Date),
+        (Value::Date(day(2024, 2, 29)), ParamKind::Date),
+        (Value::Date(day(10_000, 1, 1)), ParamKind::Date),
+        (Value::Date(day(-44, 3, 15)), ParamKind::Date),
+        (Value::Date(day(-999_999_999, 1, 1)), ParamKind::Date),
+        (
+            Value::LocalDateTime(LocalDateTime {
+                date: day(2024, 5, 1),
+                time: precise,
+            }),
+            ParamKind::Datetime,
+        ),
+        (zoned(7200, None), ParamKind::Datetime),
+        (zoned(0, Some("Z")), ParamKind::Datetime),
+        (zoned(-(3 * 3600 + 30 * 60 + 15), None), ParamKind::Datetime),
+        (
+            Value::Duration(Duration::from_nanos(0, 0, 0)),
+            ParamKind::Duration,
+        ),
+        (
+            Value::Duration(Duration::from_nanos(
+                14,
+                3,
+                4 * 3_600_000_000_000 + 500_000_000,
+            )),
+            ParamKind::Duration,
+        ),
+        (
+            Value::Duration(Duration::from_nanos(-14, -3, -3_661_500_000_000)),
+            ParamKind::Duration,
+        ),
+        (
+            Value::Duration(Duration::from_nanos(0, 0, -500_000_000)),
+            ParamKind::Duration,
+        ),
+        (
+            Value::Duration(Duration::from_nanos(0, 0, 1)),
+            ParamKind::Duration,
+        ),
+    ];
+    // Eight zones, on their offsets for 15 January 2024.
+    for (zone, offset) in [
+        ("Europe/Berlin", 3600),
+        ("America/New_York", -5 * 3600),
+        ("Asia/Tokyo", 9 * 3600),
+        ("Australia/Sydney", 11 * 3600),
+        ("Asia/Kolkata", 5 * 3600 + 1800),
+        ("Asia/Kathmandu", 5 * 3600 + 45 * 60),
+        ("America/Sao_Paulo", -3 * 3600),
+        ("Pacific/Auckland", 13 * 3600),
+    ] {
+        cases.push((zoned(offset, Some(zone)), ParamKind::Datetime));
+    }
+    for (value, kind) in cases {
+        let row = param_row("p", &value);
+        assert_eq!(row.kind, kind, "{row:?}");
+        assert_eq!(
+            parse_param(row.kind, &row.text),
+            Ok(value.clone()),
+            "{row:?}"
+        );
+    }
+    // A time of day has no kind of its own yet: it stays a string.
+    assert_eq!(
+        param_row("t", &Value::LocalTime(noon)).kind,
+        ParamKind::String
+    );
+}
+
+#[test]
+fn temporal_kinds_read_their_text_or_say_what_they_want() {
+    use crate::result::Date;
+    assert_eq!(
+        parse_param(ParamKind::Date, " 2024-05-01 "),
+        Ok(Value::Date(Date {
+            year: 2024,
+            month: 5,
+            day: 1
+        }))
+    );
+    assert_eq!(
+        parse_param(ParamKind::Date, "tomorrow"),
+        Err(ParamError::NotADate)
+    );
+    assert_eq!(
+        ParamError::NotADate.to_string(),
+        "is not a date, such as 2024-05-01"
+    );
+    assert_eq!(
+        ParamError::NotADatetime.to_string(),
+        "is not a datetime, such as 2024-05-01T09:30:00+02:00"
+    );
+    assert_eq!(
+        ParamError::NotADuration.to_string(),
+        "is not a duration, such as P1DT2H30M"
+    );
+    assert_eq!(
+        parse_param(ParamKind::Duration, "an hour"),
+        Err(ParamError::NotADuration)
+    );
+    for kind in [ParamKind::Date, ParamKind::Datetime, ParamKind::Duration] {
+        let example = kind.example().expect("an example");
+        assert!(parse_param(kind, example).is_ok(), "{kind:?}");
+    }
+    assert_eq!(ParamKind::String.example(), None);
+    // A Date row that does not read stops the rows, naming it.
+    assert_eq!(
+        params_from_rows(&[
+            row("a", ParamKind::Integer, "1"),
+            row("d", ParamKind::Date, "2024-02-30"),
+        ]),
+        Err((1, ParamError::NotADate))
+    );
+}
+
+#[test]
+fn the_kinds_come_in_the_panels_order() {
+    let titles: Vec<&str> = ParamKind::ALL.iter().map(|k| k.title()).collect();
+    assert_eq!(
+        titles,
+        [
+            "String", "Integer", "Float", "Boolean", "Date", "Datetime", "Duration", "Null", "JSON"
+        ]
+    );
+}
+
 /// A read-only snapshot of a store with one `Person`, built in a temporary
 /// folder with the embedded engine.
 fn one_person() -> (tempfile::TempDir, crate::session::Session) {
