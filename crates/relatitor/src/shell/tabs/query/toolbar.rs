@@ -348,35 +348,58 @@ fn safe_mode_panel(
         })
 }
 
+/// The namespace popover: the namespaces the store reports, then the engine
+/// settings viewer (issue #35).
 fn namespace_panel(
-    shell: &Shell,
+    _shell: &Shell,
     id: DatabaseId,
     tab: &QueryTab,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
-    let choices = shell
-        .route()
-        .workspace()
-        .get(id)
-        .map(super::namespace::choices)
-        .unwrap_or_default();
+    let choices = super::namespace::choices(&tab.namespaces);
     let current = tab.guardrails.namespace;
-    let rows = choices.into_iter().enumerate().map(|(at, namespace)| {
-        ListRow::new(("namespace", at), namespace.relate_name())
-            .icon(Icon::Database)
-            .selected(namespace == current)
-            .on_click(
-                cx.listener(move |shell, _, _, cx| shell.set_query_namespace(id, namespace, cx)),
+    let rows = choices.into_iter().enumerate().map(|(at, choice)| {
+        let namespace = choice.namespace;
+        div()
+            .debug_selector(move || format!("namespace-{}", namespace.relate_name()))
+            .flex()
+            .flex_col()
+            .child(
+                ListRow::new(("namespace", at), namespace.relate_name())
+                    .icon(Icon::Database)
+                    .selected(namespace == current)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.set_query_namespace(id, namespace, cx)
+                    })),
             )
+            .when_some(choice.note, |this, words| {
+                this.child(
+                    SMALL
+                        .apply(div())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .pl(px(34.))
+                        .text_color(theme.note)
+                        .child(icon(Icon::Sparkle).size(px(12.)))
+                        .child(words),
+                )
+            })
     });
     popover_panel(theme)
-        .w(px(240.))
+        .w(px(360.))
         .gap(px(4.))
         .child(SectionCaption::new("Namespace"))
         .children(rows)
         .child(note(
             "The graph a statement runs in when it has no USE clause.",
             theme,
+        ))
+        .child(div().h(px(6.)))
+        .child(super::namespace::settings_section(
+            &tab.namespaces,
+            theme,
+            cx,
         ))
 }

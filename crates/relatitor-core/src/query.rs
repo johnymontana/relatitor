@@ -31,6 +31,7 @@ mod params;
 pub mod raw;
 mod request;
 mod run;
+pub mod show;
 mod summary;
 
 pub use guardrails::{

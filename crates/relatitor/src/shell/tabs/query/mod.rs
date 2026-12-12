@@ -32,7 +32,7 @@ mod actions;
 mod editor;
 mod history;
 mod messages;
-mod namespace;
+pub(in crate::shell) mod namespace;
 mod params;
 mod state;
 mod status_line;
@@ -182,6 +182,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             shell.run_query(id, RunKind::Profile, cx)
         }))
         .on_action(cx.listener(move |shell, _: &StopStatement, _, cx| shell.stop_query(id, cx)))
+        .map(|this| namespace::on_actions(this, id, cx))
         .child(toolbar::toolbar(shell, id, tab, cx))
         .child(
             div()
