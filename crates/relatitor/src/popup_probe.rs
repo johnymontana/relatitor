@@ -24,6 +24,15 @@
 //!
 //! With `--popup-probe-shots DIR` the automatic mode saves captures of its own window
 //! (`screencapture -l`, the window alone) at each step, for a person to look at.
+//!
+//! When to remove it. This is large debug tooling with many `unsafe` blocks, kept
+//! only while nothing else checks popups over the graph. Remove it, with its flags
+//! and its lines in `AGENTS.md`, once the real graph context menu and the inline
+//! property editor have shipped over the graph surface and their own tests cover
+//! what the probe checks: drawing above the page, getting clicks and keys, and
+//! closing on a click outside, including one on the page (ADR-0011). The popover and
+//! context menu faults over the graph (#121) and the hands-on input pass (#119) must
+//! be closed first, since both use the probe to show their results.
 
 // Off macOS the probe only refuses to run, so its helpers go unused there. They are
 // still compiled and unit-tested on every platform.
