@@ -413,6 +413,67 @@ fn a_profile_shows_the_text_date_and_can_be_stopped(cx: &mut TestAppContext) {
     assert_eq!(marks, [Mark::DateAsText]);
 }
 
+#[gpui::test]
+fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
+    // Issue #294, through the start word's helpers: `Event.startsAt` is a
+    // ZONED DATETIME in eight zones; its earliest and latest read on the
+    // device's clock, here Tokyo's, with the offset.
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    cx.update(|_, cx| {
+        cx.set_global(crate::device_zone::DeviceZone(Some(
+            relatitor_core::result::Tz::Asia__Tokyo,
+        )))
+    });
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    assert!(shell.read_with(cx, |s, _| s.schema_rows_listed(id)));
+    assert_eq!(
+        shell.update(cx, |s, cx| s
+            .start_schema_profile(id, "Event", "nothing", cx)),
+        Err("the label has no such property in the Schema tab")
+    );
+    let at = shell
+        .update(cx, |s, cx| {
+            s.start_schema_profile(id, "Event", "startsAt", cx)
+        })
+        .expect("the profile starts");
+    assert_eq!(at, row_of(&shell, id, "Event", "startsAt", cx));
+    assert!(
+        visible(&shell, id, cx).contains(&at),
+        "filtered to the label, so the row is in view"
+    );
+    settle(&shell, cx, "the profile", move |s, _| {
+        s.schema_profile_ended(id)
+    });
+    let profile = shell
+        .read_with(cx, |s, _| s.schema.get(id).unwrap().profiles[&at].clone())
+        .expect("the profile finishes");
+    assert!(matches!(
+        profile.min,
+        Some(relatitor_core::result::Value::DateTime(_))
+    ));
+    assert!(matches!(
+        profile.max,
+        Some(relatitor_core::result::Value::DateTime(_))
+    ));
+    // The words the row draws: share, distinct, then the range.
+    let details = cx
+        .update(|_, cx| shell.read(cx).schema_found_words(id, at, cx))
+        .expect("the row's words");
+    assert!(details.starts_with("100% of 20 nodes · "), "{details}");
+    let (lo, hi) = details
+        .split(" · ")
+        .nth(2)
+        .and_then(|range| range.split_once(" to "))
+        .unwrap_or_else(|| panic!("a range in {details:?}"));
+    assert!(lo.ends_with(" +09:00"), "{details}");
+    assert!(hi.ends_with(" +09:00"), "{details}");
+    redraw(&shell, cx);
+}
+
 /// A catalog with one label of `n` properties.
 fn wide_catalog(n: usize) -> Catalog {
     Catalog {

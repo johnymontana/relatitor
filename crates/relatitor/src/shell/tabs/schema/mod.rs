@@ -21,9 +21,9 @@ mod state;
 mod table;
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use relatitor_core::catalog::{CatalogState, owners};
+use relatitor_core::catalog::{CatalogState, Owner, owners};
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseTab, OpenState, Scope};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
 
 pub use state::SchemaTabs;
 
@@ -59,6 +59,82 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     super::overview::ensure_catalog(shell, id, cx);
     state::ensure(shell, id, cx);
     state::sync_rows(shell, id, cx);
+}
+
+/// Debug aid for the start word `schema-profile:` (issue #294), so a profile
+/// can be checked by eye without a pointer.
+impl Shell {
+    /// Whether the Schema tab of `id` has listed its rows.
+    pub(crate) fn schema_rows_listed(&self, id: DatabaseId) -> bool {
+        self.schema
+            .get(id)
+            .is_some_and(|tab| !tab.rows().is_empty())
+    }
+
+    /// Filters the Schema tab of `id` to `label`, so the row is in view, and
+    /// profiles its `property` as the row's Profile button does. Returns the
+    /// row profiled.
+    pub(crate) fn start_schema_profile(
+        &mut self,
+        id: DatabaseId,
+        label: &str,
+        property: &str,
+        cx: &mut Context<Shell>,
+    ) -> Result<usize, &'static str> {
+        let tab = self
+            .schema
+            .get(id)
+            .ok_or("the Schema tab has not listed its rows")?;
+        let at = tab
+            .rows()
+            .iter()
+            .position(|row| {
+                matches!(&row.owner, Owner::Label(name) if name == label)
+                    && row.property == property
+            })
+            .ok_or("the label has no such property in the Schema tab")?;
+        state::set_owner_filter(self, id, Some(label.to_owned()), cx);
+        state::start_profile(self, id, at, cx);
+        let tab = self.schema.get(id).ok_or("the Schema tab is gone")?;
+        if tab.profiling == Some(at) {
+            Ok(at)
+        } else {
+            Err("the profile did not start; the Schema tab's notice says why")
+        }
+    }
+
+    /// Whether no profile runs in the Schema tab of `id`.
+    pub(crate) fn schema_profile_ended(&self, id: DatabaseId) -> bool {
+        self.schema
+            .get(id)
+            .is_none_or(|tab| tab.profiling.is_none())
+    }
+
+    /// What row `at` of the Schema tab of `id` shows once profiled, as the
+    /// table draws it, on the device's clock; `None` before it has finished.
+    /// The start word prints it, since a long line is cut in the window.
+    pub(crate) fn schema_found_words(
+        &self,
+        id: DatabaseId,
+        at: usize,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        let tab = self.schema.get(id)?;
+        let profile = tab.profiles.get(&at)?.as_ref().ok()?;
+        let row = tab.rows().get(at)?;
+        let count = tab
+            .rows
+            .counts
+            .get(at)
+            .copied()
+            .unwrap_or(relatitor_core::catalog::Count::Unknown);
+        Some(table::found_words(
+            profile,
+            &row.owner,
+            count,
+            crate::device_zone::zone(cx),
+        ))
+    }
 }
 
 /// Why the catalog could not be read, from the typed error, never its text.

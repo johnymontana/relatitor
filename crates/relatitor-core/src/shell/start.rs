@@ -63,6 +63,10 @@ pub enum StartWord {
     /// `colour-by:<Label>:<property>`: colours a label of the database showing
     /// by a property, as the style panel does. The preferences are saved.
     ColourBy { label: String, property: String },
+    /// `schema-profile:<Label>:<property>`: shows the Schema tab of the
+    /// database showing and profiles that property of the label, as its
+    /// Profile button does, then waits for the profile to end (issue #294).
+    SchemaProfile { label: String, property: String },
     /// `expand`: expands the node selected on the graph.
     Expand,
     /// `hide:<Label>`: hides a label's nodes on the graph.
@@ -263,6 +267,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         },
         "select" => parse_select(value).map(StartWord::Select),
         "colour-by" => parse_colour_by(value),
+        "schema-profile" => parse_schema_profile(value),
         "hide" => non_empty(value, "the label is empty").map(|l| StartWord::Hide(l.to_owned())),
         "save" => non_empty(value, "the name is empty").map(|n| StartWord::SaveQuery(n.to_owned())),
         "popover" => match value.to_ascii_lowercase().as_str() {
@@ -304,6 +309,19 @@ fn parse_colour_by(value: &str) -> Result<StartWord, String> {
         return Err(reason.to_owned());
     }
     Ok(StartWord::ColourBy {
+        label: label.to_owned(),
+        property: property.to_owned(),
+    })
+}
+
+fn parse_schema_profile(value: &str) -> Result<StartWord, String> {
+    let reason = "schema-profile needs a label and a property: schema-profile:<Label>:<property>";
+    let (label, property) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let (label, property) = (label.trim(), property.trim());
+    if label.is_empty() || property.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Ok(StartWord::SchemaProfile {
         label: label.to_owned(),
         property: property.to_owned(),
     })
@@ -366,6 +384,9 @@ impl fmt::Display for StartWord {
             Self::Select(StartSelect::Type(rel_type)) => write!(f, "select:type:{rel_type}"),
             Self::Style => f.write_str("style"),
             Self::ColourBy { label, property } => write!(f, "colour-by:{label}:{property}"),
+            Self::SchemaProfile { label, property } => {
+                write!(f, "schema-profile:{label}:{property}")
+            }
             Self::Expand => f.write_str("expand"),
             Self::Hide(label) => write!(f, "hide:{label}"),
             Self::Pin => f.write_str("pin"),

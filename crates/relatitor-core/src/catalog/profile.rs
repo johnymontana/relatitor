@@ -34,8 +34,8 @@ use super::load::catalog_options;
 use super::{Catalog, Count, EntityKind};
 use crate::cypher::quote_name;
 use crate::result::{
-    ResultSet, Value, format_float, format_integer, group_thousands, readable_date,
-    readable_datetime, readable_local_datetime, readable_local_time, readable_time,
+    ResultSet, Tz, Value, format_float, format_integer, group_thousands, readable_date,
+    readable_datetime_in, readable_local_datetime, readable_local_time, readable_time,
 };
 use crate::session::{Params, Pending, RunOptions, Session, SessionError};
 use crate::vectors::{SPARSE_MAX_FRACTION, VectorData, summary};
@@ -651,13 +651,15 @@ pub fn vector_profile(vectors: &[VectorData]) -> Option<VectorProfile> {
 }
 
 /// A minimum or maximum as the profile shows it: numbers as the table shows them, dates and
-/// times readable. `None` for a value of another kind.
-pub fn range_text(value: &Value) -> Option<String> {
+/// times readable. A zoned date-time is shown on `zone`'s clock with its offset, as the table
+/// shows it (issue #294); `None` keeps the clock it was stored with. The caller passes the
+/// device's zone: the core never reads it. `None` for a value of another kind.
+pub fn range_text(value: &Value, zone: Option<Tz>) -> Option<String> {
     Some(match value {
         Value::Integer(n) => format_integer(*n),
         Value::Float(f) => format_float(*f),
         Value::Date(d) => readable_date(d),
-        Value::DateTime(dt) => readable_datetime(dt),
+        Value::DateTime(dt) => readable_datetime_in(dt, zone),
         Value::LocalDateTime(dt) => readable_local_datetime(dt),
         Value::LocalTime(t) => readable_local_time(t),
         Value::Time(t) => readable_time(t),
@@ -701,8 +703,9 @@ pub fn share_text(profile: &Profile, owner: &Owner, owner_count: Count) -> Strin
 }
 
 /// One line of what a profile found, without the share:
-/// `20 distinct · 8 Jan 2024 to 7 Jan 2026 · length 10`.
-pub fn profile_details(profile: &Profile) -> String {
+/// `20 distinct · 8 Jan 2024 to 7 Jan 2026 · length 10`. Zoned date-times
+/// read on `zone`'s clock ([`range_text`]).
+pub fn profile_details(profile: &Profile, zone: Option<Tz>) -> String {
     let mut parts = Vec::new();
     if profile.present > 0 {
         parts.push(if profile.distinct_capped {
@@ -712,8 +715,8 @@ pub fn profile_details(profile: &Profile) -> String {
         });
     }
     if let (Some(lo), Some(hi)) = (
-        profile.min.as_ref().and_then(range_text),
-        profile.max.as_ref().and_then(range_text),
+        profile.min.as_ref().and_then(|v| range_text(v, zone)),
+        profile.max.as_ref().and_then(|v| range_text(v, zone)),
     ) {
         parts.push(if lo == hi {
             lo

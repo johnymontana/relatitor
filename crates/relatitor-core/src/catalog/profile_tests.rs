@@ -2,7 +2,7 @@
 //! (issue #20). No store: the catalogs are built by hand.
 
 use super::*;
-use crate::result::{Date, Value, Vector};
+use crate::result::{Date, DateTime, LocalTime, Tz, Value, Vector, readable_datetime};
 use crate::session::RunOptions;
 use crate::vectors::VectorData;
 
@@ -391,7 +391,7 @@ fn the_profile_reads_in_words() {
         "No relationships"
     );
     assert_eq!(
-        profile_details(&profile),
+        profile_details(&profile, None),
         "17 distinct · 202402 to 202512 · length 4 to 5"
     );
     let dates = Profile {
@@ -411,7 +411,7 @@ fn the_profile_reads_in_words() {
         })),
         ..Profile::default()
     };
-    assert_eq!(profile_details(&dates), "2 distinct · 8 Jan 2024");
+    assert_eq!(profile_details(&dates, None), "2 distinct · 8 Jan 2024");
     let capped = Profile {
         sampled: 5_000,
         present: 5_000,
@@ -424,8 +424,77 @@ fn the_profile_reads_in_words() {
         ..Profile::default()
     };
     assert_eq!(
-        profile_details(&capped),
+        profile_details(&capped, None),
         "over 1,000 distinct · 8 dimensions, 5% sparse"
     );
-    assert_eq!(range_text(&Value::String("a".into())), None);
+    assert_eq!(range_text(&Value::String("a".into()), None), None);
+    assert_eq!(
+        range_text(&Value::String("a".into()), Some(Tz::Asia__Tokyo)),
+        None
+    );
+}
+
+fn utc(day: u8, hour: u8, minute: u8) -> DateTime {
+    DateTime {
+        date: Date {
+            year: 2026,
+            month: 12,
+            day,
+        },
+        time: LocalTime {
+            hour,
+            minute,
+            second: 0,
+            nanosecond: 0,
+        },
+        offset_seconds: 0,
+        zone: None,
+    }
+}
+
+#[test]
+fn zoned_date_times_read_on_the_zone_given() {
+    // Issue #294: the earliest and latest of a ZONED DATETIME read on the
+    // device's clock, which the app passes in; the core never reads it.
+    let earliest = utc(1, 4, 30);
+    let latest = utc(31, 23, 30);
+    let profile = Profile {
+        sampled: 3,
+        present: 3,
+        distinct: 3,
+        distinct_capped: false,
+        min: Some(Value::DateTime(earliest.clone())),
+        max: Some(Value::DateTime(latest.clone())),
+        ..Profile::default()
+    };
+    assert_eq!(
+        profile_details(&profile, Some(Tz::Asia__Tokyo)),
+        "3 distinct · 1 Dec 2026, 13:30 +09:00 to 1 Jan 2027, 08:30 +09:00"
+    );
+    assert_eq!(
+        range_text(
+            &Value::DateTime(latest.clone()),
+            Some(Tz::America__New_York)
+        ),
+        Some("31 Dec 2026, 18:30 -05:00".to_owned())
+    );
+    // With no zone, as stored, as before.
+    assert_eq!(
+        profile_details(&profile, None),
+        format!(
+            "3 distinct · {} to {}",
+            readable_datetime(&earliest),
+            readable_datetime(&latest)
+        )
+    );
+    // Values that carry no zone are untouched by one.
+    let date = Value::Date(Date {
+        year: 2024,
+        month: 1,
+        day: 8,
+    });
+    assert_eq!(
+        range_text(&date, Some(Tz::Asia__Tokyo)),
+        range_text(&date, None)
+    );
 }
