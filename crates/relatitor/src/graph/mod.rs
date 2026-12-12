@@ -149,6 +149,12 @@ fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
     )
 }
 
+/// Whether a run with `options` may send `cmd`: every command in the self-test or the
+/// key probe, and none of the debug commands in any other run.
+fn allowed(options: SurfaceOptions, cmd: &ToPage) -> bool {
+    !cmd.is_debug_only() || options.selftest || options.key_probe
+}
+
 /// The graph surface. See the module documentation.
 pub struct GraphSurface {
     #[cfg(target_os = "macos")]
@@ -161,6 +167,8 @@ pub struct GraphSurface {
     mode: Mode,
     theme: ThemeColours,
     link: Link,
+    /// What the run told the page; it also decides whether debug commands go out.
+    options: SurfaceOptions,
     /// The last error the page reported, or that delivering a command met.
     last_error: Option<String>,
     /// The slot's bounds, recorded each frame, in window-relative logical pixels.
@@ -209,6 +217,7 @@ impl GraphSurface {
             mode: Mode::default(),
             theme: colours,
             link: Link::new(),
+            options,
             last_error: None,
             slot: Default::default(),
             page_size: None,
@@ -272,7 +281,18 @@ impl GraphSurface {
 
     /// Sends a command, or queues it until the page is ready. Returns the request id
     /// the page acknowledges it with.
+    ///
+    /// A debug command ([`ToPage::is_debug_only`]) goes out only in the self-test or
+    /// the key probe. In any other run it is logged and dropped, and the returned id
+    /// is 0, which no acknowledgement carries.
     pub fn send(&mut self, body: ToPage) -> u64 {
+        if !allowed(self.options, &body) {
+            log::warn!(
+                "graph surface: dropped {}, a debug command, outside the self-test and the key probe",
+                body.name()
+            );
+            return 0;
+        }
         if matches!(body, ToPage::SelftestReload) {
             // Deliver the reload, then hold everything until the page is back.
             let (req_id, now) = self.link.send(body);
@@ -633,5 +653,36 @@ mod tests {
         );
         assert!(script.contains("setProperty('--canvas', t.canvas)"));
         assert!(script.contains("window.nvlBridge = { early: []"));
+    }
+
+    #[test]
+    fn debug_commands_go_out_only_in_the_self_test_or_the_key_probe() {
+        let production = SurfaceOptions::default();
+        let selftest = SurfaceOptions {
+            selftest: true,
+            ..SurfaceOptions::default()
+        };
+        let key_probe = SurfaceOptions {
+            key_probe: true,
+            ..SurfaceOptions::default()
+        };
+        let debug = [
+            ToPage::SelftestReload,
+            ToPage::KeyReport,
+            ToPage::KeyProbe {
+                field: false,
+                prevent_default: false,
+            },
+            ToPage::OfflineReport,
+        ];
+        for cmd in &debug {
+            assert!(!allowed(production, cmd), "{}", cmd.name());
+            assert!(allowed(selftest, cmd), "{}", cmd.name());
+            assert!(allowed(key_probe, cmd), "{}", cmd.name());
+        }
+        let ordinary = ToPage::Fit { nodes: Vec::new() };
+        for options in [production, selftest, key_probe] {
+            assert!(allowed(options, &ordinary));
+        }
     }
 }
