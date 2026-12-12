@@ -419,6 +419,17 @@ impl GraphSurface {
         self.send(ToPage::Zoom { scale })
     }
 
+    /// Multiplies the page's current zoom by `factor`, so zooming in and out starts
+    /// from wherever the user's own wheel or pinch zoom left it.
+    pub fn zoom_by(&mut self, factor: f64) -> u64 {
+        self.send(ToPage::ZoomBy { factor })
+    }
+
+    /// What a drag on the canvas does now.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// Recolours the page for `theme`.
     pub fn show_theme(&mut self, theme: &Theme, cx: &mut Context<Self>) -> u64 {
         self.page_appearance = theme.appearance;

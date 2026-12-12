@@ -37,7 +37,7 @@ mod params;
 mod state;
 mod status_line;
 mod toolbar;
-mod views;
+pub(in crate::shell) mod views;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -107,6 +107,7 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     }
     let id = db.id();
     shell.ensure_query_tab(id, cx);
+    views::graph::prepare(shell, id, cx);
 }
 
 /// The Query tab of the database showing. Before its [`QueryTab`] exists it

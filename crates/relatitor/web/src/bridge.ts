@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 2
+export const BRIDGE_VERSION = 3
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -75,6 +75,7 @@ export type ToPage =
   | { cmd: 'setLayout'; layout: Layout }
   | { cmd: 'fit'; nodes: string[] }
   | { cmd: 'zoom'; scale: number }
+  | { cmd: 'zoomBy'; factor: number }
   | { cmd: 'setMode'; mode: Mode }
   | { cmd: 'setTheme'; theme: ThemeColours }
   | { cmd: 'selftestClick'; node: string }
@@ -168,6 +169,7 @@ export const TO_PAGE = {
   setLayout: { layout: 'Layout' } satisfies Fields<CommandBody<'setLayout'>>,
   fit: { nodes: 'string[]' } satisfies Fields<CommandBody<'fit'>>,
   zoom: { scale: 'number' } satisfies Fields<CommandBody<'zoom'>>,
+  zoomBy: { factor: 'number' } satisfies Fields<CommandBody<'zoomBy'>>,
   setMode: { mode: 'Mode' } satisfies Fields<CommandBody<'setMode'>>,
   setTheme: { theme: 'ThemeColours' } satisfies Fields<CommandBody<'setTheme'>>,
   selftestClick: { node: 'string' } satisfies Fields<CommandBody<'selftestClick'>>,
