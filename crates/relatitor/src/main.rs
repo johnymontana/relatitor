@@ -6,6 +6,7 @@ mod assets;
 mod gallery;
 mod graph;
 mod icons;
+mod shell;
 mod theme;
 mod typography;
 mod ui;

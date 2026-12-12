@@ -193,8 +193,11 @@ impl RenderOnce for TabBar {
             } else {
                 SMALL
             };
+            let selector = format!("tab-{}", tab.label);
             let element = style
                 .apply(div().id(index))
+                // Lets tests find a tab by its label: `tab-Query`.
+                .debug_selector(move || selector)
                 .flex()
                 .items_center()
                 .gap(px(6.))
