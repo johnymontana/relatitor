@@ -945,3 +945,42 @@ fn the_default_view_follows_the_result() {
         ["Graph", "Table", "Plan", "Raw"]
     );
 }
+
+/// Issue #268: a statement longer than the editor is wide, loaded by
+/// `open_in_query` (the history, a finding, a saved query, a start word),
+/// shows from its first character, with 'MATCH' at the left edge.
+#[gpui::test]
+fn a_long_statement_opened_in_query_shows_its_start(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+
+    let statement = format!(
+        "MATCH (p:Person)-[:KNOWS]->(q:Person) WHERE p.name <> q.name RETURN {}p.name AS last",
+        "p.name, q.name, ".repeat(22)
+    );
+    assert!(statement.len() >= 400, "{}", statement.len());
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, statement.clone(), Params::new(), cx)
+    });
+    cx.run_until_parked();
+    let (text, cursor, scroll_x, area) = shell.read_with(cx, |s, cx| {
+        let editor = s.query.get(id).unwrap().editor.read(cx);
+        (
+            editor.text().to_owned(),
+            editor.cursor(),
+            editor.scroll_x(),
+            editor.drawn_text_area(),
+        )
+    });
+    assert_eq!(text, statement);
+    assert_eq!(cursor, 0, "the cursor is at the start");
+    let (left, right, line_width) = area.expect("the editor is drawn");
+    assert!(
+        left + line_width > right,
+        "the statement is wider than the editor: {line_width:?} in {left:?}..{right:?}"
+    );
+    assert_eq!(scroll_x, px(0.), "'MATCH' is at the left edge");
+}

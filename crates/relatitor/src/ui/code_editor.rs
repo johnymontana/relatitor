@@ -364,6 +364,20 @@ impl CodeEditor {
         self.replace(Some(all), text, false, cx);
     }
 
+    /// Replaces all the text, as one edit that can be undone, and shows it from
+    /// its first character: the cursor goes to the start and the editor
+    /// scrolls back to the top and the left edge. For a statement loaded from
+    /// the history, a finding or a saved query (issue #268).
+    pub fn set_text_at_start(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.buffer.move_to(0);
+        self.history.seal();
+        self.scroll_x = px(0.);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll_to_cursor();
+        cx.notify();
+    }
+
     /// The cursor, as a byte offset into [`Self::text`].
     pub fn cursor(&self) -> usize {
         self.buffer.cursor()
@@ -420,6 +434,22 @@ impl CodeEditor {
     /// The number of edits that can be undone.
     pub fn undo_depth(&self) -> usize {
         self.history.len()
+    }
+}
+
+#[cfg(test)]
+impl CodeEditor {
+    /// How far the text is scrolled sideways, as last drawn.
+    pub(crate) fn scroll_x(&self) -> Pixels {
+        self.scroll_x
+    }
+
+    /// The text area as last drawn, from the gutter's edge to the editor's
+    /// right, and the width of the first line.
+    pub(crate) fn drawn_text_area(&self) -> Option<(Pixels, Pixels, Pixels)> {
+        let layout = self.layout.as_ref()?;
+        let first = layout.lines.first()?;
+        Some((layout.text_left, layout.bounds.right(), first.width))
     }
 }
 

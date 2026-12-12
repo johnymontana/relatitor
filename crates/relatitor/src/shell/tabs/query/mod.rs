@@ -318,7 +318,7 @@ impl Shell {
         }
         if let Some(tab) = self.query.get_mut(id) {
             tab.editor
-                .update(cx, |editor, cx| editor.set_text(&statement, cx));
+                .update(cx, |editor, cx| editor.set_text_at_start(&statement, cx));
             tab.params.set_rows(&rows, cx);
             let names = parameter_names(&statement);
             tab.params.sync_names(&names, cx);
