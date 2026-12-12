@@ -48,3 +48,4 @@ Alternatives rejected:
 - Each panel names the command it runs (ADR-0007, ADR-0040), and the command is the one the subprocess runs.
 - CI has no `relate` CLI, so a test that needs the real CLI skips with a clear message when it is missing, as fixture tests do.
 - An upstream request for published crates may be filed separately. This ADR does not record that one was filed.
+- 2026-12-11, the upstream request was filed as relatedb/relate issue #1846 (serve, import, Neo4j pull and push, and extensions in the published crates). The subprocess stays until crates exist.
