@@ -30,6 +30,7 @@ mod guardrails;
 mod params;
 mod request;
 mod run;
+pub mod show;
 mod summary;
 
 pub use guardrails::{

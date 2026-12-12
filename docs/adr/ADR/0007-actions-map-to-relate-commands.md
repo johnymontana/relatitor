@@ -28,3 +28,4 @@ Each action in the app corresponds to a Relate CLI command, a Cypher statement o
 
 - The app and the terminal never disagree about what happened.
 - A feature Relate cannot do becomes an explicit in-app step, stated as such. Polygon search is the first example (ADR-0023).
+- 2026-12-12, the `SHOW` commands are actions whose registry entries name the statement they run: `show.databases`, `show.settings`, `show.indexes`, `show.constraints`, `show.functions` and `show.procedures` (issue #35). The statements are constants in `relatitor_core::query::show`, and each has its row in `docs/design/cli-map.md`.

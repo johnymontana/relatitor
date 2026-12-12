@@ -110,6 +110,19 @@ pub enum Namespace {
 }
 
 impl Namespace {
+    /// Every namespace Relate 1.6.0 has, in the order `SHOW DATABASES` lists
+    /// them. The ontologies namespace is there only with the ontology preview
+    /// on (ADR-0035).
+    pub const ALL: [Namespace; 3] = [Self::Data, Self::System, Self::Ontologies];
+
+    /// The namespace Relate calls `name`, as `SHOW DATABASES` reports it.
+    /// `None` for a name the app does not know.
+    pub fn from_relate_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|namespace| namespace.relate_name() == name)
+    }
+
     /// The name Relate uses (`--namespace`).
     pub fn relate_name(self) -> &'static str {
         match self {
@@ -216,6 +229,20 @@ mod tests {
     fn the_default_timeout_is_thirty_seconds() {
         assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(30));
         assert_eq!(DEFAULT_TIMEOUT_SECS, 30);
+    }
+
+    #[test]
+    fn a_namespace_is_found_by_its_relate_name() {
+        for namespace in Namespace::ALL {
+            assert_eq!(
+                Namespace::from_relate_name(namespace.relate_name()),
+                Some(namespace)
+            );
+        }
+        assert_eq!(Namespace::from_relate_name("neo4j"), Some(Namespace::Data));
+        assert_eq!(Namespace::from_relate_name("NEO4J"), None);
+        assert_eq!(Namespace::from_relate_name("other"), None);
+        assert_eq!(Namespace::ALL[0], Namespace::default());
     }
 
     #[test]
