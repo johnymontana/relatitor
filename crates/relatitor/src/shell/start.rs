@@ -450,6 +450,13 @@ async fn run_word(
             .await
             .into()
         }
+        StartWord::DatabaseMenu => update(this, cx, |shell, _, cx| {
+            if shell.open_database_menu(cx) {
+                Ok(())
+            } else {
+                Err("no database is open")
+            }
+        }),
         StartWord::Theme(choice) => update(this, cx, |_, _, cx| {
             crate::theme::set_choice_unsaved(*choice, cx);
             Ok(())

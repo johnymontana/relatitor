@@ -5,7 +5,7 @@
 
 use gpui::{App, Context, Window, div, prelude::*, px};
 use relatitor_core::settings::ThemeChoice;
-use relatitor_core::shell::{DatabaseTab, Milestone, Mode, Route, ShellLayout};
+use relatitor_core::shell::{DatabaseTab, Milestone, Mode, Route};
 
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, Theme, ThemeState};
@@ -73,14 +73,17 @@ fn page_head(theme: &Theme) -> gpui::Div {
         .border_color(theme.line)
 }
 
-/// The database header: the breadcrumb, the mode pill and the panel switches.
+/// The database header: the breadcrumb, whose database name opens the menu of
+/// open databases, the mode pill and the panel switches.
 fn database_header(
-    route: &Route,
-    layout: &ShellLayout,
+    shell: &Shell,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
-    let [fleet, name] = route.breadcrumb();
+    let route = shell.route();
+    let layout = shell.layout();
+    let [fleet, _] = route.breadcrumb();
     let (mode_icon, tone) = mode_look(route.mode());
     let sidebar_open = !layout.sidebar.collapsed;
     let inspector_open = !layout.inspector.collapsed;
@@ -94,15 +97,11 @@ fn database_header(
                 .gap(px(4.))
                 .whitespace_nowrap()
                 .text_color(theme.muted)
+                .items_center()
                 .child(format!("{fleet} /"))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(name.to_owned()),
-                ),
+                // With a database open, the name opens the menu of open
+                // databases (issue #166).
+                .child(super::database_menu::name_and_menu(shell, window, cx)),
         )
         // Always visible while a database is open: whether the store can
         // change (ADR-0006). A click switches a directory store between a
@@ -160,7 +159,7 @@ pub fn database(
 ) -> impl IntoElement + use<> {
     let route = shell.route();
     let tab = route.tab();
-    let header = database_header(route, shell.layout(), cx);
+    let header = database_header(shell, window, cx);
     // With nothing open the home screen shows, and no tab is active (issue #270).
     let tabs = (!route.workspace().is_empty()).then(|| {
         let bar = DatabaseTab::ALL

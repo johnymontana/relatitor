@@ -31,6 +31,7 @@
 
 mod about;
 mod chrome;
+mod database_menu;
 mod home;
 mod inspector;
 mod open;
@@ -193,6 +194,8 @@ pub struct Shell {
     inspector: inspector::InspectorStates,
     /// The command palette, under the title-bar search field (issue #36).
     palette: palette::PaletteState,
+    /// The menu of open databases on the header's database name (issue #166).
+    database_menu: database_menu::DatabaseMenuState,
 }
 
 impl Shell {
@@ -253,6 +256,7 @@ impl Shell {
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
             palette: palette::PaletteState::new(),
+            database_menu: database_menu::DatabaseMenuState::default(),
         };
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
@@ -389,9 +393,8 @@ impl Shell {
         .detach();
     }
 
-    /// Shows open database `id`, on the tab it last showed. For the database
-    /// switcher and recents (issue #17); until then only the tests use it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Shows open database `id`, on the tab it last showed. The menu of open
+    /// databases (issue #166) and the command palette use it.
     pub fn activate_database(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if self.route.workspace_mut().activate(id) {
             self.route.show_database();

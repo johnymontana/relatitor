@@ -88,6 +88,8 @@ pub enum StartWord {
     Shortcuts,
     /// `live`: follows the writer, for a directory store.
     Live,
+    /// `database-menu`: opens the menu of open databases on the header.
+    DatabaseMenu,
     /// `theme:dark`, `theme:light` or `theme:auto`: changes the theme for this
     /// run only; nothing is saved.
     Theme(ThemeChoice),
@@ -244,6 +246,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "save-field" => Some(StartWord::SaveField),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
+        "database-menu" => Some(StartWord::DatabaseMenu),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -401,6 +404,7 @@ impl fmt::Display for StartWord {
             Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
             Self::Shortcuts => f.write_str("shortcuts"),
             Self::Live => f.write_str("live"),
+            Self::DatabaseMenu => f.write_str("database-menu"),
             Self::Theme(choice) => {
                 write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())
             }
