@@ -8,7 +8,7 @@ use relatitor_core::graph::style::label_slot;
 use relatitor_core::query::sample::{
     label_insert_text, property_insert_text, relationship_type_insert_text,
 };
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenDatabase};
+use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use super::SidebarState;
 use crate::icons::Icon;
@@ -131,16 +131,14 @@ pub fn sections(
                         .child(failed_words(error)),
                 )
                 .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.muted)
-                        .child("Reload it from the Overview."),
+                    div()
+                        .debug_selector(|| "sidebar-catalog-retry".into())
+                        .child(Button::new("sidebar-catalog-retry", "Retry").on_click(
+                            cx.listener(move |shell, _, _, cx| {
+                                crate::shell::tabs::reload_overview(shell, id, cx)
+                            }),
+                        )),
                 )
-                .child(div().child(
-                    Button::new("sidebar-show-overview", "Show Overview").on_click(
-                        cx.listener(|shell, _, _, cx| shell.select_tab(DatabaseTab::Overview, cx)),
-                    ),
-                ))
                 .into_any_element(),
         ),
         CatalogState::NotRead | CatalogState::Cold(_) => Some(
