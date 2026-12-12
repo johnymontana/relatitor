@@ -7,6 +7,7 @@ mod gallery;
 mod graph;
 mod icons;
 mod popup_probe;
+mod query_runner;
 mod settings_dir;
 mod shell;
 mod theme;
