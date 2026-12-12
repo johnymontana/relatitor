@@ -171,7 +171,8 @@ fn nothing_selected() -> AnyElement {
 
 /// The inspector's actions. Each changes only the clipboard, so none maps to
 /// a Relate command; none has a shortcut. Copy Cypher gives a statement that
-/// matches by id, which `relate query` runs as it is, with `--param id=…`.
+/// matches by id, with the id written in by the core, which `relate query`
+/// runs as pasted.
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<CopyJson>(
         "inspector.copy_json",

@@ -237,6 +237,42 @@ fn every_statement_runs_under_safe_mode() {
     }
 }
 
+/// Copy Cypher's text runs as pasted (issue #277): with no parameters, under
+/// safe mode, and finds the element it was copied from. The app never runs
+/// this text; the test stands in for a person pasting it.
+#[test]
+fn copied_cypher_runs_as_pasted_under_safe_mode() {
+    let (_dir, session) = hub_session();
+    let id = hub_id(&session);
+    let details = inspect::load_node(&session, id, safe())
+        .wait()
+        .unwrap()
+        .unwrap();
+    let owns = details.first_pages[1][0].relationship.id;
+
+    let node = inspect::cypher_to_copy(&Selected::Node(id.to_string())).unwrap();
+    let rows = session
+        .run(&node, Params::new(), safe())
+        .wait()
+        .unwrap_or_else(|err| panic!("safe mode refused `{node}`: {err}"));
+    assert_eq!(rows.rows.len(), 1, "{node}");
+    match &rows.rows[0][0] {
+        Value::Node(found) => assert_eq!(found.id, id),
+        other => panic!("not a node: {other:?}"),
+    }
+
+    let rel = inspect::cypher_to_copy(&Selected::Relationship(owns.to_string())).unwrap();
+    let rows = session
+        .run(&rel, Params::new(), safe())
+        .wait()
+        .unwrap_or_else(|err| panic!("safe mode refused `{rel}`: {err}"));
+    assert_eq!(rows.rows.len(), 1, "{rel}");
+    match &rows.rows[0][0] {
+        Value::Relationship(found) => assert_eq!(found.id, owns),
+        other => panic!("not a relationship: {other:?}"),
+    }
+}
+
 #[test]
 fn type_details_read_the_basic_catalog() {
     let Some(store) = support::fixture("basic") else {

@@ -375,7 +375,7 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
     shell.update(cx, |s, cx| s.inspector_copy_cypher(cx));
     assert_eq!(
         clipboard(cx),
-        format!("// Parameters: id = {key}\nMATCH (n) WHERE id(n) = $id RETURN n")
+        format!("MATCH (n) WHERE id(n) = {key} RETURN n LIMIT 1")
     );
     let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
     assert!(message.is_some_and(|m| m.text.contains("statement")));
@@ -403,6 +403,11 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
     assert_eq!((d.start.id, d.end.id), (rel.start, rel.end));
     assert!(drawn("inspector-relationship".into(), cx));
     assert!(drawn("inspector-start".into(), cx) && drawn("inspector-end".into(), cx));
+    shell.update(cx, |s, cx| s.inspector_copy_cypher(cx));
+    assert_eq!(
+        clipboard(cx),
+        format!("MATCH ()-[r]->() WHERE id(r) = {} RETURN r LIMIT 1", rel.id)
+    );
     // Its end selects that node.
     click("inspector-end".into(), cx);
     assert_eq!(

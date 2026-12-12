@@ -803,7 +803,8 @@ impl Shell {
         }
     }
 
-    /// Copy Cypher: a statement that matches the element by id.
+    /// Copy Cypher: a statement that matches the element by id, with the id
+    /// written in by the core so that it runs as pasted. The app never runs it.
     pub(super) fn inspector_copy_cypher(&mut self, cx: &mut Context<Self>) {
         let Some((_, Some(selected))) = target(self) else {
             return;

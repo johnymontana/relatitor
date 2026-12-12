@@ -81,7 +81,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
 | `inspector.copy_json` | Copy the selected element as JSON: a node or relationship in the typed form the Raw tab shows, or a label or type with its count, properties, indexes and constraints | none |
-| `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by id, the id as a parameter, given in a comment line above it | none |
+| `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by its id, written into the statement so it runs as pasted | none |
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
 | `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result and schema graph) | none |
 | `graph.zoom_out` | Zoom the graph out one step (Query result and schema graph) | none |
