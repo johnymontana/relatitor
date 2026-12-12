@@ -9,7 +9,7 @@ use gpui::{
 };
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
-    DatabaseTab, INSPECTOR, MIN_CENTRE_WIDTH, MIN_WINDOW, SIDEBAR, Scope, ShellLayout,
+    DatabaseRef, DatabaseTab, INSPECTOR, MIN_CENTRE_WIDTH, MIN_WINDOW, SIDEBAR, Scope, ShellLayout,
 };
 
 use super::*;
@@ -38,6 +38,24 @@ fn open(choice: ThemeChoice, cx: &mut TestAppContext) -> (Entity<Shell>, &mut Vi
         )
     });
     cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// As [`open`], with one database entry in the workspace, so that the tab bar
+/// is drawn (issue #270). The entry stays opening: nothing opens it, so no
+/// store is read.
+fn open_with_a_database(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    let (shell, cx) = open(choice, cx);
+    shell.update(cx, |s, cx| {
+        s.route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path("/data/movies.rl"));
+        cx.notify();
+    });
     cx.run_until_parked();
     (shell, cx)
 }
@@ -145,7 +163,7 @@ fn the_rule_refuses_a_plain_key_with_no_context() {
 fn every_tab_is_reachable_by_mouse(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
-        let (shell, cx) = open(choice, &mut app);
+        let (shell, cx) = open_with_a_database(choice, &mut app);
         for tab in DatabaseTab::ALL.iter().rev() {
             click(tab_selector(*tab), cx);
             assert_eq!(tab_of(&shell, cx), (Scope::Database, *tab), "{choice:?}");
@@ -183,7 +201,7 @@ fn ctrl_tab_walks_every_tab_and_wraps(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tab_and_enter_reach_every_tab(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Dark, cx);
     // Walk the focus forward until Enter picks the first tab; from there each
     // further Tab and Enter picks the next one.
     press("ctrl-tab", cx); // Leave Overview, so that picking it shows.
@@ -328,7 +346,7 @@ fn edges_move_by_keyboard(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_smallest_window_keeps_the_layout_intact(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Dark, cx);
     press(cmd("2"), cx);
     shell.update(cx, |s, cx| {
         s.set_panel_width(Side::Left, SIDEBAR.max, cx);
