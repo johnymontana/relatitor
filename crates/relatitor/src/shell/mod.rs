@@ -298,12 +298,27 @@ impl Shell {
         }
         let id = self.route.workspace_mut().begin_open(database.clone());
         let path = database.path().to_path_buf();
-        let safe_mode = self.default_guardrails().safe_mode;
+        let default_safe_mode = self.default_guardrails().safe_mode;
+        let settings = self.persist.store.clone();
         let opening = cx.background_spawn(async move {
-            open_session_with(&RelateEngine, &database, Mode::ReadOnlySnapshot, safe_mode)
+            // The pills last chosen for this database (issue #276), safe mode
+            // included; with none saved it starts from the defaults.
+            let remembered = settings.and_then(|store| {
+                let identity = relatitor_core::query::history::store_identity(&database);
+                store
+                    .load_guardrails(&identity)
+                    .map_err(|err| log::warn!("settings: saved guardrails not read: {err}"))
+                    .ok()
+                    .flatten()
+            });
+            let safe_mode = remembered.map_or(default_safe_mode, |g| g.safe_mode);
+            let session =
+                open_session_with(&RelateEngine, &database, Mode::ReadOnlySnapshot, safe_mode);
+            (session, remembered)
         });
         cx.spawn(async move |this, cx| {
-            let mut result = Some(opening.await);
+            let (session, remembered) = opening.await;
+            let mut result = Some(session);
             let unwanted = this
                 .update(cx, |this, cx| {
                     cx.notify();
@@ -312,6 +327,9 @@ impl Shell {
                     let opened = this.route.workspace().get(id).map(|db| db.state());
                     if opened == Some(&OpenState::Open) {
                         this.record_recent(path);
+                        if let Some(remembered) = remembered {
+                            this.query.remember(id, remembered);
+                        }
                     }
                     unwanted
                 })

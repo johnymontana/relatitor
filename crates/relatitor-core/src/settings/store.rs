@@ -11,7 +11,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
-use super::database::{DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
+use super::database::{
+    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity,
+};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
 use super::writer::{self, Batch};
@@ -305,7 +307,8 @@ impl SettingsStore {
         model::read_database(&session, id).map_err(SettingsError::Engine)
     }
 
-    /// Queues a save of one store's preferences. Its history is kept.
+    /// Queues a save of one store's preferences. Its history and guardrails
+    /// are kept.
     pub fn save_database(&self, id: &StoreIdentity, prefs: &DatabasePreferences) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
@@ -314,6 +317,48 @@ impl SettingsStore {
                 .pending
                 .databases
                 .insert(id.key(), (id.clone(), prefs.clone()));
+            self.queue(state);
+        }
+    }
+
+    /// The guardrail pills saved for one store, or `None` when none were: the
+    /// store then starts from the defaults. Reads the store each time, from a
+    /// short read-only snapshot; call it off the UI thread. Guardrails queued
+    /// and not written yet are returned as queued.
+    pub fn load_guardrails(
+        &self,
+        id: &StoreIdentity,
+    ) -> Result<Option<DatabaseGuardrails>, SettingsError> {
+        self.ensure_loaded();
+        let shared = &self.inner.shared;
+        let _file = lock(&shared.file);
+        {
+            let state = lock(&shared.state);
+            if let Some((_, guardrails)) = state.pending.guardrails.get(&id.key()) {
+                return Ok(Some(*guardrails));
+            }
+            if !state.readable {
+                return Ok(None);
+            }
+        }
+        if !shared.store_path().exists() {
+            return Ok(None);
+        }
+        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+        model::read_guardrails(&session, id).map_err(SettingsError::Engine)
+    }
+
+    /// Queues a save of one store's guardrail pills (issue #276). Only they
+    /// are written: its preferences and history are kept, so this never
+    /// undoes a save made elsewhere.
+    pub fn save_guardrails(&self, id: &StoreIdentity, guardrails: DatabaseGuardrails) {
+        self.ensure_loaded();
+        let mut state = lock(&self.inner.shared.state);
+        if state.saves_allowed() {
+            state
+                .pending
+                .guardrails
+                .insert(id.key(), (id.clone(), guardrails));
             self.queue(state);
         }
     }

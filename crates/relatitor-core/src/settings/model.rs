@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
 use super::database::{
-    AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome,
-    LabelStyle, Lens, LensChoices, PropertyRef, RelationshipStyle, SavedParameter, SavedQuery,
-    StoreIdentity, TimeGrain,
+    AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
+    HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices, PropertyRef, RelationshipStyle,
+    RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 use crate::result::Value;
 use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
@@ -273,6 +273,9 @@ const SET_DATABASE_FIELDS: &str = "MATCH (d:Database {key: $key}) SET \
      d.next_chunk = $next_chunk, d.chunk_to_entity = $chunk_to_entity";
 const DELETE_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
      (:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) DETACH DELETE p";
+// HAS_GUARDRAILS and HAS_HISTORY are left out on purpose: saving the
+// preferences never touches the guardrails or the history, which are each
+// saved on their own (issue #276, issue #245).
 const DELETE_PREFERENCES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR|\
      HAS_LABEL_STYLE|HAS_RELATIONSHIP_STYLE|HAS_SAVED_QUERY|HAS_LENSES|HAS_AI_DATA]->(n) \
      DETACH DELETE n";
@@ -643,6 +646,92 @@ fn merge_database(id: &StoreIdentity) -> Vec<Statement> {
     )]
 }
 
+// --- One database's guardrails (issue #276) ------------------------------------
+
+const READ_GUARDRAILS: &str = "MATCH (d:Database {key: $key})-[:HAS_GUARDRAILS]->\
+     (g:QueryGuardrails) RETURN d.path, d.store_id, g.timeout_ms, g.safe_mode, g.row_limit, \
+     g.all_rows LIMIT 1";
+const DELETE_GUARDRAILS: &str =
+    "MATCH (:Database {key: $key})-[:HAS_GUARDRAILS]->(g:QueryGuardrails) DETACH DELETE g";
+const CREATE_GUARDRAILS: &str = "MATCH (d:Database {key: $key}) CREATE (d)-[:HAS_GUARDRAILS]->\
+     (:QueryGuardrails {timeout_ms: $timeout_ms, safe_mode: $safe_mode, row_limit: $row_limit, \
+     all_rows: $all_rows})";
+
+/// The guardrails saved for `id`, or `None` when none were, or what was saved
+/// cannot be read: the database then starts from the defaults.
+pub(super) fn read_guardrails(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+) -> Result<Option<DatabaseGuardrails>, SessionError> {
+    let rows = session.rows(READ_GUARDRAILS, key_params(id))?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let at = |i: usize| row.get(i).unwrap_or(&Value::Null);
+    if !same_store(id, at(0), at(1)) {
+        return Ok(None);
+    }
+    // The timeout is always on (ADR-0048): a missing or zero one is not read.
+    let Some(timeout_ms) = int(at(2))
+        .and_then(|ms| u64::try_from(ms).ok())
+        .filter(|ms| *ms > 0)
+    else {
+        return Ok(None);
+    };
+    let Some(safe_mode) = boolean(at(3)) else {
+        return Ok(None);
+    };
+    let row_limit = if boolean(at(5)).unwrap_or(false) {
+        RememberedRowLimit::All
+    } else {
+        match int(at(4))
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|n| *n > 0)
+        {
+            Some(n) => RememberedRowLimit::First(n),
+            None => return Ok(None),
+        }
+    };
+    Ok(Some(DatabaseGuardrails {
+        timeout: Duration::from_millis(timeout_ms),
+        safe_mode,
+        row_limit,
+    }))
+}
+
+/// The statements that replace the guardrails saved for `id`. Its preferences
+/// and history are kept.
+pub(super) fn guardrails_statements(
+    id: &StoreIdentity,
+    guardrails: &DatabaseGuardrails,
+) -> Vec<Statement> {
+    let key = || ("key", Value::String(id.key()));
+    // Never zero: a zero timeout is not saved as off (ADR-0048).
+    let timeout_ms = i64::try_from(guardrails.timeout.as_millis())
+        .unwrap_or(i64::MAX)
+        .max(1);
+    let (row_limit, all_rows) = match guardrails.row_limit {
+        RememberedRowLimit::First(n) => (
+            Value::Integer(i64::try_from(n).unwrap_or(i64::MAX).max(1)),
+            false,
+        ),
+        RememberedRowLimit::All => (Value::Null, true),
+    };
+    let mut statements = merge_database(id);
+    statements.push(statement(DELETE_GUARDRAILS, [key()]));
+    statements.push(statement(
+        CREATE_GUARDRAILS,
+        [
+            key(),
+            ("timeout_ms", Value::Integer(timeout_ms)),
+            ("safe_mode", Value::Boolean(guardrails.safe_mode)),
+            ("row_limit", row_limit),
+            ("all_rows", Value::Boolean(all_rows)),
+        ],
+    ));
+    statements
+}
+
 // --- History ------------------------------------------------------------------
 
 const READ_HISTORY: &str = "MATCH (d:Database {key: $key})-[:HAS_HISTORY]->(h:HistoryEntry) \
@@ -1009,6 +1098,14 @@ mod tests {
             .into_iter()
             .chain(database_statements(&id, &prefs))
             .chain(history_statements(&id, &[], 1, 10))
+            .chain(guardrails_statements(
+                &id,
+                &DatabaseGuardrails {
+                    timeout: Duration::from_secs(45),
+                    safe_mode: false,
+                    row_limit: RememberedRowLimit::First(77),
+                },
+            ))
             .chain([clear_history(&id)]);
         for (text, _) in statements {
             assert!(!text.contains("O'Brien"), "{text}");

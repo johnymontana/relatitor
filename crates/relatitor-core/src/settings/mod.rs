@@ -46,6 +46,8 @@
 //!                                          time_date_label, time_date_property, time_grain,
 //!                                          vectors_label, vectors_property, vectors_colour_by})
 //!   -[:HAS_AI_DATA]->            (:AiData {sample_values, result_rows})
+//!   -[:HAS_GUARDRAILS]->         (:QueryGuardrails {timeout_ms, safe_mode, row_limit, all_rows})
+//!                                  version 3 (issue #276); row_limit absent when all_rows
 //!   -[:HAS_HISTORY]->            (:HistoryEntry {seq, statement, at_ms, duration_ms, rows,
 //!                                                outcome, error, parameter_names,
 //!                                                parameter_values_json})
@@ -54,7 +56,9 @@
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and
 //! `store_id` are checked, so a key shared by two stores through a hash
 //! collision never gives one the other's data. Saving a database's preferences
-//! replaces its owned nodes in one transaction and keeps its history. History
+//! replaces its owned nodes in one transaction and keeps its history and its
+//! guardrails. The guardrails are saved on their own, a small write that
+//! replaces only the `QueryGuardrails` node (issue #276). History
 //! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
 //! parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when
@@ -105,10 +109,10 @@ pub use app::{
     ThemeChoice,
 };
 pub use database::{
-    AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, GraphStyle, HistoryEntry,
-    HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices,
-    MAX_HISTORY_PER_DATABASE, PropertyRef, RelationshipStyle, SavedParameter, SavedQuery,
-    StoreIdentity, TimeGrain,
+    AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
+    GraphStyle, HistoryEntry, HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens,
+    LensChoices, MAX_HISTORY_PER_DATABASE, PropertyRef, RelationshipStyle, RememberedRowLimit,
+    SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 pub use migrate::SCHEMA_VERSION;
 pub use notice::SettingsNotice;

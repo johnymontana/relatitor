@@ -1,7 +1,7 @@
 //! The settings store's writer thread.
 //!
 //! Saves are queued as a [`Batch`]: the latest app settings, the latest
-//! preferences per database, the databases whose history was cleared, and
+//! preferences per database, the latest guardrails per database, the databases whose history was cleared, and
 //! history entries in the order they were recorded. A clear drops the entries
 //! queued for that database before it, and is written before the entries
 //! queued after it. The thread takes everything queued, opens the store with its
@@ -11,7 +11,9 @@
 use std::collections::BTreeMap;
 
 use super::app::AppSettings;
-use super::database::{DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
+use super::database::{
+    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity,
+};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
@@ -24,6 +26,9 @@ pub(super) struct Batch {
     pub app: Option<AppSettings>,
     /// By [`StoreIdentity::key`].
     pub databases: BTreeMap<String, (StoreIdentity, DatabasePreferences)>,
+    /// The latest guardrails per database, by [`StoreIdentity::key`]. Written
+    /// after [`databases`](Self::databases), each as its own small replace.
+    pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -34,6 +39,7 @@ impl Batch {
     pub fn is_empty(&self) -> bool {
         self.app.is_none()
             && self.databases.is_empty()
+            && self.guardrails.is_empty()
             && self.history.is_empty()
             && self.cleared.is_empty()
     }
@@ -103,6 +109,9 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
     }
     for (id, prefs) in batch.databases.values() {
         statements.extend(model::database_statements(id, prefs));
+    }
+    for (id, guardrails) in batch.guardrails.values() {
+        statements.extend(model::guardrails_statements(id, guardrails));
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {
