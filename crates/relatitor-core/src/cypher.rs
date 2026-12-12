@@ -10,10 +10,12 @@
 
 mod brackets;
 mod position;
+mod quote;
 mod tokenize;
 
 pub use brackets::matching_bracket;
 pub use position::{ErrorPosition, error_position};
+pub use quote::quote_name;
 pub use tokenize::{KEYWORDS, Token, TokenKind, tokenize};
 
 #[cfg(test)]

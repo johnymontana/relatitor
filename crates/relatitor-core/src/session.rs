@@ -204,7 +204,7 @@ impl Session {
         self.submit(move |engine, _| engine.run_in_transaction(&statements, &options))
     }
 
-    fn submit<T: Send + 'static>(
+    pub(crate) fn submit<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut dyn EngineSession, &CancelToken) -> Result<T, SessionError>
         + Send

@@ -27,6 +27,10 @@ use relate::{AccessMode, Database, OpenMode, OpenOptions, PreviewFeature, Previe
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
 
 use super::{ENGINE_VERSION, Engine, EngineSession, convert};
+use crate::catalog::{
+    ColdCatalog, ConstraintEntry, ConstraintKind, EntityKind, IndexEntry, IndexKind,
+    split_manifest_property,
+};
 use crate::result::ResultSet;
 use crate::session::{
     CancelToken, Explained, Location, Namespace, OpenConfig, Params, Rejection, RunOptions,
@@ -84,6 +88,23 @@ impl Engine for RelateEngine {
         })
     }
 
+    fn describe_catalog(&self, location: &Location) -> Result<Option<ColdCatalog>, SessionError> {
+        let Location::Path(path) = location else {
+            return Ok(None);
+        };
+        if !path.exists() {
+            return Err(SessionError::NotFound { path: path.clone() });
+        }
+        let info = relate_storage::store_info_uri(uri(path)?)
+            .map_err(|err| session_error(&err, Some(path)))?;
+        match &info.snapshot {
+            StoreSnapshot::Parquet(manifest) => Ok(Some(cold_catalog(manifest))),
+            // The JSON and Markdown codecs keep their counts where a cold read
+            // never goes (ADR-0037), and a store with no checkpoint has none.
+            StoreSnapshot::Envelope { .. } | StoreSnapshot::None => Ok(None),
+        }
+    }
+
     fn open(
         &self,
         store: &Store,
@@ -95,6 +116,91 @@ impl Engine for RelateEngine {
             config,
             handle: Some(handle),
         }))
+    }
+}
+
+/// The catalog a Parquet store's checkpoint manifest records: the row counts
+/// of its node and relationship parts, and its indexes and constraints.
+///
+/// An index's kind is in its recorded property (`id#RANGE#person_id_unique`)
+/// or, for a bare property, in the manifest's `index_details`, which also says
+/// whether it is on relationships. Those details are read from the manifest's
+/// JSON form, so no engine-internal type is named here. A bare property with
+/// no details is a range index, what `CREATE INDEX` makes.
+fn cold_catalog(manifest: &relate_storage::Manifest) -> ColdCatalog {
+    let theater = serde_json::to_value(&manifest.theater).unwrap_or_default();
+    let details = theater.get("index_details");
+    let strings = |value: Option<&serde_json::Value>| -> Vec<String> {
+        value
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let indexes = manifest
+        .indexes
+        .iter()
+        .map(|index| {
+            let detail = details.and_then(|details| details.get(&index.name));
+            let (property, encoded_kind) = split_manifest_property(&index.property);
+            let kind = encoded_kind
+                .or_else(|| {
+                    detail
+                        .and_then(|d| d.get("kind"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(IndexKind::parse)
+                })
+                .unwrap_or(IndexKind::Range);
+            let relationship = detail
+                .and_then(|d| d.get("relationship"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let mut labels_or_types = strings(detail.and_then(|d| d.get("labels")));
+            if labels_or_types.is_empty() {
+                labels_or_types = vec![index.label.clone()];
+            }
+            let mut properties = strings(detail.and_then(|d| d.get("properties")));
+            if properties.is_empty() {
+                properties = vec![property.to_owned()];
+            }
+            IndexEntry {
+                name: index.name.clone(),
+                kind,
+                entity: entity(relationship),
+                labels_or_types,
+                properties,
+            }
+        })
+        .collect();
+    let constraints = manifest
+        .constraints
+        .iter()
+        .map(|constraint| ConstraintEntry {
+            name: constraint.name.clone(),
+            kind: ConstraintKind::parse(&constraint.kind),
+            entity: entity(constraint.relationship),
+            label_or_type: constraint.label.clone(),
+            properties: constraint.properties.clone(),
+        })
+        .collect();
+    ColdCatalog {
+        nodes: manifest.node_parts.iter().map(|part| part.rows).sum(),
+        relationships: manifest.rel_parts.iter().map(|part| part.rows).sum(),
+        indexes,
+        constraints,
+    }
+}
+
+fn entity(relationship: bool) -> EntityKind {
+    if relationship {
+        EntityKind::Relationship
+    } else {
+        EntityKind::Node
     }
 }
 
