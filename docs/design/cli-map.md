@@ -62,3 +62,6 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
+| `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
+| `database.next` | Show the next open database | none |
+| `database.previous` | Show the previous open database | none |

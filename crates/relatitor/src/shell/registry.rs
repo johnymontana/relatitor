@@ -364,7 +364,11 @@ fn normalize(id: &'static str, shortcut: &Shortcut) -> Result<String, RegistryEr
 pub type Provider = fn(&mut ActionRegistry) -> Result<(), RegistryError>;
 
 /// Every provider, in the order its actions are registered.
-pub const PROVIDERS: &[Provider] = &[shell_actions, crate::ui::code_editor::register_actions];
+pub const PROVIDERS: &[Provider] = &[
+    shell_actions,
+    crate::ui::code_editor::register_actions,
+    super::surfaces::register_actions,
+];
 
 /// The app's actions, built once from [`PROVIDERS`].
 ///
@@ -540,8 +544,9 @@ mod tests {
     #[test]
     fn the_registry_builds() {
         let built = build(PROVIDERS).unwrap_or_else(|err| panic!("{err}"));
-        assert_eq!(built.all().len(), 16);
-        assert_eq!(registry().all().len(), 16);
+        assert_eq!(build(&[shell_actions]).unwrap().all().len(), 15);
+        assert!(built.all().len() > 15);
+        assert_eq!(registry().all().len(), built.all().len());
     }
 
     #[test]

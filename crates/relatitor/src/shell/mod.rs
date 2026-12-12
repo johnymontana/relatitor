@@ -31,21 +31,24 @@ mod pages;
 mod panel;
 mod registry;
 mod status_bar;
+mod surfaces;
+mod tabs;
 
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window, actions,
-    div, prelude::*,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task,
+    Window, actions, div, prelude::*,
 };
+use relatitor_core::engine::RelateEngine;
+use relatitor_core::graph::GraphModel;
+use relatitor_core::session::Session;
 use relatitor_core::settings::SettingsStore;
 use relatitor_core::shell::{
-    DatabaseTab, INSPECTOR, Rect, RightPanel, Route, SIDEBAR, Scope, Selected, ShellLayout,
-    WindowPlacement, fit_panels,
+    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, Rect, RightPanel, Route, SIDEBAR,
+    Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session,
 };
 
-use crate::graph::GraphSurface;
-use crate::graph::bridge::FromPage;
 use crate::theme::ActiveTheme;
 use crate::typography::BODY;
 use crate::ui::{self, search_field::SearchField, text_input::TextInput};
@@ -58,6 +61,7 @@ pub use registry::{
 };
 #[allow(unused_imports)] // Issues #88 and #137 are the first users outside the shell.
 pub use status_bar::{StatusBar, StatusItem, StatusItemError, StatusMessage};
+pub use surfaces::{CloseDatabase, GraphSurfaces, NextDatabase, PreviousDatabase, SurfacePolicy};
 
 actions!(
     shell,
@@ -129,8 +133,8 @@ pub struct Shell {
     route: Route,
     layout: ShellLayout,
     search: Entity<TextInput>,
-    /// The graph surface, shown in the Query tab. None in headless tests.
-    graph: Option<Entity<GraphSurface>>,
+    /// One graph surface per open database (ADR-0047).
+    surfaces: GraphSurfaces,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -139,11 +143,12 @@ pub struct Shell {
 
 impl Shell {
     /// A shell showing the default route with `layout`. The layout is saved to
-    /// `store` when it changes; with no store, nothing is saved.
+    /// `store` when it changes; with no store, nothing is saved. `surfaces` says
+    /// whether open databases get a graph surface: never in headless tests.
     pub fn new(
         layout: ShellLayout,
         store: Option<SettingsStore>,
-        graph: Option<Entity<GraphSurface>>,
+        surfaces: SurfacePolicy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -151,7 +156,7 @@ impl Shell {
         window.focus(&focus_handle, cx);
         let search = SearchField::build("Search this database", Some(keys("⌘K", "Ctrl+K")), cx);
 
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.layout.window = Some(placement_of(window));
                 this.schedule_save(cx);
@@ -168,21 +173,13 @@ impl Shell {
                 async {}
             }),
         ];
-        if let Some(graph) = &graph {
-            subscriptions.push(cx.subscribe(graph, |this, _, event: &FromPage, cx| {
-                if let FromPage::SelectionChanged { selection, .. } = event {
-                    this.route.select(Selected::from_graph(selection));
-                    cx.notify();
-                }
-            }));
-        }
 
         Self {
             focus_handle,
             route: Route::new(),
             layout: layout.sanitized(),
             search,
-            graph,
+            surfaces: GraphSurfaces::new(surfaces),
             persist: Persist {
                 store,
                 pending: None,
@@ -199,21 +196,47 @@ impl Shell {
 
     /// Debug aid: moves the route as `start` says, a comma-separated list of tab
     /// titles (any case) and the words `fleet`, `settings` and `ask-panel`, applied in
-    /// order. Unknown words are ignored. Nothing is saved.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// order. Unknown words are ignored. Nothing is saved. The main window uses
+    /// [`start_from`](Self::start_from), which also opens stores.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_at(&mut self, start: &str) {
-        for word in start.split(',').map(|w| w.trim().to_lowercase()) {
-            match word.as_str() {
-                "fleet" => self.route.show_fleet(),
-                "settings" => self.route.show_settings(),
-                "ask-panel" => self.route.toggle_ask(),
-                other => {
-                    if let Some(tab) = DatabaseTab::ALL
-                        .into_iter()
-                        .find(|tab| tab.title().eq_ignore_ascii_case(other))
-                    {
-                        self.route.select_tab(tab);
-                    }
+        for word in start.split(',') {
+            self.start_word(word);
+        }
+    }
+
+    /// Debug aid: as [`start_at`](Self::start_at), with two more words for
+    /// checking open databases by eye before the open dialog exists (issue #17):
+    /// `open:<path>` opens the store at `path`, read-only, and shows it, and
+    /// `sample` puts the sample graph into the Query tab of the database showing.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub fn start_from(&mut self, start: &str, cx: &mut Context<Self>) {
+        for word in start.split(',') {
+            let word = word.trim();
+            if let Some(path) = word.strip_prefix("open:") {
+                self.open_database(DatabaseRef::from_path(path), cx);
+            } else if word.eq_ignore_ascii_case("sample") {
+                if let Some(id) = self.route.workspace().active_id() {
+                    let sample = crate::graph::page::sample_graph();
+                    self.set_graph(id, DatabaseTab::Query, sample, cx);
+                }
+            } else {
+                self.start_word(word);
+            }
+        }
+    }
+
+    fn start_word(&mut self, word: &str) {
+        match word.trim().to_lowercase().as_str() {
+            "fleet" => self.route.show_fleet(),
+            "settings" => self.route.show_settings(),
+            "ask-panel" => self.route.toggle_ask(),
+            other => {
+                if let Some(tab) = DatabaseTab::ALL
+                    .into_iter()
+                    .find(|tab| tab.title().eq_ignore_ascii_case(other))
+                {
+                    self.route.select_tab(tab);
                 }
             }
         }
@@ -221,6 +244,143 @@ impl Shell {
 
     pub fn route(&self) -> &Route {
         &self.route
+    }
+
+    /// Every open database. The open dialog and recents (issue #17) and the query
+    /// workspace (issue #131) read it; until then only the tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn workspace(&self) -> &Workspace {
+        self.route.workspace()
+    }
+
+    /// Opens the store `database` names, read-only (ADR-0006), and shows it. It
+    /// shows as opening at once; the session opens off the UI thread. A store
+    /// that is already open is shown, not opened again.
+    pub fn open_database(&mut self, database: DatabaseRef, cx: &mut Context<Self>) -> DatabaseId {
+        self.route.show_database();
+        cx.notify();
+        if let Some(id) = self.route.workspace().find(database.path()) {
+            self.route.workspace_mut().activate(id);
+            return id;
+        }
+        let id = self.route.workspace_mut().begin_open(database.clone());
+        let opening = cx.background_spawn(async move { open_session(&RelateEngine, &database) });
+        cx.spawn(async move |this, cx| {
+            let mut result = Some(opening.await);
+            let unwanted = this
+                .update(cx, |this, cx| {
+                    cx.notify();
+                    let result = result.take().expect("taken once");
+                    this.route.workspace_mut().finish_open(id, result)
+                })
+                .ok()
+                .flatten()
+                // The shell is gone: nobody wants the session.
+                .or_else(|| result.take().and_then(Result::ok));
+            if let Some(session) = unwanted {
+                // Dropping a session waits for its thread: not on the UI thread.
+                cx.background_spawn(async move { drop::<Session>(session) })
+                    .detach();
+            }
+        })
+        .detach();
+        id
+    }
+
+    /// Closes database `id`: drops its graph surface, shows it as closing, and
+    /// drops its session off the UI thread, which cancels a running statement and
+    /// releases the store; then removes it. If it was showing, the next open
+    /// database shows, or none.
+    pub fn close_database(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if self.route.workspace().get(id).is_none() {
+            return;
+        }
+        self.surfaces.drop_for(id);
+        cx.notify();
+        let Some(session) = self.route.workspace_mut().begin_close(id) else {
+            // Opening or failed: nothing to release. A session still opening is
+            // handed back by `finish_open` and dropped then.
+            self.route.workspace_mut().finish_close(id);
+            return;
+        };
+        let dropped = cx.background_spawn(async move { drop(session) });
+        cx.spawn(async move |this, cx| {
+            dropped.await;
+            this.update(cx, |this, cx| {
+                this.route.workspace_mut().finish_close(id);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows open database `id`, on the tab it last showed. For the database
+    /// switcher and recents (issue #17); until then only the tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn activate_database(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if self.route.workspace_mut().activate(id) {
+            self.route.show_database();
+            cx.notify();
+        }
+    }
+
+    /// Replaces the graph `tab` of database `id` draws, and reloads its surface
+    /// if that tab's graph is on it.
+    pub fn set_graph(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        model: GraphModel,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.route.workspace_mut().get_mut(id) else {
+            return;
+        };
+        if db.set_graph(tab, model) {
+            if let Some(model) = db.graph(tab) {
+                self.surfaces.reload(id, tab, model, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn close_active_database(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.route.workspace().active_id() {
+            self.close_database(id, cx);
+        }
+    }
+
+    fn step_database(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let workspace = self.route.workspace_mut();
+        let moved = if forward {
+            workspace.next_database()
+        } else {
+            workspace.previous_database()
+        };
+        if moved.is_some() {
+            self.route.show_database();
+            cx.notify();
+        }
+    }
+
+    /// Makes, or reloads, the graph surface of the database showing when the tab
+    /// showing has a graph with nodes, before the tab is drawn.
+    fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route.scope() != Scope::Database {
+            return;
+        }
+        let Some(db) = self.route.workspace().active() else {
+            return;
+        };
+        let tab = db.tab();
+        let Some(model) = db.graph(tab) else {
+            return;
+        };
+        if db.state() != &OpenState::Open || model.nodes().is_empty() {
+            return;
+        }
+        self.surfaces.get_or_create(db.id(), tab, model, window, cx);
     }
 
     pub fn layout(&self) -> &ShellLayout {
@@ -353,8 +513,9 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
+        self.prepare_surface(window, cx);
         let centre = match self.route.scope() {
-            Scope::Database => pages::database(self, cx).into_any_element(),
+            Scope::Database => pages::database(self, window, cx).into_any_element(),
             Scope::Fleet => pages::fleet(&theme).into_any_element(),
             Scope::Settings => pages::settings(cx).into_any_element(),
         };
@@ -431,6 +592,9 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_panel(Side::Right, cx)),
         )
+        .on_action(cx.listener(|this, _: &CloseDatabase, _, cx| this.close_active_database(cx)))
+        .on_action(cx.listener(|this, _: &NextDatabase, _, cx| this.step_database(true, cx)))
+        .on_action(cx.listener(|this, _: &PreviousDatabase, _, cx| this.step_database(false, cx)))
         .size_full()
         .flex()
         .flex_col()

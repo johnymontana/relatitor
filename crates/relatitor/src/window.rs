@@ -1,5 +1,5 @@
-//! The main window: the app shell ([`crate::shell`]) with the graph surface in its
-//! Query tab.
+//! The main window: the app shell ([`crate::shell`]). Each database opened in it
+//! gets its own graph surface on first need (ADR-0047).
 //!
 //! The window reopens where it was, at the size it was, if that is still on a
 //! screen; otherwise it opens centred at a size that fits. It cannot be made
@@ -15,8 +15,7 @@ use relatitor_core::shell::{
     MIN_WINDOW, Rect, ShellLayout, WindowPlacement, default_size, initial_placement,
 };
 
-use crate::graph::{GraphSurface, SurfaceOptions, page};
-use crate::shell::{self, Shell};
+use crate::shell::{self, Shell, SurfacePolicy};
 use crate::theme;
 
 /// The title shown in the window's title bar and the window list.
@@ -25,7 +24,9 @@ pub fn window_title() -> SharedString {
 }
 
 /// Debug builds only: where the shell starts, for checking screens by eye without
-/// a pointer, such as `RELATITOR_SHELL_START=query,ask`. See [`Shell::start_at`].
+/// a pointer, such as `RELATITOR_SHELL_START=query,ask-panel` or
+/// `RELATITOR_SHELL_START=open:fixtures/out/basic,sample,query`. See
+/// [`Shell::start_from`].
 #[cfg(debug_assertions)]
 const START_VAR: &str = "RELATITOR_SHELL_START";
 
@@ -115,14 +116,11 @@ pub fn open_main_window(cx: &mut App) {
     cx.open_window(options, move |window, cx| {
         let appearance = theme::observe_system_appearance(window);
         cx.new(|cx| {
-            let graph = cx.new(|cx| {
-                GraphSurface::new(SurfaceOptions::default(), page::sample_graph(), window, cx)
-            });
-            let mut shell = Shell::new(layout, store, Some(graph), window, cx);
+            let mut shell = Shell::new(layout, store, SurfacePolicy::Create, window, cx);
             shell.hold(appearance);
             #[cfg(debug_assertions)]
             if let Ok(start) = std::env::var(START_VAR) {
-                shell.start_at(&start);
+                shell.start_from(&start, cx);
             }
             shell
         })
