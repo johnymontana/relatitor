@@ -91,6 +91,7 @@ scripts/
   derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
   package-macos.sh        builds dist/Relatitor.app and its zip (docs/release.md)
 spikes/
+  basemap-format/         the basemap tier format spike (issue #46, ADR-0055); its own Rust crate and npm package
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
 LICENSE                   Apache 2.0
 ```
