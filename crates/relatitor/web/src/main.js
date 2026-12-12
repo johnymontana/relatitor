@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { fitPlan } from './fit_plan.js'
+import { armFit, fitPlan } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -103,6 +103,7 @@ const computedColour = (css) => {
 // ---- NVL -----------------------------------------------------------------------
 let fitPending = false // a new graph waits for its fit (see fitIfPending)
 let layoutSettled = false // the current graph's first layout has settled
+let fitTimer = null // the fallback fit after a layout switch or Re-run layout
 const container = document.getElementById('viz')
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
@@ -310,16 +311,29 @@ function fitNodes(ids) {
   nvl.fit(ids)
 }
 
-// A new graph is fitted whole once its first layout settles, without pressing Fit.
-// `fitPending` is set by setGraph; ./fit_plan.js says when to fit and when the fit is
-// done. Nothing else refits: an update, a restyle, a selection or an ordinary resize
-// keeps the person's viewport. (`fitPending` and `layoutSettled` are declared above
-// NVL, whose layoutDone callback reads them.)
+// A new graph is fitted whole once its first layout settles, without pressing Fit, and
+// so is the graph after a layout switch or Re-run layout (issue #314). `fitPending` is
+// armed by setGraph, setLayout and relayout; ./fit_plan.js says when to fit and when
+// the fit is done. Nothing else refits: an update, a restyle, a selection or an
+// ordinary resize keeps the person's viewport. (`fitPending` and `layoutSettled` are
+// declared above NVL, whose layoutDone callback reads them.)
 function fitIfPending(why) {
   const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
   const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
   fitPending = plan.pending
   if (plan.fit) fitNodes(nvl.getNodes().map((n) => n.id))
+}
+
+// Arms the fit for a layout that is about to start. Called before NVL is told to lay
+// out, since NVL may report the layout done at once. A layout that never reports done
+// (a hierarchical layout, or one with nothing to move) is fitted by the 3 s timer, which
+// takes a layout that has stopped moving as settled.
+function armLayoutFit() {
+  const armed = armFit({ nodes: nvl.getNodes().length })
+  fitPending = armed.pending
+  layoutSettled = armed.settled
+  clearTimeout(fitTimer)
+  fitTimer = fitPending ? setTimeout(() => fitIfPending('timer'), 3000) : null
 }
 
 // ---- render check --------------------------------------------------------------
@@ -389,6 +403,9 @@ function setGraph(m) {
   renderPending = m.nodes.length > 0
   fitPending = m.nodes.length > 0
   layoutSettled = false
+  // A layout switch's fallback fit does not carry over to a new graph.
+  clearTimeout(fitTimer)
+  fitTimer = null
   clearTimeout(renderTimer)
   if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
   return { ...counts(), selection: selectionNow() }
@@ -428,10 +445,14 @@ function relayout() {
   const ids = nvl.getNodes().map((n) => n.id)
   for (const [id, n] of nodes) if (n.pinned) nodes.set(id, { ...n, pinned: null })
   nvl.unPinNode(ids)
+  // The graph is fitted again once the new layout settles (issue #314).
   if (layout === 'forceDirected') {
+    armLayoutFit()
     nvl.setNodePositions(nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y })), true)
   } else {
     nvl.setLayout(layout === 'free' ? 'forceDirected' : 'free')
+    // Armed after the stop-over layout, so its own layoutDone does not take the fit.
+    armLayoutFit()
     nvl.setLayout(layout)
   }
   return { nodes: ids.length, layout }
@@ -507,7 +528,13 @@ const handlers = {
   },
   setSelection: (m) => setSelection(m.selection),
   setStyle: (m) => { style = m.style; restyle(); return style },
-  setLayout: (m) => { layout = m.layout; nvl.setLayout(m.layout); return { layout: m.layout } },
+  setLayout: (m) => {
+    layout = m.layout
+    // The graph is fitted again once the new layout settles (issue #314).
+    armLayoutFit()
+    nvl.setLayout(m.layout)
+    return { layout: m.layout }
+  },
   relayout: () => relayout(),
   fit: (m) => {
     fitNodes(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))

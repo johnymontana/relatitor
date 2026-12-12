@@ -25,11 +25,12 @@
 use std::time::Duration;
 
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use relatitor_core::graph::bridge::Layout;
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected, StartPopover,
-    StartSelect, StartView, StartWord, parse_start,
+    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected, StartLayout,
+    StartPopover, StartSelect, StartView, StartWord, parse_start,
 };
 
 use super::Shell;
@@ -176,6 +177,7 @@ async fn run_word(
             | StartWord::ColourBy { .. }
             | StartWord::Expand
             | StartWord::Hide(_)
+            | StartWord::Layout(_)
             | StartWord::Pin
             | StartWord::SaveQuery(_)
             | StartWord::SaveField
@@ -345,6 +347,15 @@ async fn run_word(
         StartWord::Hide(label) => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;
             shell.toggle_label_hidden(id, label, cx);
+            Ok(())
+        }),
+        StartWord::Layout(layout) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            match layout {
+                StartLayout::Force => shell.set_graph_layout(id, Layout::ForceDirected, cx),
+                StartLayout::Hierarchy => shell.set_graph_layout(id, Layout::Hierarchical, cx),
+                StartLayout::Rerun => shell.relayout_graph(id, cx),
+            }
             Ok(())
         }),
         StartWord::Pin => update(this, cx, |shell, _, cx| {

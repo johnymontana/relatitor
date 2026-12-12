@@ -71,6 +71,10 @@ pub enum StartWord {
     Expand,
     /// `hide:<Label>`: hides a label's nodes on the graph.
     Hide(String),
+    /// `layout:force`, `layout:hierarchy` or `layout:rerun`: lays the Query
+    /// graph out as the Force and Hierarchy buttons and Re-run layout do
+    /// (issue #314).
+    Layout(StartLayout),
     /// `pin`: pins the result showing.
     Pin,
     /// `save:<name>`: saves the editor's statement under the name.
@@ -104,6 +108,17 @@ pub enum StartView {
     Table,
     Plan,
     Raw,
+}
+
+/// What a `layout:` word does to the Query graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartLayout {
+    /// The force-directed layout.
+    Force,
+    /// The hierarchical layout.
+    Hierarchy,
+    /// Lets every node go and lays the graph out again.
+    Rerun,
 }
 
 /// What a `select:` word selects. Indexes count from 0 in the Query graph's
@@ -287,6 +302,12 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             _ => Err("the theme is not dark, light or auto".to_owned()),
         },
         "wait" => parse_wait(value).map(StartWord::Wait),
+        "layout" => match value.to_ascii_lowercase().as_str() {
+            "force" => Ok(StartWord::Layout(StartLayout::Force)),
+            "hierarchy" => Ok(StartWord::Layout(StartLayout::Hierarchy)),
+            "rerun" => Ok(StartWord::Layout(StartLayout::Rerun)),
+            _ => Err("the layout is not force, hierarchy or rerun".to_owned()),
+        },
         "safe-mode" => match value.to_ascii_lowercase().as_str() {
             "on" => Ok(StartWord::SafeMode(true)),
             "off" => Ok(StartWord::SafeMode(false)),
@@ -392,6 +413,11 @@ impl fmt::Display for StartWord {
             }
             Self::Expand => f.write_str("expand"),
             Self::Hide(label) => write!(f, "hide:{label}"),
+            Self::Layout(layout) => f.write_str(match layout {
+                StartLayout::Force => "layout:force",
+                StartLayout::Hierarchy => "layout:hierarchy",
+                StartLayout::Rerun => "layout:rerun",
+            }),
             Self::Pin => f.write_str("pin"),
             Self::SaveQuery(name) => write!(f, "save:{name}"),
             Self::SaveField => f.write_str("save-field"),

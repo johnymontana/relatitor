@@ -19,10 +19,42 @@
 // A container of zero size (the graph view not showing yet) never fits: NVL cannot fit
 // into nothing. The fit stays pending, and the first nonzero `resize` makes it.
 //
+// A layout switch (`setLayout`, Force or Hierarchy) and Re-run layout (`relayout`) fit
+// again once that layout settles, exactly as a new graph does (issue #314): each arms
+// the fit with `armFit`, and the same moments decide it. The fit is armed always; the
+// page does not track whether the person panned or zoomed since the layout started.
+// Nothing else arms it: an update or upsert, a restyle, a selection, a zoom, a Fit and
+// an ordinary resize keep the person's viewport.
+//
 // Pure, so `npm test` checks it without a browser.
 
 /** The moments at which the page may fit. */
 export const FIT_MOMENTS = Object.freeze(['layoutDone', 'timer', 'resize'])
+
+/** The commands after which the page fits again once the layout settles. */
+export const FIT_ARMING_COMMANDS = Object.freeze(['setGraph', 'setLayout', 'relayout'])
+
+/**
+ * Whether a command arms the fit.
+ *
+ * @param {string} command - the bridge command's `cmd`
+ * @returns {boolean}
+ */
+export function armsFit(command) {
+  return FIT_ARMING_COMMANDS.includes(command)
+}
+
+/**
+ * The fit state right after a command that arms it: a fit is pending when there is
+ * something to fit, and the new layout has not settled yet.
+ *
+ * @param {object} graph
+ * @param {number} graph.nodes - how many nodes the graph has
+ * @returns {{ pending: boolean, settled: boolean }}
+ */
+export function armFit({ nodes }) {
+  return { pending: nodes > 0, settled: false }
+}
 
 /**
  * What the page does at one moment.

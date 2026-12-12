@@ -26,7 +26,8 @@ pub use route::{
 };
 pub use selection::{SelectedElements, selected_from_page};
 pub use start::{
-    MAX_START_WAIT, StartError, StartPopover, StartSelect, StartView, StartWord, parse_start,
+    MAX_START_WAIT, StartError, StartLayout, StartPopover, StartSelect, StartView, StartWord,
+    parse_start,
 };
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, PreferencesState, ResultSlot, Workspace, open_session,
