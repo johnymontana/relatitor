@@ -57,6 +57,7 @@ crates/
     tests/                bridge schema, colour literals, graph self-test (ignored by default)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
     src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
+    src/cli/                 the installed relate CLI as a subprocess: find it, check its version, run it, supervise long-running children (ADR-0046, ADR-0053)
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions
     src/session.rs, session/ open a store, run and explain statements on a session thread
     src/result.rs, result/   the typed result model: values, result sets, plans, notifications
@@ -64,7 +65,7 @@ crates/
     src/graph/               the graph model Rust owns, and the bridge messages
     src/shell.rs, shell/     the shell's route and layout, and the command palette's ranking, without UI
     src/explore/, basemap/   empty modules for the Explore lenses (#40) and the Map lens basemap (#48)
-    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check
+    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
