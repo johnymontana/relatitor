@@ -39,6 +39,9 @@ mod palette;
 mod panel;
 mod registry;
 mod shortcuts;
+// Debug aid: the start words of `RELATITOR_SHELL_START` (issue #244).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+mod start;
 mod status_bar;
 mod style;
 mod surfaces;
@@ -260,54 +263,6 @@ impl Shell {
     /// Keeps `subscription` for as long as the shell lives.
     pub fn hold(&mut self, subscription: Subscription) {
         self._subscriptions.push(subscription);
-    }
-
-    /// Debug aid: moves the route as `start` says, a comma-separated list of tab
-    /// titles (any case) and the words `fleet`, `settings` and `ask-panel`, applied in
-    /// order. Unknown words are ignored. Nothing is saved. The main window uses
-    /// [`start_from`](Self::start_from), which also opens stores.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn start_at(&mut self, start: &str) {
-        for word in start.split(',') {
-            self.start_word(word);
-        }
-    }
-
-    /// Debug aid: as [`start_at`](Self::start_at), with two more words for
-    /// checking open databases by eye before the open dialog exists (issue #17):
-    /// `open:<path>` opens the store at `path`, read-only, and shows it, and
-    /// `sample` puts the sample graph into the Query tab of the database showing.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    pub fn start_from(&mut self, start: &str, cx: &mut Context<Self>) {
-        for word in start.split(',') {
-            let word = word.trim();
-            if let Some(path) = word.strip_prefix("open:") {
-                self.open_database(DatabaseRef::from_path(path), cx);
-            } else if word.eq_ignore_ascii_case("sample") {
-                if let Some(id) = self.route.workspace().active_id() {
-                    let sample = crate::graph::page::sample_graph();
-                    self.set_graph(id, DatabaseTab::Query, sample, cx);
-                }
-            } else {
-                self.start_word(word);
-            }
-        }
-    }
-
-    fn start_word(&mut self, word: &str) {
-        match word.trim().to_lowercase().as_str() {
-            "fleet" => self.route.show_fleet(),
-            "settings" => self.route.show_settings(),
-            "ask-panel" => self.route.toggle_ask(),
-            other => {
-                if let Some(tab) = DatabaseTab::ALL
-                    .into_iter()
-                    .find(|tab| tab.title().eq_ignore_ascii_case(other))
-                {
-                    self.route.select_tab(tab);
-                }
-            }
-        }
     }
 
     pub fn route(&self) -> &Route {

@@ -313,6 +313,31 @@ fn the_opening_and_closing_states_draw_in_both_themes(cx: &mut TestAppContext) {
     }
 }
 
+/// Runs the start words in `start` and moves the test clock until `done`
+/// holds. The engine works on its own threads, so this also waits in real
+/// time, a little at a time, up to a minute.
+fn run_start(
+    shell: &Entity<Shell>,
+    start: &str,
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&Shell) -> bool,
+) {
+    shell.update_in(cx, |s, window, cx| s.start_from(start, window, cx));
+    let started = std::time::Instant::now();
+    loop {
+        cx.executor().advance_clock(crate::shell::start::POLL);
+        cx.run_until_parked();
+        if shell.read_with(cx, |s, _| done(s)) {
+            return;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the start words did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[gpui::test]
 fn the_debug_start_words_open_a_store_and_load_the_sample(cx: &mut TestAppContext) {
     let Some(basic) = fixture("basic") else {
@@ -320,19 +345,14 @@ fn the_debug_start_words_open_a_store_and_load_the_sample(cx: &mut TestAppContex
     };
     let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
     let start = format!("fleet, open:{}, sample, QUERY", basic.display());
-    shell.update(cx, |s, cx| s.start_from(&start, cx));
-    for _ in 0..100 {
-        cx.run_until_parked();
-        let opening = shell.read_with(cx, |s, _| {
-            s.workspace()
-                .active()
-                .is_some_and(|db| db.state() == &OpenState::Opening)
-        });
-        if !opening {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    run_start(&shell, &start, cx, |s| {
+        s.workspace().active().is_some_and(|db| {
+            db.tab() == DatabaseTab::Query
+                && db
+                    .graph(DatabaseTab::Query)
+                    .is_some_and(|g| !g.nodes().is_empty())
+        })
+    });
     shell.read_with(cx, |s, _| {
         let db = s.workspace().active().expect("the store is open");
         assert_eq!(db.state(), &OpenState::Open);
@@ -346,6 +366,50 @@ fn the_debug_start_words_open_a_store_and_load_the_sample(cx: &mut TestAppContex
     });
     redraw(&shell, cx);
     assert!(!drawn("graph-slot", cx));
+}
+
+#[gpui::test]
+fn the_start_words_run_a_statement_and_show_the_table(cx: &mut TestAppContext) {
+    let Some(basic) = fixture("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let statement = "MATCH (p:Person) RETURN p LIMIT 5";
+    let start = format!(
+        "open:{}, query, run:{statement};view:table,select:node:0",
+        basic.display()
+    );
+    run_start(&shell, &start, cx, |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| matches!(db.selection(), Some(Selected::Node(_))))
+    });
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().active().expect("the store is open");
+        assert_eq!(db.tab(), DatabaseTab::Query);
+        let relatitor_core::shell::ResultSlot::Ready(result) = db.result() else {
+            panic!("the statement did not run");
+        };
+        // The statement ran as written, as the user's Run.
+        assert_eq!(result.request.statement, statement);
+        assert_eq!(result.request.kind, relatitor_core::query::RunKind::Run);
+        let tab = s.query.get(db.id()).expect("the Query tab");
+        assert_eq!(tab.view, query::ResultView::Table);
+        let first = &db.graph(DatabaseTab::Query).expect("a graph").nodes()[0];
+        assert_eq!(db.selection(), Some(&Selected::Node(first.id.clone())));
+        assert!(first.labels.iter().any(|label| label == "Person"));
+    });
+}
+
+#[gpui::test]
+fn start_words_that_cannot_run_are_skipped_and_the_rest_run(cx: &mut TestAppContext) {
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    // No database is open: the statement and the view are skipped, the
+    // unknown word is not run, and the route still moves.
+    run_start(&shell, "run:RETURN 1;view:raw,nonsense,settings", cx, |s| {
+        s.route().scope() == Scope::Settings
+    });
+    shell.read_with(cx, |s, _| assert!(s.workspace().active().is_none()));
 }
 
 #[test]

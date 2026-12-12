@@ -21,7 +21,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
 };
 
-use super::status_line::status_text;
+use super::status_line::{empty_text, status_text};
 use super::*;
 use crate::icons::Icon;
 use crate::query_runner::{POLL_INTERVAL, RunState};
@@ -703,6 +703,33 @@ pub(super) fn rows(n: usize, total: u64) -> ResultSet {
         plan: None,
         notifications: Vec::new(),
     }
+}
+
+/// With no result, the status line says nothing has run, unless the last
+/// result was moved into a pinned tab: then it says so (issue #39).
+#[test]
+fn the_status_line_after_a_pin_does_not_say_nothing_ran() {
+    let now = SystemTime::now();
+    let empty = status_text(
+        &RunState::Idle,
+        None,
+        &ResultSlot::Empty,
+        None,
+        Some(now),
+        now,
+    );
+    assert_eq!(empty.text, empty_text(false));
+    assert_eq!(empty_text(false), "Nothing has run yet.");
+    assert!(empty_text(true).contains("pinned"));
+}
+
+/// While the first statement runs, the result area says so and names Stop,
+/// instead of asking for a statement to be run (issue #39).
+#[test]
+fn the_result_area_says_a_statement_is_running() {
+    assert_eq!(super::RUNNING_TITLE, "Running the statement");
+    assert!(super::running_hint().contains("Stop"));
+    assert!(!super::running_hint().contains("Run with"));
 }
 
 #[test]

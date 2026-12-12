@@ -1,0 +1,369 @@
+//! The words of the debug start variable, `RELATITOR_SHELL_START` (issue #244),
+//! parsed with no UI.
+//!
+//! The app's debug builds read the variable once at start and run its words in
+//! order, so a screen can be put into a state and checked by eye without a
+//! pointer or a keyboard. This module only reads the text: what each word does
+//! is the app's (`crates/relatitor/src/shell/start.rs`).
+//!
+//! Grammar. Words are separated by `,` and trimmed; keywords are matched in any
+//! case, and the values after them (paths, labels, names, statements) are kept
+//! as written. A statement word (`run:`, `explain:`, `profile:`) takes
+//! everything up to the next `;` that is outside quotes (`'…'`, `"…"` and
+//! `` `…` ``, with backslash escapes inside them), or to the end of the text,
+//! so a statement may hold commas; a `,` right after that `;` is skipped. The
+//! statement is kept verbatim, never changed or joined with other Cypher.
+//! `open:` takes the rest of its word as the path, so a path with a comma
+//! cannot be opened this way. An unknown word, or a word with a bad value, is
+//! returned as a [`StartError`] and not run.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::DatabaseTab;
+use crate::query::RunKind;
+use crate::settings::ThemeChoice;
+
+/// The longest `wait:` a start word may ask for.
+pub const MAX_START_WAIT: Duration = Duration::from_secs(60);
+
+/// One word of the start variable.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartWord {
+    /// A database tab, by its title: `overview`, `query`, `schema` and so on.
+    Tab(DatabaseTab),
+    /// `fleet`: fleet home.
+    Fleet,
+    /// `settings`: the settings page.
+    Settings,
+    /// `ask-panel`: opens or closes the Ask panel.
+    AskPanel,
+    /// `palette`: a few seconds later, checks that the palette's keys open it
+    /// while the graph page has the keyboard.
+    PaletteCheck,
+    /// `open-palette`: opens the command palette.
+    OpenPalette,
+    /// `open:<path>`: opens the store at the path, read-only, and shows it.
+    Open(PathBuf),
+    /// `sample`: puts the sample graph into the Query tab of the database
+    /// showing.
+    Sample,
+    /// `run:`, `explain:` or `profile:` and a statement, up to `;`: loads the
+    /// statement into the Query editor and runs it as Run, Explain or Profile
+    /// would.
+    Run { kind: RunKind, statement: String },
+    /// `view:graph`, `view:table`, `view:plan` or `view:raw`: the result view.
+    View(StartView),
+    /// `select:node:<n>`, `select:rel:<n>`, `select:label:<Label>` or
+    /// `select:type:<TYPE>`: what the inspector shows.
+    Select(StartSelect),
+    /// `style`: opens the graph's style panel.
+    Style,
+    /// `expand`: expands the node selected on the graph.
+    Expand,
+    /// `hide:<Label>`: hides a label's nodes on the graph.
+    Hide(String),
+    /// `pin`: pins the result showing.
+    Pin,
+    /// `save:<name>`: saves the editor's statement under the name.
+    SaveQuery(String),
+    /// `popover:namespace`, `popover:timeout`, `popover:safe-mode` or
+    /// `popover:rows`: opens a Query toolbar popover.
+    Popover(StartPopover),
+    /// `safe-mode:on` or `safe-mode:off`: safe mode for the Query tab of the
+    /// database showing, as its Safe mode popover sets it.
+    SafeMode(bool),
+    /// `shortcuts`: Settings, at the keyboard shortcuts.
+    Shortcuts,
+    /// `live`: follows the writer, for a directory store.
+    Live,
+    /// `theme:dark`, `theme:light` or `theme:auto`: changes the theme for this
+    /// run only; nothing is saved.
+    Theme(ThemeChoice),
+    /// `wait:<seconds>`: waits, up to [`MAX_START_WAIT`]; decimals allowed.
+    Wait(Duration),
+}
+
+/// A result view a start word shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartView {
+    Graph,
+    Table,
+    Plan,
+    Raw,
+}
+
+/// What a `select:` word selects. Indexes count from 0 in the Query graph's
+/// own order: no Cypher is run to find them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartSelect {
+    Node(usize),
+    Relationship(usize),
+    Label(String),
+    Type(String),
+}
+
+/// A Query toolbar popover a start word opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPopover {
+    Namespace,
+    Timeout,
+    SafeMode,
+    RowLimit,
+}
+
+/// A word that could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartError {
+    pub word: String,
+    pub reason: String,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}`: {}", self.word, self.reason)
+    }
+}
+
+/// Reads the start variable's text into its words, in order, and the words it
+/// could not read. See the module documentation for the grammar.
+pub fn parse_start(text: &str) -> (Vec<StartWord>, Vec<StartError>) {
+    let mut words = Vec::new();
+    let mut errors = Vec::new();
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some((kind, after)) = statement_prefix(rest) {
+            let end = statement_end(after);
+            let statement = after[..end].trim();
+            let raw = &rest[..rest.len() - after.len() + end];
+            if statement.is_empty() {
+                errors.push(error(raw, "the statement is empty"));
+            } else {
+                words.push(StartWord::Run {
+                    kind,
+                    statement: statement.to_owned(),
+                });
+            }
+            rest = &after[end..];
+            if let Some(next) = rest.strip_prefix(';') {
+                rest = next.trim_start();
+                rest = rest.strip_prefix(',').unwrap_or(rest);
+            }
+            continue;
+        }
+        let (word, next) = match rest.find(',') {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, ""),
+        };
+        rest = next;
+        let word = word.trim();
+        if word.is_empty() {
+            continue;
+        }
+        match parse_word(word) {
+            Ok(parsed) => words.push(parsed),
+            Err(reason) => errors.push(error(word, &reason)),
+        }
+    }
+    (words, errors)
+}
+
+fn error(word: &str, reason: &str) -> StartError {
+    StartError {
+        word: word.trim().to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// `text` with `prefix` taken off its start, matched in any case.
+fn strip_keyword<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// The kind of a statement word at the start of `text`, and what follows its
+/// keyword.
+fn statement_prefix(text: &str) -> Option<(RunKind, &str)> {
+    [
+        ("run:", RunKind::Run),
+        ("explain:", RunKind::Explain),
+        ("profile:", RunKind::Profile),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| strip_keyword(text, prefix).map(|after| (kind, after)))
+}
+
+/// Where the statement at the start of `text` ends: the byte index of the
+/// first `;` outside quotes, or the end of the text.
+fn statement_end(text: &str) -> usize {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None if c == ';' => return at,
+            None => {}
+        }
+    }
+    text.len()
+}
+
+/// One word that is not a statement.
+fn parse_word(word: &str) -> Result<StartWord, String> {
+    let lower = word.to_ascii_lowercase();
+    let simple = match lower.as_str() {
+        "fleet" => Some(StartWord::Fleet),
+        "settings" => Some(StartWord::Settings),
+        "ask-panel" => Some(StartWord::AskPanel),
+        "palette" => Some(StartWord::PaletteCheck),
+        "open-palette" => Some(StartWord::OpenPalette),
+        "sample" => Some(StartWord::Sample),
+        "style" => Some(StartWord::Style),
+        "expand" => Some(StartWord::Expand),
+        "pin" => Some(StartWord::Pin),
+        "shortcuts" => Some(StartWord::Shortcuts),
+        "live" => Some(StartWord::Live),
+        other => DatabaseTab::ALL
+            .into_iter()
+            .find(|tab| tab.title().eq_ignore_ascii_case(other))
+            .map(StartWord::Tab),
+    };
+    if let Some(simple) = simple {
+        return Ok(simple);
+    }
+    let Some((keyword, value)) = word.split_once(':') else {
+        return Err("not a start word".to_owned());
+    };
+    let value = value.trim();
+    match keyword.trim().to_ascii_lowercase().as_str() {
+        "open" => non_empty(value, "the path is empty").map(|p| StartWord::Open(PathBuf::from(p))),
+        "view" => match value.to_ascii_lowercase().as_str() {
+            "graph" => Ok(StartWord::View(StartView::Graph)),
+            "table" => Ok(StartWord::View(StartView::Table)),
+            "plan" => Ok(StartWord::View(StartView::Plan)),
+            "raw" => Ok(StartWord::View(StartView::Raw)),
+            _ => Err("the view is not graph, table, plan or raw".to_owned()),
+        },
+        "select" => parse_select(value).map(StartWord::Select),
+        "hide" => non_empty(value, "the label is empty").map(|l| StartWord::Hide(l.to_owned())),
+        "save" => non_empty(value, "the name is empty").map(|n| StartWord::SaveQuery(n.to_owned())),
+        "popover" => match value.to_ascii_lowercase().as_str() {
+            "namespace" => Ok(StartWord::Popover(StartPopover::Namespace)),
+            "timeout" => Ok(StartWord::Popover(StartPopover::Timeout)),
+            "safe-mode" => Ok(StartWord::Popover(StartPopover::SafeMode)),
+            "rows" => Ok(StartWord::Popover(StartPopover::RowLimit)),
+            _ => Err("the popover is not namespace, timeout, safe-mode or rows".to_owned()),
+        },
+        "theme" => match value.to_ascii_lowercase().as_str() {
+            "dark" => Ok(StartWord::Theme(ThemeChoice::Dark)),
+            "light" => Ok(StartWord::Theme(ThemeChoice::Light)),
+            "auto" => Ok(StartWord::Theme(ThemeChoice::Auto)),
+            _ => Err("the theme is not dark, light or auto".to_owned()),
+        },
+        "wait" => parse_wait(value).map(StartWord::Wait),
+        "safe-mode" => match value.to_ascii_lowercase().as_str() {
+            "on" => Ok(StartWord::SafeMode(true)),
+            "off" => Ok(StartWord::SafeMode(false)),
+            _ => Err("safe mode is not on or off".to_owned()),
+        },
+        _ => Err("not a start word".to_owned()),
+    }
+}
+
+fn non_empty<'a>(value: &'a str, reason: &str) -> Result<&'a str, String> {
+    if value.is_empty() {
+        Err(reason.to_owned())
+    } else {
+        Ok(value)
+    }
+}
+
+fn parse_select(value: &str) -> Result<StartSelect, String> {
+    let Some((what, rest)) = value.split_once(':') else {
+        return Err("select needs node:, rel:, label: or type: and a value".to_owned());
+    };
+    let rest = rest.trim();
+    let index = |rest: &str| {
+        rest.parse::<usize>()
+            .map_err(|_| "the index is not a whole number from 0".to_owned())
+    };
+    match what.trim().to_ascii_lowercase().as_str() {
+        "node" => index(rest).map(StartSelect::Node),
+        "rel" | "relationship" => index(rest).map(StartSelect::Relationship),
+        "label" => non_empty(rest, "the label is empty").map(|l| StartSelect::Label(l.to_owned())),
+        "type" => non_empty(rest, "the type is empty").map(|t| StartSelect::Type(t.to_owned())),
+        _ => Err("select needs node:, rel:, label: or type: and a value".to_owned()),
+    }
+}
+
+fn parse_wait(value: &str) -> Result<Duration, String> {
+    let seconds: f64 = value
+        .parse()
+        .map_err(|_| "the wait is not a number of seconds".to_owned())?;
+    if !seconds.is_finite() || seconds < 0. || seconds > MAX_START_WAIT.as_secs_f64() {
+        return Err(format!(
+            "the wait is not between 0 and {} seconds",
+            MAX_START_WAIT.as_secs()
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+impl fmt::Display for StartWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tab(tab) => write!(f, "{}", tab.title().to_ascii_lowercase()),
+            Self::Fleet => f.write_str("fleet"),
+            Self::Settings => f.write_str("settings"),
+            Self::AskPanel => f.write_str("ask-panel"),
+            Self::PaletteCheck => f.write_str("palette"),
+            Self::OpenPalette => f.write_str("open-palette"),
+            Self::Open(path) => write!(f, "open:{}", path.display()),
+            Self::Sample => f.write_str("sample"),
+            Self::Run { kind, statement } => {
+                let keyword = match kind {
+                    RunKind::Run => "run",
+                    RunKind::Explain => "explain",
+                    RunKind::Profile => "profile",
+                };
+                write!(f, "{keyword}:{statement};")
+            }
+            Self::View(view) => write!(f, "view:{}", format!("{view:?}").to_ascii_lowercase()),
+            Self::Select(StartSelect::Node(n)) => write!(f, "select:node:{n}"),
+            Self::Select(StartSelect::Relationship(n)) => write!(f, "select:rel:{n}"),
+            Self::Select(StartSelect::Label(label)) => write!(f, "select:label:{label}"),
+            Self::Select(StartSelect::Type(rel_type)) => write!(f, "select:type:{rel_type}"),
+            Self::Style => f.write_str("style"),
+            Self::Expand => f.write_str("expand"),
+            Self::Hide(label) => write!(f, "hide:{label}"),
+            Self::Pin => f.write_str("pin"),
+            Self::SaveQuery(name) => write!(f, "save:{name}"),
+            Self::Popover(which) => f.write_str(match which {
+                StartPopover::Namespace => "popover:namespace",
+                StartPopover::Timeout => "popover:timeout",
+                StartPopover::SafeMode => "popover:safe-mode",
+                StartPopover::RowLimit => "popover:rows",
+            }),
+            Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
+            Self::Shortcuts => f.write_str("shortcuts"),
+            Self::Live => f.write_str("live"),
+            Self::Theme(choice) => {
+                write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())
+            }
+            Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

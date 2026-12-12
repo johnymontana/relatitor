@@ -34,3 +34,4 @@ Calendars and shaded regions need a scale for amounts. Vector pictures need a sc
 - An earlier draft ran vector values from cyan to green. Both are cool colours and the middle did not read as nothing, so the positive arm became amber.
 - Measured contrast against the canvas: warning 9.3 dark and 5.5 light, danger 6.2 dark and 5.9 light.
 - 2026-12-12, checked by hand on macOS on a query result (issue #24): a selected node draws a yellow ring in dark, and a dark ring over a yellow band in light.
+- 2026-12-12, reviewed in both themes on every M1 screen (issue #39): status notices (safe mode, read-only, timeout, the settings-store notice) and the Safe mode off pill each carry an icon and words; the selected node keeps the ring described above in both themes.

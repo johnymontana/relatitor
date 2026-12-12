@@ -1,0 +1,310 @@
+use super::*;
+
+fn words(text: &str) -> Vec<StartWord> {
+    let (words, errors) = parse_start(text);
+    assert!(
+        errors.is_empty(),
+        "unexpected errors for {text:?}: {errors:?}"
+    );
+    words
+}
+
+fn errors(text: &str) -> Vec<StartError> {
+    parse_start(text).1
+}
+
+fn run(statement: &str) -> StartWord {
+    StartWord::Run {
+        kind: RunKind::Run,
+        statement: statement.to_owned(),
+    }
+}
+
+#[test]
+fn the_words_from_before_issue_244_read_as_they_did() {
+    assert_eq!(
+        words("query,ask-panel"),
+        vec![StartWord::Tab(DatabaseTab::Query), StartWord::AskPanel]
+    );
+    assert_eq!(
+        words("fleet, open:/x, sample, QUERY"),
+        vec![
+            StartWord::Fleet,
+            StartWord::Open(PathBuf::from("/x")),
+            StartWord::Sample,
+            StartWord::Tab(DatabaseTab::Query),
+        ]
+    );
+    assert_eq!(
+        words("settings,palette"),
+        vec![StartWord::Settings, StartWord::PaletteCheck]
+    );
+}
+
+#[test]
+fn every_tab_title_is_a_word_in_any_case() {
+    for tab in DatabaseTab::ALL {
+        assert_eq!(words(tab.title()), vec![StartWord::Tab(tab)]);
+        assert_eq!(
+            words(&tab.title().to_ascii_uppercase()),
+            vec![StartWord::Tab(tab)]
+        );
+    }
+}
+
+#[test]
+fn every_simple_word_reads() {
+    assert_eq!(
+        words("Open-Palette, STYLE ,expand,pin,shortcuts,live,sample,fleet,settings,ask-panel"),
+        vec![
+            StartWord::OpenPalette,
+            StartWord::Style,
+            StartWord::Expand,
+            StartWord::Pin,
+            StartWord::Shortcuts,
+            StartWord::Live,
+            StartWord::Sample,
+            StartWord::Fleet,
+            StartWord::Settings,
+            StartWord::AskPanel,
+        ]
+    );
+}
+
+#[test]
+fn every_word_with_a_value_reads() {
+    assert_eq!(
+        words(
+            "view:graph,VIEW:Table,view:plan,view:raw,select:node:0,select:rel:3,\
+             select:relationship:1,select:label:Person,SELECT:TYPE:WORKS_AT,hide:City,\
+             save:People sample,popover:namespace,popover:timeout,popover:safe-mode,\
+             popover:rows,theme:dark,theme:LIGHT,theme:auto,wait:2.5,wait:0,safe-mode:off,Safe-Mode:ON"
+        ),
+        vec![
+            StartWord::View(StartView::Graph),
+            StartWord::View(StartView::Table),
+            StartWord::View(StartView::Plan),
+            StartWord::View(StartView::Raw),
+            StartWord::Select(StartSelect::Node(0)),
+            StartWord::Select(StartSelect::Relationship(3)),
+            StartWord::Select(StartSelect::Relationship(1)),
+            StartWord::Select(StartSelect::Label("Person".to_owned())),
+            StartWord::Select(StartSelect::Type("WORKS_AT".to_owned())),
+            StartWord::Hide("City".to_owned()),
+            StartWord::SaveQuery("People sample".to_owned()),
+            StartWord::Popover(StartPopover::Namespace),
+            StartWord::Popover(StartPopover::Timeout),
+            StartWord::Popover(StartPopover::SafeMode),
+            StartWord::Popover(StartPopover::RowLimit),
+            StartWord::Theme(ThemeChoice::Dark),
+            StartWord::Theme(ThemeChoice::Light),
+            StartWord::Theme(ThemeChoice::Auto),
+            StartWord::Wait(Duration::from_millis(2500)),
+            StartWord::Wait(Duration::ZERO),
+            StartWord::SafeMode(false),
+            StartWord::SafeMode(true),
+        ]
+    );
+}
+
+#[test]
+fn values_keep_their_case_and_paths_their_colons() {
+    assert_eq!(
+        words("OPEN:/tmp/Review/Basic.rl, hide:MixedCase"),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/Review/Basic.rl")),
+            StartWord::Hide("MixedCase".to_owned()),
+        ]
+    );
+    assert_eq!(
+        words(r"open:C:\stores\basic"),
+        vec![StartWord::Open(PathBuf::from(r"C:\stores\basic"))]
+    );
+}
+
+#[test]
+fn the_three_statement_words_read() {
+    assert_eq!(
+        words("run:RETURN 1;explain:RETURN 2;PROFILE:RETURN 3"),
+        vec![
+            run("RETURN 1"),
+            StartWord::Run {
+                kind: RunKind::Explain,
+                statement: "RETURN 2".to_owned(),
+            },
+            StartWord::Run {
+                kind: RunKind::Profile,
+                statement: "RETURN 3".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_statement_keeps_its_commas_and_ends_at_the_semicolon() {
+    assert_eq!(
+        words("run:MATCH (n:Person) RETURN n, n.name LIMIT 5;view:table"),
+        vec![
+            run("MATCH (n:Person) RETURN n, n.name LIMIT 5"),
+            StartWord::View(StartView::Table),
+        ]
+    );
+    // A comma after the semicolon is skipped; so is the space around it.
+    assert_eq!(
+        words("run: RETURN 1, 2 ; , view:raw"),
+        vec![run("RETURN 1, 2"), StartWord::View(StartView::Raw)]
+    );
+}
+
+#[test]
+fn a_statement_with_no_semicolon_runs_to_the_end() {
+    assert_eq!(
+        words("query, run:MATCH (a)-[r]->(b) RETURN a, r, b"),
+        vec![
+            StartWord::Tab(DatabaseTab::Query),
+            run("MATCH (a)-[r]->(b) RETURN a, r, b"),
+        ]
+    );
+}
+
+#[test]
+fn a_semicolon_inside_quotes_is_part_of_the_statement() {
+    assert_eq!(
+        words(r#"run:RETURN 'a;b', "c;d", `e;f` AS x;pin"#),
+        vec![run(r#"RETURN 'a;b', "c;d", `e;f` AS x"#), StartWord::Pin]
+    );
+    // An escaped quote does not close the string.
+    assert_eq!(
+        words(r"run:RETURN 'it\'s; fine' AS x;pin"),
+        vec![run(r"RETURN 'it\'s; fine' AS x"), StartWord::Pin]
+    );
+}
+
+#[test]
+fn the_statement_is_kept_verbatim() {
+    let statement = "MATCH (n) WHERE n.name = 'x' RETURN n  LIMIT 2";
+    assert_eq!(words(&format!("run:{statement};")), vec![run(statement)]);
+}
+
+#[test]
+fn an_empty_statement_is_an_error() {
+    let errors = errors("run:  ;query");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].reason, "the statement is empty");
+    assert_eq!(
+        parse_start("run:;query").0,
+        vec![StartWord::Tab(DatabaseTab::Query)]
+    );
+}
+
+#[test]
+fn unknown_words_and_bad_values_are_errors_and_the_rest_still_read() {
+    let (words, errors) = parse_start(
+        "query,nonsense,view:tree,select:node:x,select:node:-1,select:thing:1,select:label:,\
+         popover:colour,theme:blue,safe-mode:maybe,wait:abc,wait:61,wait:-1,open:,hide:,save:,fleet",
+    );
+    assert_eq!(
+        words,
+        vec![StartWord::Tab(DatabaseTab::Query), StartWord::Fleet]
+    );
+    let bad: Vec<&str> = errors.iter().map(|e| e.word.as_str()).collect();
+    assert_eq!(
+        bad,
+        vec![
+            "nonsense",
+            "view:tree",
+            "select:node:x",
+            "select:node:-1",
+            "select:thing:1",
+            "select:label:",
+            "popover:colour",
+            "theme:blue",
+            "safe-mode:maybe",
+            "wait:abc",
+            "wait:61",
+            "wait:-1",
+            "open:",
+            "hide:",
+            "save:",
+        ]
+    );
+    assert!(errors.iter().all(|e| !e.reason.is_empty()));
+}
+
+#[test]
+fn empty_words_and_empty_text_are_skipped() {
+    assert!(parse_start("").0.is_empty());
+    assert!(parse_start("").1.is_empty());
+    assert_eq!(
+        words(" , query ,, fleet ,"),
+        vec![StartWord::Tab(DatabaseTab::Query), StartWord::Fleet]
+    );
+}
+
+#[test]
+fn the_capture_scripts_read() {
+    assert_eq!(
+        words(
+            "open:/tmp/relatitor-review/basic,query,\
+             run:MATCH p=(:Person)-[:WORKS_AT]->(:Company) RETURN p LIMIT 25;wait:3"
+        ),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/relatitor-review/basic")),
+            StartWord::Tab(DatabaseTab::Query),
+            run("MATCH p=(:Person)-[:WORKS_AT]->(:Company) RETURN p LIMIT 25"),
+            StartWord::Wait(Duration::from_secs(3)),
+        ]
+    );
+    assert_eq!(
+        words(
+            "open:/tmp/relatitor-review/typed,query,\
+             run:MATCH (e:Event)-[:HELD_IN]->(p:Place) RETURN e, p, e.on, e.startsAt, p.location LIMIT 20;\
+             view:table"
+        ),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/relatitor-review/typed")),
+            StartWord::Tab(DatabaseTab::Query),
+            run(
+                "MATCH (e:Event)-[:HELD_IN]->(p:Place) RETURN e, p, e.on, e.startsAt, p.location LIMIT 20"
+            ),
+            StartWord::View(StartView::Table),
+        ]
+    );
+    assert_eq!(
+        words(
+            "open:/tmp/relatitor-review/basic,query,run:MATCH (n) RETURN n LIMIT 25;\
+             select:node:0,expand,hide:City,run:MATCH (p:Person) RETURN p LIMIT 3;save:People sample,pin"
+        ),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/relatitor-review/basic")),
+            StartWord::Tab(DatabaseTab::Query),
+            run("MATCH (n) RETURN n LIMIT 25"),
+            StartWord::Select(StartSelect::Node(0)),
+            StartWord::Expand,
+            StartWord::Hide("City".to_owned()),
+            run("MATCH (p:Person) RETURN p LIMIT 3"),
+            StartWord::SaveQuery("People sample".to_owned()),
+            StartWord::Pin,
+        ]
+    );
+    assert_eq!(
+        words("open:/tmp/relatitor-review/basic,query,run:MATCH (n) RETURN n;wait:4,theme:light"),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/relatitor-review/basic")),
+            StartWord::Tab(DatabaseTab::Query),
+            run("MATCH (n) RETURN n"),
+            StartWord::Wait(Duration::from_secs(4)),
+            StartWord::Theme(ThemeChoice::Light),
+        ]
+    );
+}
+
+#[test]
+fn each_word_prints_as_it_reads() {
+    let text = "query,open:/x,run:RETURN 1, 2;explain:RETURN 3;view:plan,select:rel:2,\
+                popover:safe-mode,safe-mode:off,theme:light,wait:1.5,hide:City,save:A name";
+    for word in words(text) {
+        let printed = word.to_string();
+        assert_eq!(words(&printed), vec![word], "{printed}");
+    }
+}
