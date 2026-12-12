@@ -35,6 +35,8 @@ rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
 .github/
   workflows/ci.yml        CI on macOS, Windows and Linux
+  workflows/release.yml   the macOS app bundle as an artifact: on a tag, by hand, and on packaging pull requests
+  release-notes-template.md
   ISSUE_TEMPLATE/task.md  the issue template
 assets/
   brand/                  the Relate logo and app icon; not Apache-licensed (ADR-0044)
@@ -50,6 +52,7 @@ crates/
     src/gallery.rs        the theme and component gallery (--gallery)
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
+    examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
     tests/                bridge schema, colour literals, graph self-test (ignored by default)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
@@ -66,6 +69,7 @@ docs/
   adr/                    decision records: a Relate markdown vault
     ADR/NNNN-slug.md      one decision each
     Area/                 the areas decisions belong to
+  release.md              how the macOS bundle is built, signed and released; the secret names
   design/
     screens.md            every screen, in words
     tokens.md             colours, themes, fonts
@@ -78,9 +82,12 @@ fixtures/
   README.md               what each fixture holds, and how tests find them
   src/                    Cypher and ontology sources of the test fixtures
   out/                    built fixtures (ignored by git)
+packaging/
+  macos/                  the Info.plist template and signing entitlements of the app bundle
 scripts/
   build-fixtures.sh       builds fixtures/out with the embedded engine
   derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
+  package-macos.sh        builds dist/Relatitor.app and its zip (docs/release.md)
 spikes/
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
 LICENSE                   Apache 2.0
@@ -139,6 +146,7 @@ cargo run -p relatitor -- PATH                         # open the store at PATH 
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
 cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
 cargo run -p relatitor -- --gallery buttons            # one gallery section; an unknown name lists the sections
+scripts/package-macos.sh                               # macOS: dist/Relatitor.app and its zip, signed ad-hoc unless the signing variables are set (docs/release.md)
 cargo run -p relatitor -- --settings-dir /tmp/rt-settings   # keep settings in a temporary folder; manual checks and agent runs always do this
 ```
 
@@ -215,3 +223,4 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 - The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit is not. The mascot appears only inside the published design brief, which is frozen at Draft 6, as inline SVG; the app never uses it (ADR-0044). The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
 - Natural Earth source downloads. A build script will fetch them; it is not written yet (see the basemap issues in M2).
 - Built fixtures (`fixtures/out/`), the web bundle (`web/dist/`) and `node_modules/`. Each is built locally.
+- The app bundle, its icon and its zip (`dist/`), made by `scripts/package-macos.sh`. Signing credentials are repository secrets that only the owner adds; never create, ask for or handle them (`docs/release.md`).

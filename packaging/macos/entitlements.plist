@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the signed, hardened-runtime build (issue #38). None so far: the
+  graph surface's web content runs in WebKit's own processes, which carry their own
+  entitlements, and an ad-hoc hardened-runtime build passes the graph self-test with
+  none. Add one here only with the reason next to it.
+-->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

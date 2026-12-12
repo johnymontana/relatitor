@@ -26,6 +26,7 @@
 //! id, title, shortcuts and what it maps to in Relate; [`key_bindings`] is built
 //! from it.
 
+mod about;
 mod chrome;
 mod home;
 mod open;
@@ -56,6 +57,7 @@ use crate::theme::ActiveTheme;
 use crate::typography::BODY;
 use crate::ui::{self, search_field::SearchField, text_input::TextInput};
 
+pub use about::ShowAbout;
 pub use chrome::TRAFFIC_LIGHTS_POSITION;
 pub use open::{OpenDatabaseDialog, ToggleLive};
 pub use panel::Side;
@@ -629,6 +631,9 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &PreviousDatabase, _, cx| this.step_database(false, cx)))
         .on_action(cx.listener(|this, _: &OpenDatabaseDialog, _, cx| this.open_dialog(cx)))
         .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
+        .on_action(
+            cx.listener(|this, _: &ShowAbout, _, cx| this.navigate(cx, Route::show_settings)),
+        )
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).
         .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
             this.open_paths(paths.paths().to_vec(), cx);
