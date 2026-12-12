@@ -105,39 +105,3 @@ pub fn render(
         ResultView::Raw => raw::render(shell, id, result, window, cx),
     }
 }
-
-/// The empty state a view not built yet shows: when it arrives, and one line
-/// about the result.
-fn not_built(title: &str, icon: Icon, line: String) -> AnyElement {
-    crate::shell::pages::placeholder(
-        crate::ui::empty_state::EmptyState::new(icon, format!("The {title} view arrives in M1"))
-            .message(line),
-    )
-}
-
-/// One line about a result's rows, or its plan: `52 rows`, `plan with 7
-/// operators`.
-fn result_line(result: &QueryResult) -> String {
-    let rows = result.output.rows().map(|rows| {
-        let n = rows.rows.len();
-        format!(
-            "{} {}",
-            relatitor_core::result::group_thousands(n),
-            if n == 1 { "row" } else { "rows" }
-        )
-    });
-    let plan = result.output.plan().map(|plan| {
-        let n = plan.operators().count();
-        format!(
-            "plan with {} {}",
-            n,
-            if n == 1 { "operator" } else { "operators" }
-        )
-    });
-    match (rows, plan) {
-        (Some(rows), Some(plan)) => format!("{rows} and a {plan}"),
-        (Some(rows), None) => rows,
-        (None, Some(plan)) => plan,
-        (None, None) => String::new(),
-    }
-}
