@@ -93,7 +93,7 @@ pub fn parse_page_event(msg: &str) -> Option<PageEvent> {
 pub const PAGE_SCRIPT: &str = r#"(() => {
   if (window.__relatitorProbe) return;
   window.__relatitorProbe = true;
-  const post = (o) => window.ipc.postMessage(JSON.stringify({ t: 'error', msg: 'probe:' + JSON.stringify(o) }));
+  const post = (o) => window.ipc.postMessage(JSON.stringify({ t: 'error', message: 'probe:' + JSON.stringify(o) }));
   for (const ev of ['mousedown', 'mouseup']) {
     window.addEventListener(ev, (e) => post({ ev, x: e.clientX, y: e.clientY, button: e.button }), true);
   }
@@ -439,8 +439,8 @@ mod macos {
 
     use super::appkit::{self, Id, Pt, Rect, Sz};
     use super::{Finding, PAGE_SCRIPT, PageEvent, ProbeOptions, parse_page_event, tally};
-    use crate::graph::bridge::FromJs;
-    use crate::graph::{GraphSurface, SurfaceOptions};
+    use crate::graph::bridge::FromPage;
+    use crate::graph::{GraphSurface, SurfaceOptions, page};
     use crate::theme::ActiveTheme;
     use crate::typography;
     use crate::ui::button::Button;
@@ -531,7 +531,9 @@ mod macos {
 
     impl Probe {
         fn new(options: ProbeOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
-            let surface = cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), window, cx));
+            let surface = cx.new(|cx| {
+                GraphSurface::new(SurfaceOptions::default(), page::sample_graph(), window, cx)
+            });
             let input = cx.new(|cx| TextInput::new(cx).placeholder("Property value"));
             let mut subscriptions = vec![
                 cx.subscribe_in(&surface, window, |this, _, msg, window, cx| {
@@ -594,9 +596,9 @@ mod macos {
             }
         }
 
-        fn on_page(&mut self, msg: &FromJs, window: &mut Window, cx: &mut Context<Self>) {
+        fn on_page(&mut self, msg: &FromPage, window: &mut Window, cx: &mut Context<Self>) {
             match msg {
-                FromJs::Rendered { node_count, .. } => {
+                FromPage::Rendered { node_count, .. } => {
                     self.rendered = true;
                     say(format!("page rendered nodes={node_count}"));
                     // The automatic run installs the page script itself, after its
@@ -613,15 +615,25 @@ mod macos {
                         );
                     }
                 }
-                FromJs::CanvasClick => {
+                FromPage::CanvasClick { .. } => {
                     self.page.canvas_clicks += 1;
                     say("page canvasClick (NVL)");
                 }
-                FromJs::NodeClick { id, .. } => {
+                FromPage::NodeClick { id, .. } => {
                     self.page.node_clicks += 1;
                     say(format!("page nodeClick id={id} (NVL)"));
                 }
-                FromJs::Error { msg } => match parse_page_event(msg) {
+                FromPage::ContextMenu { at, target } => {
+                    // The bridge's own report of a right click on the page. The app
+                    // opens the GPUI menu where it landed.
+                    say(format!(
+                        "page contextMenu at={at:?} target={target:?} (bridge)"
+                    ));
+                    let origin = self.graph_slot.get().unwrap_or_default().origin;
+                    let at = point(origin.x + px(at.x as f32), origin.y + px(at.y as f32));
+                    self.open_menu(at, window, cx);
+                }
+                FromPage::Error { message } => match parse_page_event(message) {
                     Some(event) => {
                         match &event {
                             PageEvent::Installed { .. } => self.page.installed = true,
@@ -630,15 +642,8 @@ mod macos {
                             _ => {}
                         }
                         say(format!("page {event:?}"));
-                        // A right click on the page opens the GPUI menu there, as the
-                        // app would on the page's report of one.
-                        if let PageEvent::Contextmenu { x, y } = event {
-                            let origin = self.graph_slot.get().unwrap_or_default().origin;
-                            let at = point(origin.x + px(x as f32), origin.y + px(y as f32));
-                            self.open_menu(at, window, cx);
-                        }
                     }
-                    None => say(format!("page error {msg}")),
+                    None => say(format!("page error {message}")),
                 },
                 _ => {}
             }
@@ -1817,7 +1822,15 @@ mod tests {
 
     #[test]
     fn the_page_script_reports_through_the_error_channel_with_the_prefix() {
-        assert!(PAGE_SCRIPT.contains("t: 'error'"));
+        assert!(PAGE_SCRIPT.contains("t: 'error', message: "));
+        // The bridge reads it as its own error message, prefix and all.
+        let raw = serde_json::json!({ "t": "error", "message": "probe:{\"ev\":\"blur\"}" });
+        let crate::graph::bridge::FromPage::Error { message } =
+            crate::graph::bridge::parse(&raw.to_string())
+        else {
+            panic!("a probe report is a bridge error message");
+        };
+        assert_eq!(parse_page_event(&message), Some(PageEvent::Blur));
         assert!(PAGE_SCRIPT.contains(&format!("'{PAGE_PREFIX}'")));
         for event in [
             "mousedown",
