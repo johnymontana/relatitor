@@ -1257,3 +1257,50 @@ fn the_selected_row_stays_in_view() {
     assert_eq!(first_visible(VISIBLE_ROWS, 20), 1);
     assert_eq!(first_visible(19, 20), 20 - VISIBLE_ROWS);
 }
+
+// ----- Loading a statement (issue #268) -------------------------------------------
+
+/// A long statement loaded into the editor shows from its first character,
+/// even when the editor had scrolled to the end of an earlier line.
+#[gpui::test]
+fn a_statement_loaded_at_the_start_shows_its_first_character(cx: &mut TestAppContext) {
+    let (narrow, cx) = open_narrow("RETURN 1", cx);
+    let editor = narrow_editor(&narrow, cx);
+    // Scroll sideways first: set_text leaves the cursor at the end.
+    editor.update(cx, |e, cx| e.set_text(&long_line(), cx));
+    cx.run_until_parked();
+    assert!(scroll_x(&editor, cx) > px(0.), "set_text shows the end");
+
+    let statement = format!("MATCH (n) RETURN {}", "n.name, ".repeat(60));
+    editor.update(cx, |e, cx| e.set_text_at_start(&statement, cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 0);
+    assert_eq!(editor.read_with(cx, |e, _| e.selection()), 0..0);
+    assert_eq!(scroll_x(&editor, cx), px(0.));
+    let (left, right) = text_area(&editor, cx);
+    let (origin, line_width) = editor.read_with(cx, |e, _| {
+        let layout = e.layout.as_ref().expect("drawn");
+        (layout.text_origin_x(), layout.lines[0].width)
+    });
+    assert!(
+        left + line_width > right,
+        "the statement is wider than the editor: {line_width:?} in {left:?}..{right:?}"
+    );
+    assert_eq!(origin, left, "'MATCH' starts at the text area's left edge");
+    assert_eq!(editor.read_with(cx, |e, _| e.scroll.offset().y), px(0.));
+}
+
+/// Loading at the start is one edit: one undo brings the earlier text back.
+#[gpui::test]
+fn loading_at_the_start_undoes_in_one_step(cx: &mut TestAppContext) {
+    let (host, cx) = open("", cx);
+    let editor = editor(&host, cx);
+    editor.update(cx, |e, cx| e.set_text("RETURN 1", cx));
+    let depth = editor.read_with(cx, |e, _| e.undo_depth());
+    editor.update(cx, |e, cx| e.set_text_at_start("MATCH (n) RETURN n", cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.undo_depth()), depth + 1);
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 0);
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(text(&host, cx), "RETURN 1");
+}
