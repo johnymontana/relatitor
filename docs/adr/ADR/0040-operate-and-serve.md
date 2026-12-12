@@ -34,3 +34,4 @@ The rest of the Relate CLI is serve, clone, import, pull, push and extensions. S
 - A serve process the app started is stopped when the app quits.
 - 2026-12-11, ADR-0045 records that Relate 1.6.0 publishes no crate for serve, import, Neo4j pull and push, or extensions; only the CLI offers them. How the app reaches them is an open decision for the owner, due before the M2 serve work (#55).
 - 2026-12-11, ADR-0046 settles the open decision above. Serve, import, Neo4j pull and push, and extensions run through the installed `relate` CLI as a subprocess, behind a small trait in the core, reading only machine output. Serve still binds to loopback only, as decided here.
+- 2026-12-12, ADR-0054 (proposed) lets a serve process the app started hold the writer lease for read-write serving, after the person confirms, with a credential the app generates, keeps in the keychain and passes only in the child's environment. Serve stays bound to loopback.
