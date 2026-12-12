@@ -14,6 +14,7 @@ mod graph;
 mod notification;
 mod plan;
 mod set;
+pub mod table;
 mod temporal;
 mod value;
 

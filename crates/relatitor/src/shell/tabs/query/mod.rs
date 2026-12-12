@@ -37,7 +37,7 @@ mod params;
 mod state;
 mod status_line;
 mod toolbar;
-mod views;
+pub(in crate::shell) mod views;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

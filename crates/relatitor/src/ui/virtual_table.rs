@@ -18,6 +18,15 @@
 //! together; up and down scroll the rows only. Column widths are given by the
 //! owner. The keys are the list's: see [`super::virtual_list`].
 //!
+//! Headers (issue #25): a column can carry a second, muted line under its title
+//! ([`Column::subtitle`], the engine's type in a result table). With
+//! [`VirtualTable::on_header_click`] a header is a button, and
+//! [`VirtualTable::sorted`] draws the sort indicator on one column; sorting
+//! itself is the owner's. With [`VirtualTable::on_resize`] each header has a
+//! drag handle at its right edge, and the owner is told the new width, never
+//! less than [`MIN_RESIZE_WIDTH`] ([`resized_width`]). The owner keeps the
+//! widths and passes them back in the columns.
+//!
 //! Nested scrolling (issue #172): GPUI 0.3.0 gives a scroll event to every scroll
 //! container under the pointer, and a container that scrolls only up and down
 //! turns a sideways delta into vertical scrolling. So the table stops a mainly
@@ -31,16 +40,25 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, CursorStyle, Div, ElementId, EmptyView, FocusHandle, Pixels, SharedString,
+    Transformation, Window, div, percentage, prelude::*, px, svg,
 };
+use relatitor_core::result::table::SortDirection;
 
-use crate::theme::ActiveTheme;
-use crate::typography::CAPTION;
+use crate::icons::Icon;
+use crate::theme::{ActiveTheme, Theme};
+use crate::typography::{CAPTION, MONO, SMALL};
 
 use super::virtual_list::{RenderRow, RowHeight, VirtualList, VirtualListState, mainly_vertical};
 
 /// The space inside each cell, left and right, in logical pixels.
 pub const CELL_PADDING: f32 = 8.;
+
+/// The narrowest a column can be dragged to, in logical pixels.
+pub const MIN_RESIZE_WIDTH: f32 = 48.;
+
+/// How wide the drag handle at a header's right edge is, in logical pixels.
+pub const RESIZE_HANDLE_WIDTH: f32 = 6.;
 
 /// One column: its title and width, and whether its cells line up at the end
 /// (numbers do).
@@ -49,6 +67,8 @@ pub struct Column {
     pub title: SharedString,
     pub width: Pixels,
     pub align_end: bool,
+    /// A second, muted line under the title, such as the column's type.
+    pub subtitle: Option<SharedString>,
 }
 
 impl Column {
@@ -57,6 +77,7 @@ impl Column {
             title: title.into(),
             width,
             align_end: false,
+            subtitle: None,
         }
     }
 
@@ -65,6 +86,27 @@ impl Column {
         self.align_end = true;
         self
     }
+
+    /// Draws `text` under the title, muted, in the mono face.
+    pub fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(text.into());
+        self
+    }
+}
+
+/// The width a column takes when its handle is dragged to `pointer_x`, for a
+/// column whose left edge is at `left` (both in window pixels): the distance
+/// between them, never less than [`MIN_RESIZE_WIDTH`].
+pub fn resized_width(left: f32, pointer_x: f32) -> f32 {
+    (pointer_x - left).max(MIN_RESIZE_WIDTH)
+}
+
+/// What a header's resize handle carries while it is dragged: which table and
+/// which column.
+#[derive(Debug, Clone, PartialEq)]
+struct ResizeColumn {
+    table: ElementId,
+    column: usize,
 }
 
 /// Where each column starts, from the table's left edge, then where the last one
@@ -84,6 +126,15 @@ pub fn column_offsets(columns: &[Column]) -> Vec<f32> {
 /// Draws one cell: called with the row and the column, for rows in view only.
 pub type RenderCell = Rc<dyn Fn(usize, usize, &mut Window, &mut App) -> AnyElement>;
 
+/// Called with a column when its header is clicked.
+pub type HeaderClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Called with a column and its new width while its handle is dragged.
+pub type Resize = Rc<dyn Fn(usize, Pixels, &mut Window, &mut App)>;
+
+/// Whether a row is selected.
+pub type RowSelected = Rc<dyn Fn(usize) -> bool>;
+
 /// A virtualized table. See the module documentation for an example.
 #[derive(IntoElement)]
 pub struct VirtualTable {
@@ -93,6 +144,10 @@ pub struct VirtualTable {
     render_cell: RenderCell,
     focus: Option<FocusHandle>,
     selected: Option<usize>,
+    rows_selected: Option<RowSelected>,
+    sorted: Option<(usize, SortDirection)>,
+    on_header_click: Option<HeaderClick>,
+    on_resize: Option<Resize>,
 }
 
 impl VirtualTable {
@@ -110,6 +165,10 @@ impl VirtualTable {
             render_cell: Rc::new(render_cell),
             focus: None,
             selected: None,
+            rows_selected: None,
+            sorted: None,
+            on_header_click: None,
+            on_resize: None,
         }
     }
 
@@ -124,6 +183,148 @@ impl VirtualTable {
         self.selected = row;
         self
     }
+
+    /// Marks every row for which `selected` says yes, for a selection of
+    /// several rows. Asked for the rows in view only.
+    pub fn rows_selected(mut self, selected: impl Fn(usize) -> bool + 'static) -> Self {
+        self.rows_selected = Some(Rc::new(selected));
+        self
+    }
+
+    /// Draws the sort indicator on `column`, pointing the way it runs.
+    pub fn sorted(mut self, sorted: Option<(usize, SortDirection)>) -> Self {
+        self.sorted = sorted;
+        self
+    }
+
+    /// Makes each header a button that calls `handler` with its column. The
+    /// release that ends a resize drag is not a header click.
+    pub fn on_header_click(
+        mut self,
+        handler: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_header_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Gives each header a drag handle at its right edge. While it is dragged,
+    /// `handler` is called with the column and its new width (see
+    /// [`resized_width`]); the owner keeps it and passes it back in the columns.
+    pub fn on_resize(
+        mut self,
+        handler: impl Fn(usize, Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_resize = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// The sort indicator: a chevron pointing down for descending, up for
+/// ascending.
+fn sort_indicator(direction: SortDirection) -> impl IntoElement {
+    let turn = match direction {
+        SortDirection::Ascending => 0.5,
+        SortDirection::Descending => 0.,
+    };
+    div()
+        .flex_none()
+        .debug_selector(move || format!("sorted-{}", direction.word()))
+        .child(
+            svg()
+                .path(Icon::ChevronDown.path())
+                .size(px(12.))
+                .with_transformation(Transformation::rotate(percentage(turn))),
+        )
+}
+
+/// What a header does besides showing its title.
+struct HeaderParts {
+    sorted: Option<SortDirection>,
+    on_click: Option<HeaderClick>,
+    on_resize: Option<Resize>,
+}
+
+/// One header: the title, the subtitle under it, the sort indicator, and the
+/// resize handle at the right edge.
+fn header_cell(
+    table: &ElementId,
+    col: usize,
+    column: &Column,
+    parts: HeaderParts,
+    theme: &Theme,
+) -> AnyElement {
+    let titles = div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .overflow_hidden()
+        .when(column.align_end, |this| this.items_end())
+        .child(CAPTION.text(column.title.clone()))
+        .when_some(column.subtitle.clone(), |this, subtitle| {
+            this.child(
+                SMALL
+                    .apply(div())
+                    .font_family(MONO.face.family())
+                    .text_color(theme.muted)
+                    .whitespace_nowrap()
+                    .child(subtitle),
+            )
+        });
+    let body = cell(column)
+        .h_full()
+        .gap(px(4.))
+        .child(titles)
+        .when_some(parts.sorted, |this, direction| {
+            this.child(sort_indicator(direction))
+        });
+    let text = theme.text;
+    let handle_hover = theme.line_strong;
+    div()
+        .id(ElementId::NamedInteger("header".into(), col as u64))
+        .debug_selector(move || format!("table-header-{col}"))
+        .relative()
+        .flex_none()
+        .w(column.width)
+        .child(body)
+        .when_some(parts.on_click, |this, on_click| {
+            this.cursor_pointer()
+                .hover(move |style| style.text_color(text))
+                .on_click(move |_, window, cx| {
+                    if !cx.has_active_drag() {
+                        on_click(col, window, cx);
+                    }
+                })
+        })
+        .when_some(parts.on_resize, |this, on_resize| {
+            let drag = ResizeColumn {
+                table: table.clone(),
+                column: col,
+            };
+            let mine = drag.clone();
+            this.on_drag_move::<ResizeColumn>(move |event, window, cx| {
+                if *event.drag(cx) == mine {
+                    let width = resized_width(
+                        f32::from(event.bounds.left()),
+                        f32::from(event.event.position.x),
+                    );
+                    on_resize(col, px(width), window, cx);
+                }
+            })
+            .child(
+                div()
+                    .id(ElementId::NamedInteger("resize".into(), col as u64))
+                    .debug_selector(move || format!("table-resize-{col}"))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(RESIZE_HANDLE_WIDTH))
+                    .cursor(CursorStyle::ResizeColumn)
+                    .hover(move |style| style.bg(handle_hover))
+                    .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView)),
+            )
+        })
+        .into_any_element()
 }
 
 /// A cell's box: the column's width, its padding and its alignment.
@@ -154,16 +355,23 @@ impl RenderOnce for VirtualTable {
             .border_b_1()
             .border_color(theme.line)
             .text_color(theme.muted)
-            .children(
-                self.columns
-                    .iter()
-                    .map(|column| cell(column).child(CAPTION.text(column.title.clone()))),
-            );
+            .children(self.columns.iter().enumerate().map(|(col, column)| {
+                let parts = HeaderParts {
+                    sorted: self
+                        .sorted
+                        .filter(|(sorted, _)| *sorted == col)
+                        .map(|(_, direction)| direction),
+                    on_click: self.on_header_click.clone(),
+                    on_resize: self.on_resize.clone(),
+                };
+                header_cell(&self.id, col, column, parts, &theme)
+            }));
 
         let fixed = matches!(self.state.row_height(), RowHeight::Fixed(_));
         let columns = self.columns.clone();
         let render_cell = self.render_cell;
         let selected = self.selected;
+        let rows_selected = self.rows_selected;
         let (line, wash) = (theme.line, theme.select_wash);
         let render_row: RenderRow = Rc::new(move |row, window, cx| {
             div()
@@ -173,7 +381,10 @@ impl RenderOnce for VirtualTable {
                 .items_center()
                 .border_b_1()
                 .border_color(line)
-                .when(selected == Some(row), |this| this.bg(wash))
+                .when(
+                    selected == Some(row) || rows_selected.as_ref().is_some_and(|f| f(row)),
+                    |this| this.bg(wash),
+                )
                 .children(
                     columns
                         .iter()
@@ -235,6 +446,23 @@ mod tests {
         assert_eq!(column_offsets(&columns), [0., 80., 240., 300.]);
         assert_eq!(column_offsets(&[]), [0.]);
         assert!(columns[2].align_end && !columns[0].align_end);
+    }
+
+    #[test]
+    fn a_resized_column_follows_the_pointer_but_not_below_the_minimum() {
+        assert_eq!(resized_width(100., 260.), 160.);
+        assert_eq!(
+            resized_width(100., 100. + MIN_RESIZE_WIDTH),
+            MIN_RESIZE_WIDTH
+        );
+        assert_eq!(resized_width(100., 120.), MIN_RESIZE_WIDTH);
+        assert_eq!(resized_width(100., 40.), MIN_RESIZE_WIDTH);
+        let mut columns = vec![Column::new("a", px(80.)), Column::new("b", px(80.))];
+        columns[0].width = px(resized_width(0., 200.));
+        assert_eq!(column_offsets(&columns), [0., 200., 280.]);
+        let typed = Column::new("n", px(80.)).subtitle("INTEGER");
+        assert_eq!(typed.subtitle.as_deref(), Some("INTEGER"));
+        assert_eq!(Column::new("n", px(80.)).subtitle, None);
     }
 
     const COLUMNS: usize = 20;

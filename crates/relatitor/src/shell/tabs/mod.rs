@@ -13,7 +13,7 @@ mod explore;
 mod ontology;
 mod operate;
 mod overview;
-mod query;
+pub(super) mod query;
 mod schema;
 pub(super) use overview::{
     OverviewTabs, prepare as prepare_overview, register_actions as register_overview_actions,

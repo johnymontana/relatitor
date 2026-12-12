@@ -1,10 +1,15 @@
 //! The gallery's virtualized lists and table (issue #132): 100,000 rows each, side
 //! by side, a switch for the row count, and a button that scrolls all three for
 //! two seconds and reports the frame times.
+//!
+//! The table's headers show a type under each name, a click on a header moves
+//! the sort indicator (the sample rows are made up, so they stay in order), and
+//! the handle at a header's right edge resizes the column (issue #25).
 
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, FocusHandle, Window, div, prelude::*, px};
+use relatitor_core::result::table::SortDirection;
 
 use crate::theme::ActiveTheme;
 use crate::typography::{MONO, SMALL};
@@ -99,6 +104,10 @@ pub struct ListsDemo {
     list_focus: FocusHandle,
     notes_focus: FocusHandle,
     table_focus: FocusHandle,
+    /// The table's column widths, as resized.
+    table_widths: Vec<f32>,
+    /// Where the table's sort indicator is.
+    table_sort: Option<(usize, SortDirection)>,
     /// Which of [`COUNTS`] is shown.
     count: usize,
     measuring: Option<Measuring>,
@@ -122,6 +131,8 @@ impl ListsDemo {
             list_focus: cx.focus_handle(),
             notes_focus: cx.focus_handle(),
             table_focus: cx.focus_handle(),
+            table_widths: columns().iter().map(|c| f32::from(c.width)).collect(),
+            table_sort: None,
             count: 0,
             measuring: None,
             frame_stats: None,
@@ -221,14 +232,28 @@ fn cell_text(row: usize, col: usize) -> String {
     }
 }
 
-/// The table's columns: id, label, name, then numbers.
+/// The table's columns: id, label, name, then numbers, each with its type.
 fn columns() -> Vec<Column> {
     (0..COLUMNS)
         .map(|col| match col {
-            0 => Column::new("id", px(72.)),
-            1 => Column::new("label", px(100.)),
-            2 => Column::new("name", px(150.)),
-            _ => Column::new(format!("p{col:02}"), px(72.)).align_end(),
+            0 => Column::new("id", px(72.)).subtitle("STRING"),
+            1 => Column::new("label", px(100.)).subtitle("STRING"),
+            2 => Column::new("name", px(150.)).subtitle("STRING"),
+            _ => Column::new(format!("p{col:02}"), px(72.))
+                .subtitle("INTEGER")
+                .align_end(),
+        })
+        .collect()
+}
+
+/// The columns at the widths the person dragged them to.
+fn sized_columns(widths: &[f32]) -> Vec<Column> {
+    columns()
+        .into_iter()
+        .zip(widths)
+        .map(|(mut column, width)| {
+            column.width = px(*width);
+            column
         })
         .collect()
 }
@@ -288,12 +313,45 @@ pub fn lists(gallery: &mut Gallery, window: &mut Window, cx: &mut Context<Galler
             .into_any_element()
     })
     .track_focus(&demo.notes_focus);
-    let table = VirtualTable::new("lists-table", &demo.table, columns(), |row, col, _, _| {
-        MONO.apply(div())
-            .child(cell_text(row, col))
-            .into_any_element()
-    })
+    let gallery_entity = cx.entity().downgrade();
+    let table = VirtualTable::new(
+        "lists-table",
+        &demo.table,
+        sized_columns(&demo.table_widths),
+        |row, col, _, _| {
+            MONO.apply(div())
+                .child(cell_text(row, col))
+                .into_any_element()
+        },
+    )
     .selected(Some(2))
+    .sorted(demo.table_sort)
+    .on_header_click({
+        let gallery = gallery_entity.clone();
+        move |col, _, cx| {
+            gallery
+                .update(cx, |gallery, cx| {
+                    let demo = &mut gallery.lists;
+                    demo.table_sort = Some(match demo.table_sort {
+                        Some((sorted, direction)) if sorted == col => (col, direction.reversed()),
+                        _ => (col, SortDirection::Ascending),
+                    });
+                    gallery.demo.activated(format!("header {col}"));
+                    cx.notify();
+                })
+                .ok();
+        }
+    })
+    .on_resize(move |col, width, _, cx| {
+        gallery_entity
+            .update(cx, |gallery, cx| {
+                if let Some(slot) = gallery.lists.table_widths.get_mut(col) {
+                    *slot = f32::from(width);
+                    cx.notify();
+                }
+            })
+            .ok();
+    })
     .track_focus(&demo.table_focus);
 
     let frame_box = |title: &'static str, child: AnyElement| {
