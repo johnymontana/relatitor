@@ -23,7 +23,7 @@ mod table;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::catalog::{CatalogState, Owner, owners};
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, RAIL_WIDTH, Scope};
 
 pub use state::SchemaTabs;
 
@@ -161,7 +161,16 @@ pub fn count_line(shown: usize, total: usize) -> String {
     }
 }
 
-pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+/// The width of the space between the rail and the panels, where the tab
+/// draws, from the shell's own panel widths. The panels' borders are inside
+/// their widths. The table is laid out to it (issues #311, #230).
+fn centre_width(shell: &Shell, window: &Window) -> f32 {
+    let (sidebar, right) = shell.panel_widths(f32::from(window.viewport_size().width));
+    let panels = sidebar.unwrap_or(0.) + right.map_or(0., |(_, width)| width);
+    (f32::from(window.viewport_size().width) - RAIL_WIDTH - panels).max(0.)
+}
+
+pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route().workspace().active() else {
         return super::not_built(DatabaseTab::Schema);
     };
@@ -322,7 +331,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                 .into_any_element(),
         )
     } else {
-        table::table(id, tab, cx)
+        table::table(id, tab, centre_width(shell, window), cx)
     };
 
     div()

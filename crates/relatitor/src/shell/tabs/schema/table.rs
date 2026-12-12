@@ -22,15 +22,32 @@ use crate::ui::progress::InlineProgress;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 
-/// The columns, in order.
+/// The columns, in order, with their widths. The last, Profile, takes the
+/// room the others leave ([`column_widths`]); its width here is its least,
+/// [`PROFILE_MIN_WIDTH`] (issues #311, #230).
 pub const COLUMNS: [(&str, f32); 6] = [
-    ("Label or type", 140.),
-    ("Property", 150.),
-    ("Types", 190.),
+    ("Label or type", 125.),
+    ("Property", 130.),
+    ("Types", 110.),
     ("Mandatory", 100.),
-    ("Marks", 200.),
-    ("Profile", 460.),
+    ("Marks", 150.),
+    ("Profile", PROFILE_MIN_WIDTH),
 ];
+
+/// The narrowest the Profile column gets. Below the room for the fixed
+/// columns and this, the table scrolls sideways.
+pub const PROFILE_MIN_WIDTH: f32 = 300.;
+
+/// The width of each column in a table `available` wide: the first five as
+/// [`COLUMNS`] gives them, and Profile the rest, never less than
+/// [`PROFILE_MIN_WIDTH`]. When the room holds every column at its least the
+/// widths add up to `available`, so nothing scrolls sideways.
+pub fn column_widths(available: f32) -> [f32; 6] {
+    let mut widths = COLUMNS.map(|(_, width)| width);
+    let fixed: f32 = widths[..5].iter().sum();
+    widths[5] = (available - fixed).max(PROFILE_MIN_WIDTH);
+    widths
+}
 
 /// The icon of a mark. Every mark is drawn with its words too.
 pub fn mark_icon(mark: Mark) -> Icon {
@@ -128,7 +145,14 @@ struct Snapshot {
     stopping: bool,
 }
 
-pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyElement {
+/// The Schema table, `available` wide: the Profile column takes what the
+/// other columns leave of it ([`column_widths`]).
+pub fn table(
+    id: DatabaseId,
+    tab: &SchemaTab,
+    available: f32,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let runner = tab.runner.read(cx);
     let snapshot = Rc::new(Snapshot {
         rows: tab.rows.clone(),
@@ -144,7 +168,8 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
     let zone = crate::device_zone::zone(cx);
     let columns: Vec<Column> = COLUMNS
         .iter()
-        .map(|(title, width)| Column::new(*title, px(*width)))
+        .zip(column_widths(available))
+        .map(|((title, _), width)| Column::new(*title, px(width)))
         .collect();
     let entity = cx.entity().downgrade();
     div()
@@ -207,13 +232,19 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
                                 )
                                 .into_any_element();
                         }
-                        let button = Button::new(("schema-profile", at), "Profile")
-                            .icon(Icon::Gauge)
-                            .on_click(move |_, _, cx| {
-                                entity
-                                    .update(cx, |shell, cx| state::start_profile(shell, id, at, cx))
-                                    .ok();
-                            });
+                        // Once a profile has ended the button gives its room
+                        // to the result: its icon only, its words a tooltip
+                        // (issue #311).
+                        let button = if s.profiles.contains_key(&at) {
+                            Button::icon_only(("schema-profile", at), Icon::Gauge, "Profile again")
+                        } else {
+                            Button::new(("schema-profile", at), "Profile").icon(Icon::Gauge)
+                        }
+                        .on_click(move |_, _, cx| {
+                            entity
+                                .update(cx, |shell, cx| state::start_profile(shell, id, at, cx))
+                                .ok();
+                        });
                         let found = match s.profiles.get(&at) {
                             Some(Ok(p)) => {
                                 let count =
@@ -222,10 +253,21 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
                                 Some(
                                     div()
                                         .id(("schema-found", at))
+                                        .debug_selector(move || format!("schema-found-{at}"))
                                         .flex_1()
                                         .min_w_0()
                                         .tooltip(Tooltip::text(words.clone(), None))
-                                        .child(SMALL.apply(text(words)))
+                                        // Up to two lines, then an ellipsis;
+                                        // the tooltip holds the whole line.
+                                        .child(
+                                            SMALL
+                                                .apply(div())
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .line_clamp(2)
+                                                .text_ellipsis()
+                                                .child(words),
+                                        )
                                         .into_any_element(),
                                 )
                             }
@@ -242,6 +284,7 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
                         };
                         div()
                             .flex()
+                            .flex_1()
                             .items_center()
                             .gap(px(10.))
                             .min_w_0()
