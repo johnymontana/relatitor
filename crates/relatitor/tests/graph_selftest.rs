@@ -16,11 +16,18 @@
 //! a page reload that restores the same graph and selection, and deliberate page
 //! errors that surface in Rust while the app carries on, and the keyboard scoping of
 //! ADR-0010 checked with key events posted to the app's own event queue (the window
-//! must be the key window).
+//! must be the key window; the run activates the app to make it so).
+//!
+//! With the screen locked the app stops at once with exit 12 and opens no window
+//! (issue #122); these tests then skip with a message instead of failing.
 
 #![cfg(target_os = "macos")]
 
 use std::process::Command;
+
+/// The app's exit code when the screen is locked or the session is not on the
+/// console (`exit::LOCKED` in `src/graph/selftest.rs`).
+const LOCKED: i32 = 12;
 
 fn run(args: &[&str]) -> (i32, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_relatitor"))
@@ -32,13 +39,23 @@ fn run(args: &[&str]) -> (i32, String) {
     (output.status.code().unwrap_or(-1), stdout)
 }
 
-#[test]
-#[ignore = "opens a window: needs a macOS GUI session"]
-fn the_self_test_passes() {
-    let (code, stdout) = run(&["--selftest"]);
-    assert_eq!(code, 0, "exit code");
+/// Whether the run could not draw a window, which is a skip, not a failure.
+fn skipped(code: i32) -> bool {
+    if code == LOCKED {
+        eprintln!(
+            "skipped: the screen is locked or the session is not on the console, so no window can be drawn (exit {LOCKED})"
+        );
+    }
+    code == LOCKED
+}
+
+/// Checks one passing run's output.
+fn assert_passed(code: i32, stdout: &str) {
+    assert_eq!(code, 0, "exit code\n{stdout}");
     assert!(stdout.lines().any(|l| l == "SELFTEST PASS"), "{stdout}");
     for stage in [
+        "SELFTEST preflight session=",
+        "SELFTEST preflight key window ok (start) ",
         "SELFTEST ready version=2 ",
         "SELFTEST rendered nodes=500 rels=1000 ",
         "SELFTEST ack setSelection ok",
@@ -52,7 +69,7 @@ fn the_self_test_passes() {
         "SELFTEST ack theme dark ok",
         "SELFTEST ack theme light ok",
         "SELFTEST hidden ok",
-        "SELFTEST shown ok",
+        "SELFTEST shown ok ",
         "SELFTEST reload ok loads=2 nodes=501 rels=1001 ",
         "SELFTEST error in command surfaced",
         "SELFTEST error outside command surfaced",
@@ -72,6 +89,16 @@ fn the_self_test_passes() {
 
 #[test]
 #[ignore = "opens a window: needs a macOS GUI session"]
+fn the_self_test_passes() {
+    let (code, stdout) = run(&["--selftest"]);
+    if skipped(code) {
+        return;
+    }
+    assert_passed(code, &stdout);
+}
+
+#[test]
+#[ignore = "opens a window: needs a macOS GUI session"]
 fn a_dropped_acknowledgement_times_out() {
     let (code, stdout) = run(&[
         "--selftest",
@@ -79,6 +106,24 @@ fn a_dropped_acknowledgement_times_out() {
         "--selftest-timeout",
         "8",
     ]);
+    if skipped(code) {
+        return;
+    }
     assert_eq!(code, 2, "exit code");
     assert!(stdout.contains("SELFTEST FAIL timeout"), "{stdout}");
+}
+
+/// Issue #122: ten runs in a row, each must pass. Run it with another app in front
+/// to check that the self-test takes the key window itself.
+#[test]
+#[ignore = "opens a window ten times: needs a macOS GUI session"]
+fn selftest_ten_runs() {
+    for run_number in 1..=10 {
+        let (code, stdout) = run(&["--selftest"]);
+        if skipped(code) {
+            return;
+        }
+        assert_eq!(code, 0, "run {run_number} of 10 failed\n{stdout}");
+        assert_passed(code, &stdout);
+    }
 }

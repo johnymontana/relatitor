@@ -21,6 +21,19 @@
 //! right click). The keyboard stages post NSEvents to the app's own event queue; the
 //! window must be the key window.
 //!
+//! Before any stage runs, a preflight ([`super::preflight`], issue #122) decides whether
+//! the run can work. With the screen locked, or the session not on the console, no
+//! window is drawn: the run stops at once with exit 12 and opens no window. Once the
+//! window is open the app is activated and the run waits up to 3 s for the window to
+//! become the key window; if it does not, it stops with exit 13. Page messages wait
+//! until then. If another app takes the front during the run, the window is covered:
+//! GPUI stops drawing a covered window, so the web view is never hidden, and the
+//! page's animation frames stop, so the first render never reports. The run therefore
+//! takes the key window back, up to three times, and stops with exit 13 the fourth
+//! time. `SELFTEST preflight` lines say what it found. The "hidden" stage looks again
+//! until the web view hides, and the "shown" stage waits on the page's own report of
+//! its size and visibility (the `fit` acknowledgement), not on a fixed delay.
+//!
 //! Exit codes:
 //!
 //! | Code | Meaning |
@@ -35,7 +48,9 @@
 //! | 8 | the real drag handler did not fire |
 //! | 9 | a selection did not match between Rust and the page |
 //! | 10 | the reloaded page does not show what Rust holds |
-//! | 11 | a keyboard stage failed, or the window is not the key window |
+//! | 11 | a keyboard stage failed |
+//! | 12 | could not run: the screen is locked or the session is not on the console |
+//! | 13 | could not run: the window did not become the key window after activating the app |
 //!
 //! The spike's inspector and draw-mode stages are not ported: the app has no inspector
 //! yet, and drawing relationships belongs to editing.
@@ -53,6 +68,7 @@ use relatitor_core::graph::{
 use serde_json::Value;
 
 use super::bridge::{FromPage, ToPage};
+use super::preflight::{self, Verdict};
 use super::{GraphSurface, SelfTestOptions as Options, SurfaceOptions, page};
 use crate::theme::{ActiveTheme, Appearance, Theme};
 
@@ -69,7 +85,25 @@ pub mod exit {
     pub const SELECTION: i32 = 9;
     pub const RELOAD: i32 = 10;
     pub const KEYS: i32 = 11;
+    /// The screen is locked or the session is not on the console: no window is drawn.
+    #[allow(
+        dead_code,
+        reason = "the preflight's verdict returns it; named here for the table"
+    )]
+    pub const LOCKED: i32 = crate::graph::preflight::LOCKED;
+    /// The window could not become the key window after activating the app.
+    pub const NOT_KEY: i32 = crate::graph::preflight::NOT_KEY;
 }
+
+/// How long the preflight waits for the window to become the key window, and how
+/// often it looks.
+const KEY_WAIT: Duration = Duration::from_secs(3);
+const KEY_POLL: Duration = Duration::from_millis(100);
+
+/// How long the "shown" stage asks the page for its size before it fails, and how
+/// often it asks.
+const SHOWN_WAIT: Duration = Duration::from_secs(5);
+const SHOWN_POLL: Duration = Duration::from_millis(250);
 
 /// How far the web view may be from its slot, in logical pixels.
 pub const TOLERANCE: f64 = 2.;
@@ -144,6 +178,21 @@ pub fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= TOLERANCE
 }
 
+/// Whether the page's size and the web view's AppKit frame match the slot, and the
+/// view is shown.
+fn matches_slot(
+    page: (f64, f64),
+    frame: Option<super::host::ViewFrame>,
+    slot: Bounds<gpui::Pixels>,
+) -> bool {
+    let (sx, sy) = (f64::from(slot.origin.x), f64::from(slot.origin.y));
+    let (sw, sh) = (f64::from(slot.size.width), f64::from(slot.size.height));
+    let frame_ok = frame.is_some_and(|f| {
+        f.visible && near(f.x, sx) && near(f.y, sy) && near(f.w, sw) && near(f.h, sh)
+    });
+    near(page.0, sw) && near(page.1, sh) && frame_ok
+}
+
 /// The ids in a JSON list of strings, as the page reads them back.
 fn id_list(value: &Value) -> Vec<String> {
     value
@@ -163,6 +212,12 @@ pub fn open_window(options: Options, cx: &mut App) {
         "SELFTEST start sabotage={} timeout={:?}",
         options.sabotage, options.timeout
     );
+    // No window is drawn while the screen is locked: stop now rather than time out.
+    let session = preflight::session();
+    st(format!("preflight session={}", session.name()));
+    if let Verdict::Stop { code, reason } = preflight::verdict(session, None) {
+        fail(code, format!("preflight: {reason}"));
+    }
     let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -196,7 +251,16 @@ struct SelfTest {
     keys: KeyCounts,
     /// Key stages waiting for the page's answer to `keyProbe` or `keyReport`.
     waiting: Vec<(&'static str, futures::channel::oneshot::Sender<Value>)>,
+    /// The window has been the key window since the preflight; until then the
+    /// page's messages wait in `held`.
+    key_ready: bool,
+    held: Vec<FromPage>,
+    /// How often the window lost the key window to another app during the run.
+    times_lost: u32,
+    /// When the "shown" stage made the surface visible again.
+    shown_at: Option<Instant>,
     _events: Subscription,
+    _activation: Subscription,
     _blocked: Subscription,
     _dispatched: Subscription,
     _appearance: Subscription,
@@ -222,6 +286,11 @@ impl SelfTest {
         let blocked = cx.subscribe(&surface, |this, _, key: &super::BlockedKey, _| {
             this.keys.blocked.push(key.0.clone());
         });
+        // Another app taking the front mid-run occludes the window: GPUI stops drawing
+        // it and the page's animation frames stop, so stages wait on frames that never
+        // come. The run takes the front back, a bounded number of times.
+        let activation =
+            cx.observe_window_activation(window, |this, window, cx| this.on_activation(window, cx));
         let dispatched = cx.observe_keystrokes(|this, event, _, _| {
             this.keys.gpui.push(super::keys::name(&event.keystroke));
         });
@@ -241,6 +310,10 @@ impl SelfTest {
         })
         .detach();
 
+        // Preflight: activate the app and wait for the window to become the key
+        // window before the stages proceed.
+        Self::take_key_window("start", window, cx);
+
         Self {
             options,
             started,
@@ -255,7 +328,12 @@ impl SelfTest {
             probe_focus: cx.focus_handle(),
             keys: KeyCounts::default(),
             waiting: Vec::new(),
+            key_ready: false,
+            held: Vec::new(),
+            times_lost: 0,
+            shown_at: None,
             _events: events,
+            _activation: activation,
             _blocked: blocked,
             _dispatched: dispatched,
             _appearance: crate::theme::observe_system_appearance(window),
@@ -283,7 +361,100 @@ impl SelfTest {
         self.surface.update(cx, |surface, _| surface.send(body));
     }
 
+    /// Activates the app and waits up to [`KEY_WAIT`] for the window to become the key
+    /// window. The run stops with [`exit::NOT_KEY`], or [`exit::LOCKED`] if the screen
+    /// was locked meanwhile, when it does not.
+    fn take_key_window(why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.activate(true);
+        window.activate_window();
+        let asked = Instant::now();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let key = read(&this, cx, |this, cx| {
+                    this.host_check(cx, |h| h.window_is_key())
+                });
+                if key {
+                    this.update_in(cx, |this, window, cx| this.on_key(why, asked, window, cx))
+                        .ok();
+                    return;
+                }
+                if asked.elapsed() >= KEY_WAIT {
+                    break;
+                }
+                cx.background_executor().timer(KEY_POLL).await;
+            }
+            let session = preflight::session();
+            if let Verdict::Stop { code, reason } = preflight::verdict(session, Some(false)) {
+                fail(
+                    code,
+                    format!(
+                        "preflight ({why}, session={}, waited {KEY_WAIT:?}): {reason}",
+                        session.name()
+                    ),
+                );
+            }
+        })
+        .detach();
+    }
+
+    /// The window is the key window: the stages may proceed with the page messages
+    /// that came meanwhile.
+    fn on_key(
+        &mut self,
+        why: &'static str,
+        asked: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        st(format!(
+            "preflight key window ok ({why}) waited_ms={} t={}ms",
+            asked.elapsed().as_millis(),
+            self.ms()
+        ));
+        if !self.key_ready {
+            self.key_ready = true;
+            for msg in std::mem::take(&mut self.held) {
+                self.on_message(&msg, window, cx);
+            }
+        }
+    }
+
+    /// The window stopped being the key window during the run: take it back, up to
+    /// [`preflight::TAKE_BACKS`] times.
+    fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() || !self.key_ready || self.stage == Stage::Done {
+            return;
+        }
+        let front = match preflight::frontmost_app() {
+            Some((_, true)) => "this app".to_string(),
+            Some((name, false)) => name,
+            None => "none".to_string(),
+        };
+        self.times_lost += 1;
+        if !preflight::may_take_back(self.times_lost) {
+            fail(
+                exit::NOT_KEY,
+                format!(
+                    "preflight: the window lost the key window {} times by stage={:?} (front app: {front}); another app keeps taking the keyboard",
+                    self.times_lost, self.stage
+                ),
+            );
+        }
+        st(format!(
+            "preflight the window lost the key window at stage={:?} (front app: {front}); taking it back ({}/{})",
+            self.stage,
+            self.times_lost,
+            preflight::TAKE_BACKS
+        ));
+        Self::take_key_window("taken back", window, cx);
+    }
+
     fn on_message(&mut self, msg: &FromPage, window: &mut Window, cx: &mut Context<Self>) {
+        // Until the window is the key window, page messages wait; errors do not.
+        if !self.key_ready && !matches!(msg, FromPage::Error { .. }) {
+            self.held.push(msg.clone());
+            return;
+        }
         let stage = self.stage;
         match msg {
             FromPage::Error { message } => self.on_error(message, cx),
@@ -569,14 +740,13 @@ impl SelfTest {
                     self.stage = Stage::Hidden;
                     self.graph_shown = false;
                     cx.notify();
-                    self.after(
-                        Duration::from_millis(500),
-                        window,
-                        cx,
-                        |this, window, cx| this.check_hidden(window, cx),
-                    );
+                    let since = Instant::now();
+                    self.after(KEY_POLL, window, cx, move |this, window, cx| {
+                        this.check_hidden(since, window, cx)
+                    });
                 }
             }
+            (Stage::Shown, "fit") => self.check_shown(ok, detail, window, cx),
             (Stage::Reload, "setGraph") => self.check_reload(ok, detail, cx),
             _ => {}
         }
@@ -665,9 +835,6 @@ impl SelfTest {
         let frame = surface.view_frame();
         let (sx, sy) = (f64::from(slot.origin.x), f64::from(slot.origin.y));
         let (sw, sh) = (f64::from(slot.size.width), f64::from(slot.size.height));
-        let frame_ok = frame.is_some_and(|f| {
-            f.visible && near(f.x, sx) && near(f.y, sy) && near(f.w, sw) && near(f.h, sh)
-        });
         let frame_s = frame.map_or("view=unreadable".to_string(), |f| {
             format!("view={}x{}@{},{} visible={}", f.w, f.h, f.x, f.y, f.visible)
         });
@@ -676,7 +843,7 @@ impl SelfTest {
             Stage::WindowResize => "resize window",
             _ => "shown",
         };
-        if near(w, sw) && near(h, sh) && frame_ok {
+        if matches_slot((w, h), frame, slot) {
             self.recheck = None;
             st(format!(
                 "{what} ok page={w}x{h} slot={sw}x{sh}@{sx},{sy} {frame_s} (was {}x{})",
@@ -724,25 +891,96 @@ impl SelfTest {
         }
     }
 
-    fn check_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The web view must hide once GPUI draws a frame without the surface. Looks every
+    /// [`KEY_POLL`] until [`SHOWN_WAIT`] from `since`, when the surface was hidden.
+    fn check_hidden(&mut self, since: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let frame = self.surface.read(cx).view_frame();
         match frame {
-            Some(f) if !f.visible => st("hidden ok view visible=false"),
+            Some(f) if !f.visible => st(format!(
+                "hidden ok view visible=false waited_ms={}",
+                since.elapsed().as_millis()
+            )),
+            _ if since.elapsed() < SHOWN_WAIT => {
+                self.after(KEY_POLL, window, cx, move |this, window, cx| {
+                    this.check_hidden(since, window, cx)
+                });
+                return;
+            }
             other => fail(
                 exit::MISALIGNED,
-                format!("the web view is still shown after its surface was hidden: {other:?}"),
+                format!(
+                    "the web view is still shown {SHOWN_WAIT:?} after its surface was hidden: {other:?}"
+                ),
             ),
         }
         self.resize_from = self.surface.read(cx).page_size().unwrap_or_default();
         self.stage = Stage::Shown;
         self.graph_shown = true;
+        self.shown_at = Some(Instant::now());
         cx.notify();
-        self.after(
-            Duration::from_millis(500),
-            window,
-            cx,
-            |this, window, cx| this.check_alignment(false, window, cx),
+        // The page reports its own size and visibility in the fit acknowledgement.
+        self.send(ToPage::Fit { nodes: vec![] }, cx);
+    }
+
+    /// The "shown" stage: the page's report, in the fit acknowledgement, must match
+    /// the slot, and the web view must be shown. Asks again every [`SHOWN_POLL`] until
+    /// [`SHOWN_WAIT`].
+    fn check_shown(
+        &mut self,
+        ok: bool,
+        detail: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !ok {
+            fail(exit::BAD_ACK, format!("fit ack not ok: {detail}"));
+        }
+        let surface = self.surface.read(cx);
+        let page = (
+            detail["width"].as_f64().unwrap_or(-1.),
+            detail["height"].as_f64().unwrap_or(-1.),
         );
+        let slot = surface.slot();
+        let frame = surface.view_frame();
+        let report = format!(
+            "page={}x{} visibility={} animationFrame={} slot={} {}",
+            page.0,
+            page.1,
+            detail["visible"].as_str().unwrap_or("?"),
+            detail["frame"],
+            slot.map_or("none".into(), |s| format!(
+                "{}x{}@{},{}",
+                f64::from(s.size.width),
+                f64::from(s.size.height),
+                f64::from(s.origin.x),
+                f64::from(s.origin.y)
+            )),
+            frame.map_or("view=unreadable".into(), |f| format!(
+                "view={}x{}@{},{} visible={}",
+                f.w, f.h, f.x, f.y, f.visible
+            )),
+        );
+        let waited = self.shown_at.map_or(Duration::ZERO, |t| t.elapsed());
+        let aligned = slot.is_some_and(|slot| matches_slot(page, frame, slot))
+            && detail["visible"] == "visible";
+        if aligned {
+            st(format!(
+                "shown ok {report} waited_ms={} rtt_ms={:.2}",
+                waited.as_millis(),
+                self.rtt()
+            ));
+            self.next_after_alignment(window, cx);
+        } else if waited < SHOWN_WAIT {
+            st(format!("shown waiting {report}"));
+            self.after(SHOWN_POLL, window, cx, |this, _, cx| {
+                this.send(ToPage::Fit { nodes: vec![] }, cx)
+            });
+        } else {
+            fail(
+                exit::MISALIGNED,
+                format!("shown: misaligned after {SHOWN_WAIT:?}: {report}"),
+            );
+        }
     }
 
     fn check_offline(
@@ -821,7 +1059,7 @@ impl SelfTest {
             if !key_window || !read(&this, cx, |this, cx| this.host_check(cx, |h| h.window_is_key()))
             {
                 fail(
-                    exit::KEYS,
+                    exit::NOT_KEY,
                     "keys: the self-test window is not the key window, so posted keys cannot reach it; run it with nothing else taking the keyboard",
                 );
             }
@@ -1218,9 +1456,51 @@ mod tests {
                 exit::SELECTION,
                 exit::RELOAD,
                 exit::KEYS,
+                exit::LOCKED,
+                exit::NOT_KEY,
             ],
-            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
+    }
+
+    #[test]
+    fn a_shown_view_matches_its_slot_within_the_tolerance() {
+        use super::super::host::ViewFrame;
+        let slot = Bounds::new(gpui::point(px(340.), px(0.)), size(px(600.), px(600.)));
+        let frame = |x, w, visible| ViewFrame {
+            x,
+            y: 0.,
+            w,
+            h: 600.,
+            visible,
+        };
+        assert!(matches_slot(
+            (600., 600.),
+            Some(frame(340., 600., true)),
+            slot
+        ));
+        assert!(matches_slot(
+            (601.5, 599.),
+            Some(frame(341., 600., true)),
+            slot
+        ));
+        // A hidden view, a page of another size, a view elsewhere or no view: no.
+        assert!(!matches_slot(
+            (600., 600.),
+            Some(frame(340., 600., false)),
+            slot
+        ));
+        assert!(!matches_slot(
+            (880., 600.),
+            Some(frame(340., 600., true)),
+            slot
+        ));
+        assert!(!matches_slot(
+            (600., 600.),
+            Some(frame(220., 600., true)),
+            slot
+        ));
+        assert!(!matches_slot((600., 600.), None, slot));
     }
 
     #[test]

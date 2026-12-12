@@ -28,6 +28,7 @@
 pub mod bridge;
 pub mod keys;
 pub mod page;
+pub mod preflight;
 pub mod probe;
 
 #[cfg(target_os = "macos")]

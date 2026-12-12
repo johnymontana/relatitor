@@ -154,7 +154,7 @@ cargo run -p relatitor -- --popup-probe-manual         # the probe window for a 
 
 `--selftest-allow-drag-fallback` makes the self-test accept NVL's API fallback when the real drag handler does not fire. A bad argument prints the full usage and exits 2.
 
-The self-test and the popup probe drive the window with events made inside the app, not with a real keyboard or pointer. The self-test's keyboard stages need its window to be the key window: with another app in front it can fail with exit 5 or 11, and with the screen locked it times out (issue #122). The popup probe exits 1 when it cannot run and 2 after 180 s. Its findings are reported, not judged: a finding that is not as needed still ends in exit 0, so read the `PROBE check` and `summary` lines.
+The self-test and the popup probe drive the window with events made inside the app, not with a real keyboard or pointer. The self-test's keyboard stages need its window to be the key window, so before any stage it activates the app and waits up to 3 s for its window to become key; another app in front at the start is fine. If another app takes the front during the run, the self-test takes it back, up to three times. With the screen locked, or the session not on the console, it stops at once with exit 12 and opens no window; when the window cannot become key, or loses it a fourth time, it stops with exit 13 (issue #122). The popup probe exits 1 when it cannot run and 2 after 180 s. Its findings are reported, not judged: a finding that is not as needed still ends in exit 0, so read the `PROBE check` and `summary` lines.
 
 Environment variables:
 

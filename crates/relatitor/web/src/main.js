@@ -443,7 +443,26 @@ const handlers = {
   setLayout: (m) => { nvl.setLayout(m.layout); return { layout: m.layout } },
   fit: (m) => {
     nvl.fit(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))
-    return { nodes: nvl.getNodes().length, scale: nvl.getScale() }
+    // The page's own report of its size and visibility, after one animation frame
+    // when one comes within 200 ms. WebKit throttles animation frames in a window
+    // that is hidden or covered, so `frame` says whether one came (issue #122).
+    return new Promise((resolve) => {
+      let done = false
+      const report = (frame) => {
+        if (done) return
+        done = true
+        resolve({
+          nodes: nvl.getNodes().length,
+          scale: nvl.getScale(),
+          width: container.clientWidth,
+          height: container.clientHeight,
+          visible: document.visibilityState,
+          frame,
+        })
+      }
+      requestAnimationFrame(() => report(true))
+      setTimeout(() => report(false), 200)
+    })
   },
   zoom: (m) => { nvl.setZoom(m.scale); return { scale: nvl.getScale() } },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
