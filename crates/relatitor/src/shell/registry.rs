@@ -369,6 +369,7 @@ pub const PROVIDERS: &[Provider] = &[
     crate::ui::code_editor::register_actions,
     super::surfaces::register_actions,
     super::open::register_actions,
+    super::tabs::register_overview_actions,
 ];
 
 /// The app's actions, built once from [`PROVIDERS`].

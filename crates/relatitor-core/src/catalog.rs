@@ -32,17 +32,30 @@
 //! catalog of the same store list the same indexes.
 
 mod cold;
+mod findings;
+mod headline;
 mod load;
 mod model;
+mod state;
 
+#[cfg(test)]
+mod overview_tests;
 #[cfg(test)]
 mod tests;
 
+pub use findings::{
+    EVIDENCE_ROWS, Evidence, Finding, FindingKind, FindingLimits, UNINDEXED_LABEL_NODES,
+    VECTOR_INDEX_OPTIONS, VECTOR_SAMPLE, VectorDimensions, catalog_findings,
+    catalog_findings_with_vectors, count_statement, vector_dimensions, vector_mismatch_statement,
+    vector_sample_statement,
+};
+pub use headline::{Headline, format_size, headline, indexes_by_kind, size_on_disk};
 pub use load::CATALOG_TIMEOUT;
 pub use model::{
     CatalogSource, ColdCatalog, ConstraintEntry, ConstraintKind, Count, EntityKind, IndexEntry,
     IndexKind, LabelEntry, PropertyEntry, RelationshipTypeEntry,
 };
+pub use state::CatalogState;
 
 pub(crate) use model::split_manifest_property;
 

@@ -23,7 +23,9 @@ use relate::{CloneOptions, Database, OpenMode, OpenOptions, PreviewFeature, Prev
 use relate_storage::StoreSnapshot;
 
 /// The fixtures, in the order `fixtures/README.md` lists them.
-pub const FIXTURES: [&str; 5] = ["basic", "typed", "vectors", "document", "ontology"];
+pub const FIXTURES: [&str; 6] = [
+    "basic", "typed", "vectors", "document", "ontology", "findings",
+];
 
 /// One built fixture: its directory store and its `.rl` bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]

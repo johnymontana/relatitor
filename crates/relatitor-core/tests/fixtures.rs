@@ -34,6 +34,7 @@ fn every_fixture_has_a_source() {
         "vectors.cypher",
         "document.cypher",
         "ontology.yaml",
+        "findings.cypher",
     ] {
         assert!(src.join(file).is_file(), "fixtures/src/{file} is missing");
     }

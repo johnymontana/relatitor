@@ -6,12 +6,12 @@ The milestone column says when a row is planned, not that it is built. No row is
 
 | Relate | In Relatitor | Milestone |
 |---|---|---|
-| `relate info` | Headline numbers when a database is opened (M1). Fleet rows and the preview panel (M5). Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. | M1, M5 |
+| `relate info` | Headline numbers when a database is opened (M1). Fleet rows and the preview panel (M5). Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. Built: the Overview's headline tiles show the totals, indexes and constraints from the cold read at once, and the size on disk from file metadata; for a JSON or Markdown codec store they read "unknown" until the store is counted. | M1, M5 |
 | `relate query · --param · --mode envelope` | The query workspace. Run (⌘↵) in the editor, the action `query.run`. The envelope's column types drive typed result tables. | M1 |
 | `EXPLAIN · PROFILE · notifications` | A Plan tab with each notification and its remedy shown beside the query. Also the validation step behind Ask. | M1 |
 | `--read-only[=snapshot\|live]` | The default way to open. Live follows another process's commits as they land. Built: the action `database.open` (⌘O, the open dialog), drops on the window, command-line paths and the recents open a snapshot; the action `database.toggle_live`, or a click on the mode pill, switches a directory store between a snapshot and live. | M1 |
 | `--safe · --timeout · --max-rows` | Guardrail switches in the query toolbar. The timeout is always on; the row limit is a display limit (ADR-0048). | M1 |
-| `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · db.stats.retrieve` | Overview and Schema tabs, property profiles, the findings list. | M1 |
+| `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · db.stats.retrieve` | Overview and Schema tabs, property profiles, the findings list. Built: the Overview counts labels and relationship types, lists indexes by kind and constraints, and shows the catalog-level findings, each with a statement that opens in Query. The action `overview.reload` runs it all again. The vector dimension check reads `SHOW INDEXES YIELD name, type, options`, where Relate 1.6.0 gives a vector index's dimension. `db.stats.retrieve` carries no counts in Relate 1.6.0 and is not used. | M1 |
 | `--namespace · SHOW SETTINGS` | Namespace switcher and a settings viewer. | M1 |
 | `db.ontology.get · set · drop · apply` | Ontology studio. Needs the ontology preview enabled at open. | M3 |
 | `Vector and fulltext indexes · SEARCH` | Find similar, a search box that uses fulltext indexes, vector health badges. | M2 |

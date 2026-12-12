@@ -15,6 +15,9 @@ mod operate;
 mod overview;
 mod query;
 mod schema;
+pub(super) use overview::{
+    OverviewTabs, prepare as prepare_overview, register_actions as register_overview_actions,
+};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::session::SessionError;
