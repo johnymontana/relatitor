@@ -50,3 +50,4 @@ Alternatives rejected:
 - An upstream request for published crates may be filed separately. This ADR does not record that one was filed.
 - 2026-12-11, the upstream request was filed as relatedb/relate issue #1846 (serve, import, Neo4j pull and push, and extensions in the published crates). The subprocess stays until crates exist.
 - 2026-12-12, ADR-0053 adds a rule for credentials: the runner gives them to the `relate` child only in its environment, never in an argument or a file the app writes, and never in a command shown to the user.
+- 2026-12-12, the owner decided that Back up and convert (#56) uses the embedded engine's clone, not the CLI, so it is not among the features above. It shows the elapsed time, offers no Stop, and shows the equivalent `relate clone` command (ADR-0007) (#324).
