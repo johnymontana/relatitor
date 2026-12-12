@@ -252,7 +252,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "database.toggle_live",
         "Follow the writer live, or return to a snapshot",
         ActionScope::Database,
-        MapsTo::Relate("--read-only[=snapshot"),
+        MapsTo::Relate("--read-only"),
     ))?;
     Ok(())
 }

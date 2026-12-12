@@ -268,7 +268,8 @@ impl Shell {
     /// Opens the store `database` names, read-only (ADR-0006), and shows it. It
     /// shows as opening at once; the session opens off the UI thread. A store
     /// that is already open is shown, not opened again; one that failed to open
-    /// is opened again in place.
+    /// is opened again in place, under the same id. This is how Retry, the open
+    /// dialog, a drop and the recents try a failed path again.
     pub fn open_database(&mut self, database: DatabaseRef, cx: &mut Context<Self>) -> DatabaseId {
         self.route.show_database();
         cx.notify();
