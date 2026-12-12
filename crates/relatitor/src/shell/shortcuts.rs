@@ -4,16 +4,22 @@
 //!
 //! Every shortcut of every action is one row: the action's title and the keys.
 //! Rows are grouped by key context, those that work everywhere first, then each
-//! component's context by name; in a group they are sorted by title. The
+//! component's context by name; in a group they are sorted by title. Each group
+//! is headed in words, such as "In the Cypher editor", never by the context's
+//! code name (issue #265). The
 //! registry refuses two actions with the same keys in one context, so no group
 //! lists the same keys twice.
 
 use gpui::{App, div, prelude::*, px};
 
+use super::palette;
 use super::registry::{ActionRegistry, registry};
+use super::tabs::query::views::table;
+use crate::graph::keys as graph_keys;
 use crate::theme::ActiveTheme;
 use crate::typography::{BODY, HEADING, MONO, SMALL};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::{code_editor, context_menu, popover, split_panel, text_input, virtual_list};
 
 /// One shortcut of one action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +56,35 @@ pub fn rows(registry: &ActionRegistry) -> Vec<ShortcutRow> {
     rows
 }
 
-/// What a group of rows is headed: where its shortcuts work.
+/// Where shortcuts of key `context` work, in words, such as "In the Cypher
+/// editor"; None for a context with no words yet. A test fails when the
+/// registry binds a shortcut in a context missing here.
+pub fn context_words(context: &str) -> Option<&'static str> {
+    let words = match context {
+        code_editor::CONTEXT => "In the Cypher editor",
+        code_editor::FIND_CONTEXT => "In the editor's find row",
+        code_editor::COMPLETING_CONTEXT => "While completion is open",
+        table::KEY_CONTEXT => "In the result table",
+        palette::CONTEXT => "In the command palette",
+        popover::CONTEXT => "In a popover",
+        context_menu::CONTEXT => "In a menu",
+        text_input::CONTEXT => "In a text field",
+        virtual_list::CONTEXT => "In a list",
+        split_panel::CONTEXT => "On a panel divider",
+        graph_keys::PAGE_CONTEXT => "In the graph",
+        _ => return None,
+    };
+    Some(words)
+}
+
+/// What a group of rows is headed: where its shortcuts work, in words. A
+/// context with no words yet is headed "In other places", never by its name.
 pub fn group_title(context: Option<&str>) -> String {
     match context {
         None => "Everywhere".to_string(),
-        Some(context) => format!("In {context}"),
+        Some(context) => context_words(context)
+            .unwrap_or("In other places")
+            .to_string(),
     }
 }
 
@@ -175,6 +205,54 @@ mod tests {
     #[test]
     fn groups_say_where_they_work() {
         assert_eq!(group_title(None), "Everywhere");
-        assert_eq!(group_title(Some("CodeEditor")), "In CodeEditor");
+        assert_eq!(group_title(Some("CodeEditor")), "In the Cypher editor");
+        assert_eq!(group_title(Some("ResultTable")), "In the result table");
+    }
+
+    /// Issue #265: every key context the registry binds a shortcut in has
+    /// words. This fails when a later issue registers a shortcut in a new
+    /// context without adding its words to `context_words`.
+    #[test]
+    fn every_registered_context_has_words() {
+        let rows = rows(registry());
+        assert!(rows.iter().any(|row| row.context.is_some()));
+        for row in rows {
+            if let Some(context) = row.context {
+                assert!(
+                    context_words(context).is_some(),
+                    "key context {context:?} of {} has no words in context_words",
+                    row.id
+                );
+            }
+        }
+    }
+
+    /// A word with a capital after its first letter, such as `ResultTable`.
+    fn is_camel_case(word: &str) -> bool {
+        word.chars().skip(1).any(|c| c.is_ascii_uppercase())
+    }
+
+    /// Issue #265: no group title shows a context's code name.
+    #[test]
+    fn no_group_title_has_a_camel_case_name() {
+        assert!(is_camel_case("ResultTable"));
+        assert!(!is_camel_case("Cypher"));
+        let mut titles: Vec<String> = rows(registry())
+            .iter()
+            .map(|row| group_title(row.context))
+            .collect();
+        titles.push(group_title(Some("SomeFutureContext")));
+        for title in titles {
+            assert!(
+                !title.split_whitespace().any(is_camel_case),
+                "group title {title:?} has a code name"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_context_is_headed_in_words() {
+        assert_eq!(context_words("SomeFutureContext"), None);
+        assert_eq!(group_title(Some("SomeFutureContext")), "In other places");
     }
 }
