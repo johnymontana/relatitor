@@ -7,7 +7,8 @@
 //!
 //! The tests copy `basic.rl` from `fixtures/out` first. CI builds the fixtures
 //! and sets `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips
-//! the test with a message.
+//! the test with a message. The test of Other on the amounts scale (issue
+//! #251) builds its own small store with the embedded engine instead.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,8 +36,17 @@ fn open_shell(
     store: Option<SettingsStore>,
     cx: &mut TestAppContext,
 ) -> (Entity<Shell>, &mut VisualTestContext) {
+    open_shell_in(ThemeChoice::Dark, store, cx)
+}
+
+/// A shell in a window, in theme `choice`.
+fn open_shell_in(
+    choice: ThemeChoice,
+    store: Option<SettingsStore>,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
-        theme::init_for_tests(ThemeChoice::Dark, cx);
+        theme::init_for_tests(choice, cx);
         ui::init(cx);
         cx.bind_keys(key_bindings());
     });
@@ -99,6 +109,28 @@ fn basic_copy() -> Option<(TempFolder, PathBuf, PathBuf)> {
     let settings = dir.0.join("settings");
     std::fs::create_dir_all(&settings).expect("a settings folder");
     Some((dir, path, settings))
+}
+
+/// A directory store the embedded engine writes in a temporary folder: five
+/// `Person` nodes with an `age`, two without one, and two `Company` nodes.
+/// No fixture has nodes of a label without a number property.
+fn ages_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new();
+    let path = dir.0.join("ages");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    for statement in [
+        "UNWIND [20, 30, 40, 50, 60] AS age CREATE (:Person {name: 'aged', age: age})",
+        "UNWIND range(1, 2) AS i CREATE (:Person {name: 'ageless ' + toString(i)})",
+        "UNWIND range(1, 2) AS i CREATE (:Company {name: 'company ' + toString(i)})",
+    ] {
+        conn.query(statement)
+            .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    }
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
 }
 
 /// Runs the executor and draws until `done` holds.
@@ -391,4 +423,72 @@ fn with_no_settings_store_the_colours_come_from_the_catalog(cx: &mut TestAppCont
     let model = query_graph(&shell, id, cx);
     assert_eq!(slot_of(&model, "Person"), 0);
     assert_eq!(slot_of(&model, "Company"), 2);
+}
+
+#[gpui::test]
+fn nodes_without_the_number_are_counted_in_other_and_the_panel_says_so(cx: &mut TestAppContext) {
+    let (_db, path) = ages_store();
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let settings = TempFolder::new();
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell_in(choice, Some(SettingsStore::at(&settings.0)), &mut app);
+        let id = open_query(&shell, &path, cx);
+        run(&shell, id, ALL, cx);
+        assert!(cx.debug_bounds("legend-other").is_none(), "{choice:?}");
+
+        shell.update(cx, |s, cx| {
+            s.change_preferences(
+                id,
+                |p| p.graph_style.set_colour_by("Person", Some("age".into())),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let Legend::Amounts { steps, other, .. } = legend(&shell, id, cx) else {
+            panic!("a legend of amounts");
+        };
+        assert_eq!(steps.iter().map(|s| s.count).sum::<usize>(), 5);
+        assert_eq!(other, 2, "the two Person nodes without an age");
+        let model = query_graph(&shell, id, cx);
+        let ageless: Vec<_> = model
+            .nodes()
+            .iter()
+            .filter(|n| n.labels == ["Person"] && n.amount.is_none())
+            .collect();
+        assert_eq!(ageless.len(), 2);
+        assert!(ageless.iter().all(|n| n.slot == LABEL_SLOTS));
+
+        // The legend draws Other after the steps, with its count.
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let last_step = cx
+            .debug_bounds("legend-step-4")
+            .unwrap_or_else(|| panic!("the steps are not drawn in {choice:?}"));
+        let other_chip = cx
+            .debug_bounds("legend-other")
+            .unwrap_or_else(|| panic!("Other is not drawn in {choice:?}"));
+        assert!(other_chip.left() > last_step.left() || other_chip.top() > last_step.top());
+
+        // The style panel says the other labels are neutral, for any label.
+        click("graph-style", cx);
+        click("style-target-Company", cx);
+        assert!(
+            cx.debug_bounds("style-neutral-note").is_some(),
+            "{choice:?}"
+        );
+        click("style-target-Person", cx);
+        assert!(
+            cx.debug_bounds("style-neutral-note").is_some(),
+            "{choice:?}"
+        );
+
+        // Back to colour by label: no Other, no note.
+        click("style-colour-label", cx);
+        assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
+        assert!(
+            cx.debug_bounds("style-neutral-note").is_none(),
+            "{choice:?}"
+        );
+        assert!(cx.debug_bounds("legend-other").is_none(), "{choice:?}");
+    }
 }

@@ -487,6 +487,8 @@ pub enum Legend {
     Labels(Vec<LegendChip>),
     /// `label`'s nodes coloured by the value of `property`: the groups, and
     /// how many of its nodes are Other (no group, drawn in the neutral).
+    /// Other includes the nodes of `label` without the property, or with it
+    /// null.
     Groups {
         label: String,
         property: String,
@@ -494,11 +496,13 @@ pub enum Legend {
         other: usize,
     },
     /// `label`'s nodes coloured by the number in `property`, on the amounts
-    /// scale.
+    /// scale, and how many of its nodes are Other: those without the
+    /// property, with it null, or with no number, drawn in the neutral.
     Amounts {
         label: String,
         property: String,
         steps: Vec<AmountChip>,
+        other: usize,
     },
 }
 
@@ -509,12 +513,13 @@ impl Default for Legend {
 }
 
 impl Legend {
-    /// How many entries the legend shows: chips, groups and Other, or steps.
+    /// How many entries the legend shows: chips, or groups or steps and
+    /// Other when it has nodes.
     pub fn len(&self) -> usize {
         match self {
             Self::Labels(chips) => chips.len(),
             Self::Groups { groups, other, .. } => groups.len() + usize::from(*other > 0),
-            Self::Amounts { steps, .. } => steps.len(),
+            Self::Amounts { steps, other, .. } => steps.len() + usize::from(*other > 0),
         }
     }
 
@@ -564,6 +569,7 @@ pub fn legend_for(model: &GraphModel, colour_by: Option<&(String, ColourBy)>) ->
                     }
                 })
                 .collect(),
+            other: of_label.iter().filter(|n| n.amount.is_none()).count(),
         },
     }
 }
