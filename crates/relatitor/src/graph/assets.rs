@@ -2,14 +2,20 @@
 //!
 //! `build.rs` checks that `web/dist` has been built. Only the two files below are
 //! served; any other request is refused and counted, and so is any navigation away
-//! from the scheme. The self-test reads the counts to prove the page made no request
-//! of its own.
+//! from the page's origin. The self-test reads the counts to prove the page made no
+//! request of its own.
+//!
+//! The origin differs by platform (see [`super::origin`]): `relatitor://localhost/`
+//! on macOS, `https://relatitor.localhost/` on Windows. Requests are served by path,
+//! so both forms reach the same files.
 
 use std::borrow::Cow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wry::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
+
+use super::origin::PagePlatform;
 
 static INDEX_HTML: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/web/dist/index.html"));
@@ -18,17 +24,22 @@ static NVL_BUNDLE: &[u8] = include_bytes!(concat!(
     "/web/dist/nvl-bundle.js"
 ));
 
-/// The custom scheme the page is served from.
-pub const SCHEME: &str = "relatitor";
+pub use super::origin::SCHEME;
 
-/// Where the page starts.
+/// This build's platform. The module is compiled only where the page is hosted.
+const PLATFORM: PagePlatform = match PagePlatform::CURRENT {
+    Some(platform) => platform,
+    None => panic!("the graph page is hosted on macOS and Windows only"),
+};
+
+/// Where the page starts, as this platform's web view sees it.
 pub fn start_url() -> String {
-    format!("{SCHEME}://localhost/index.html")
+    PLATFORM.start_url()
 }
 
-/// Every URL the page may load or navigate to starts with this.
+/// Every URL the page may load or navigate to on this platform starts with this.
 pub fn origin_prefix() -> String {
-    format!("{SCHEME}://localhost/")
+    PLATFORM.origin_prefix()
 }
 
 /// The body and content type for a path, if it is one of ours.
@@ -87,7 +98,7 @@ impl AssetLog {
 
     /// Allows navigation within the page's origin only.
     pub fn allow_navigation(&self, url: &str) -> bool {
-        if url.starts_with(&origin_prefix()) {
+        if PLATFORM.allows(url) {
             true
         } else {
             self.blocked_navigations.fetch_add(1, Ordering::SeqCst);
@@ -150,5 +161,30 @@ mod tests {
         assert!(!log.allow_navigation("https://example.com/"));
         assert!(!log.allow_navigation("relatitor://elsewhere/index.html"));
         assert_eq!(log.blocked_navigations(), 2);
+    }
+
+    #[test]
+    fn both_platforms_request_forms_reach_the_same_files() {
+        // wry undoes its Windows rewrite before the handler sees a request, but
+        // serving by path makes either form safe.
+        for platform in [PagePlatform::MacOs, PagePlatform::Windows] {
+            let log = AssetLog::default();
+            let prefix = platform.origin_prefix();
+            assert_eq!(get(&log, &platform.start_url()).status(), StatusCode::OK);
+            assert_eq!(
+                get(&log, &format!("{prefix}nvl-bundle.js")).status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                get(&log, &format!("{prefix}nvl-bundle.js.map")).status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                log.served(),
+                ["/index.html", "/nvl-bundle.js"],
+                "{platform:?}"
+            );
+            assert_eq!(log.not_found(), 1);
+        }
     }
 }

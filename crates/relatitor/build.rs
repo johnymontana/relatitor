@@ -6,10 +6,11 @@
 //! (`src/shell/about.rs`, issue #38). The two NVL packages must have the same
 //! version.
 //!
-//! On macOS the app embeds `web/dist/index.html` and `web/dist/nvl-bundle.js` with
-//! `include_bytes!` (see `src/graph/assets.rs`). They are built by npm and are not
-//! in the repository, because the NVL packages are fetched at build time (ADR-0008).
-//! Other platforms do not host the graph surface yet and need no bundle.
+//! On macOS and Windows the app embeds `web/dist/index.html` and
+//! `web/dist/nvl-bundle.js` with `include_bytes!` (see `src/graph/assets.rs`). They
+//! are built by npm and are not in the repository, because the NVL packages are
+//! fetched at build time (ADR-0008). Linux does not host the graph surface yet and
+//! needs no bundle.
 
 use std::path::Path;
 
@@ -27,7 +28,7 @@ fn main() {
     println!("cargo:rustc-env=RELATITOR_NVL_VERSION={nvl}");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os != "macos" {
+    if !hosts_graph_page(&target_os) {
         return;
     }
     let missing: Vec<&str> = BUNDLE
@@ -44,6 +45,12 @@ fn main() {
             missing.join(", ")
         );
     }
+}
+
+/// Whether the app embeds the graph page on `target_os`: the platforms with a graph
+/// surface host (`src/graph/mod.rs`).
+fn hosts_graph_page(target_os: &str) -> bool {
+    matches!(target_os, "macos" | "windows")
 }
 
 /// The NVL version pinned in `web/package.json`. Panics if the file cannot be

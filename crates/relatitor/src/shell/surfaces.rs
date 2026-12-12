@@ -3,7 +3,10 @@
 //! A database's surface is made the first time one of its tabs has a graph to
 //! show ([`DatabaseTab::shows_graph`]) and kept while the user moves between tabs
 //! and databases, so each web view keeps its own viewport and layout. Only the
-//! database showing has its surface rendered; GPUI hides the others' web views.
+//! database showing has its surface rendered. On macOS GPUI hides the others'
+//! web views. On Windows the web view is a child window GPUI knows nothing of,
+//! so each frame the shell records which surface it drew and tells the others
+//! ([`GraphSurfaces::end_frame`]), and they hide their child windows.
 //! When the tab changes, the surface is reloaded from that tab's model in the
 //! workspace, which Rust owns (ADR-0009). Closing the database drops its surface.
 //!
@@ -13,12 +16,13 @@
 //! does (issue #181).
 //!
 //! Headless tests and Windows and Linux CI make no surface
-//! ([`SurfacePolicy::Never`]). On Windows and Linux a surface draws its labelled
+//! ([`SurfacePolicy::Never`]). On Linux a surface draws its labelled
 //! placeholder (ADR-0050).
 //!
 //! This module also registers the actions that move between open databases.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, Window, actions};
@@ -64,6 +68,8 @@ struct Held {
 pub struct GraphSurfaces {
     policy: SurfacePolicy,
     by_database: HashMap<DatabaseId, Held>,
+    /// The databases whose surface the frame being built draws.
+    drawn: RefCell<HashSet<DatabaseId>>,
 }
 
 impl GraphSurfaces {
@@ -71,6 +77,29 @@ impl GraphSurfaces {
         Self {
             policy,
             by_database: HashMap::new(),
+            drawn: RefCell::default(),
+        }
+    }
+
+    /// The shell starts building a frame: no surface is drawn in it yet.
+    pub fn begin_frame(&self) {
+        self.drawn.borrow_mut().clear();
+    }
+
+    /// The frame being built draws the surface of `id`.
+    pub fn mark_drawn(&self, id: DatabaseId) {
+        self.drawn.borrow_mut().insert(id);
+    }
+
+    /// The shell has built its frame: every surface it left out is told so
+    /// ([`GraphSurface::not_drawn`]). On macOS GPUI hides those web views
+    /// itself; on Windows nothing else would hide the child window.
+    pub fn end_frame(&self, cx: &mut gpui::App) {
+        let left = left_out(self.by_database.keys().copied(), &self.drawn.borrow());
+        for id in left {
+            if let Some(held) = self.by_database.get(&id) {
+                held.surface.update(cx, |surface, _| surface.not_drawn());
+            }
         }
     }
 
@@ -267,4 +296,27 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         AppOnly,
     ))?;
     Ok(())
+}
+
+/// The databases among `held` whose surface `drawn` does not hold: those whose
+/// web view a frame left out, in `held`'s order.
+fn left_out<Id: Copy + Eq + std::hash::Hash>(
+    held: impl IntoIterator<Item = Id>,
+    drawn: &HashSet<Id>,
+) -> Vec<Id> {
+    held.into_iter().filter(|id| !drawn.contains(id)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_leaves_out_every_surface_it_did_not_draw() {
+        let drawn = HashSet::from([2]);
+        assert_eq!(left_out([1, 2, 3], &drawn), [1, 3]);
+        assert_eq!(left_out([1, 2, 3], &HashSet::new()), [1, 2, 3]);
+        assert!(left_out([2], &drawn).is_empty());
+        assert!(left_out([], &drawn).is_empty());
+    }
 }

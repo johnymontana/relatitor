@@ -594,6 +594,9 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // Which graph surfaces this frame draws; the rest are told after the
+        // frame is built (`end_frame` below).
+        self.surfaces.begin_frame();
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
         style::prepare(self, cx);
@@ -639,6 +642,7 @@ impl Render for Shell {
                 this.child(panel::side_panel(Side::Right, width, content, cx))
             });
         let body = panel::track_edge_drags(body, cx);
+        self.surfaces.end_frame(cx);
 
         ui::focus_scope(
             BODY.apply(div())

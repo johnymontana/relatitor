@@ -22,11 +22,16 @@ serde_json = "1"
 # feature, on every platform.
 iana-time-zone = "0.1"
 
-# The graph surface host: NVL in a WKWebView inside a GPUI NativeView (ADR-0008).
-[target.'cfg(target_os = "macos")'.dependencies]
+# The graph surface hosts (ADR-0008): NVL in a WKWebView inside a GPUI NativeView on
+# macOS, and in a WebView2 child window of the GPUI window on Windows. wry already
+# resolves webview2-com for every target, so Cargo.lock is the same.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry.workspace = true
-objc2 = "0.6"
 futures = "0.3"
+
+# The macOS host reads AppKit state for the self-test.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 
 [dev-dependencies]
 # Part of the gpui 0.3.0 release (ADR-0003). Its text system can be built with no
