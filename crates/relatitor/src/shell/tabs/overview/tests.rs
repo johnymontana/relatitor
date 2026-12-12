@@ -940,11 +940,11 @@ fn the_schema_slot_says_why_there_is_no_graph() {
 }
 
 #[test]
-fn the_schema_fingerprint_follows_counts_patterns_and_colours() {
+fn the_schema_fingerprint_follows_counts_and_patterns_and_the_colour_print_the_colours() {
     use relatitor_core::catalog::{LabelEntry, SchemaPattern};
     use relatitor_core::settings::{ColourSlot, LabelColours};
 
-    use super::schema_graph::fingerprint;
+    use super::schema_graph::{colour_print, fingerprint};
 
     let mut catalog = super::nothing_yet();
     catalog.labels.push(LabelEntry {
@@ -953,23 +953,225 @@ fn the_schema_fingerprint_follows_counts_patterns_and_colours() {
         properties: Vec::new(),
     });
     let patterns = vec![SchemaPattern::new("Person", "KNOWS", "Person")];
-    let base = fingerprint(&catalog, &patterns, None);
-    assert_eq!(base, fingerprint(&catalog, &patterns, None));
+    let base = fingerprint(&catalog, &patterns);
+    assert_eq!(base, fingerprint(&catalog, &patterns));
 
     let mut counted = catalog.clone();
     counted.labels[0].count = Count::Known(31);
-    assert_ne!(base, fingerprint(&counted, &patterns, None));
-    assert_ne!(base, fingerprint(&catalog, &[], None));
+    assert_ne!(base, fingerprint(&counted, &patterns));
+    assert_ne!(base, fingerprint(&catalog, &[]));
 
+    assert_eq!(colour_print(None), None, "not loaded yet");
     let colours: LabelColours = [("Person".to_owned(), ColourSlot::new(2).unwrap())]
         .into_iter()
         .collect();
-    let coloured = fingerprint(&catalog, &patterns, Some(&colours));
-    assert_ne!(base, coloured);
+    let coloured = colour_print(Some(&colours));
+    assert!(coloured.is_some());
+    assert_eq!(coloured, colour_print(Some(&colours.clone())));
+    assert_ne!(coloured, colour_print(Some(&LabelColours::default())));
     let swapped: LabelColours = [("Person".to_owned(), ColourSlot::new(5).unwrap())]
         .into_iter()
         .collect();
-    assert_ne!(coloured, fingerprint(&catalog, &patterns, Some(&swapped)));
+    assert_ne!(coloured, colour_print(Some(&swapped)));
+}
+
+/// Criterion 2 of issue #19: a click on a schema node on the Overview's page
+/// selects its label through the one selection source, and the inspector
+/// shows that label's property rows with their types; a click on an arrow
+/// selects its relationship type. The graph keeps the clicked node selected.
+#[gpui::test]
+fn a_schema_node_selected_on_the_page_fills_the_inspector_with_its_properties(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::graph::Selection;
+    use relatitor_core::graph::schema_view::schema_node_id;
+    use relatitor_core::inspect::type_details;
+    use relatitor_core::shell::{Selected, SelectedElements};
+
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+        settle(&shell, cx, "the schema read", schema_read(id));
+        redraw(&shell, cx);
+
+        let person = schema_node_id("Person");
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(
+                id,
+                DatabaseTab::Overview,
+                Selection::of_nodes([person.clone()]),
+                cx,
+            )
+        });
+        redraw(&shell, cx);
+        let selected = shell.read_with(cx, |s, _| s.route.selected_elements().clone());
+        assert_eq!(
+            selected,
+            SelectedElements::one(Selected::Label("Person".into())),
+            "a schema node is its label, not a node with the id {person}"
+        );
+        assert!(drawn("inspector-type", cx), "{choice:?}");
+        assert!(drawn("inspector-type-count", cx), "{choice:?}");
+
+        let details = shell.read_with(cx, |s, _| {
+            let catalog = s.workspace().get(id).unwrap().catalog().catalog().cloned();
+            type_details(&catalog.expect("loaded"), &Selected::Label("Person".into()))
+                .expect("Person is in the catalog")
+        });
+        let names: Vec<&str> = details.properties.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["active", "age", "id", "name"]);
+        for property in &details.properties {
+            assert!(!property.types.is_empty(), "{} has a type", property.name);
+            let selector: &'static str =
+                Box::leak(format!("inspector-type-property-{}", property.name).into_boxed_str());
+            assert!(drawn(selector, cx), "{selector} in {choice:?}");
+        }
+        let id_row = details.properties.iter().find(|p| p.name == "id").unwrap();
+        assert!(
+            id_row.types.iter().any(|t| t.starts_with("INTEGER")),
+            "{id_row:?}"
+        );
+        let name_row = details
+            .properties
+            .iter()
+            .find(|p| p.name == "name")
+            .unwrap();
+        assert!(
+            name_row.types.iter().any(|t| t.starts_with("STRING")),
+            "{name_row:?}"
+        );
+
+        // The page's selection stays as clicked: the mirror agrees with it.
+        let model = overview_graph(&shell, id, cx);
+        assert_eq!(model.selection().nodes, std::slice::from_ref(&person));
+
+        // An arrow is its relationship type.
+        let works_at = model
+            .relationships()
+            .iter()
+            .find(|r| r.rel_type == "WORKS_AT")
+            .unwrap()
+            .id
+            .clone();
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(
+                id,
+                DatabaseTab::Overview,
+                Selection {
+                    nodes: Vec::new(),
+                    relationships: vec![works_at.clone()],
+                },
+                cx,
+            )
+        });
+        redraw(&shell, cx);
+        let selected = shell.read_with(cx, |s, _| s.route.selected_elements().clone());
+        assert_eq!(
+            selected,
+            SelectedElements::one(Selected::RelationshipType("WORKS_AT".into()))
+        );
+        assert!(drawn("inspector-type", cx), "{choice:?}");
+
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        settle(&shell, cx, "the close", |s, _| {
+            s.workspace().get(id).is_none()
+        });
+    }
+}
+
+/// A schema node takes its label's saved colour slot (issue #30, ADR-0017),
+/// the one the Query graph, the table's chips and the inspector's chips take
+/// (`graph::style::label_slot`); a label with no saved slot is neutral. A
+/// change of slot restyles the graph in place: a moved node stays.
+#[gpui::test]
+fn a_schema_node_takes_its_labels_saved_slot(cx: &mut TestAppContext) {
+    use relatitor_core::graph::schema_view::schema_node_id;
+    use relatitor_core::graph::style::label_slot;
+    use relatitor_core::graph::{LABEL_SLOTS, NodePosition};
+    use relatitor_core::settings::{ColourSlot, DatabasePreferences};
+    use relatitor_core::shell::PreferencesState;
+
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the schema read", schema_read(id));
+    redraw(&shell, cx);
+
+    // With no settings store the defaults load, and the labels take the free
+    // slots by node count: every schema node has its label's slot.
+    let model = overview_graph(&shell, id, cx);
+    let colours = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().label_colours().cloned()
+    });
+    let colours = colours.expect("the preferences are loaded");
+    for node in model.nodes() {
+        assert_eq!(
+            node.slot,
+            label_slot(Some(&colours), &node.labels),
+            "{}",
+            node.id
+        );
+        assert!(node.slot < LABEL_SLOTS, "{} has a slot", node.id);
+    }
+
+    // Saved slots: Person in slot 6, City in slot 1, Company with none.
+    let person = schema_node_id("Person");
+    shell.update(cx, |s, _| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .graph_mut(DatabaseTab::Overview)
+            .unwrap()
+            .record_moves(&[NodePosition {
+                id: person.clone(),
+                x: 1.,
+                y: 2.,
+            }]);
+    });
+    let mut prefs = DatabasePreferences::default();
+    prefs
+        .label_colours
+        .assign("Person", ColourSlot::new(6).unwrap());
+    prefs
+        .label_colours
+        .assign("City", ColourSlot::new(1).unwrap());
+    // Company is neutral by hand, so it does not take a free slot back.
+    prefs
+        .graph_style
+        .labels
+        .entry("Company".into())
+        .or_default()
+        .neutral = true;
+    let saved = prefs.label_colours.clone();
+    shell.update(cx, |s, cx| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .set_preferences(PreferencesState::Loaded(Box::new(prefs)));
+        cx.notify();
+    });
+    redraw(&shell, cx);
+
+    let model = overview_graph(&shell, id, cx);
+    let slot = |label: &str| model.node(&schema_node_id(label)).unwrap().slot;
+    assert_eq!(slot("Person"), ColourSlot::new(6).unwrap().graph_slot());
+    assert_eq!(slot("City"), ColourSlot::new(1).unwrap().graph_slot());
+    assert_eq!(slot("Company"), LABEL_SLOTS, "no saved slot: neutral");
+    for node in model.nodes() {
+        assert_eq!(node.slot, label_slot(Some(&saved), &node.labels));
+    }
+    assert!(
+        model.node(&person).unwrap().pinned.is_some(),
+        "restyled in place: the moved node stays"
+    );
 }
 
 #[test]

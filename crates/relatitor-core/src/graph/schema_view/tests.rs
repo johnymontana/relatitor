@@ -1,5 +1,7 @@
 use super::*;
 use crate::catalog::{CatalogSource, LabelEntry, RelationshipTypeEntry};
+use crate::graph::LABEL_SLOTS;
+use crate::settings::ColourSlot;
 
 fn label(name: &str, count: Count) -> LabelEntry {
     LabelEntry {
@@ -131,6 +133,13 @@ fn colours_come_from_the_saved_slots() {
     assert_eq!(slot("label:Person"), 3);
     assert_eq!(slot("label:City"), 0);
     assert_eq!(slot("label:Company"), LABEL_SLOTS, "no saved slot: neutral");
+    // The slot the Query graph and the chips take for the same label.
+    for node in model.nodes() {
+        assert_eq!(
+            node.slot,
+            crate::graph::style::label_slot(Some(&colours), &node.labels)
+        );
+    }
 
     let plain = schema_model(&basic(), &basic_patterns(), None);
     assert!(plain.nodes().iter().all(|n| n.slot == LABEL_SLOTS));

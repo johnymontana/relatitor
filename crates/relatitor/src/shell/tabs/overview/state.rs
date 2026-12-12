@@ -81,6 +81,9 @@ pub struct OverviewTab {
     /// (`schema_graph::fingerprint`), so it is built again only when that
     /// changes. A new Overview starts with none and builds it again.
     pub(super) schema_built_for: Option<u64>,
+    /// The label colours the schema graph was last drawn with
+    /// (`schema_graph::colour_print`); a change restyles it in place.
+    pub(super) schema_coloured_for: Option<u64>,
     /// Bytes on disk, from the cold read.
     pub(super) size: Option<u64>,
     pub(super) findings: Vec<Finding>,
@@ -183,6 +186,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
             schema,
             patterns: None,
             schema_built_for: None,
+            schema_coloured_for: None,
             size: None,
             findings: Vec::new(),
             vectors_checked: false,

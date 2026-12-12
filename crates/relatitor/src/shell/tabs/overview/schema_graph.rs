@@ -5,62 +5,61 @@
 //! The core builds the model (`relatitor_core::graph::schema_view`) from the
 //! loaded catalog and the schema's patterns (`db.schema.visualization()`),
 //! which the Overview reads after the catalog. [`prepare`] puts the model in
-//! the workspace as the Overview's graph when either changes, or when the
-//! label colours do; the workspace reloads the surface from it when the tab
-//! changes. It also keeps the graph's selection in step with what the
-//! inspector shows, as the Query graph does.
+//! the workspace as the Overview's graph when either changes; the workspace
+//! reloads the surface from it when the tab changes. Each label takes its
+//! saved colour slot (`OpenDatabase::label_colours`, issue #30), the same slot
+//! the Query graph and the chips use; when only the colours change, the graph
+//! is restyled in place.
+//!
+//! A click on the page selects through the one selection source
+//! (`selected_from_page`): a schema node selects its label and an arrow its
+//! relationship type, so the inspector shows the label's or type's count,
+//! properties with types, indexes and constraints. [`prepare`] also keeps the
+//! graph's selection in step with what the inspector shows, as the Query graph
+//! does.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui::{AnyElement, Context, Entity, div, prelude::*};
 use relatitor_core::catalog::{Catalog, CatalogState, SchemaPattern};
-use relatitor_core::graph::result_view::mirror;
+use relatitor_core::graph::result_view::mirror_all;
 use relatitor_core::graph::schema_view::schema_model;
 use relatitor_core::session::SessionError;
 use relatitor_core::settings::LabelColours;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenDatabase};
+use relatitor_core::shell::{DatabaseId, DatabaseTab};
 
 use super::super::query::views::graph::{
-    FitGraph, ToggleSelectMode, ZOOM_STEP, ZoomIn, ZoomOut, graph_tools,
+    FitGraph, ToggleSelectMode, ZOOM_STEP, ZoomIn, ZoomOut, graph_tools, restyle_in_place,
 };
 use crate::icons::Icon;
 use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::ui::empty_state::EmptyState;
 
-/// The database's saved label colours (ADR-0017). Issue #30 keeps them in
-/// the database's preferences and adds `OpenDatabase::label_colours`, which
-/// this gives way to; until then every label is neutral.
-fn label_colours(_db: &OpenDatabase) -> Option<&LabelColours> {
-    None
-}
-
-/// What a schema graph is built from, as one number: the labels and their
-/// counts, the patterns, and the label colours. Equal inputs give equal
-/// numbers within a run.
-pub(super) fn fingerprint(
-    catalog: &Catalog,
-    patterns: &[SchemaPattern],
-    colours: Option<&LabelColours>,
-) -> u64 {
+/// What a schema graph's shape is built from, as one number: the labels and
+/// their counts, and the patterns. Equal inputs give equal numbers within a
+/// run.
+pub(super) fn fingerprint(catalog: &Catalog, patterns: &[SchemaPattern]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for label in &catalog.labels {
         label.name.hash(&mut hasher);
         label.count.hash(&mut hasher);
     }
     patterns.hash(&mut hasher);
-    match colours {
-        Some(colours) => {
-            1u8.hash(&mut hasher);
-            for (label, slot) in colours.iter() {
-                label.hash(&mut hasher);
-                slot.hash(&mut hasher);
-            }
-        }
-        None => 0u8.hash(&mut hasher),
-    }
     hasher.finish()
+}
+
+/// The database's saved label colours as one number, or none before its
+/// preferences are loaded. Equal colours give equal numbers within a run.
+pub(super) fn colour_print(colours: Option<&LabelColours>) -> Option<u64> {
+    let colours = colours?;
+    let mut hasher = DefaultHasher::new();
+    for (label, slot) in colours.iter() {
+        label.hash(&mut hasher);
+        slot.hash(&mut hasher);
+    }
+    Some(hasher.finish())
 }
 
 /// Before the Overview of database `id` is drawn: builds its schema graph
@@ -72,7 +71,9 @@ pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
 }
 
 /// Puts the schema graph in the workspace once the catalog and the patterns
-/// are in, and again when they or the label colours change.
+/// are in, and again when they change. When only the label colours change,
+/// the graph in the workspace takes the new slots in place, so the viewport
+/// and the moved nodes stay.
 fn build(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
@@ -86,16 +87,24 @@ fn build(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(patterns) = tab.patterns.as_deref() else {
         return;
     };
-    let colours = label_colours(db);
-    let print = fingerprint(catalog, patterns, colours);
-    if tab.schema_built_for == Some(print) {
+    let colours = db.label_colours();
+    let print = fingerprint(catalog, patterns);
+    let coloured = colour_print(colours);
+    let shape_same = tab.schema_built_for == Some(print);
+    if shape_same && tab.schema_coloured_for == coloured {
         return;
     }
     let model = schema_model(catalog, patterns, colours);
     if let Some(tab) = shell.overview.get_mut(id) {
         tab.schema_built_for = Some(print);
+        tab.schema_coloured_for = coloured;
     }
-    shell.set_graph(id, DatabaseTab::Overview, model, cx);
+    if shape_same {
+        restyle_in_place(shell, id, DatabaseTab::Overview, &model, cx);
+        cx.notify();
+    } else {
+        shell.set_graph(id, DatabaseTab::Overview, model, cx);
+    }
 }
 
 /// Brings database `id`'s schema graph, and the page when it shows it, in
@@ -105,11 +114,11 @@ fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace_mut().get_mut(id) else {
         return;
     };
-    let selected = db.selection().cloned();
+    let selected = db.selected_elements().clone();
     let Some(model) = db.graph_mut(DatabaseTab::Overview) else {
         return;
     };
-    let Some(selection) = mirror(selected.as_ref(), model) else {
+    let Some(selection) = mirror_all(&selected, model) else {
         return;
     };
     model.select(selection.clone());

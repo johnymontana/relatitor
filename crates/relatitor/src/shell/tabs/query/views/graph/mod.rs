@@ -165,7 +165,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             .unwrap_or_default();
         let count = (!text.trim().is_empty())
             .then(|| result_view::search(&model, &captions, &text).nodes.len());
-        restyle_in_place(shell, id, &model, cx);
+        restyle_in_place(shell, id, DatabaseTab::Query, &model, cx);
         count
     } else {
         shell.set_graph(id, DatabaseTab::Query, model, cx);
@@ -182,21 +182,23 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
 }
 
-/// Gives the elements of database `id`'s Query graph the captions, colours,
-/// sizes and widths of the same elements in `styled`, so the viewport and the
-/// moved nodes stay. Elements `styled` does not hold are left as they are.
-fn restyle_in_place(
+/// Gives the elements of database `id`'s graph of `tab` the captions,
+/// colours, sizes and widths of the same elements in `styled`, so the
+/// viewport and the moved nodes stay. Elements `styled` does not hold are
+/// left as they are. The Query graph and the Overview's schema graph use it.
+pub(in crate::shell) fn restyle_in_place(
     shell: &mut Shell,
     id: DatabaseId,
+    tab: DatabaseTab,
     styled: &GraphModel,
     cx: &mut Context<Shell>,
 ) {
-    let shows_query = shell.surfaces.tab_of(id) == Some(DatabaseTab::Query);
+    let shows_tab = shell.surfaces.tab_of(id) == Some(tab);
     let Some(model) = shell
         .route
         .workspace_mut()
         .get_mut(id)
-        .and_then(|db| db.graph_mut(DatabaseTab::Query))
+        .and_then(|db| db.graph_mut(tab))
     else {
         return;
     };
@@ -233,7 +235,7 @@ fn restyle_in_place(
     {
         return;
     }
-    if shows_query && let Some(surface) = shell.surfaces.get(id).cloned() {
+    if shows_tab && let Some(surface) = shell.surfaces.get(id).cloned() {
         surface.update(cx, |surface, _| {
             if let Err(err) = surface.update(nodes, relationships) {
                 log::warn!("graph view: could not restyle the graph: {err}");
@@ -257,7 +259,7 @@ pub(in crate::shell) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
         captions,
         legend,
     } = graph_of_result(result, loaded(db.preferences()));
-    restyle_in_place(shell, id, &model, cx);
+    restyle_in_place(shell, id, DatabaseTab::Query, &model, cx);
     if let Some(tab) = shell.query.get_mut(id) {
         let view = &mut tab.views.graph;
         view.legend = legend;

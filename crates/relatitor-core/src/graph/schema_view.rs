@@ -6,9 +6,10 @@
 //!   only label is that name, and so is its caption. A label the catalog lists
 //!   with no pattern is still a node; a label named only in a pattern is one
 //!   too.
-//! - A node's colour slot comes from the database's saved label colours
-//!   ([`LabelColours`], ADR-0017), never from what is in view; a label with
-//!   no saved slot, or no colours at all, is neutral.
+//! - A node's colour slot is its label's saved slot in the database's label
+//!   colours ([`LabelColours`], ADR-0017), through [`label_slot`], as on the
+//!   Query graph, the table's chips and the inspector's chips; never from what
+//!   is in view. A label with no saved slot, or no colours at all, is neutral.
 //! - A node's size grows with its label's node count on a compressed scale,
 //!   [`schema_node_size`], from [`DEFAULT_NODE_SIZE`] to
 //!   [`MAX_SCHEMA_NODE_SIZE`].
@@ -19,9 +20,10 @@
 
 use std::collections::BTreeSet;
 
-use super::model::{DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS};
+use super::model::{DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship};
+use super::style::{DEFAULT_REL_WIDTH, label_slot};
 use crate::catalog::{Catalog, Count, SchemaPattern};
-use crate::settings::{ColourSlot, LabelColours};
+use crate::settings::LabelColours;
 
 /// The size of the node of the label with the most nodes.
 pub const MAX_SCHEMA_NODE_SIZE: f64 = 55.;
@@ -61,16 +63,6 @@ pub fn schema_node_size(count: Option<u64>, max: u64) -> f64 {
     DEFAULT_NODE_SIZE + (MAX_SCHEMA_NODE_SIZE - DEFAULT_NODE_SIZE) * share
 }
 
-/// The colour slot of a node with `labels`: its first label's saved slot, or
-/// the neutral. Issue #30 adds `graph::style::label_slot`, which this gives
-/// way to.
-fn label_slot(colours: Option<&LabelColours>, labels: &[String]) -> u32 {
-    labels
-        .first()
-        .and_then(|label| colours.and_then(|c| c.slot(label)))
-        .map_or(LABEL_SLOTS, ColourSlot::graph_slot)
-}
-
 /// The schema graph of `catalog` and `patterns`. See the module documentation.
 pub fn schema_model(
     catalog: &Catalog,
@@ -103,6 +95,7 @@ pub fn schema_model(
                 size: schema_node_size(count_of(label), max),
                 labels,
                 pinned: None,
+                amount: None,
             }
         })
         .collect();
@@ -114,6 +107,7 @@ pub fn schema_model(
             to: schema_node_id(&pattern.to),
             rel_type: pattern.rel_type.clone(),
             caption: pattern.rel_type.clone(),
+            width: DEFAULT_REL_WIDTH,
         })
         .collect();
 
