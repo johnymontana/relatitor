@@ -7,6 +7,11 @@
 //! When the tab changes, the surface is reloaded from that tab's model in the
 //! workspace, which Rust owns (ADR-0009). Closing the database drops its surface.
 //!
+//! A folder or `.rl` file dropped on a surface's web view never reaches the
+//! window's own drop target, since the web view is a native view above it. The
+//! surface reports it as [`DroppedPaths`], and it opens as a drop on the window
+//! does (issue #181).
+//!
 //! Headless tests and Windows and Linux CI make no surface
 //! ([`SurfacePolicy::Never`]). On Windows and Linux a surface draws its labelled
 //! placeholder (ADR-0050).
@@ -14,6 +19,7 @@
 //! This module also registers the actions that move between open databases.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, Window, actions};
 use relatitor_core::graph::GraphModel;
@@ -22,7 +28,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, Selected};
 use super::Shell;
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::graph::bridge::FromPage;
-use crate::graph::{GraphSurface, SurfaceOptions};
+use crate::graph::{DroppedPaths, GraphSurface, SurfaceOptions};
 
 actions!(
     database,
@@ -49,7 +55,8 @@ pub enum SurfacePolicy {
 struct Held {
     surface: Entity<GraphSurface>,
     tab: DatabaseTab,
-    _subscription: Subscription,
+    /// The page's events and drops on the web view.
+    _subscriptions: [Subscription; 2],
 }
 
 /// The graph surfaces of the open databases. See the module documentation.
@@ -101,15 +108,18 @@ impl GraphSurfaces {
         }
         let model = model.clone();
         let surface = cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), model, window, cx));
-        let subscription = cx.subscribe(&surface, move |shell, _, event: &FromPage, cx| {
+        let page = cx.subscribe(&surface, move |shell, _, event: &FromPage, cx| {
             shell.on_page_event(id, event, cx);
+        });
+        let drops = cx.subscribe(&surface, |shell, _, DroppedPaths(paths), cx| {
+            shell.on_paths_dropped_over_graph(paths.clone(), cx);
         });
         self.by_database.insert(
             id,
             Held {
                 surface: surface.clone(),
                 tab,
-                _subscription: subscription,
+                _subscriptions: [page, drops],
             },
         );
         Some(surface)
@@ -137,6 +147,17 @@ impl GraphSurfaces {
 }
 
 impl Shell {
+    /// Paths dropped on a graph surface's web view open as a drop on the window
+    /// does: folders and `.rl` files open, anything else is turned away with a
+    /// message on the status bar.
+    pub(super) fn on_paths_dropped_over_graph(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Vec<DatabaseId> {
+        self.open_paths(paths, cx)
+    }
+
     /// What a database's graph page reports: a selection becomes that database's
     /// selection, for the inspector, and is recorded in the model of the tab the
     /// surface shows, as are moved nodes, so a reload keeps both.

@@ -4,6 +4,7 @@
 //! whenever its element is not painted, as when its tab is not shown. This is the
 //! spike's `--host native` path (`spikes/nvl-gpui-desktop/src/host.rs`).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -29,6 +30,14 @@ const GUARDS_JS: &str = r#"
 })();
 "#;
 
+/// Whether the app handles a stage of a drag over the web view, which blocks WebKit's
+/// default for it. Always: WebKit's default for a dropped file is to navigate the page
+/// to it, and the page has nothing that takes a drop (no file input, and NVL uses
+/// pointer events, not HTML drag and drop). The paths of a drop go to the owner.
+fn drop_handled(_event: &wry::DragDropEvent) -> bool {
+    true
+}
+
 /// The web view's frame as AppKit reports it, in window-relative logical pixels with
 /// a top-left origin, and whether it is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,10 +61,12 @@ pub struct NativeHost {
 
 impl NativeHost {
     /// Builds the web view. `init_script` runs before the page, ahead of the guards.
+    /// Page messages go to `tx`; the paths of each file drop on the view go to `drops`.
     pub fn new(
         init_script: &str,
         background: (u8, u8, u8, u8),
         tx: UnboundedSender<String>,
+        drops: UnboundedSender<Vec<PathBuf>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self, String> {
@@ -73,6 +84,13 @@ impl NativeHost {
             })
             .with_initialization_script(format!("{init_script}\n{GUARDS_JS}"))
             .with_navigation_handler(move |url| navigation_log.allow_navigation(&url))
+            // Runs on the main thread, for every stage of a drag over the view.
+            .with_drag_drop_handler(move |event| {
+                if let wry::DragDropEvent::Drop { paths, .. } = &event {
+                    drops.unbounded_send(paths.clone()).ok();
+                }
+                drop_handled(&event)
+            })
             .with_devtools(cfg!(debug_assertions))
             .with_background_color(background)
             .with_url(assets::start_url())
@@ -453,5 +471,34 @@ fn macos_frame<T: objc2::Message>(view: &T) -> Option<ViewFrame> {
             h: r.1.1,
             visible: !hidden.as_bool(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stage_of_a_drag_is_kept_from_webkit() {
+        let paths = vec![PathBuf::from("/data/basic.rl")];
+        let events = [
+            wry::DragDropEvent::Enter {
+                paths: paths.clone(),
+                position: (10, 20),
+            },
+            wry::DragDropEvent::Over { position: (11, 21) },
+            wry::DragDropEvent::Drop {
+                paths,
+                position: (12, 22),
+            },
+            wry::DragDropEvent::Enter {
+                paths: Vec::new(),
+                position: (0, 0),
+            },
+            wry::DragDropEvent::Leave,
+        ];
+        for event in &events {
+            assert!(drop_handled(event), "{event:?}");
+        }
     }
 }
