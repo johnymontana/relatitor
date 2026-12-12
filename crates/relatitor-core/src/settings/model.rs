@@ -250,9 +250,9 @@ const READ_DATABASE: &str = "MATCH (d:Database {key: $key}) RETURN d.path, d.sto
 const READ_LABEL_COLOURS: &str =
     "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR]->(c:LabelColour) RETURN c.label, c.slot";
 const READ_LABEL_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_STYLE]->(s:LabelStyle) \
-     RETURN s.label, s.caption, s.size_by, s.colour_by";
+     RETURN s.label, s.caption, s.size_by, s.colour_by, s.size, s.neutral";
 const READ_RELATIONSHIP_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_RELATIONSHIP_STYLE]->\
-     (s:RelationshipStyle) RETURN s.type, s.caption, s.width_by";
+     (s:RelationshipStyle) RETURN s.type, s.caption, s.width_by, s.width";
 const READ_SAVED_QUERIES: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->(q:SavedQuery) \
      RETURN q.order, q.name, q.statement ORDER BY q.order";
 const READ_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
@@ -280,10 +280,11 @@ const CREATE_LABEL_COLOURS: &str = "MATCH (d:Database {key: $key}) UNWIND $items
      CREATE (d)-[:HAS_LABEL_COLOUR]->(:LabelColour {label: item.label, slot: item.slot})";
 const CREATE_LABEL_STYLES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
      CREATE (d)-[:HAS_LABEL_STYLE]->(:LabelStyle {label: item.label, caption: item.caption, \
-     size_by: item.size_by, colour_by: item.colour_by})";
+     size_by: item.size_by, colour_by: item.colour_by, size: item.size, \
+     neutral: item.neutral})";
 const CREATE_RELATIONSHIP_STYLES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
      CREATE (d)-[:HAS_RELATIONSHIP_STYLE]->(:RelationshipStyle {type: item.type, \
-     caption: item.caption, width_by: item.width_by})";
+     caption: item.caption, width_by: item.width_by, width: item.width})";
 const CREATE_SAVED_QUERIES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
      CREATE (d)-[:HAS_SAVED_QUERY]->(q:SavedQuery {name: item.name, \
      statement: item.statement, order: item.order}) \
@@ -370,6 +371,8 @@ pub(super) fn read_database(
                 caption: field(1),
                 size_by: field(2),
                 colour_by: field(3),
+                size: row.get(4).and_then(float),
+                neutral: row.get(5).and_then(boolean).unwrap_or(false),
             },
         );
     }
@@ -383,6 +386,7 @@ pub(super) fn read_database(
             RelationshipStyle {
                 caption: field(1),
                 width_by: field(2),
+                width: row.get(3).and_then(float),
             },
         );
     }
@@ -503,6 +507,8 @@ pub(super) fn database_statements(
                     ("caption", optional(style.caption.clone())),
                     ("size_by", optional(style.size_by.clone())),
                     ("colour_by", optional(style.colour_by.clone())),
+                    ("size", optional_float(style.size)),
+                    ("neutral", Value::Boolean(style.neutral)),
                 ])
             })
             .collect(),
@@ -518,6 +524,7 @@ pub(super) fn database_statements(
                     ("type", Value::String(rel_type.clone())),
                     ("caption", optional(style.caption.clone())),
                     ("width_by", optional(style.width_by.clone())),
+                    ("width", optional_float(style.width)),
                 ])
             })
             .collect(),
@@ -782,6 +789,13 @@ fn optional(text: Option<String>) -> Value {
     text.map_or(Value::Null, Value::String)
 }
 
+/// A number, or null when there is none or it is not finite.
+fn optional_float(number: Option<f64>) -> Value {
+    number
+        .filter(|n| n.is_finite())
+        .map_or(Value::Null, Value::Float)
+}
+
 /// Paths are stored as text. A path that is not valid Unicode is stored with
 /// its invalid parts replaced, so it may not be found again; the engine needs
 /// UTF-8 paths to open a store anyway.
@@ -943,6 +957,8 @@ mod tests {
     fn every_statement_is_a_constant_with_values_as_parameters() {
         let id = StoreIdentity::new("/data/O'Brien's \"db\".rl", Some("id'1".into()));
         let mut prefs = DatabasePreferences::default();
+        prefs.graph_style.label_mut("O'Brien's \"label\"").size = Some(30.);
+        prefs.graph_style.relationship_mut("O'Brien's type").width = Some(2.);
         prefs.saved_queries.push(SavedQuery {
             name: "O'Brien's \"query\"".into(),
             statement: "RETURN 'quoted' AS q".into(),

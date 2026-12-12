@@ -142,6 +142,7 @@ mod tests {
             caption: name.into(),
             slot: 0,
             size: DEFAULT_NODE_SIZE,
+            amount: None,
             pinned: None,
         };
         let rel = |id: &str, from: &str, to: &str, rel_type: &str| GraphRelationship {
@@ -150,6 +151,7 @@ mod tests {
             to: to.into(),
             rel_type: rel_type.into(),
             caption: rel_type.into(),
+            width: 1.,
         };
         let mut model = GraphModel::new();
         model

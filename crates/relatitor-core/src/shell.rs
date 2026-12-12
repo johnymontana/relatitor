@@ -23,6 +23,6 @@ pub use route::{
 };
 pub use selection::{SelectedElements, selected_from_page};
 pub use workspace::{
-    DatabaseId, OpenDatabase, OpenState, ResultSlot, Workspace, open_session, open_session_as,
-    open_session_with,
+    DatabaseId, OpenDatabase, OpenState, PreferencesState, ResultSlot, Workspace, open_session,
+    open_session_as, open_session_with,
 };

@@ -57,10 +57,16 @@ const fill = (slot) => {
   const fills = theme?.labelFills ?? []
   return fills[Math.min(slot ?? fills.length - 1, fills.length - 1)]
 }
+// A node's colour: its step on the amounts scale when its label is coloured by a
+// number, otherwise its label slot's fill.
+const nodeFill = (n) => {
+  const amounts = theme?.amountFills ?? []
+  return n?.amount && amounts.length ? amounts[Math.min(n.amount, amounts.length) - 1] : fill(n?.slot)
+}
 // NVL's form of a node. A node that is not pinned keeps the position the layout gave it.
 const nvlNode = (n, selected) => ({
   id: n.id,
-  color: fill(n.slot),
+  color: nodeFill(n),
   caption: style.nodeCaptions ? n.caption : '',
   size: n.size,
   pinned: n.pinned !== null,
@@ -73,7 +79,7 @@ const nvlRel = (r, selected) => ({
   to: r.to,
   caption: style.relationshipCaptions ? r.caption : '',
   color: theme?.muted,
-  width: style.relationshipWidth,
+  width: r.width ?? style.relationshipWidth,
   ...(selected === undefined ? {} : { selected }),
 })
 const styling = () => theme && {
@@ -400,7 +406,7 @@ function setTheme(t) {
   const background = getComputedStyle(document.body).backgroundColor
   const first = nvl.getNodes()[0]
   const nodeColour = first ? nvl.getNodeById(first.id).color : null
-  const wantNode = first ? fill(nodes.get(first.id)?.slot) : null
+  const wantNode = first ? nodeFill(nodes.get(first.id)) : null
   const ok = background === computedColour(t.canvas) && nodeColour === wantNode
   return { ok, detail: { appearance: t.appearance, background, nodeColour } }
 }

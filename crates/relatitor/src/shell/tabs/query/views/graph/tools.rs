@@ -1,5 +1,6 @@
 //! The graph tools row: zoom in, zoom out, fit, select or pan, and, on the
-//! Query graph, the search by caption with its match count. A GPUI text
+//! Query graph, the Style button (issue #30) and the search by caption with
+//! its match count. A GPUI text
 //! input, not a field in the page, so copy, paste and undo work (issue #120).
 //!
 //! The row is written for any tab that draws a graph (the Overview's schema
@@ -84,6 +85,10 @@ pub(in crate::shell) fn graph_tools(
                     })),
             ),
         )
+        .when(tab == DatabaseTab::Query, |this| {
+            this.child(div().w(px(8.)))
+                .child(super::style_panel::style_button(shell, id, cx))
+        })
         .child(div().flex_1())
         .when_some(search, |this, (input, matches)| {
             this.when_some(matches, |this, n| {

@@ -34,8 +34,10 @@
 //! (:Database {key, path, store_id, embedding_model,
 //!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity})
 //!   -[:HAS_LABEL_COLOUR]->       (:LabelColour {label, slot})            slot 0 to 7
-//!   -[:HAS_LABEL_STYLE]->        (:LabelStyle {label, caption, size_by, colour_by})
-//!   -[:HAS_RELATIONSHIP_STYLE]-> (:RelationshipStyle {type, caption, width_by})
+//!   -[:HAS_LABEL_STYLE]->        (:LabelStyle {label, caption, size_by, colour_by,
+//!                                              size, neutral})        size, neutral: version 2
+//!   -[:HAS_RELATIONSHIP_STYLE]-> (:RelationshipStyle {type, caption, width_by, width})
+//!                                                                     width: version 2
 //!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, statement, order})
 //!                                  -[:HAS_PARAMETER]-> (:SavedParameter {name, value_json, order})
 //!   -[:HAS_LENSES]->             (:Lenses {last_lens, map_point_label, map_point_property,

@@ -16,11 +16,21 @@ pub const SCHEMA_VERSION: u64 = MIGRATIONS.len() as u64;
 pub(super) type Step = fn() -> Vec<Statement>;
 
 /// The chain, oldest first.
-pub(super) const MIGRATIONS: &[Step] = &[to_version_1];
+pub(super) const MIGRATIONS: &[Step] = &[to_version_1, to_version_2];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
 /// 0 is new or empty, so there is nothing to change; the version is set.
 fn to_version_1() -> Vec<Statement> {
+    Vec::new()
+}
+
+/// Version 1 to 2 (issue #30): `LabelStyle` nodes gain the optional `size`
+/// and `neutral`, and `RelationshipStyle` nodes the optional `width`. A store
+/// at version 1 has none of them, and an absent property reads as its
+/// default, so nothing changes; the version is set. The new version means a
+/// build that knows only version 1 leaves the store alone rather than saving
+/// over the new properties.
+fn to_version_2() -> Vec<Statement> {
     Vec::new()
 }
 
@@ -48,10 +58,11 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_starts_at_one() {
-        assert_eq!(SCHEMA_VERSION, 1);
+    fn the_schema_is_at_two() {
+        assert_eq!(SCHEMA_VERSION, 2);
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
+        assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain

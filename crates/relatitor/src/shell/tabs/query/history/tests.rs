@@ -24,7 +24,7 @@ use relatitor_core::shell::{
 };
 
 use crate::query_runner::POLL_INTERVAL;
-use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::shell::{SAVE_DELAY, Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
 
@@ -204,6 +204,22 @@ fn history_survives_a_restart_and_keeps_values_only_with_the_switch(cx: &mut Tes
     assert_eq!(first.rows, Some(1));
     assert_eq!(first.parameter_names, ["token"]);
     assert_eq!(first.parameter_values, None, "values are off by default");
+    // The first shell stays open below, with its own store over the same
+    // folder, as a second app would be. Its own saves must be done before the
+    // restart: its layout, saved `SAVE_DELAY` after the window was sized,
+    // carries its copy of the app settings, with the switch off, and would
+    // overwrite the switch the restarted shell saves; and once its catalog
+    // loads it saves the labels' colour slots (issue #30).
+    cx.executor().advance_clock(SAVE_DELAY);
+    cx.run_until_parked();
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .and_then(|db| db.label_colours())
+                .is_some_and(|colours| !colours.is_empty())
+        })
+    });
     settings.flush().unwrap();
 
     // The next launch: a new store over the same folder, and a new shell.

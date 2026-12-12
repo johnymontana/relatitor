@@ -27,7 +27,7 @@ mod state;
 mod tests;
 
 use gpui::{AnyElement, Context, Div, SharedString, Window, actions, div, prelude::*, px};
-use relatitor_core::graph::LABEL_SLOTS;
+use relatitor_core::graph::{LABEL_SLOTS, style};
 use relatitor_core::result::{self, Value};
 use relatitor_core::shell::{DatabaseTab, OpenDatabase, Selected};
 
@@ -58,12 +58,15 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     prepare_state(shell, cx);
 }
 
-/// The colour slot of a chip for a node with `labels` (ADR-0017): the slot
-/// its first label has in the database's Query graph, or the neutral when the
-/// graph has no node with that label.
-// The label colours saved per database (issue #30) replace this with
-// `graph::style::label_slot`.
+/// The colour slot of a chip for a node with `labels` (ADR-0017): its first
+/// label's saved slot once the database's preferences are loaded
+/// (`graph::style::label_slot`, issue #30), so the chip matches the graph and
+/// the table; before that, the slot the label has in the Query graph, or the
+/// neutral when the graph has no node with that label.
 fn chip_slot(db: &OpenDatabase, labels: &[String]) -> u32 {
+    if let Some(colours) = db.label_colours() {
+        return style::label_slot(Some(colours), labels);
+    }
     let Some(first) = labels.first() else {
         return LABEL_SLOTS;
     };

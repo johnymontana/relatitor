@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 3
+export const BRIDGE_VERSION = 4
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -27,6 +27,8 @@ export type GraphNode = {
   slot: number
   size: number
   pinned: Point | null
+  /** The step on the amounts scale, 1 to 4, when the label is coloured by a number; drawn instead of the slot. */
+  amount: number | null
 }
 
 export type GraphRelationship = {
@@ -35,6 +37,8 @@ export type GraphRelationship = {
   to: string
   type: string
   caption: string
+  /** The line width, in NVL's units. */
+  width: number
 }
 
 export type Selection = { nodes: string[]; relationships: string[] }
@@ -57,6 +61,8 @@ export type ThemeColours = {
   select: string
   selectHalo: string
   labelFills: string[]
+  /** The amounts scale, h1 to h4. */
+  amountFills: string[]
 }
 
 export type Modifiers = { shift: boolean; ctrl: boolean; alt: boolean; meta: boolean }
@@ -139,9 +145,10 @@ export const SHAPES = {
   NodePosition: { id: 'string', x: 'number', y: 'number' } satisfies Fields<NodePosition>,
   GraphNode: {
     id: 'string', labels: 'string[]', caption: 'string', slot: 'number', size: 'number', pinned: '?Point',
+    amount: '?number',
   } satisfies Fields<GraphNode>,
   GraphRelationship: {
-    id: 'string', from: 'string', to: 'string', type: 'string', caption: 'string',
+    id: 'string', from: 'string', to: 'string', type: 'string', caption: 'string', width: 'number',
   } satisfies Fields<GraphRelationship>,
   Selection: { nodes: 'string[]', relationships: 'string[]' } satisfies Fields<Selection>,
   GraphStyle: {
@@ -149,7 +156,7 @@ export const SHAPES = {
   } satisfies Fields<GraphStyle>,
   ThemeColours: {
     appearance: 'Appearance', canvas: 'string', text: 'string', muted: 'string',
-    select: 'string', selectHalo: 'string', labelFills: 'string[]',
+    select: 'string', selectHalo: 'string', labelFills: 'string[]', amountFills: 'string[]',
   } satisfies Fields<ThemeColours>,
   Modifiers: { shift: 'boolean', ctrl: 'boolean', alt: 'boolean', meta: 'boolean' } satisfies Fields<Modifiers>,
   Target: { kind: 'TargetKind', id: 'string' } satisfies Fields<Target>,

@@ -359,3 +359,55 @@ fn nvl_caption_slots_below_aa_are_as_recorded() {
     assert_eq!(below(&dark, 3.), Vec::<usize>::new());
     assert_eq!(below(&light, 3.), Vec::<usize>::new());
 }
+
+/// NVL's caption contrast on the amounts scale, `h1` to `h4`, the fills of a
+/// node whose label is coloured by a number (issue #30), as recorded in
+/// `docs/design/tokens.md`, "NVL caption contrast (issue #123)", "Amounts".
+#[test]
+fn nvl_caption_contrast_on_amounts_is_as_recorded() {
+    let measured = |theme: &Theme| -> Vec<(&'static str, f32)> {
+        [theme.h1, theme.h2, theme.h3, theme.h4]
+            .into_iter()
+            .map(|fill| {
+                let (ink, ratio) = nvl_caption(fill);
+                (ink, (ratio * 10.).round() / 10.)
+            })
+            .collect()
+    };
+    assert_eq!(
+        measured(&Theme::dark()),
+        [
+            ("#FFFFFF", 6.9),
+            ("#1A1B1D", 4.2),
+            ("#1A1B1D", 7.2),
+            ("#1A1B1D", 11.8)
+        ]
+    );
+    assert_eq!(
+        measured(&Theme::light()),
+        [
+            ("#1A1B1D", 13.0),
+            ("#1A1B1D", 8.9),
+            ("#1A1B1D", 5.3),
+            ("#FFFFFF", 10.8)
+        ]
+    );
+    // None falls below 3 to 1; only h2 in dark falls below 4.5 to 1.
+    for theme in [Theme::dark(), Theme::light()] {
+        let below_aa: Vec<usize> = [theme.h1, theme.h2, theme.h3, theme.h4]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, fill)| {
+                let ratio = nvl_caption(*fill).1;
+                assert!(ratio >= 3., "{:?}", theme.appearance);
+                ratio < 4.5
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
+        let expected: &[usize] = match theme.appearance {
+            Appearance::Dark => &[2],
+            Appearance::Light => &[],
+        };
+        assert_eq!(below_aa, expected, "{:?}", theme.appearance);
+    }
+}

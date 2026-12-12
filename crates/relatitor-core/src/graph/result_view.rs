@@ -13,6 +13,9 @@
 //! `caption`, else its first label, else its id). The caption on the node is
 //! cut to [`CAPTION_MAX_CHARS`]; the full text is kept for the search.
 //!
+//! A caption the saved graph style chooses for a label (issue #30) wins over
+//! the inferred one.
+//!
 //! A node with several labels counts under its first label, the one that gives
 //! its colour (ADR-0017), in the legend; selecting a label selects every node
 //! that carries it.
@@ -20,8 +23,10 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::model::{GraphModel, Selection};
+use super::model::{GraphModel, LabelSlots, Selection};
+use super::style::{self, Legend};
 use crate::result::{self, ResultSet, Value};
+use crate::settings::DatabasePreferences;
 use crate::shell::{Selected, SelectedElements};
 
 /// The longest caption drawn on a node, in characters, the ellipsis included.
@@ -105,19 +110,40 @@ pub struct ResultGraph {
     pub model: GraphModel,
     /// Each node's full caption, by node id, for the search.
     pub captions: HashMap<String, String>,
+    /// What the legend shows for this graph (issue #30).
+    pub legend: Legend,
 }
 
 /// The graph of `rows`: every node and relationship in any cell, at any
-/// depth. Labels take colour slots by node count in this result (ADR-0017).
-/// A relationship whose start or end node is not in the result is left out.
-pub fn result_graph(rows: &ResultSet) -> ResultGraph {
-    graph_of(&rows.graph())
+/// depth. A relationship whose start or end node is not in the result is
+/// left out.
+///
+/// With a database's preferences, labels take their saved colour slots
+/// (ADR-0017), a label not in them is neutral, and the saved graph style is
+/// applied ([`style::apply_style`]): captions, sizes, widths and colour by a
+/// property. With none, as before the preferences are loaded or with no
+/// settings store, labels take slots by node count in this result.
+pub fn result_graph(rows: &ResultSet, prefs: Option<&DatabasePreferences>) -> ResultGraph {
+    graph_of(&rows.graph(), prefs)
 }
 
 /// The graph of the elements in `graph`. See [`result_graph`].
-pub fn graph_of(graph: &result::Graph) -> ResultGraph {
-    let mut model = GraphModel::from_result(graph);
-    let keys = caption_keys(graph);
+pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> ResultGraph {
+    let mut model = match prefs {
+        Some(prefs) => {
+            GraphModel::from_result_with(graph, LabelSlots::from_colours(&prefs.label_colours))
+        }
+        None => GraphModel::from_result(graph),
+    };
+    let mut keys = caption_keys(graph);
+    // A caption chosen in the style wins over the one inferred.
+    if let Some(prefs) = prefs {
+        for (label, style) in &prefs.graph_style.labels {
+            if let Some(key) = &style.caption {
+                keys.insert(label.clone(), key.clone());
+            }
+        }
+    }
     let mut captions = HashMap::with_capacity(graph.nodes.len());
     let mut changed = Vec::new();
     for node in &graph.nodes {
@@ -129,8 +155,8 @@ pub fn graph_of(graph: &result::Graph) -> ResultGraph {
             .labels
             .first()
             .and_then(|label| keys.get(label))
-            .and_then(|key| text_of(&node.properties, key))
-            .map_or_else(|| drawn.caption.clone(), str::to_owned);
+            .and_then(|key| caption_text(&node.properties, key))
+            .unwrap_or_else(|| drawn.caption.clone());
         let cut = truncate_caption(&full, CAPTION_MAX_CHARS);
         if cut != drawn.caption {
             let mut node = drawn.clone();
@@ -144,7 +170,24 @@ pub fn graph_of(graph: &result::Graph) -> ResultGraph {
             .update(changed, Vec::new())
             .expect("every node changed is in the model");
     }
-    ResultGraph { model, captions }
+    let colour_by = prefs.and_then(|p| style::apply_style(&mut model, graph, &p.graph_style));
+    let legend = style::legend_for(&model, colour_by.as_ref());
+    ResultGraph {
+        model,
+        captions,
+        legend,
+    }
+}
+
+/// A caption from property `key`: a string as it is, any other value as the
+/// table shows it. Empty text is no caption.
+fn caption_text(properties: &result::Map, key: &str) -> Option<String> {
+    match properties.get(key)? {
+        Value::String(s) if s.is_empty() => None,
+        Value::String(s) => Some(s.clone()),
+        Value::Null => None,
+        other => Some(result::table::cell_text(other)).filter(|t| !t.is_empty()),
+    }
 }
 
 /// One chip of the legend: a label, its colour slot and how many nodes it

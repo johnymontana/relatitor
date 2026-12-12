@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::graph::style::{Legend, label_slot};
 use relatitor_core::graph::{GraphModel, NodePosition, Selection};
 use relatitor_core::query::RunKind;
 use relatitor_core::settings::ThemeChoice;
@@ -213,7 +214,10 @@ fn a_result_of_paths_becomes_the_query_graph_with_label_slots(cx: &mut TestAppCo
         let tab = s.query.get(id).unwrap();
         (
             tab.views.graph.select_mode,
-            tab.views.graph.legend().to_vec(),
+            match tab.views.graph.legend() {
+                Legend::Labels(chips) => chips.clone(),
+                other => panic!("a legend of labels, not {other:?}"),
+            },
             tab.view,
         )
     });
@@ -222,8 +226,23 @@ fn a_result_of_paths_becomes_the_query_graph_with_label_slots(cx: &mut TestAppCo
     // One chip per label, most nodes first, each in the slot its nodes draw in.
     let labels: Vec<&str> = legend.iter().map(|c| c.label.as_str()).collect();
     assert!(labels == ["Person", "Company"] || labels == ["Company", "Person"]);
-    assert_eq!(legend[0].slot, 0);
-    assert_eq!(legend[1].slot, 1);
+    // The slots are the database's saved ones once the catalog has assigned
+    // them (issue #30), and by count in the result before.
+    let colours = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().label_colours().cloned()
+    });
+    match colours.filter(|c| !c.is_empty()) {
+        Some(colours) => {
+            for chip in &legend {
+                let want = label_slot(Some(&colours), std::slice::from_ref(&chip.label));
+                assert_eq!(chip.slot, want, "{}", chip.label);
+            }
+        }
+        None => {
+            assert_eq!(legend[0].slot, 0);
+            assert_eq!(legend[1].slot, 1);
+        }
+    }
     for chip in &legend {
         let want = if chip.label == "Person" {
             people
