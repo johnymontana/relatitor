@@ -1,7 +1,9 @@
 //! The status bar, as a value and drawn headless in the shell, in both themes.
 
+use std::path::PathBuf;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use relatitor_core::settings::ThemeChoice;
+use relatitor_core::settings::{STORE_FILE, ThemeChoice};
 use relatitor_core::shell::{STATUS_BAR_HEIGHT, Scope, ShellLayout};
 
 use super::*;
@@ -12,6 +14,14 @@ use crate::ui;
 const THEMES: [ThemeChoice; 2] = [ThemeChoice::Dark, ThemeChoice::Light];
 
 fn open(choice: ThemeChoice, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    open_with(choice, None, cx)
+}
+
+fn open_with(
+    choice: ThemeChoice,
+    store: Option<SettingsStore>,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
         theme::init_for_tests(choice, cx);
         ui::init(cx);
@@ -20,7 +30,7 @@ fn open(choice: ThemeChoice, cx: &mut TestAppContext) -> (Entity<Shell>, &mut Vi
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(
             ShellLayout::default(),
-            None,
+            store,
             crate::shell::SurfacePolicy::Never,
             window,
             cx,
@@ -195,4 +205,145 @@ fn a_message_shows_on_the_left(cx: &mut TestAppContext) {
         update(&shell, cx, |bar| bar.set_message(None));
         assert!(cx.debug_bounds("status-message").is_none(), "{choice:?}");
     }
+}
+
+/// One notice of each kind.
+fn every_notice() -> Vec<SettingsNotice> {
+    vec![
+        SettingsNotice::Locked {
+            path: PathBuf::from("settings.rl"),
+        },
+        SettingsNotice::NewerApp {
+            found: 9,
+            supported: 1,
+        },
+        SettingsNotice::NewerEngine {
+            message: "format 99".into(),
+        },
+        SettingsNotice::MovedAside {
+            moved_to: PathBuf::from("settings.rl.corrupt-1"),
+            reason: "not a store".into(),
+        },
+        SettingsNotice::Unavailable {
+            message: "permission denied".into(),
+        },
+    ]
+}
+
+fn set_message() -> StatusMessage {
+    StatusMessage {
+        text: "Something else".into(),
+        icon: Icon::Check,
+        tone: PillTone::Confirmed,
+    }
+}
+
+/// A new, empty folder for one test.
+fn temp_folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_settings_notice_is_shown_ahead_of_the_message() {
+    let mut bar = StatusBar::new();
+    assert_eq!(bar.shown_message(), None, "nothing set, nothing shown");
+    bar.set_message(Some(set_message()));
+    assert_eq!(bar.shown_message(), Some(set_message()));
+    for notice in every_notice() {
+        bar.set_settings_notice(Some(notice.clone()));
+        assert_eq!(bar.settings_notice(), Some(&notice));
+        let shown = bar.shown_message().expect("the notice");
+        assert_eq!(shown.text, SharedString::from(notice.message()));
+        assert_eq!(shown.icon, Icon::Warning, "{notice:?}");
+        assert_eq!(shown.tone, PillTone::Warning, "{notice:?}");
+        // The message set with set_message is kept, behind the notice.
+        assert_eq!(bar.message(), Some(&set_message()));
+    }
+    bar.set_settings_notice(None);
+    assert_eq!(bar.settings_notice(), None);
+    assert_eq!(bar.shown_message(), Some(set_message()));
+    bar.set_message(None);
+    assert_eq!(bar.shown_message(), None);
+}
+
+#[gpui::test]
+fn each_settings_notice_shows_on_the_left(cx: &mut TestAppContext) {
+    for choice in THEMES {
+        let mut app = cx.clone();
+        let (shell, cx) = open(choice, &mut app);
+        // No store, so no notice: nothing on the left.
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.status_bar().settings_notice().cloned()),
+            None
+        );
+        assert!(cx.debug_bounds("status-message").is_none(), "{choice:?}");
+        for notice in every_notice() {
+            update(&shell, cx, |bar| {
+                bar.set_settings_notice(Some(notice.clone()))
+            });
+            let bar = cx.debug_bounds("status-bar").unwrap();
+            let message = cx
+                .debug_bounds("status-message")
+                .unwrap_or_else(|| panic!("{choice:?} {notice:?} is not drawn"));
+            assert!(bar.contains(&message.center()), "{choice:?} {notice:?}");
+            assert!(message.left() < bar.center().x, "{choice:?} {notice:?}");
+            let engine = cx.debug_bounds("status-item-engine-version").unwrap();
+            assert!(message.right() <= engine.left(), "{choice:?} {notice:?}");
+        }
+        update(&shell, cx, |bar| bar.set_settings_notice(None));
+        assert!(cx.debug_bounds("status-message").is_none(), "{choice:?}");
+    }
+}
+
+#[gpui::test]
+fn a_notice_from_the_shells_store_shows_at_start(cx: &mut TestAppContext) {
+    for choice in THEMES {
+        // A store file that is not a store: the store moves it aside and says so.
+        let dir = temp_folder("status-notice");
+        let garbage: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(dir.join(STORE_FILE), &garbage).unwrap();
+
+        let mut app = cx.clone();
+        let (shell, cx) = open_with(choice, Some(SettingsStore::at(&dir)), &mut app);
+        let notice = shell.read_with(cx, |s, _| s.status_bar().settings_notice().cloned());
+        let Some(notice @ SettingsNotice::MovedAside { .. }) = notice else {
+            panic!("{choice:?}: {notice:?}");
+        };
+        let shown = shell.read_with(cx, |s, _| s.status_bar().shown_message());
+        assert_eq!(
+            shown.map(|m| m.text),
+            Some(SharedString::from(notice.message()))
+        );
+        assert!(cx.debug_bounds("status-message").is_some(), "{choice:?}");
+
+        // A refresh with the notice unchanged keeps it.
+        shell.update(cx, |s, cx| s.refresh_settings_notice(cx));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.status_bar().settings_notice().cloned()),
+            Some(notice)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[gpui::test]
+fn a_store_with_no_notice_changes_nothing(cx: &mut TestAppContext) {
+    let dir = temp_folder("status-no-notice");
+    let (shell, cx) = open_with(ThemeChoice::Dark, Some(SettingsStore::at(&dir)), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.status_bar().settings_notice().cloned()),
+        None
+    );
+    assert!(cx.debug_bounds("status-message").is_none());
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -5,7 +5,12 @@
 //! ```
 //!
 //! The left holds one message, in the muted colour, with an icon and a word when
-//! it carries a status tone (ADR-0018). The right holds items, each a pill: the
+//! it carries a status tone (ADR-0018). A notice from the settings store, such as
+//! the store being held by another process, comes first: while there is one, it
+//! is the message, with the warning icon and tone, ahead of any message set with
+//! [`StatusBar::set_message`] (issue #164). The shell reads the notice from its
+//! store when it starts, after each save and after a flush fails
+//! ([`Shell::refresh_settings_notice`]), never while drawing. The right holds items, each a pill: the
 //! engine version first, then what other issues add through [`StatusBar::add_item`]
 //! (the `relate` CLI items of issue #88). An item may run a registered action when
 //! clicked; the action is looked up in the action registry by id, so every click
@@ -21,6 +26,7 @@
 use std::fmt;
 
 use gpui::{Context, ElementId, SharedString, div, prelude::*, px};
+use relatitor_core::settings::{SettingsNotice, SettingsStore};
 use relatitor_core::shell::STATUS_BAR_HEIGHT;
 
 use crate::icons::{Icon, icon};
@@ -111,6 +117,7 @@ pub struct StatusMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusBar {
     message: Option<StatusMessage>,
+    settings_notice: Option<SettingsNotice>,
     items: Vec<StatusItem>,
 }
 
@@ -125,6 +132,7 @@ impl StatusBar {
     pub fn new() -> Self {
         Self {
             message: None,
+            settings_notice: None,
             items: vec![StatusItem::new(ENGINE_ITEM, engine_label())],
         }
     }
@@ -166,10 +174,35 @@ impl StatusBar {
         self.message = message;
     }
 
+    /// The settings store's notice the bar shows, if any.
+    pub fn settings_notice(&self) -> Option<&SettingsNotice> {
+        self.settings_notice.as_ref()
+    }
+
+    /// Shows the settings store's `notice` on the left, ahead of any message, or
+    /// clears it.
+    pub fn set_settings_notice(&mut self, notice: Option<SettingsNotice>) {
+        self.settings_notice = notice;
+    }
+
+    /// The message drawn on the left: the settings notice, with the warning icon
+    /// and tone, when there is one; otherwise the message set with
+    /// [`StatusBar::set_message`].
+    pub fn shown_message(&self) -> Option<StatusMessage> {
+        match &self.settings_notice {
+            Some(notice) => Some(StatusMessage {
+                text: notice.message().into(),
+                icon: Icon::Warning,
+                tone: PillTone::Warning,
+            }),
+            None => self.message.clone(),
+        }
+    }
+
     /// The bar.
     pub fn render(&self, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let message = self.message.clone().map(|message| {
+        let message = self.shown_message().map(|message| {
             let colour = match message.tone {
                 PillTone::Neutral => theme.muted,
                 PillTone::Confirmed => theme.ok,
@@ -218,6 +251,45 @@ impl StatusBar {
                     .gap(px(6.))
                     .children(items),
             )
+    }
+}
+
+impl Shell {
+    /// Reads the settings store's notice and shows it on the status bar, or
+    /// clears it, redrawing only when it changed. With no store there is no
+    /// notice. Reading the notice may read the store the first time, so this is
+    /// called at moments the shell chooses, not while drawing.
+    pub(crate) fn refresh_settings_notice(&mut self, cx: &mut Context<Self>) {
+        if self.read_settings_notice() {
+            cx.notify();
+        }
+    }
+
+    /// Waits, off the UI thread, for the saves queued so far, then refreshes the
+    /// notice. The store's thread gives up on a save after a few tries when
+    /// another process holds the store, and leaves a notice that says so.
+    pub(crate) fn refresh_settings_notice_after_save(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.persist.store.clone() else {
+            return;
+        };
+        let written = cx.background_spawn(async move { store.flush() });
+        cx.spawn(async move |this, cx| {
+            // A failed flush leaves the notice that says why.
+            written.await.ok();
+            this.update(cx, |this, cx| this.refresh_settings_notice(cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the store's notice on the bar. Returns whether it changed.
+    pub(super) fn read_settings_notice(&mut self) -> bool {
+        let notice = self.persist.store.as_ref().and_then(SettingsStore::notice);
+        if self.status.settings_notice() == notice.as_ref() {
+            return false;
+        }
+        self.status.set_settings_notice(notice);
+        true
     }
 }
 

@@ -161,7 +161,7 @@ impl Shell {
                 this.layout.window = Some(placement_of(window));
                 this.schedule_save(cx);
             }),
-            cx.on_app_quit(|this, _| {
+            cx.on_app_quit(|this, cx| {
                 this.save_now();
                 // Saves run on the settings store's thread; wait for them so the
                 // last layout is on disk before the process ends.
@@ -169,12 +169,13 @@ impl Shell {
                     && let Err(err) = store.flush()
                 {
                     log::warn!("shell: settings were not saved on quit: {err}");
+                    this.refresh_settings_notice(cx);
                 }
                 async {}
             }),
         ];
 
-        Self {
+        let mut shell = Self {
             focus_handle,
             route: Route::new(),
             layout: layout.sanitized(),
@@ -186,7 +187,11 @@ impl Shell {
             },
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
-        }
+        };
+        // The store was read before the window opened: a notice from that read
+        // shows from the first frame (issue #164).
+        shell.read_settings_notice();
+        shell
     }
 
     /// Keeps `subscription` for as long as the shell lives.
@@ -459,7 +464,11 @@ impl Shell {
         }
         self.persist.pending = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            this.update(cx, |this, _| this.save_now()).ok();
+            this.update(cx, |this, cx| {
+                this.save_now();
+                this.refresh_settings_notice_after_save(cx);
+            })
+            .ok();
         }));
     }
 
