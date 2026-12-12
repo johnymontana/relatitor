@@ -1,0 +1,777 @@
+//! The editor's tests: the editing rules on their own, then the editor driven
+//! through GPUI's headless test platform, which runs on every platform in CI.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    ClipboardItem, Entity, FocusHandle, Subscription, TestAppContext, VisualTestContext, font,
+};
+use relatitor_core::cypher::{ErrorPosition, TokenKind};
+use relatitor_core::settings::ThemeChoice;
+
+use super::buffer::{Change, EditorBuffer};
+use super::element::{error_range, line_runs, token_colour};
+use super::find::{find_all, next_from, previous_from};
+use super::history::{CAPACITY, COALESCE, Edit, UndoStack};
+use super::*;
+use crate::theme::{self, Theme};
+use crate::typography::MONO_FAMILY;
+
+/// The design brief's statement (`docs/design/screens.md`, section C).
+const BRIEF: &str = "MATCH (m:Message)-[:MENTIONS]->(e:Entity)\n\
+                     OPTIONAL MATCH (s:Statement)-[:ABOUT]->(e)\n\
+                     RETURN m, e, s LIMIT 25";
+
+/// A line with a string and a parameter.
+const WITH_STRING: &str = "WHERE e.name = 'Ada' AND m.id = $id";
+
+// ----- Buffer --------------------------------------------------------------------
+
+#[test]
+fn up_and_down_keep_the_goal_column() {
+    let mut buffer = EditorBuffer::new("MATCH (n)\nRETURN\nWITH n LIMIT 1");
+    buffer.move_to(8); // MATCH (n|)
+    buffer.down();
+    assert_eq!(
+        buffer.cursor(),
+        buffer.line_range(1).end,
+        "short line: its end"
+    );
+    buffer.down();
+    assert_eq!(
+        buffer.column_of(buffer.cursor()),
+        8,
+        "the goal column is kept"
+    );
+    buffer.up();
+    buffer.up();
+    assert_eq!(buffer.cursor(), 8);
+    buffer.up();
+    assert_eq!(
+        buffer.cursor(),
+        0,
+        "up from the first line goes to the start"
+    );
+    buffer.end();
+    buffer.down();
+    buffer.down();
+    buffer.down();
+    assert_eq!(buffer.cursor(), buffer.text().len());
+    buffer.move_to(2);
+    buffer.select_down();
+    assert_eq!(buffer.selected_text(), "TCH (n)\nRE");
+}
+
+#[test]
+fn arrows_move_by_grapheme_across_lines() {
+    let mut buffer = EditorBuffer::new("ae\u{301}\n🙂");
+    buffer.move_to(0);
+    buffer.right();
+    buffer.right();
+    assert_eq!(buffer.cursor(), 4, "past the combining accent");
+    buffer.right();
+    assert_eq!(buffer.line_of(buffer.cursor()), 1, "over the line break");
+    buffer.right();
+    assert_eq!(buffer.cursor(), buffer.text().len());
+    buffer.left();
+    buffer.left();
+    assert_eq!(buffer.cursor(), 4);
+}
+
+#[test]
+fn home_goes_to_the_indent_then_the_line_start() {
+    let mut buffer = EditorBuffer::new("MATCH (n)\n    RETURN n");
+    buffer.end();
+    buffer.home();
+    assert_eq!(&buffer.text()[buffer.cursor()..], "RETURN n");
+    buffer.home();
+    assert_eq!(buffer.column_of(buffer.cursor()), 0);
+    buffer.select_end();
+    assert_eq!(buffer.selected_text(), "    RETURN n");
+}
+
+#[test]
+fn pasted_line_breaks_become_newlines() {
+    let mut buffer = EditorBuffer::new("a\r\nb");
+    assert_eq!(buffer.text(), "a\nb");
+    buffer.replace(None, "\r\nc\rd");
+    assert_eq!(buffer.text(), "a\nb\nc\nd");
+    assert_eq!(buffer.line_count(), 4);
+    assert_eq!(buffer.line_text(3), "d");
+}
+
+#[test]
+fn composition_marks_then_commits() {
+    let mut buffer = EditorBuffer::new("AZ");
+    buffer.move_to(1);
+    buffer.replace_and_mark(None, "´", None);
+    assert_eq!(buffer.marked(), Some(1..3));
+    buffer.replace(None, "é");
+    assert_eq!(buffer.text(), "AéZ");
+    assert_eq!(buffer.marked(), None);
+    assert_eq!(buffer.cursor(), 3);
+}
+
+#[test]
+fn utf16_offsets_round_trip_on_several_lines() {
+    let buffer = EditorBuffer::new("e🙂\n漢");
+    assert_eq!(buffer.len_utf16(), 5);
+    assert_eq!(buffer.range_from_utf16(&(1..4)), 1..6);
+    assert_eq!(buffer.range_to_utf16(&(1..6)), 1..4);
+}
+
+#[test]
+fn a_double_click_selects_a_word() {
+    let buffer = EditorBuffer::new("MATCH (person)");
+    assert_eq!(buffer.word_at(9), 7..13);
+}
+
+// ----- History -------------------------------------------------------------------
+
+/// Applies `change` through `buffer` and records it.
+fn edit(
+    buffer: &mut EditorBuffer,
+    history: &mut UndoStack,
+    range: Option<std::ops::Range<usize>>,
+    text: &str,
+    typed: bool,
+    at: Instant,
+) {
+    let before = buffer.selection();
+    let change = buffer.replace(range, text);
+    history.push(Edit::new(change, before, buffer.selection(), typed, at));
+}
+
+fn undo(buffer: &mut EditorBuffer, history: &mut UndoStack) -> bool {
+    let Some(edit) = history.undo() else {
+        return false;
+    };
+    buffer.replace(Some(edit.inserted_range()), &edit.removed);
+    buffer.set_selection(edit.selection_before);
+    true
+}
+
+fn redo(buffer: &mut EditorBuffer, history: &mut UndoStack) -> bool {
+    let Some(edit) = history.redo() else {
+        return false;
+    };
+    buffer.replace(Some(edit.removed_range()), &edit.inserted);
+    buffer.set_selection(edit.selection_after);
+    true
+}
+
+#[test]
+fn two_hundred_edits_undo_and_redo() {
+    let start = "MATCH (n)\nRETURN n LIMIT 1";
+    let mut buffer = EditorBuffer::new(start);
+    let mut history = UndoStack::default();
+    let now = Instant::now();
+    for i in 0..200 {
+        // Inserts, replacements and deletions at different places.
+        let len = buffer.text().len();
+        let at = (i * 7) % (len + 1);
+        let at = (0..=at)
+            .rev()
+            .find(|&a| buffer.text().is_char_boundary(a))
+            .unwrap();
+        match i % 3 {
+            0 => edit(&mut buffer, &mut history, Some(at..at), "é", false, now),
+            1 => edit(&mut buffer, &mut history, Some(0..1), "x\n", false, now),
+            _ => {
+                let end = buffer.text()[at..]
+                    .chars()
+                    .next()
+                    .map_or(at, |c| at + c.len_utf8());
+                edit(&mut buffer, &mut history, Some(at..end), "", false, now)
+            }
+        }
+    }
+    let end = buffer.text().to_owned();
+    assert_ne!(end, start);
+    assert_eq!(history.len(), 200);
+    for _ in 0..200 {
+        assert!(undo(&mut buffer, &mut history));
+    }
+    assert!(!undo(&mut buffer, &mut history));
+    assert_eq!(buffer.text(), start);
+    for _ in 0..200 {
+        assert!(redo(&mut buffer, &mut history));
+    }
+    assert!(!redo(&mut buffer, &mut history));
+    assert_eq!(buffer.text(), end);
+}
+
+#[test]
+fn typing_coalesces_within_a_second() {
+    let mut buffer = EditorBuffer::new("");
+    let mut history = UndoStack::default();
+    let now = Instant::now();
+    for (i, c) in "RETURN".chars().enumerate() {
+        let at = now + Duration::from_millis(100 * i as u64);
+        edit(&mut buffer, &mut history, None, &c.to_string(), true, at);
+    }
+    assert_eq!(history.len(), 1, "one burst of typing is one entry");
+    // A Backspace of what was just typed joins it too.
+    let before = buffer.selection();
+    let change = buffer.backspace().unwrap();
+    history.push(Edit::new(change, before, buffer.selection(), true, now));
+    assert_eq!(history.len(), 1);
+    // A pause starts a new entry.
+    let later = now + COALESCE * 3;
+    edit(&mut buffer, &mut history, None, " 1", true, later);
+    assert_eq!(history.len(), 2);
+    // So does a moved cursor.
+    history.seal();
+    edit(&mut buffer, &mut history, None, "2", true, later);
+    assert_eq!(history.len(), 3);
+    // And an edit that was not typed.
+    edit(&mut buffer, &mut history, None, "3", false, later);
+    edit(&mut buffer, &mut history, None, "4", true, later);
+    assert_eq!(history.len(), 5);
+    assert_eq!(buffer.text(), "RETUR 1234");
+    while undo(&mut buffer, &mut history) {}
+    assert_eq!(buffer.text(), "");
+}
+
+#[test]
+fn backspaces_coalesce_and_a_new_edit_clears_redo() {
+    let mut buffer = EditorBuffer::new("RETURN 12345");
+    let mut history = UndoStack::default();
+    let now = Instant::now();
+    for _ in 0..3 {
+        let before = buffer.selection();
+        let change = buffer.backspace().unwrap();
+        history.push(Edit::new(change, before, buffer.selection(), true, now));
+    }
+    assert_eq!(history.len(), 1);
+    assert!(undo(&mut buffer, &mut history));
+    assert_eq!(buffer.text(), "RETURN 12345");
+    edit(&mut buffer, &mut history, None, "!", false, now);
+    assert!(
+        !redo(&mut buffer, &mut history),
+        "redo is gone after a new edit"
+    );
+}
+
+#[test]
+fn the_history_keeps_the_newest_edits() {
+    let mut buffer = EditorBuffer::new("");
+    let mut history = UndoStack::default();
+    for _ in 0..CAPACITY + 10 {
+        edit(&mut buffer, &mut history, None, "x", false, Instant::now());
+    }
+    assert_eq!(history.len(), CAPACITY);
+}
+
+#[test]
+fn changes_report_what_they_replaced() {
+    let mut buffer = EditorBuffer::new("RETURN 1");
+    let change = buffer.replace(Some(7..8), "42");
+    assert_eq!(
+        change,
+        Change {
+            start: 7,
+            removed: "1".into(),
+            inserted: "42".into()
+        }
+    );
+}
+
+// ----- Find, indent, comments -----------------------------------------------------
+
+#[test]
+fn find_ignores_case_and_wraps() {
+    let text = "MATCH (n) WHERE n.name = 'Émile' RETURN n.NAME, 'émile'";
+    assert_eq!(find_all(text, "name", false).len(), 2);
+    assert_eq!(find_all(text, "name", true).len(), 1);
+    let accents = find_all(text, "ÉMILE", false);
+    assert_eq!(accents.len(), 2);
+    assert_eq!(&text[accents[1].clone()], "émile");
+    assert!(find_all(text, "", false).is_empty());
+    let matches = find_all(text, "n", true);
+    assert_eq!(next_from(&matches, 0), Some(0));
+    assert_eq!(
+        next_from(&matches, text.len()),
+        Some(0),
+        "wraps to the first"
+    );
+    assert_eq!(
+        previous_from(&matches, 0),
+        Some(matches.len() - 1),
+        "wraps to the last"
+    );
+    assert_eq!(next_from(&[], 0), None);
+}
+
+#[test]
+fn enter_keeps_the_indent_and_adds_one_after_an_open_bracket() {
+    let mut buffer = EditorBuffer::new("  MATCH (n");
+    assert_eq!(indent::newline(&buffer), "\n    ");
+    buffer = EditorBuffer::new("  RETURN n");
+    assert_eq!(indent::newline(&buffer), "\n  ");
+    // A bracket in a string or a comment does not count; a closed one neither.
+    buffer = EditorBuffer::new("WHERE n.x = '(' // [");
+    assert_eq!(indent::newline(&buffer), "\n");
+    buffer = EditorBuffer::new("RETURN [1, {a: (2)}]");
+    assert_eq!(indent::newline(&buffer), "\n");
+    buffer = EditorBuffer::new("CALL {");
+    assert_eq!(indent::newline(&buffer), "\n  ");
+}
+
+#[test]
+fn tab_indents_selected_lines_and_shift_tab_outdents() {
+    let mut buffer = EditorBuffer::new("MATCH (n)\nWHERE n.x = 1\n\nRETURN n");
+    buffer.move_to(2);
+    buffer.select_to(buffer.text().len());
+    let edit = indent::indent(&buffer);
+    buffer.replace(Some(edit.range.clone()), &edit.text);
+    assert_eq!(buffer.text(), "  MATCH (n)\n  WHERE n.x = 1\n\n  RETURN n");
+    assert_eq!(edit.selection, 4..buffer.text().len());
+    buffer.set_selection(edit.selection);
+    let edit = indent::outdent(&buffer).unwrap();
+    buffer.replace(Some(edit.range), &edit.text);
+    assert_eq!(buffer.text(), "MATCH (n)\nWHERE n.x = 1\n\nRETURN n");
+    // Nothing to take off.
+    buffer.move_to(0);
+    assert_eq!(indent::outdent(&buffer), None);
+    // With no selection, Tab inserts spaces to the next unit.
+    buffer.move_to(1);
+    assert_eq!(indent::tab_spaces(&buffer), " ");
+    buffer.move_to(2);
+    assert_eq!(indent::tab_spaces(&buffer), "  ");
+}
+
+#[test]
+fn a_selection_ending_at_a_line_start_leaves_that_line() {
+    let mut buffer = EditorBuffer::new("a\nb\nc");
+    buffer.move_to(0);
+    buffer.select_to(4); // "a\nb\n"
+    assert_eq!(indent::selected_lines(&buffer), 0..2);
+}
+
+#[test]
+fn comments_toggle_on_every_selected_line() {
+    let mut buffer = EditorBuffer::new("  MATCH (n)\n\n    RETURN n");
+    buffer.select_all();
+    let edit = comment::toggle_comment(&buffer).unwrap();
+    buffer.replace(Some(edit.range), &edit.text);
+    assert_eq!(buffer.text(), "  // MATCH (n)\n\n  //   RETURN n");
+    buffer.select_all();
+    let edit = comment::toggle_comment(&buffer).unwrap();
+    buffer.replace(Some(edit.range), &edit.text);
+    assert_eq!(buffer.text(), "  MATCH (n)\n\n    RETURN n");
+    // A line commented without a space loses just the marker.
+    let mut buffer = EditorBuffer::new("//RETURN 1");
+    let edit = comment::toggle_comment(&buffer).unwrap();
+    buffer.replace(Some(edit.range), &edit.text);
+    assert_eq!(buffer.text(), "RETURN 1");
+    // The cursor moves with its text.
+    let mut buffer = EditorBuffer::new("RETURN 1");
+    buffer.move_to(3);
+    let edit = comment::toggle_comment(&buffer).unwrap();
+    assert_eq!(edit.selection, 6..6);
+    assert_eq!(comment::toggle_comment(&EditorBuffer::new("\n  \n")), None);
+}
+
+// ----- Highlighting ---------------------------------------------------------------
+
+/// The colour of each run of `text`'s first line, with the run's text.
+fn coloured(text: &str, theme: &Theme) -> Vec<(String, gpui::Hsla)> {
+    let tokens = relatitor_core::cypher::tokenize(text);
+    let buffer = EditorBuffer::new(text);
+    let mut out = Vec::new();
+    for line in 0..buffer.line_count() {
+        let range = buffer.line_range(line);
+        let mut at = range.start;
+        for run in line_runs(text, &tokens, range, None, None, &font(MONO_FAMILY), theme) {
+            out.push((text[at..at + run.len].to_owned(), run.color));
+            at += run.len;
+        }
+    }
+    out
+}
+
+fn colour_of(runs: &[(String, gpui::Hsla)], text: &str) -> gpui::Hsla {
+    runs.iter()
+        .find(|(t, _)| t == text)
+        .unwrap_or_else(|| panic!("no run {text:?}"))
+        .1
+}
+
+/// The acceptance criterion: the example highlights with distinct colours for
+/// keywords, labels, strings and parameters, in both themes. Strings and
+/// parameters share the note colour, as the issue and the brief set them.
+#[test]
+fn the_example_highlights_with_distinct_colours_in_both_themes() {
+    for theme in [Theme::dark(), Theme::light()] {
+        let runs = coloured(&format!("{BRIEF}\n{WITH_STRING}"), &theme);
+        let keyword = colour_of(&runs, "MATCH");
+        let label = colour_of(&runs, "Message");
+        let relationship = colour_of(&runs, "MENTIONS");
+        let string = colour_of(&runs, "'Ada'");
+        let parameter = colour_of(&runs, "$id");
+        let plain = colour_of(&runs, "m");
+        assert_eq!(keyword, colour_of(&runs, "OPTIONAL"));
+        assert_eq!(keyword, colour_of(&runs, "LIMIT"));
+        assert_eq!(label, relationship);
+        assert_eq!(string, parameter);
+        let distinct = [keyword, label, string, plain];
+        for (i, a) in distinct.iter().enumerate() {
+            for b in &distinct[i + 1..] {
+                assert_ne!(a, b, "{:?}: {distinct:?}", theme.appearance);
+            }
+        }
+        assert_eq!(keyword, theme.accent.into());
+        assert_eq!(label, theme.ok.into());
+        assert_eq!(string, theme.note.into());
+        assert_eq!(plain, theme.text.into());
+    }
+}
+
+#[test]
+fn every_kind_has_a_role_colour() {
+    let theme = Theme::dark();
+    assert_eq!(token_colour(TokenKind::Comment, &theme), theme.muted);
+    assert_eq!(token_colour(TokenKind::Number, &theme), theme.note);
+    assert_eq!(token_colour(TokenKind::Property, &theme), theme.text);
+}
+
+#[test]
+fn the_error_is_underlined_under_its_token() {
+    let theme = Theme::light();
+    let text = "MATCH (n RETURN n";
+    let tokens = relatitor_core::cypher::tokenize(text);
+    let at = text.find("RETURN").unwrap();
+    let error = error_range(text, &tokens, at);
+    assert_eq!(&text[error.clone()], "RETURN");
+    let runs = line_runs(
+        text,
+        &tokens,
+        0..text.len(),
+        None,
+        Some(error),
+        &font(MONO_FAMILY),
+        &theme,
+    );
+    let mut offset = 0;
+    let mut underlined = String::new();
+    for run in &runs {
+        if let Some(underline) = &run.underline {
+            assert!(underline.wavy);
+            assert_eq!(underline.color, Some(theme.danger.into()));
+            underlined.push_str(&text[offset..offset + run.len]);
+        }
+        offset += run.len;
+    }
+    assert_eq!(underlined, "RETURN");
+    // At the end of the input, the last token; on an empty text, nothing.
+    let text = "RETURN 1 +";
+    let tokens = relatitor_core::cypher::tokenize(text);
+    assert_eq!(error_range(text, &tokens, text.len()), 9..10);
+    assert_eq!(error_range("", &[], 0), 0..0);
+}
+
+#[test]
+fn runs_cut_at_the_composing_text() {
+    let theme = Theme::dark();
+    let text = "RETURN abc";
+    let tokens = relatitor_core::cypher::tokenize(text);
+    let runs = line_runs(
+        text,
+        &tokens,
+        0..text.len(),
+        Some(8..9),
+        None,
+        &font(MONO_FAMILY),
+        &theme,
+    );
+    let lens: Vec<usize> = runs.iter().map(|run| run.len).collect();
+    assert_eq!(lens, [6, 1, 1, 1, 1]);
+    assert!(runs[3].underline.is_some_and(|u| !u.wavy));
+}
+
+// ----- Keys and registry ------------------------------------------------------------
+
+#[test]
+fn every_key_is_bound_in_an_editor_context() {
+    for binding in key_bindings() {
+        let context = binding.predicate().expect("a context").to_string();
+        assert!(context == CONTEXT || context == FIND_CONTEXT, "{context}");
+    }
+}
+
+#[test]
+fn run_is_registered_as_a_global_command_shortcut() {
+    let mut registry = crate::shell::ActionRegistry::new();
+    register_actions(&mut registry).unwrap();
+    let run = registry.get("query.run").expect("query.run");
+    let shortcut = run.primary_shortcut().unwrap();
+    assert_eq!(shortcut.context, None);
+    assert!(shortcut.keys.ends_with("-enter"));
+    assert!(matches!(
+        run.maps_to,
+        crate::shell::MapsTo::Relate("relate query")
+    ));
+    assert!(crate::shell::registry().get("query.run").is_some());
+    assert_eq!(registered_key_bindings().len(), 1);
+}
+
+// ----- The editor, headless ---------------------------------------------------------
+
+/// A window with the editor, inside a focus scope, and a tab stop after it.
+struct Host {
+    focus_handle: FocusHandle,
+    after: FocusHandle,
+    editor: Entity<CodeEditor>,
+    events: Vec<EditorEvent>,
+    _events: Subscription,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::focus_scope(div().track_focus(&self.focus_handle))
+            .size_full()
+            .child(self.editor.clone())
+            .child(div().id("after").track_focus(&self.after).child("after"))
+    }
+}
+
+/// The command key on this platform, with `key`.
+fn command(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("cmd-{key}")
+    } else {
+        format!("ctrl-{key}")
+    }
+}
+
+fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Host>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        crate::ui::init(cx);
+        cx.bind_keys(registered_key_bindings());
+    });
+    let text = text.to_owned();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| CodeEditor::new(cx).with_text(&text));
+        let subscription = cx.subscribe(&editor, |host: &mut Host, _, event: &EditorEvent, _| {
+            host.events.push(*event)
+        });
+        let focus_handle = cx.focus_handle();
+        window.focus(&editor.focus_handle(cx), cx);
+        Host {
+            focus_handle,
+            after: cx.focus_handle().tab_index(0).tab_stop(true),
+            editor,
+            events: Vec::new(),
+            _events: subscription,
+        }
+    });
+    cx.run_until_parked();
+    (host, cx)
+}
+
+fn editor(host: &Entity<Host>, cx: &mut VisualTestContext) -> Entity<CodeEditor> {
+    host.read_with(cx, |host, _| host.editor.clone())
+}
+
+fn text(host: &Entity<Host>, cx: &mut VisualTestContext) -> String {
+    let editor = editor(host, cx);
+    editor.read_with(cx, |editor, _| editor.text().to_owned())
+}
+
+fn runs(host: &Entity<Host>, cx: &mut VisualTestContext) -> usize {
+    host.read_with(cx, |host, _| {
+        host.events
+            .iter()
+            .filter(|event| **event == EditorEvent::Run)
+            .count()
+    })
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[gpui::test]
+fn typing_goes_through_the_input_handler(cx: &mut TestAppContext) {
+    let (host, cx) = open("", cx);
+    cx.simulate_input("RETURN");
+    cx.simulate_keystrokes("space");
+    cx.simulate_input("$n");
+    assert_eq!(text(&host, cx), "RETURN $n");
+    cx.simulate_keystrokes("left backspace");
+    assert_eq!(text(&host, cx), "RETURN n");
+    cx.simulate_keystrokes("home");
+    cx.simulate_input("WITH");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&host, cx), "WITH\nRETURN n");
+    let changed = host.read_with(cx, |host, _| host.events.contains(&EditorEvent::Changed));
+    assert!(changed);
+}
+
+#[gpui::test]
+fn copy_cut_and_paste_use_the_clipboard(cx: &mut TestAppContext) {
+    let (host, cx) = open("MATCH (n)\nRETURN n", cx);
+    cx.simulate_keystrokes(&command("a"));
+    cx.simulate_keystrokes(&command("c"));
+    assert_eq!(clipboard(cx).as_deref(), Some("MATCH (n)\nRETURN n"));
+    cx.simulate_keystrokes("home shift-end");
+    cx.simulate_keystrokes(&command("x"));
+    assert_eq!(clipboard(cx).as_deref(), Some("RETURN n"));
+    assert_eq!(text(&host, cx), "MATCH (n)\n");
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("WITH n\r\n".into())));
+    cx.simulate_keystrokes(&command("v"));
+    assert_eq!(text(&host, cx), "MATCH (n)\nWITH n\n", "CRLF becomes LF");
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(text(&host, cx), "MATCH (n)\n");
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(
+        text(&host, cx),
+        "MATCH (n)\nRETURN n",
+        "the cut is undone too"
+    );
+}
+
+#[gpui::test]
+fn undo_and_redo_cover_more_than_a_hundred_edits(cx: &mut TestAppContext) {
+    let (host, cx) = open("RETURN ", cx);
+    for _ in 0..120 {
+        cx.simulate_input("x");
+        // Moving the cursor ends the burst, so each character is its own edit.
+        cx.simulate_keystrokes("left right");
+    }
+    let typed = format!("RETURN {}", "x".repeat(120));
+    assert_eq!(text(&host, cx), typed);
+    let editor = editor(&host, cx);
+    assert_eq!(editor.read_with(cx, |e, _| e.undo_depth()), 120);
+    let redo = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-y"
+    };
+    for _ in 0..120 {
+        cx.simulate_keystrokes(&command("z"));
+    }
+    assert_eq!(text(&host, cx), "RETURN ");
+    for _ in 0..120 {
+        cx.simulate_keystrokes(redo);
+    }
+    assert_eq!(text(&host, cx), typed);
+}
+
+#[gpui::test]
+fn run_fires_only_while_the_editor_has_the_focus(cx: &mut TestAppContext) {
+    let (host, cx) = open("RETURN 1", cx);
+    cx.simulate_keystrokes(&command("enter"));
+    assert_eq!(runs(&host, cx), 1);
+    host.update_in(cx, |host, window, cx| window.focus(&host.focus_handle, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&command("enter"));
+    assert_eq!(runs(&host, cx), 1, "not focused: no run");
+    assert_eq!(text(&host, cx), "RETURN 1");
+}
+
+/// ADR-0010: the editor's plain keys do nothing while it does not have the
+/// focus.
+#[gpui::test]
+fn plain_keys_do_nothing_without_the_focus(cx: &mut TestAppContext) {
+    let (host, cx) = open("RETURN 1", cx);
+    host.update_in(cx, |host, window, cx| window.focus(&host.focus_handle, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("backspace delete left right up down home end enter");
+    cx.simulate_input("x");
+    assert_eq!(text(&host, cx), "RETURN 1");
+    let editor = editor(&host, cx);
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 8);
+}
+
+#[gpui::test]
+fn tab_indents_and_escape_then_tab_leaves(cx: &mut TestAppContext) {
+    let (host, cx) = open("RETURN 1", cx);
+    cx.simulate_keystrokes("home tab");
+    assert_eq!(text(&host, cx), "  RETURN 1");
+    cx.simulate_keystrokes("escape tab");
+    assert_eq!(
+        text(&host, cx),
+        "  RETURN 1",
+        "the second Tab did not indent"
+    );
+    let after = host.read_with(cx, |host, _| host.after.clone());
+    assert!(cx.update(|window, _| after.is_focused(window)));
+}
+
+#[gpui::test]
+fn the_comment_shortcut_toggles_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let (host, cx) = open("MATCH (n)\nRETURN n", cx);
+    cx.simulate_keystrokes(&command("a"));
+    cx.simulate_keystrokes(&command("/"));
+    assert_eq!(text(&host, cx), "// MATCH (n)\n// RETURN n");
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(text(&host, cx), "MATCH (n)\nRETURN n");
+}
+
+#[gpui::test]
+fn find_selects_matches_and_escape_returns(cx: &mut TestAppContext) {
+    let (host, cx) = open("MATCH (n)\nRETURN n.name, n.age", cx);
+    let editor = editor(&host, cx);
+    cx.simulate_keystrokes(&command("f"));
+    assert!(editor.read_with(cx, |e, _| e.is_finding()));
+    cx.simulate_input("n.");
+    let (count, current) = editor.read_with(cx, |e, _| {
+        let (matches, current) = e.find_matches();
+        (matches.len(), current)
+    });
+    assert_eq!((count, current), (2, Some(0)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(editor.read_with(cx, |e, _| e.find_matches().1), Some(1));
+    cx.simulate_keystrokes("shift-enter");
+    assert_eq!(editor.read_with(cx, |e, _| e.find_matches().1), Some(0));
+    let selected = editor.read_with(cx, |e, _| e.selection());
+    assert_eq!(&text(&host, cx)[selected], "n.");
+    cx.simulate_keystrokes("escape");
+    assert!(!editor.read_with(cx, |e, _| e.is_finding()));
+    let focus = editor.read_with(cx, |e, cx| e.focus_handle(cx));
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    // Typing replaces the found text: the find put the selection there.
+    cx.simulate_input("m.");
+    assert_eq!(text(&host, cx), "MATCH (n)\nRETURN m.name, n.age");
+}
+
+#[gpui::test]
+fn an_edit_clears_the_syntax_error(cx: &mut TestAppContext) {
+    let (host, cx) = open("MATCH (n RETURN n", cx);
+    let editor = editor(&host, cx);
+    editor.update(cx, |editor, cx| {
+        let text = editor.text().to_owned();
+        editor.set_syntax_error(
+            Some(SyntaxError {
+                position: ErrorPosition::at_offset(&text, 9),
+                message: "parse error".into(),
+            }),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.syntax_error().is_some()));
+    cx.simulate_input(")");
+    assert!(editor.read_with(cx, |e, _| e.syntax_error().is_none()));
+}
+
+#[gpui::test]
+fn the_api_for_completion_inserts_at_the_cursor(cx: &mut TestAppContext) {
+    let (host, cx) = open("MATCH (n:)", cx);
+    let editor = editor(&host, cx);
+    cx.simulate_keystrokes("left");
+    editor.update(cx, |editor, cx| {
+        assert_eq!(editor.cursor(), 9);
+        editor.insert_at_cursor("Person", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&host, cx), "MATCH (n:Person)");
+    assert!(editor.read_with(cx, |e, _| e.cursor_bounds()).is_some());
+    editor.update(cx, |editor, cx| editor.set_text("RETURN 1", cx));
+    assert_eq!(text(&host, cx), "RETURN 1");
+    cx.simulate_keystrokes(&command("z"));
+    assert_eq!(text(&host, cx), "MATCH (n:Person)");
+}

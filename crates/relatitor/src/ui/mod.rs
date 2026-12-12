@@ -24,6 +24,7 @@
 //! | Pill: neutral, confirmed, warning, danger; icon or dot | [`pill`] | `pills` |
 //! | Tab bar: primary and secondary | [`tab_bar`] | `tabs` |
 //! | Text input | [`text_input`] | `inputs` |
+//! | Cypher editor: highlighting, find, undo, syntax errors | [`code_editor`] | `editor` |
 //! | Search field | [`search_field`] | `inputs` |
 //! | Switch | [`switch`] | `toggles` |
 //! | Segmented control | [`segmented`] | `toggles` |
@@ -41,6 +42,7 @@
 //! | Virtualized table: sticky header, column widths | [`virtual_table`] | `lists` |
 
 pub mod button;
+pub mod code_editor;
 pub mod context_menu;
 pub mod empty_state;
 pub mod interaction;
@@ -87,6 +89,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", FocusPrevious, Some(FOCUS_SCOPE_CONTEXT)),
     ];
     bindings.extend(text_input::key_bindings());
+    bindings.extend(code_editor::key_bindings());
     bindings.extend(context_menu::key_bindings());
     bindings.extend(popover::key_bindings());
     bindings.extend(split_panel::key_bindings());

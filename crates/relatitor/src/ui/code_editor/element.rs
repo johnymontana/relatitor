@@ -1,0 +1,391 @@
+//! Draws the editor: the line-number gutter, the current line, find matches,
+//! the selection, matching brackets, each line of highlighted text, the syntax
+//! error's underline and the caret. It registers the input handler while the
+//! editor has the focus.
+//!
+//! Each line is shaped with `shape_line` in the mono style (Fira Code, with
+//! ligatures; GPUI has no letter spacing), one text run per token piece. The
+//! colours follow the design brief: keywords in the accent, labels and
+//! relationship types in the confirmed green, strings, parameters and numbers
+//! in the note colour, comments muted, everything else in the text colour.
+
+use std::ops::Range;
+
+use gpui::{
+    App, BorderStyle, Bounds, ElementId, ElementInputHandler, Entity, Font, GlobalElementId, Hsla,
+    LayoutId, PaintQuad, Pixels, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, outline, point, prelude::*, px, relative, size,
+};
+use relatitor_core::cypher::{Token, TokenKind, matching_bracket};
+
+use crate::theme::{ActiveTheme, Theme, with_alpha};
+
+use super::{CodeEditor, Layout, PADDING_Y};
+
+/// Space between the line numbers and the text.
+const GUTTER_GAP: f32 = 12.;
+/// Space before the line numbers.
+const GUTTER_LEFT: f32 = 8.;
+
+/// The colour a token is drawn in (ADR-0016: role tokens only).
+pub fn token_colour(kind: TokenKind, theme: &Theme) -> Rgba {
+    match kind {
+        TokenKind::Keyword => theme.accent,
+        TokenKind::Label | TokenKind::RelationshipType => theme.ok,
+        TokenKind::String | TokenKind::Parameter | TokenKind::Number => theme.note,
+        TokenKind::Comment => theme.muted,
+        TokenKind::Property
+        | TokenKind::Identifier
+        | TokenKind::Punctuation
+        | TokenKind::Whitespace
+        | TokenKind::Unknown => theme.text,
+    }
+}
+
+/// The bytes the syntax error's underline covers: the token at `offset`, or
+/// the last one before it when `offset` is on a space or at the end, or one
+/// character.
+pub fn error_range(text: &str, tokens: &[Token], offset: usize) -> Range<usize> {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let significant = |token: &&Token| token.kind != TokenKind::Whitespace;
+    if let Some(token) = tokens
+        .iter()
+        .filter(significant)
+        .find(|token| token.range.contains(&offset))
+    {
+        return token.range.clone();
+    }
+    if let Some(token) = tokens
+        .iter()
+        .filter(significant)
+        .rfind(|token| token.range.end <= offset)
+        && !text[token.range.end..offset].contains('\n')
+    {
+        return token.range.clone();
+    }
+    let len = text[offset.min(text.len())..]
+        .chars()
+        .next()
+        .map_or(0, char::len_utf8);
+    offset..offset + len
+}
+
+/// The text runs for the bytes `line` of `text`: one per piece of a token, cut
+/// where the composing text or the error underline starts or ends.
+pub fn line_runs(
+    text: &str,
+    tokens: &[Token],
+    line: Range<usize>,
+    marked: Option<Range<usize>>,
+    error: Option<Range<usize>>,
+    font: &Font,
+    theme: &Theme,
+) -> Vec<TextRun> {
+    let first = tokens.partition_point(|token| token.range.end <= line.start);
+    let mut runs = Vec::new();
+    for token in tokens[first..]
+        .iter()
+        .take_while(|token| token.range.start < line.end)
+    {
+        let piece = token.range.start.max(line.start)..token.range.end.min(line.end);
+        let mut cuts = vec![piece.start, piece.end];
+        for range in [&marked, &error].into_iter().flatten() {
+            for at in [range.start, range.end] {
+                if piece.start < at && at < piece.end {
+                    cuts.push(at);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let colour = token_colour(token.kind, theme);
+        for pair in cuts.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let inside = |range: &Option<Range<usize>>| {
+                range
+                    .as_ref()
+                    .is_some_and(|range| range.start <= start && end <= range.end)
+            };
+            let underline = if inside(&error) {
+                Some(UnderlineStyle {
+                    thickness: px(1.5),
+                    color: Some(theme.danger.into()),
+                    wavy: true,
+                })
+            } else if inside(&marked) {
+                Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(colour.into()),
+                    wavy: false,
+                })
+            } else {
+                None
+            };
+            runs.push(TextRun {
+                len: end - start,
+                font: font.clone(),
+                color: colour.into(),
+                background_color: None,
+                underline,
+                strikethrough: None,
+            });
+        }
+    }
+    debug_assert_eq!(
+        runs.iter().map(|run| run.len).sum::<usize>(),
+        line.len(),
+        "the runs cover {:?}",
+        &text[line.clone()]
+    );
+    runs
+}
+
+/// The editor's text, as an element.
+pub struct EditorElement {
+    pub editor: Entity<CodeEditor>,
+    pub focused: bool,
+}
+
+pub struct Prepaint {
+    lines: Vec<ShapedLine>,
+    numbers: Vec<(Pixels, ShapedLine)>,
+    text_left: Pixels,
+    line_height: Pixels,
+    under: Vec<PaintQuad>,
+    caret: Option<PaintQuad>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let lines = self.editor.read(cx).buffer.line_count();
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = (window.line_height() * lines as f32 + px(2. * PADDING_Y)).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = cx.theme().clone();
+        let editor = self.editor.read(cx);
+        let buffer = &editor.buffer;
+        let text = buffer.text();
+        let style = window.text_style();
+        let font = style.font();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let line_count = buffer.line_count();
+        let shape = |window: &mut Window, text: String, runs: &[TextRun]| {
+            window
+                .text_system()
+                .shape_line(SharedString::from(text), font_size, runs, None)
+        };
+
+        // The gutter fits the widest line number, and at least two digits.
+        let digits = line_count.to_string().len().max(2);
+        let number_run = |len: usize| TextRun {
+            len,
+            font: font.clone(),
+            color: theme.muted.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let widest = shape(window, "0".repeat(digits), &[number_run(digits)]).width;
+        let gutter_right = bounds.left() + px(GUTTER_LEFT) + widest;
+        let text_left = gutter_right + px(GUTTER_GAP);
+        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
+
+        let error = editor
+            .syntax_error
+            .as_ref()
+            .map(|error| error_range(text, &editor.tokens, error.position.offset));
+        let marked = buffer.marked();
+        let mut lines = Vec::with_capacity(line_count);
+        let mut numbers = Vec::with_capacity(line_count);
+        for line in 0..line_count {
+            let range = buffer.line_range(line);
+            let runs = line_runs(
+                text,
+                &editor.tokens,
+                range.clone(),
+                marked.clone(),
+                error.clone(),
+                &font,
+                &theme,
+            );
+            lines.push(shape(window, text[range].to_owned(), &runs));
+            let label = (line + 1).to_string();
+            let shaped = shape(window, label.clone(), &[number_run(label.len())]);
+            numbers.push((gutter_right - shaped.width, shaped));
+        }
+
+        // Rectangles over `range`, one per line it is on; a line break inside
+        // the range shows as a little width past the line's end.
+        let char_width = widest / digits as f32;
+        let spans = |range: &Range<usize>| -> Vec<Bounds<Pixels>> {
+            let first = buffer.line_of(range.start);
+            let last = buffer.line_of(range.end);
+            (first..=last)
+                .map(|line| {
+                    let line_range = buffer.line_range(line);
+                    let start = range.start.max(line_range.start) - line_range.start;
+                    let end = range.end.min(line_range.end) - line_range.start;
+                    let shaped = &lines[line];
+                    let mut right = shaped.x_for_index(end);
+                    if range.end > line_range.end {
+                        right += char_width / 2.;
+                    }
+                    Bounds::from_corners(
+                        point(text_left + shaped.x_for_index(start), top(line)),
+                        point(text_left + right, top(line) + line_height),
+                    )
+                })
+                .collect()
+        };
+
+        let mut under = Vec::new();
+        let selection = buffer.selection();
+        let cursor = buffer.cursor();
+        let cursor_line = buffer.line_of(cursor);
+        if self.focused && selection.is_empty() {
+            under.push(fill(
+                Bounds::from_corners(
+                    point(bounds.left(), top(cursor_line)),
+                    point(bounds.right(), top(cursor_line) + line_height),
+                ),
+                with_alpha(theme.accent, 0.06),
+            ));
+        }
+        for (index, found) in editor.find.matches.iter().enumerate() {
+            for each in spans(found) {
+                under.push(fill(each, theme.select_wash));
+                if editor.find.current == Some(index) {
+                    under.push(outline(each, theme.select, BorderStyle::Solid));
+                }
+            }
+        }
+        if !selection.is_empty() {
+            for each in spans(&selection) {
+                under.push(fill(each, with_alpha(theme.accent, 0.3)));
+            }
+        }
+        if self.focused
+            && selection.is_empty()
+            && let Some(other) = matching_bracket(&editor.tokens, text, cursor)
+            && let Some(here) = matching_bracket(&editor.tokens, text, other)
+        {
+            for at in [here, other] {
+                for each in spans(&(at..at + 1)) {
+                    under.push(outline(each, theme.muted, BorderStyle::Solid));
+                }
+            }
+        }
+
+        let caret = self.focused.then(|| {
+            let line_start = buffer.line_range(cursor_line).start;
+            let x = lines[cursor_line].x_for_index(cursor - line_start);
+            fill(
+                Bounds::new(
+                    point(text_left + x, top(cursor_line)),
+                    size(px(1.5), line_height),
+                ),
+                Hsla::from(theme.accent),
+            )
+        });
+
+        Prepaint {
+            lines,
+            numbers,
+            text_left,
+            line_height,
+            under,
+            caret,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.editor.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        for quad in prepaint.under.drain(..) {
+            window.paint_quad(quad);
+        }
+        let line_height = prepaint.line_height;
+        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
+        for (line, (x, number)) in prepaint.numbers.iter().enumerate() {
+            if let Err(err) = number.paint(
+                point(*x, top(line)),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                log::warn!("code editor: could not paint a line number: {err}");
+            }
+        }
+        for (line, shaped) in prepaint.lines.iter().enumerate() {
+            if let Err(err) = shaped.paint(
+                point(prepaint.text_left, top(line)),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                log::warn!("code editor: could not paint a line: {err}");
+            }
+        }
+        if let Some(caret) = prepaint.caret.take() {
+            window.paint_quad(caret);
+        }
+        let layout = Layout {
+            bounds,
+            text_left: prepaint.text_left,
+            line_height,
+            lines: std::mem::take(&mut prepaint.lines),
+        };
+        self.editor
+            .update(cx, |editor, _| editor.layout = Some(layout));
+    }
+}
