@@ -26,13 +26,22 @@
 //! GPUI's `uniform_list` measures one row each frame to learn the row height; the
 //! list asks it to measure the first row in view, so no row outside the view is
 //! built.
+//!
+//! Nested scrolling (issue #155): GPUI 0.3.0 gives a scroll event to every scroll
+//! container under the pointer, so a list inside a scrolling panel would move both.
+//! The list's root stops a mainly vertical scroll event once the rows have taken it:
+//! the root registers its listener before the rows paint theirs, and the bubble
+//! phase runs listeners in reverse order, so the rows scroll first. The event stops
+//! even at the list's top or bottom; the panel does not take over. A mainly sideways
+//! event goes on, so a scroller around the list, such as a [`super::virtual_table`]'s,
+//! still gets it.
 
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, ElementId, EntityId, FocusHandle, KeyBinding, ListAlignment, ListOffset,
-    ListState, Pixels, UniformListScrollHandle, Window, actions, div, list, point, prelude::*, px,
-    uniform_list,
+    ListState, Pixels, Point, UniformListScrollHandle, Window, actions, div, list, point,
+    prelude::*, px, uniform_list,
 };
 
 use crate::theme::ActiveTheme;
@@ -107,6 +116,12 @@ pub fn page_rows(viewport: f32, row_height: f32) -> usize {
 /// The furthest a list can scroll, in pixels: its content less the viewport.
 pub fn max_scroll(count: usize, row_height: f32, viewport: f32) -> f32 {
     (count as f32 * row_height - viewport).max(0.)
+}
+
+/// Whether a scroll of `delta` is mainly up or down: the list keeps it from the
+/// scrollers around it. A mainly sideways one, or a diagonal at 45 degrees, goes on.
+fn mainly_vertical(delta: Point<Pixels>) -> bool {
+    delta.y.abs() > delta.x.abs()
 }
 
 /// A movement the keys ask for.
@@ -440,6 +455,12 @@ impl RenderOnce for VirtualList {
             .on_action({
                 let step = on_step(state, Step::Bottom, view);
                 move |_: &ScrollToBottom, window, cx| step(window, cx)
+            })
+            // Runs after the rows have scrolled (see the module documentation).
+            .on_scroll(|event, window, cx| {
+                if mainly_vertical(event.delta.pixel_delta(window.line_height())) {
+                    cx.stop_propagation();
+                }
             })
             .child(rows)
     }

@@ -3,11 +3,15 @@
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
-use gpui::{Context, Entity, FocusHandle, Render, TestAppContext, VisualTestContext};
+use gpui::{
+    Context, Entity, FocusHandle, Render, ScrollDelta, ScrollEvent, ScrollHandle, TestAppContext,
+    VisualTestContext, canvas,
+};
 use relatitor_core::settings::ThemeChoice;
 
 use super::*;
 use crate::theme;
+use crate::ui::virtual_table::{Column, VirtualTable};
 
 #[test]
 fn visible_rows_cover_the_viewport_and_no_more() {
@@ -272,4 +276,198 @@ fn the_keys_scroll_a_measured_list(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home");
     cx.run_until_parked();
     assert_eq!(first_visible(&harness, cx), 0);
+}
+
+#[test]
+fn only_a_mainly_vertical_scroll_is_kept_from_the_scrollers_around() {
+    assert!(mainly_vertical(point(px(0.), px(-200.))));
+    assert!(mainly_vertical(point(px(3.), px(-4.))));
+    assert!(!mainly_vertical(point(px(-100.), px(0.))));
+    assert!(!mainly_vertical(point(px(-4.), px(3.))));
+    // A diagonal at 45 degrees, or no movement at all, goes on.
+    assert!(!mainly_vertical(point(px(5.), px(5.))));
+    assert!(!mainly_vertical(point(px(0.), px(0.))));
+}
+
+/// What the nested test view puts inside its scrolling panel.
+#[derive(Clone, Copy, PartialEq)]
+enum Inner {
+    List,
+    Table,
+}
+
+/// A panel 500 px tall that scrolls up and down, holding 100 px of space, a list
+/// or a table 300 px tall and 600 px wide, then 600 px more of space. The list
+/// sits from 100 to 400 px down the window.
+struct Nested {
+    inner: Inner,
+    state: VirtualListState,
+    panel: ScrollHandle,
+    /// Where the first column of the first row in view was drawn, left edge.
+    first_cell_x: Rc<RefCell<Option<Pixels>>>,
+}
+
+/// The table's columns: 20 of 90 px, 1,800 px in all, three times its width.
+const TABLE_COLUMNS: usize = 20;
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let inner = match self.inner {
+            Inner::List => VirtualList::new("list", &self.state, |ix, _, _| {
+                // A measured list can scroll only as far as the rows it has
+                // measured, so the last row in view must reach past the bottom.
+                div().w_full().h(px(measured_height(ix))).into_any_element()
+            })
+            .into_any_element(),
+            Inner::Table => {
+                let first_cell_x = self.first_cell_x.clone();
+                let columns: Vec<Column> = (0..TABLE_COLUMNS)
+                    .map(|col| Column::new(format!("c{col}"), px(90.)))
+                    .collect();
+                VirtualTable::new("table", &self.state, columns, move |_, col, _, _| {
+                    let first_cell_x = first_cell_x.clone();
+                    canvas(
+                        move |bounds, _, _| {
+                            if col == 0 {
+                                *first_cell_x.borrow_mut() = Some(bounds.origin.x);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .size_full()
+                    .into_any_element()
+                })
+                .into_any_element()
+            }
+        };
+        div().size_full().child(
+            div()
+                .id("panel")
+                .w(px(600.))
+                .h(px(500.))
+                .overflow_y_scroll()
+                .track_scroll(&self.panel)
+                .child(div().h(px(100.)).flex_none())
+                .child(
+                    div()
+                        .w(px(600.))
+                        .h(px(300.))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(inner),
+                )
+                .child(div().h(px(600.)).flex_none()),
+        )
+    }
+}
+
+fn open_nested(
+    inner: Inner,
+    state: VirtualListState,
+    cx: &mut TestAppContext,
+) -> (Entity<Nested>, &mut VisualTestContext) {
+    cx.update(|cx| theme::init_for_tests(ThemeChoice::Light, cx));
+    let (nested, cx) = cx.add_window_view(|_, _| Nested {
+        inner,
+        state,
+        panel: ScrollHandle::new(),
+        first_cell_x: Rc::default(),
+    });
+    cx.run_until_parked();
+    (nested, cx)
+}
+
+/// Scrolls by `delta` pixels with the pointer at `at`, then lets the view redraw.
+fn wheel(cx: &mut VisualTestContext, at: (f32, f32), delta: (f32, f32)) {
+    cx.simulate_event(ScrollEvent {
+        position: point(px(at.0), px(at.1)),
+        delta: ScrollDelta::Pixels(point(px(delta.0), px(delta.1))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+fn panel_offset(nested: &Entity<Nested>, cx: &mut VisualTestContext) -> Point<Pixels> {
+    nested.read_with(cx, |n, _| n.panel.offset())
+}
+
+fn nested_first_visible(nested: &Entity<Nested>, cx: &mut VisualTestContext) -> usize {
+    nested.read_with(cx, |n, _| n.state.first_visible())
+}
+
+fn first_cell_x(nested: &Entity<Nested>, cx: &mut VisualTestContext) -> Pixels {
+    nested
+        .read_with(cx, |n, _| *n.first_cell_x.borrow())
+        .expect("the first column was drawn")
+}
+
+/// The pointer over the list.
+const OVER_LIST: (f32, f32) = (300., 250.);
+/// The pointer over the panel, above the list.
+const OVER_PANEL: (f32, f32) = (300., 50.);
+
+#[gpui::test]
+fn a_scroll_over_a_fixed_list_leaves_the_panel_where_it_was(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(Inner::List, VirtualListState::fixed(10_000, px(20.)), cx);
+    wheel(cx, OVER_LIST, (0., -200.));
+    assert_eq!(nested_first_visible(&nested, cx), 10, "the list scrolled");
+    assert_eq!(
+        panel_offset(&nested, cx),
+        Point::default(),
+        "the panel did not"
+    );
+    // Back to the top and past it: the list stops there and the panel stays put.
+    wheel(cx, OVER_LIST, (0., 1_000.));
+    assert_eq!(nested_first_visible(&nested, cx), 0);
+    assert_eq!(panel_offset(&nested, cx), Point::default());
+}
+
+#[gpui::test]
+fn a_scroll_over_a_measured_list_leaves_the_panel_where_it_was(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(Inner::List, VirtualListState::measured(10_000), cx);
+    wheel(cx, OVER_LIST, (0., -200.));
+    assert!(nested_first_visible(&nested, cx) > 0, "the list scrolled");
+    assert_eq!(
+        panel_offset(&nested, cx),
+        Point::default(),
+        "the panel did not"
+    );
+}
+
+#[gpui::test]
+fn a_scroll_over_the_panel_outside_the_list_scrolls_the_panel(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(Inner::List, VirtualListState::fixed(10_000, px(20.)), cx);
+    wheel(cx, OVER_PANEL, (0., -40.));
+    assert_eq!(panel_offset(&nested, cx), point(px(0.), px(-40.)));
+    assert_eq!(
+        nested_first_visible(&nested, cx),
+        0,
+        "the list did not move"
+    );
+}
+
+#[gpui::test]
+fn a_table_in_a_scrolling_panel_scrolls_sideways_and_keeps_up_and_down(cx: &mut TestAppContext) {
+    let (nested, cx) = open_nested(Inner::Table, VirtualListState::fixed(10_000, px(20.)), cx);
+    let left = first_cell_x(&nested, cx);
+
+    // Sideways over the rows: the table's columns move left, the rows do not.
+    wheel(cx, OVER_LIST, (-100., 0.));
+    assert_eq!(
+        first_cell_x(&nested, cx),
+        left - px(100.),
+        "the table scrolled sideways"
+    );
+    assert_eq!(
+        nested_first_visible(&nested, cx),
+        0,
+        "the rows did not move"
+    );
+
+    // Up and down over the rows: the rows move, the panel does not.
+    let panel = panel_offset(&nested, cx);
+    wheel(cx, OVER_LIST, (0., -200.));
+    assert_eq!(nested_first_visible(&nested, cx), 10, "the rows scrolled");
+    assert_eq!(panel_offset(&nested, cx), panel, "the panel did not");
 }
