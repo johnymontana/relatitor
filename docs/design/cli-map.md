@@ -2,7 +2,7 @@
 
 Every action in Relatitor maps to something Relate already does (ADR-0007). This table is that mapping. Verified against Relate v1.6.0.
 
-The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`.
+The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`. It moves to the status bar when that is built (ADR-0049).
 
 | Relate | In Relatitor | Milestone |
 |---|---|---|
@@ -10,7 +10,7 @@ The milestone column says when a row is planned, not that it is built. No row is
 | `relate query · --param · --mode envelope` | The query workspace. The envelope's column types drive typed result tables. | M1 |
 | `EXPLAIN · PROFILE · notifications` | A Plan tab with each notification and its remedy shown beside the query. Also the validation step behind Ask. | M1 |
 | `--read-only[=snapshot\|live]` | The default way to open. Live follows another process's commits as they land. | M1 |
-| `--safe · --timeout · --max-rows` | Guardrail switches in the query toolbar. | M1 |
+| `--safe · --timeout · --max-rows` | Guardrail switches in the query toolbar. The timeout is always on; the row limit is a display limit (ADR-0048). | M1 |
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · db.stats.retrieve` | Overview and Schema tabs, property profiles, the findings list. | M1 |
 | `--namespace · SHOW SETTINGS` | Namespace switcher and a settings viewer. | M1 |
 | `db.ontology.get · set · drop · apply` | Ontology studio. Needs the ontology preview enabled at open. | M3 |
@@ -25,7 +25,7 @@ The milestone column says when a row is planned, not that it is built. No row is
 | `relate import · --check` | Import wizard for CSV and Parquet with a dry run that reports counts and the resolved schema. | M6 |
 | `relate pull · relate push --dry-run` | Sync panel for Neo4j and Aura with the push plan shown before anything is sent. | M6 |
 | `relate run · relate extension` | Extension runner: git-to-graph, fs-to-graph and others build a new database from a source. | M6 |
-| `relate upgrade --check · relate skill check` | Engine version and agent skill status in the status bar. | M6 |
+| `relate upgrade --check · relate skill check` | Engine version, CLI version, upgrade check and agent skill status in the status bar (ADR-0049). | M6 |
 
 ## Rows with no published crate
 
@@ -37,6 +37,6 @@ The app embeds the Relate engine crates (ADR-0005, ADR-0045), and most rows abov
 - `relate run` and `relate extension`
 - `relate upgrade --check` and `relate skill check`
 
-How the app reaches the first four is an open decision (ADR-0045, "Not decided here"). No issue for them should start until it is made. The last row has the same gap (`docs/architecture.md`, "Gaps between the Rust API and the CLI").
+The app reaches all five through the installed `relate` CLI, run as a subprocess behind a small trait in the core (ADR-0046). It checks `relate --version` against the engine version and reports a mismatch, reads only machine output (`--json` or `--mode envelope`), passes values as arguments, never interpolated, and serves on loopback only (ADR-0040).
 
-`--max-rows` is a CLI flag, not an engine option. The app keeps the row limit itself, after the engine has produced every row.
+`--max-rows` is a CLI flag, not an engine option. The app keeps the row limit itself, after the engine has produced every row, so it is a display limit ("Show first N rows"), not protection. The statement timeout is always on (ADR-0048).

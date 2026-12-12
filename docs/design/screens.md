@@ -8,9 +8,10 @@ Numbers quoted here came from the sample databases used during design. They illu
 
 One window. Three scopes share it: the fleet, one database, one element.
 
-- **Title bar.** Window controls, the app icon and name, a search field ("Search this database", Cmd-K opens the command palette), and a pill showing the engine version (for example `Relate v1.6.0`).
-- **Rail** (far left, icons only). Fleet home, current database, Ask (global panel), and settings at the bottom.
-- **Database header.** Breadcrumb `Fleet / <database name>` and the mode pill: `Read-only · snapshot`, `Read-only · live` or `Editing`. The pill is always visible (ADR-0006).
+- **Title bar.** Window controls, the app icon and name, and a search field ("Search this database", Cmd-K opens the command palette).
+- **Rail** (far left, icons only). Fleet home, current database, Ask, and settings at the bottom. Ask opens the global Ask panel on the right, in the inspector's place, from any screen (ADR-0032).
+- **Database header.** Breadcrumb `Fleet / <database name>` and the mode pill: `Read-only · snapshot`, `Read-only · live` or `Editing`. The pill is always visible (ADR-0006). `Editing` uses the warning tone. `Read-only · live` has its own accent, an accent role to be chosen in the issue, so that it is not mistaken for a frozen snapshot. `Read-only · snapshot` is neutral. Each keeps its icon and its word.
+- **Status bar** (a thin bar at the bottom of the window). The engine version (for example `Relate v1.6.0`), the `relate` CLI version, the upgrade check and skill status (ADR-0049, issue #88). It raises the minimum window height.
 - **Tabs** per database: Overview, Query, Ask, Explore, Ontology, Schema, Operate.
 - **Explore** holds the lenses as a second row of tabs: Graph, Table, Map, Time, Vectors, Reader. A lens is offered only when the data supports it (ADR-0020).
 - **Inspector** (right panel). The selected node, relationship or type: label chip, properties with typed values, vector pictures, actions, relationships.
@@ -23,7 +24,8 @@ One window. Three scopes share it: the fleet, one database, one element.
 - On macOS the shell draws the title bar under the system window buttons. On Windows and Linux the system title bar stays and the shell's row sits under it.
 - The database header also holds buttons that show or hide the sidebar and the inspector. Until a database can be opened (issue #17) the breadcrumb reads `Fleet / No database open`.
 - Each tab, fleet home and the Ask panel show an empty state naming the milestone that builds them. Query shows a sample graph on the graph surface. Not built yet: the Explore lens row, the command palette (the search field shows ⌘K as a hint only, issue #36) and every setting except the theme switch.
-- Not settled by this design: the tone of the mode pill and where the global Ask panel goes. The build shows `Editing` in the warning tone and both read-only modes as neutral, each with an icon, and puts the Ask panel in the inspector's place. These are open questions for the owner.
+- The title bar shows the engine version as a pill. It moves to the status bar when the status bar is built (ADR-0049, issue #134), and the minimum window size above is restated then.
+- The build shows `Editing` in the warning tone and both read-only modes as neutral, each with an icon, and puts the Ask panel in the inspector's place. The owner settled both on 2026-12-11: the Ask panel stays there, and `Read-only · live` gets its own accent (see the database header above).
 - The shortcuts the build binds are in `key_bindings` in `crates/relatitor/src/shell/mod.rs`. Each carries a modifier (ADR-0010). The shortcut map is issue #36.
 
 ## A. Fleet home
@@ -33,6 +35,7 @@ The first screen. Every database Relatitor knows about, with facts read from sto
 - A table: name, path, form (directory, `.rl`, markdown vault), snapshot format, size, node and relationship counts, last checkpoint, status, tags.
 - Status per database: idle, writer active, served on a port, or a markdown vault that has not been bootstrapped.
 - A database with an active writer is shown as locked. Its counts come from the last checkpoint and it is never opened.
+- The cold metadata read has no counts for JSON and Markdown codec stores. Their counts show as unknown until the store is opened; listing never opens it (ADR-0037, ADR-0006).
 - Databases that share a name are grouped automatically. A group can be selected as a whole and sent to Compare.
 - Tags the user sets sit on top of the grouping.
 - A preview panel for the selected row: counts, labels, index and constraint catalog, all from the last checkpoint.
@@ -42,7 +45,7 @@ The first screen. Every database Relatitor knows about, with facts read from sto
 
 The summary of one store, with no query typed. ADR-0041.
 
-- Headline counts: nodes, relationships, labels, relationship types, indexes, constraints, size, format.
+- Headline counts: nodes, relationships, labels, relationship types, indexes, constraints, size, format. For a JSON or Markdown codec store the counts show as unknown until the store is opened (ADR-0037).
 - Schema graph: labels as nodes and relationship types as edges, drawn on the graph surface.
 - Catalog: indexes (range, point, vector, fulltext) and constraints, with their state.
 - Findings panel in four groups: duplicates and near-duplicates, misplaced or missing data, query and index health, structure oddities. Each finding names what it found, how many, and offers a query that shows the evidence.
@@ -53,10 +56,11 @@ The summary of one store, with no query typed. ADR-0041.
 The Neo4j Browser job. ADR-0031.
 
 - **Editor.** Cypher with highlighting (keywords, labels, relationship types, strings, parameters), line numbers, and completion drawn from the schema. Fira Code with ligatures.
-- **Toolbar.** Run (Cmd-Enter), Explain, Profile, Params, then guardrail pills: statement timeout (default 30 s), safe mode (refuses an unbounded `MATCH`), row limit, and the session namespace.
+- **Toolbar.** Run (Cmd-Enter), Explain, Profile, Params, then guardrail pills: statement timeout (default 30 s, always on; its length can change), safe mode (refuses an unbounded `MATCH`, on by default), row limit (a display limit labelled "Show first N rows", default 1,000), and the session namespace. The timeout and Stop protect the app; the row limit does not bound memory. Changing safe mode reopens the store, says the snapshot was refreshed, and is refused while a statement runs (ADR-0048).
 - **Result tabs.** Graph, Table, Plan, Raw. A status line gives nodes, relationships and elapsed time.
-- **Graph result.** Drawn by NVL. Legend chips per label with counts. Tools: zoom, fit, select, search. Selecting a node fills the inspector and draws the selection ring.
-- **Table result.** Virtualized, with cells drawn by type.
+- **Graph result.** Drawn by NVL. Legend chips per label with counts. Tools: zoom, fit, select, search. Selecting a node fills the inspector and draws the selection ring. A click on the graph that closes a context menu only closes the menu; it does not also act on the graph (ADR-0011, issue #121).
+- **One graph surface per database.** The Query result and the Overview schema graph share the database's one graph surface. Switching tab redraws it from Rust's model; switching database keeps each database's viewport and layout (ADR-0047).
+- **Table result.** Virtualized, with cells drawn by type. In M1 a point value shows a locator dot on a tiny built-in world outline; the full basemap arrives in M2 ([basemap.md](basemap.md)).
 - **Plan.** The operator tree with each notification and its remedy beside the query.
 - **History and pins.** One result at a time. History lists past statements. A result can be pinned into its own tab.
 - **Styling.** Colour and caption per label, size by a property, colour by a property, relationship width and caption. Saved per database.
@@ -84,7 +88,7 @@ ADR-0032, ADR-0033, ADR-0034.
 - A statement that writes stops with an approval prompt that shows the statement.
 - A line stating what is sent: schema and ontology only by default, with per-database switches for sample values and result rows.
 - Follow-up questions keep the conversation. "New question" starts clean.
-- The same panel is available globally from the rail.
+- The same panel is available globally from the rail. It opens on the right, in the inspector's place, from any screen. The Ask tab stays the full-size view (ADR-0032).
 
 ## F. Ontology studio
 

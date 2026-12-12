@@ -1,0 +1,43 @@
+---
+type: ADR
+id: ADR-0048
+number: 48
+title: "The row limit is a display limit, and a statement timeout is always on"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 1
+IN_AREA:
+  - "[[Area/query]]"
+DEPENDS_ON:
+  - "[[ADR/0031-query-workspace]]"
+  - "[[ADR/0045-pin-the-engine-crates]]"
+---
+# ADR-0048: The row limit is a display limit, and a statement timeout is always on
+
+## Context
+
+ADR-0031 puts a statement timeout, safe mode and a row limit on by default, so that an exploratory query cannot hang the app. M0 found how the engine behaves (ADR-0045, `docs/architecture.md`, "Sessions"):
+
+- The engine has no row limit. It produces every row, and the app keeps the first ones. The row limit does not bound memory.
+- Safe mode can only be set when a store is opened. Changing it opens the store again.
+- The design set a 30 s timeout and safe mode on, but no row limit number. M0 chose 1,000 (issue #7).
+
+So the row limit protects nothing, and with safe mode off nothing but the timeout and Stop bounds a statement.
+
+The owner decided on 2026-12-11, after M0. This ADR amends ADR-0031 in part: it keeps ADR-0031's guardrails and says what each one does. ADR-0031 stays accepted.
+
+## Decision
+
+- **Row limit.** The app's row limit only trims what is kept and shown. It does not bound memory. The UI labels it as a display limit ("Show first N rows"), never as protection.
+- **Timeout.** A statement timeout is always on, also when safe mode is off. The user can change its length but cannot remove it. The timeout and Stop are the protection.
+- **Defaults.** Timeout 30 s, safe mode on, row limit 1,000.
+- **Safe mode.** It can only be set when a store is opened, so turning it on or off reopens the store, and the app tells the user the snapshot was refreshed. The change is refused while a statement runs.
+
+## Consequences
+
+- ADR-0031's "a statement timeout, safe mode and a row limit are on by default" stands. The timeout is now also never off.
+- A large result still costs memory up to the end of the statement. The timeout and Stop end it.
+- An upstream request for an engine option that limits rows may be filed separately. This ADR does not record that one was filed.

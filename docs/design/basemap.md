@@ -4,6 +4,10 @@ The Map lens draws a basemap that ships inside the app. Decisions: ADR-0021 (sou
 
 Everything on this page was measured on 11 Dec 2026 from the Natural Earth 1:10m downloads, versions 5.0.0 to 5.1.2.
 
+## Before the basemap: a locator in M1
+
+Decided by the owner on 11 Dec 2026. In M1 a point value shows a locator dot on a tiny built-in world outline, in a table cell or the inspector. The outline is a small simplified file derived from Natural Earth (public domain). The typed-values issue (#26) adds it once the owner approves the source download. The full basemap described below still arrives in M2.
+
 ## Source
 
 Natural Earth, 1:10m, cultural and physical vectors. The data is in the public domain. No permission or attribution is required. The app credits it with "Made with Natural Earth".

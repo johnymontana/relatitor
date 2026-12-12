@@ -72,9 +72,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # GPUI needs X11, Wayland, xkbcommon, Vulkan, fontconfig, freetype and ALSA
-      # headers. WebKitGTK 4.1 and GTK 3 are for wry on Linux (ADR-0008, ADR-0012).
-      # wry is a macOS-only dependency so far, so they are installed ahead of the
-      # Linux graph surface host and nothing built here uses them yet.
+      # headers. GTK 3 and WebKitGTK 4.1 are not installed: wry is a macOS-only
+      # dependency so far and nothing built here uses them. The Linux graph surface
+      # host (issue #75) adds libgtk-3-dev and libwebkit2gtk-4.1-dev back (ADR-0008).
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |
@@ -91,9 +91,7 @@ jobs:
             libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
-            libzstd-dev \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev
+            libzstd-dev
 
       # The channel is read from rust-toolchain.toml, so the pin lives in one place.
       - name: Install the Rust toolchain

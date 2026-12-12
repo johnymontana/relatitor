@@ -33,3 +33,4 @@ Phase 2 is tracked as two milestones: lenses and operate first, Ask and ontology
 - GitHub milestones M0 to M6 follow this order.
 - Moving an item between phases is a new ADR that supersedes this one.
 - 2026-12-11, the GitHub milestones are M0 Foundations, M1 One database, read-only (phase 1), M2 Lenses and operate and M3 Ask and ontology (phase 2), M4 Editing (phase 3), M5 Fleet (phase 4), and M6 Import, sync, web and more lenses (phase 5). All 16 M0 issues (#1 to #16) are closed.
+- 2026-12-11, ADR-0050 amends phase 1. M1 is verified on macOS only, and the first Windows build (the Windows graph host, #37, and the Windows half of packaging, #38) moves to phase 2, in M2. ADR-0050 also puts the action registry skeleton at the start of M1 and the hands-on input pass (#119) before popup and in-page editing work. The rest of this decision stands.

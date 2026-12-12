@@ -39,3 +39,4 @@ Ask is a tab in each database and a global panel. Follow-up questions keep the c
 
 - A question never changes data by surprise.
 - The trace teaches the schema and lets the user correct the model.
+- 2026-12-11, the owner settled where the global panel goes. Ask in the rail opens a global Ask panel on the right, in the inspector's place, from any screen. The Ask tab of a database stays the full-size view.

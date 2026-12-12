@@ -14,15 +14,25 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. No screen beyond the shell exists yet. Each tab and panel shows what it will hold and the milestone that builds it. M1 is next.
 
-Settled: the 45 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
+Settled: the 51 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
+
+Settled by the owner on 11 Dec 2026, after M0:
+
+- Serve, import, Neo4j pull and push, extensions, and the upgrade and skill checks run through the `relate` CLI as a subprocess (ADR-0046).
+- One graph surface per open database (ADR-0047).
+- The row limit is a display limit, default 1,000; a statement timeout is always on, default 30 s; safe mode is on by default (ADR-0048).
+- The shell has a status bar, and the engine version pill moves there (ADR-0049, [screens.md](screens.md), "Shell").
+- M1 is verified on macOS only; the action registry skeleton and the settings store come first; the hands-on input pass comes before popup and in-page editing work (ADR-0050).
+- The app's settings, recents and per-database data move from `settings.json` to a single-file Relate store at the start of M1 (ADR-0051).
+- Mode pill tones, and the global Ask panel in the inspector's place ([screens.md](screens.md), "Shell"; ADR-0006, ADR-0032).
+- A click that closes a context menu over the graph only closes the menu (ADR-0011).
+- On macOS, Control-letter keys count as plain keys while the graph page has focus (ADR-0010).
+- Counts show as unknown for JSON and Markdown codec stores until opened (ADR-0037).
+- In M1 a point value shows a locator on a tiny world outline ([basemap.md](basemap.md)).
 
 Open, for the owner:
 
-- How the app reaches serve, import, Neo4j pull and push, and extensions, which Relate 1.6.0 offers only in its CLI (ADR-0045). Due before the M2 serve work.
-- Two shell choices the M0 build made and this design does not settle: the `Editing` mode pill is in the warning tone while both read-only modes are neutral, and Ask in the rail opens its panel in the inspector's place. See [screens.md](screens.md), "Shell".
 - The shortcut map. The M0 shell binds shortcuts for tabs, panels and settings; the full map is issue #36.
-- Where the engine version shows. [screens.md](screens.md) puts it in a title bar pill, which M0 built. ADR-0005, [cli-map.md](cli-map.md) and issue #88 speak of a status bar, which no screen describes.
-- The default row limit. The design sets a 30 s timeout and safe mode on, but no row limit number. M0 chose 1,000 (issue #7).
 - Checks with real input on macOS: keys, pointer and popups over the graph (ADR-0010, ADR-0011, issue #119), and copy, paste and undo in text fields inside the graph page (issue #120).
 - Map work the ADRs leave for later: the binary tier format (issue #46), the near-miss rule for shading (ADR-0024), name matching for places that are areas (ADR-0025) and street-level detail (ADR-0022, issue #100).
 
@@ -42,5 +52,7 @@ The mockups used sample databases wherever real numbers were available: an agent
 ## The illustrated brief
 
 The brief itself is one HTML page with mockups of every screen in both themes: [`design/relatitor-design-brief/index.html`](../../design/relatitor-design-brief/index.html). Download it and open it in a browser, and use the Theme switch in its top bar to see either theme.
+
+The brief is frozen at Draft 6. It embeds the Relate mascot as inline SVG, by the owner's approval of publishing it (ADR-0043, ADR-0044); the app never uses the mascot. Changes since Draft 6 are made in the files in this folder, which are the source of truth.
 
 The files in this folder carry the same decisions and layouts in words. Where they differ from the brief, these files and the ADRs win. In particular, the brief's list "What these decisions leave open" was settled on 11 Dec 2026: the palette (ADR-0017, ADR-0018), the light theme choices (ADR-0016, ADR-0018), the map range and basemap defaults (ADR-0022) and places that are areas (ADR-0025). The "five earlier defaults" it lists are decided too: the selection ring (ADR-0018), week start (ADR-0026), Vectors lens sampling (ADR-0027), corrections in the source reader (ADR-0030) and the ontology preview (ADR-0035). The check of native popups over the graph on macOS is partly done: see ADR-0011's Consequences for what spike #15 confirmed and what still needs a person with a real pointer and keyboard (issue #119). The brief's architecture section says results across databases are "merged"; ADR-0039 stacks them and does no joins.

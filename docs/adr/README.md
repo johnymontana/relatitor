@@ -41,14 +41,17 @@ DEPENDS_ON:
 - `status` is `proposed`, `accepted` or `superseded`.
 - `phases` lists the build phases the decision shapes: 0 is foundations, 1 to 5 are the phases in ADR-0042.
 - Relationships are frontmatter keys holding wikilinks: `IN_AREA` to an area, `DEPENDS_ON` and `SUPERSEDES` to other ADRs.
+- `DEPENDS_ON` is optional. A root decision that rests on no other ADR leaves it out.
 
 ## Rules
 
 1. Take the next free number. Never reuse or renumber.
 2. Do not change the decision of an accepted ADR. Write a new one with `SUPERSEDES`, and set the old one's status to `superseded`.
-3. Write the body under Context, Decision and Consequences. Cite other ADRs by id in the text, since wikilinks do not render on GitHub.
-4. Add the new ADR to the index below.
-5. Never open this folder with Relate for writing. Always pass `--read-only`, so that no manifest is written here.
+3. A new ADR that changes only part of an earlier one amends it. It lists the earlier ADR under `DEPENDS_ON` and says in its Context which part it changes. The earlier ADR stays `accepted` and gets a dated line naming the new one. ADR-0044 does this for ADR-0043, and ADR-0048 and ADR-0050 for ADR-0031 and ADR-0042.
+4. Later facts and refinements go under Consequences as a dated line, in one format: `- YYYY-MM-DD, ...`. For example `- 2026-12-11, built in #8 (PR #109).` The Decision text is never rewritten.
+5. Write the body under Context, Decision and Consequences. Cite other ADRs by id in the text, since wikilinks do not render on GitHub.
+6. Add the new ADR to the index below.
+7. Never open this folder with Relate for writing. Always pass `--read-only`, so that no manifest is written here.
 
 ## Querying
 
@@ -122,3 +125,9 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0043](ADR/0043-apache-licence-and-published-brief.md) | Apache 2.0 licence, and the illustrated design brief is published | process |
 | [ADR-0044](ADR/0044-commit-the-brand-files-the-app-needs.md) | Commit only the Relate brand files the app needs, in assets/brand | brand |
 | [ADR-0045](ADR/0045-pin-the-engine-crates.md) | Pin the Relate engine crates exactly, and upgrade them in their own pull request | engine |
+| [ADR-0046](ADR/0046-cli-subprocess-for-features-with-no-crate.md) | Features with no published crate run through the relate CLI as a subprocess | engine, operate |
+| [ADR-0047](ADR/0047-one-graph-surface-per-open-database.md) | One graph surface per open database | graph-surface |
+| [ADR-0048](ADR/0048-guardrails-after-m0.md) | The row limit is a display limit, and a statement timeout is always on | query |
+| [ADR-0049](ADR/0049-status-bar.md) | The shell has a status bar | engine |
+| [ADR-0050](ADR/0050-m1-scope-and-order.md) | M1 is verified on macOS, the action registry and settings store come first, and the input pass comes before popup work | planning |
+| [ADR-0051](ADR/0051-settings-in-a-relate-store.md) | User settings live in a Relate store, not in settings.json | engine |

@@ -11,16 +11,22 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists after M
 | Engine | `relatitor-core/src/engine.rs`, `engine/` | The `Engine` and `EngineSession` traits, `RelateEngine` embedding Relate 1.6.0, and `engine::convert` from engine results to the app's |
 | Sessions | `relatitor-core/src/session.rs`, `session/` | Open a store read-only (snapshot or live), run and explain parameterized statements on a session thread, with timeout, row limit, safe mode, namespace and cancel. Writer sessions are refused until edit mode |
 | Results | `relatitor-core/src/result.rs`, `result/` | Typed values, result sets, plans and notifications, with no engine types |
-| Settings | `relatitor-core/src/settings/` | `settings.json` and per-database files in the platform config folder, versioned and written atomically. Secrets through the `Secrets` trait to the keychain |
+| Settings | `relatitor-core/src/settings/` | `settings.json` and per-database files in the platform config folder, versioned and written atomically. Secrets through the `Secrets` trait to the keychain. Moves to a Relate store in M1 (ADR-0051, below) |
 | Graph model and bridge | `relatitor-core/src/graph/` | The graph Rust owns, and the bridge messages (version 2) |
 | Shell state | `relatitor-core/src/shell.rs`, `shell/` | The route (scope, database, tab, selection, panels) and the layout (window placement, panel widths), with no UI |
 | Theme, fonts, icons | `relatitor/src/theme/`, `typography.rs`, `icons.rs`, `assets.rs` | Dark and light role tokens, following the system or pinned. Fonts and icons embedded in the binary |
 | Components | `relatitor/src/ui/` | Buttons, pills, tab bars, text input, search field, switch, segmented control, rows, popover, context menu, tooltip, split panel, progress, empty state |
-| Shell | `relatitor/src/shell/`, `window.rs` | The main window: title bar, rail, database header, tabs and panels. Every tab is an empty state naming its milestone; Query also shows a sample graph. No database is opened yet, and there is no command palette |
+| Shell | `relatitor/src/shell/`, `window.rs` | The main window: title bar, rail, database header, tabs and panels. Every tab is an empty state naming its milestone; Query also shows a sample graph. No database is opened yet, and there is no command palette. The engine version is a title bar pill; it moves to a status bar when that is built (ADR-0049, issue #134) |
 | Graph surface | `relatitor/src/graph/`, `relatitor/web/` | NVL in a WKWebView on macOS, with the typed bridge and keyboard scoping. A labelled placeholder on Windows and Linux |
 | Debug modes | `relatitor/src/gallery.rs`, `graph/selftest.rs`, `graph/probe.rs`, `popup_probe.rs` | The gallery, the graph self-test, the key probe and the popup probe. Commands are in `AGENTS.md` |
 
 Nothing else in the "Layers" tables is built yet.
+
+### Settings move to a Relate store (ADR-0051)
+
+Today the core writes `settings.json` and per-database JSON files. At the start of M1 they are replaced by one single-file `.rl` store in the same config folder, reached through the embedded engine with values as parameters. It holds app settings, recents and watched folders, and all per-database data (label colours, graph styles, saved queries, history). API keys stay in the keychain. The app is the store's only writer and takes the writer lease only briefly for each save. The model is a small graph with a schema version, changed by migrations in the core. An existing `settings.json` is ignored, and the JSON settings code is removed when the store lands. A `--settings-dir` override and an environment variable (issue #126) point tests, manual checks and agents at a temporary folder.
+
+A settings store written by a newer app or engine version is left untouched: the app runs that session on defaults, does not save, and shows a notice (ADR-0051). Today's JSON code moves a newer file aside as it does a corrupt one (`relatitor-core/src/settings/file.rs`); issue #137 builds the store and this rule with it.
 
 ## Scopes
 
@@ -36,7 +42,7 @@ Nothing else in the "Layers" tables is built yet.
 
 | Part | Does |
 |---|---|
-| Shell | Window, rail, tabs, command palette, docked panels |
+| Shell | Window, rail, tabs, command palette, docked panels, status bar (ADR-0049) |
 | Editors and tables | Cypher editor with highlighting, virtualized result table, YAML editor |
 | Inspector | Property rows, vector pictures drawn natively |
 | Lenses | Map, Time, Vectors and Reader, drawn natively |
@@ -55,13 +61,13 @@ Nothing else in the "Layers" tables is built yet.
 | Type profiler | Finds points, dates, vectors, image links, text that reads as a date, and the document shape |
 | Filter compiler | Area, time and text filters to one parameterized statement |
 | Projection | Principal components over a label's vectors, cached per property |
-| Settings | App settings and per-database preferences in the platform config folder. API keys go to the system keychain through `Secrets` (ADR-0034) |
+| Settings | App settings and per-database data in a single-file Relate store in the platform config folder (ADR-0051). API keys go to the system keychain through `Secrets` (ADR-0034) |
 
 ### Engine
 
 | Target | Engine |
 |---|---|
-| Desktop | The Relate Rust crate, embedded. No subprocess, no server (ADR-0005) |
+| Desktop | The Relate Rust crate, embedded. No subprocess and no server for the app's own sessions (ADR-0005). Features with no published crate run the installed `relate` CLI as a subprocess (ADR-0046) |
 | Web | Relate compiled to WebAssembly, with OPFS storage in a worker (ADR-0013) |
 | Remote | Connect to a store another process is serving over HTTP or Bolt, offered when a store is locked by its writer (ADR-0038) |
 
@@ -122,10 +128,10 @@ What the engine offers for each guardrail, as of Relate 1.6.0:
 
 | Guardrail | Engine | What the session does |
 |---|---|---|
-| Timeout | `Connection::set_statement_timeout`, a typed `TimedOut` error | Sets it per statement |
+| Timeout | `Connection::set_statement_timeout`, a typed `TimedOut` error | Sets it per statement. Always on; the user can change its length but not remove it (ADR-0048) |
 | Cancel | `query_with_params_cancellable` with a `CancelToken`. Checked while rows are produced and in long loops; the connection stays usable | Passes `Pending::cancel` on to the engine's token. A statement still queued never starts |
-| Row limit | None | The engine produces every row; `convert::result_set` keeps the limit and records the total. Memory is not bounded by the limit |
-| Safe mode | `OpenOptions::safe_mode`, fixed at open | When a statement asks for the other setting, a read-only session on disk opens the store again (for a snapshot, a newer snapshot). A store in memory and a writer refuse the change |
+| Row limit | None | The engine produces every row; `convert::result_set` keeps the limit and records the total. Memory is not bounded by the limit, so the UI calls it a display limit, "Show first N rows" (ADR-0048) |
+| Safe mode | `OpenOptions::safe_mode`, fixed at open | When a statement asks for the other setting, a read-only session on disk opens the store again (for a snapshot, a newer snapshot). A store in memory and a writer refuse the change. The app tells the user the snapshot was refreshed, and refuses the change while a statement runs (ADR-0048) |
 | Namespace | `Connection::set_namespace` between statements | Sets it per statement |
 | Read-only | A read-only open refuses writes | Also sets `AccessMode::Read`, so a write is refused before any work |
 
@@ -133,16 +139,18 @@ Errors are `SessionError`: locked by a writer, store format newer than the engin
 
 #### Gaps between the Rust API and the CLI
 
+The first five rows are reached through the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). The app checks `relate --version` against `ENGINE_VERSION`, reads only machine output (`--json` or `--mode envelope`), passes values as arguments, never interpolated, and serves on loopback only (ADR-0040).
+
 | Gap | Affected issues |
 |---|---|
-| `relate import` (CSV and Parquet) lives in `relate-import`, which is not published. The app cannot embed it | #85 |
-| `relate serve` (HTTP, Bolt, MCP) lives in unpublished crates. Serving a store from the app needs the CLI or a new decision | #55 |
-| `relate pull` and `push` (Neo4j and Aura) are CLI only | #86 |
-| `relate run` and `relate extension` are CLI only | #87 |
-| `relate upgrade --check` and `relate skill check` are CLI only. The engine version itself is covered by `ENGINE_VERSION` | #88 |
-| `--max-rows` is a CLI session flag, not an engine option. The app limits rows itself. `--timeout` maps to `set_statement_timeout`, `--safe` to `OpenOptions::safe_mode`, which is fixed at open, so changing it reopens the store | #5, #23 |
+| `relate import` (CSV and Parquet) lives in `relate-import`, which is not published. The app cannot embed it, and runs the CLI (ADR-0046) | #85 |
+| `relate serve` (HTTP, Bolt, MCP) lives in unpublished crates. The app runs the CLI (ADR-0046) | #55 |
+| `relate pull` and `push` (Neo4j and Aura) are CLI only. The app runs the CLI (ADR-0046) | #86 |
+| `relate run` and `relate extension` are CLI only. The app runs the CLI (ADR-0046) | #87 |
+| `relate upgrade --check` and `relate skill check` are CLI only. The app runs the CLI (ADR-0046). The engine version itself is covered by `ENGINE_VERSION` | #88 |
+| `--max-rows` is a CLI session flag, not an engine option. The app limits rows itself, as a display limit (ADR-0048). `--timeout` maps to `set_statement_timeout`, `--safe` to `OpenOptions::safe_mode`, which is fixed at open, so changing it reopens the store | #5, #23 |
 | A store too new for the engine fails with a plain storage error, `unsupported snapshot version N`. There is no typed variant, and the readable version range is private. The app can name the store's format version (from the cold read) and the engine version, but must match on the message to know the cause | #5, #17 |
-| The cold read has no counts or catalog for JSON and Markdown codec stores, only for Parquet. The CLI's `relate info` has the same limit | #18, #76, #84 |
+| The cold read has no counts or catalog for JSON and Markdown codec stores, only for Parquet. The CLI's `relate info` has the same limit. The fleet list and Overview show those counts as unknown until the store is opened (ADR-0037) | #18, #76, #84 |
 | `relate-storage` is a second dependency because the facade does not re-export the cold read | #76 |
 | `Database::ontology_document` and the direct ontology commit calls are `#[doc(hidden)]`. Use the `db.ontology.*` procedures through Cypher, which are public | #62 |
 | The WebAssembly build (`relate-wasm`) is not published. The web target needs a git dependency or a published package | #89 |
@@ -163,17 +171,18 @@ The graph is drawn by NVL in a web view. Everything else is drawn by GPUI.
 | Platform | Host | State |
 |---|---|---|
 | macOS | WKWebView created with wry, hosted in GPUI's `NativeView` | Built in the app (issue #12). Checked by the self-test with events made in the app |
-| Windows | Child WebView2 positioned from GPUI layout | Not built. The app draws a labelled placeholder. Built and tested in CI, never run |
-| Linux | Child WebKitGTK view, X11 or XWayland only | Not built. The app draws a labelled placeholder. Built and tested in CI, never run |
+| Windows | Child WebView2 positioned from GPUI layout | Not built. The app draws a labelled placeholder. Built and tested in CI, never run. The host is M2 (issue #37, ADR-0050) |
+| Linux | Child WebKitGTK view, X11 or XWayland only | Not built. The app draws a labelled placeholder. Built and tested in CI, never run. CI does not install GTK or WebKitGTK; the host (issue #75) adds them back |
 | Web | NVL as a DOM element over GPUI's canvas | Not built |
 
 Rules:
 
+- **One surface per open database** (ADR-0047). It shows in whichever tab of that database needs a graph (the Query result, the Overview schema graph). Switching tab redraws it from Rust's model; switching database keeps each surface with its viewport and layout; closing a database drops it.
 - **Rust owns the graph** (ADR-0009). The page is a view. Rust sends snapshots and commands over a typed bridge. A gesture that would change data is a proposal that Rust validates and stages.
 - **Commands queue until the page is ready.** Every script is wrapped, so a failure in the page comes back to Rust as an error.
 - **One message set, typed on both sides.** The graph model and the messages live in `relatitor-core` (`graph`); the page mirrors them in `web/src/bridge.ts` and reports a version at ready. Ids travel as text, because JavaScript numbers cannot hold every 64-bit id. When the page reloads, Rust sends the theme, the style and a full snapshot of the graph and its selection.
 - **Keyboard** (ADR-0010). See "Keyboard scoping" below. While the page has the keyboard, no plain key reaches a GPUI binding, command shortcuts do, and the page tells Rust of the plain keys it did not use.
-- **Popups** (ADR-0011). Native GPUI popups on macOS. In-page popups on Windows and Linux, where the child view draws above everything GPUI draws.
+- **Popups** (ADR-0011). Native GPUI popups on macOS. In-page popups on Windows and Linux, where the child view draws above everything GPUI draws. A click on the graph that closes a context menu only closes the menu (issue #121).
 
 The app's surface is `GraphSurface` in `crates/relatitor/src/graph/`, with the page in `crates/relatitor/web/`. The first prototype is in `spikes/nvl-gpui-desktop`, kept as a record; its README lists what was checked then.
 
@@ -193,7 +202,7 @@ What the app does:
 
 Leaving the page by keyboard (Tab or Escape back to GPUI) is not built: those keys are plain, so they reach Rust only as `unhandledKey`.
 
-Control counts as a command key on every platform, so a Ctrl key bound in GPUI fires while the page has the keyboard, as a Cmd key does (noted in issue #123).
+Today Control counts as a command key on every platform, so a Ctrl key bound in GPUI fires while the page has the keyboard, as a Cmd key does. Decided, not yet built (ADR-0010): on macOS a Control-letter key counts as a plain key while the page has focus, because Control-letter keys are text-editing keys there. On Windows and Linux Control stays the command key.
 
 #### Results
 
@@ -266,20 +275,21 @@ Record each result here, as works, does not work, or not checked with the reason
 
 Settled in M0, so no longer open here: consuming the engine from Rust (issue #3, ADR-0045), sessions and their guardrails (#5), the typed result model (#6), the macOS graph host (#12), the typed bridge (#13), keyboard scoping with events made in the app (#14), and GPUI popups drawing above the page (#15, ADR-0011).
 
+Settled by the owner on 2026-12-11: features with no engine crate run the `relate` CLI as a subprocess (ADR-0046), one graph surface per open database (ADR-0047), the guardrails (ADR-0048), the status bar (ADR-0049), M1 scope and order (ADR-0050), settings in a Relate store (ADR-0051), a menu-closing click only closes the menu (ADR-0011), and Control-letter keys on macOS (ADR-0010).
+
 Still open:
 
 - **Real input on macOS.** Every keyboard and popup check so far used events made inside the app. A real keyboard, pointer and trackpad, input methods, a pinch, a live resize by dragging the window edge, hover tooltips over the page and displays of different scale factors are not checked. Issue #119.
 - **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app. Needed before the inline editor. Issue #120.
-- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page. Issue #121.
+- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page. The fix for the click is decided (it only closes the menu) and not built. Issue #121.
 - **Self-test robustness.** With another app in front the self-test can fail (exit 5 or 11); with the screen locked it times out. Issue #122.
 - **Fixture tests in CI.** They need the `relate` CLI, which CI does not have, so they skip there. Issue #107.
-- **Features with no engine crate.** Serve, import, Neo4j pull and push, and extensions are CLI only in Relate 1.6.0. How the app reaches them is the owner's decision, due before the M2 serve work (ADR-0045). See "Gaps between the Rust API and the CLI".
-- **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them.
+- **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them. M1 is verified on macOS only, and the Windows host is M2 (ADR-0050).
 - **The binary format for basemap tiers.**
 
 Facts found in M0 that later work must allow for (details in "Sessions" above):
 
-- The engine has no row limit. It produces every row and the app cuts the result afterwards, so the limit does not bound memory.
+- The engine has no row limit. It produces every row and the app cuts the result afterwards, so the limit does not bound memory. It is a display limit; the timeout, always on, and Stop are the protection (ADR-0048).
 - Safe mode can only be set when a store is opened. A statement that needs the other setting makes a read-only session on disk open the store again; a snapshot session then sees a newer snapshot. A store in memory and a writer refuse the change.
 - Cancellation is cooperative. The engine checks the token while it produces rows and in long loops.
 - A store too new for the engine, a missing store and a safe-mode refusal are recognised by the engine's message text. An engine upgrade must re-run the tests that pin that text (ADR-0045).

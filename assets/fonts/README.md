@@ -33,10 +33,11 @@ repository.
 - `PublicSans-LICENSE.md`: the `LICENSE.md` from the same archive. It explains that
   Public Sans is a modified version of Libre Franklin and that the modifications are
   CC0; use is under the OFL.
-- `FiraCode-OFL.txt`: the Fira Code release archive carries no licence file. This
-  file is the copyright notice from the fonts' own name table ("Copyright 2014-2021
-  The Fira Code Project Authors") followed by the unchanged text of the SIL Open
-  Font License 1.1, which the fonts' name table names as their licence.
+- `FiraCode-OFL.txt`: the `LICENSE` file from the Fira Code repository, unchanged.
+  The release archive carries no licence file, so it was taken from
+  `https://raw.githubusercontent.com/tonsky/FiraCode/master/LICENSE` (the default
+  branch) on 11 Dec 2026, 4,389 bytes. It is the Fira Code copyright notice
+  followed by the SIL Open Font License 1.1.
 
 To change a font or add a weight, take it from the same official release, add it to
 `FONT_FILES` in `typography.rs`, and update this table.

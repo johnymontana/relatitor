@@ -45,6 +45,7 @@ Facts found in M0 that shape later work (`docs/architecture.md`, "The desktop de
 - Safe mode can only be set when a store is opened. A session that needs the other setting opens the store again.
 - Cancellation is cooperative. The engine checks the token while it produces rows and in long loops.
 - A store that is too new, a missing store and a safe-mode refusal reach the app only as message text, so the app matches the wording and its tests pin it. This is why an upgrade must re-run those tests.
+- 2026-12-11, "Not decided here" below is now decided by ADR-0046: these features run through the installed `relate` CLI as a subprocess, behind a small trait in the core. Issues for them may start.
 
 ## Not decided here
 

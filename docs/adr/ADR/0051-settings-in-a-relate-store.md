@@ -1,0 +1,46 @@
+---
+type: ADR
+id: ADR-0051
+number: 51
+title: "User settings live in a Relate store, not in settings.json"
+status: accepted
+date:
+  __type: date
+  value: 2026-12-11
+phases:
+  - 1
+IN_AREA:
+  - "[[Area/engine]]"
+DEPENDS_ON:
+  - "[[ADR/0005-embed-the-relate-engine]]"
+  - "[[ADR/0006-read-only-by-default]]"
+  - "[[ADR/0034-model-providers]]"
+  - "[[ADR/0045-pin-the-engine-crates]]"
+---
+# ADR-0051: User settings live in a Relate store, not in settings.json
+
+## Context
+
+M0 built settings as JSON files in the platform config folder: `settings.json` for the app, and one file per database (issue #7, `relatitor-core/src/settings/`). No ADR decided that form. API keys are in the system keychain (ADR-0034). M1 adds query history, saved queries and graph styles, which would all be written into those files.
+
+The owner decided on 2026-12-11, after M0.
+
+## Decision
+
+- **What moves.** Everything the app persists about itself goes into a Relate store: app settings (theme, window and panel layout, default guardrails), recents and watched folders, and all per-database data (label colours, graph styles, saved queries and their parameters, query history). API keys stay in the system keychain (ADR-0034). Nothing secret goes in the store.
+- **Form.** One single-file `.rl` store in the app's config folder, the folder the settings file uses today. The app is its only writer. It takes the writer lease only briefly for each save and reads from a read-only snapshot otherwise, so a second Relatitor process is not locked out for long.
+- **Access.** Through the embedded engine in `relatitor-core` (ADR-0005, ADR-0045), with values always as parameters. The settings model is a small graph with a schema version. Changes to it are migrations in the core, with tests that build a store in a temporary folder.
+- **No import.** An existing `settings.json` from an M0 development build is ignored. The JSON settings code is removed when the store lands.
+- **Newer versions.** A settings store written by a newer app or engine version is left untouched. The app runs that session on defaults, does not save, and shows a notice.
+- **Timing.** Built at the start of M1, before the issues that add history, saved queries and graph styles, so that they are written once against the store (ADR-0050).
+- **Override.** A settings folder override (`--settings-dir` and an environment variable, issue #126) still exists, so that tests, manual checks and agents use a temporary folder.
+- **Listing.** The settings store is not listed among the user's databases by default.
+
+## Consequences
+
+- One storage engine holds the app's own data and the user's. Saved queries, history and styles become a graph that Relatitor itself can query.
+- This is the one store the app writes outside edit mode. Read-only by default (ADR-0006) applies to the user's databases; the settings store is the app's own data.
+- Settings are no longer a hand-editable text file.
+- Startup opens a store before the first window.
+- The app depends on the engine's file format for its own data, hence the newer-version rule.
+- Only development builds exist, so ignoring `settings.json` loses nothing a user relies on.
