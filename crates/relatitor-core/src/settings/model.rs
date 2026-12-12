@@ -254,7 +254,7 @@ const READ_LABEL_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_STYLE
 const READ_RELATIONSHIP_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_RELATIONSHIP_STYLE]->\
      (s:RelationshipStyle) RETURN s.type, s.caption, s.width_by, s.width";
 const READ_SAVED_QUERIES: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->(q:SavedQuery) \
-     RETURN q.order, q.name, q.statement ORDER BY q.order";
+     RETURN q.order, q.name, q.statement, q.keeps_values ORDER BY q.order";
 const READ_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
      (q:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) \
      RETURN q.order, p.name, p.value_json ORDER BY q.order, p.order";
@@ -287,7 +287,7 @@ const CREATE_RELATIONSHIP_STYLES: &str = "MATCH (d:Database {key: $key}) UNWIND 
      caption: item.caption, width_by: item.width_by, width: item.width})";
 const CREATE_SAVED_QUERIES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
      CREATE (d)-[:HAS_SAVED_QUERY]->(q:SavedQuery {name: item.name, \
-     statement: item.statement, order: item.order}) \
+     statement: item.statement, order: item.order, keeps_values: item.keeps_values}) \
      WITH q, item UNWIND item.parameters AS parameter \
      CREATE (q)-[:HAS_PARAMETER]->(:SavedParameter {name: parameter.name, \
      value_json: parameter.value_json, order: parameter.order})";
@@ -405,23 +405,36 @@ pub(super) fn read_database(
             name,
             statement,
             parameters: Vec::new(),
+            // A query saved before the switch has no record of it: it kept
+            // its values.
+            keeps_values: row.get(3).and_then(boolean).unwrap_or(true),
+            parameter_names: Vec::new(),
         });
     }
     for row in session.rows(READ_SAVED_PARAMETERS, key())? {
-        let (Some(order), Some(name), Some(json)) = (
-            row.first().and_then(int),
-            row.get(1).and_then(text),
-            row.get(2).and_then(text),
-        ) else {
+        let (Some(order), Some(name)) = (row.first().and_then(int), row.get(1).and_then(text))
+        else {
             continue;
         };
         let Some(index) = orders.iter().position(|o| *o == order) else {
             continue;
         };
+        let query = &mut prefs.saved_queries[index];
+        // A name kept without its value has no `value_json`.
+        let Some(json) = row.get(2).and_then(text) else {
+            if !query.keeps_values {
+                query.parameter_names.push(name);
+            }
+            continue;
+        };
+        if !query.keeps_values {
+            // Not written by this app; a value is never loaded for a query
+            // that keeps none.
+            query.parameter_names.push(name);
+            continue;
+        }
         match serde_json::from_str::<Value>(&json) {
-            Ok(value) => prefs.saved_queries[index]
-                .parameters
-                .push(SavedParameter { name, value }),
+            Ok(value) => query.parameters.push(SavedParameter { name, value }),
             Err(err) => log::warn!("settings: a saved parameter could not be read: {err}"),
         }
     }
@@ -536,22 +549,37 @@ pub(super) fn database_statements(
             .iter()
             .enumerate()
             .map(|(order, query)| {
-                let parameters = query
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .map(|(order, parameter)| {
-                        map([
-                            ("name", Value::String(parameter.name.clone())),
-                            ("value_json", Value::String(value_json(&parameter.value))),
-                            ("order", Value::Integer(order as i64)),
-                        ])
-                    })
-                    .collect();
+                let parameter = |order: usize, name: &str, value_json: Value| {
+                    map([
+                        ("name", Value::String(name.to_owned())),
+                        ("value_json", value_json),
+                        ("order", Value::Integer(order as i64)),
+                    ])
+                };
+                // A query that keeps no values gives its names alone: a null
+                // `value_json` writes no property.
+                let parameters = if query.keeps_values {
+                    query
+                        .parameters
+                        .iter()
+                        .enumerate()
+                        .map(|(order, p)| {
+                            parameter(order, &p.name, Value::String(value_json(&p.value)))
+                        })
+                        .collect()
+                } else {
+                    query
+                        .parameter_names
+                        .iter()
+                        .enumerate()
+                        .map(|(order, name)| parameter(order, name, Value::Null))
+                        .collect()
+                };
                 map([
                     ("name", Value::String(query.name.clone())),
                     ("statement", Value::String(query.statement.clone())),
                     ("order", Value::Integer(order as i64)),
+                    ("keeps_values", Value::Boolean(query.keeps_values)),
                     ("parameters", Value::List(parameters)),
                 ])
             })
@@ -963,6 +991,15 @@ mod tests {
             name: "O'Brien's \"query\"".into(),
             statement: "RETURN 'quoted' AS q".into(),
             parameters: Vec::new(),
+            keeps_values: true,
+            parameter_names: Vec::new(),
+        });
+        prefs.saved_queries.push(SavedQuery {
+            name: "names only".into(),
+            statement: "RETURN $quoted AS q".into(),
+            parameters: Vec::new(),
+            keeps_values: false,
+            parameter_names: vec!["O'Brien".into()],
         });
         let app = AppSettings {
             recents: vec![PathBuf::from("/data/it's.rl")],

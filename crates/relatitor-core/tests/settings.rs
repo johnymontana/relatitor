@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
     AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabasePreferences, DocumentMapping,
@@ -141,11 +142,15 @@ fn sample_preferences() -> DatabasePreferences {
             "MATCH (p:Person {name: 'it''s'}) WHERE p.note = \"a \\\"b\\\"\" RETURN p LIMIT $n"
                 .into(),
         parameters: typed_parameters(),
+        keeps_values: true,
+        parameter_names: Vec::new(),
     });
     prefs.saved_queries.push(SavedQuery {
         name: "No parameters".into(),
         statement: "RETURN 1".into(),
         parameters: Vec::new(),
+        keeps_values: true,
+        parameter_names: Vec::new(),
     });
     prefs.lenses.last_lens = Some(Lens::Map);
     prefs.lenses.map_point = Some(PropertyRef {
@@ -437,6 +442,8 @@ fn quotes_in_names_and_statements_are_values_not_cypher() {
             name: "who's".into(),
             value: Value::String("'); DROP".into()),
         }],
+        keeps_values: true,
+        parameter_names: Vec::new(),
     });
     let mut app = AppSettings::default();
     app.push_recent(dir.path().join("O'Brien's.rl"));
@@ -559,6 +566,133 @@ fn a_store_at_an_older_schema_version_is_migrated() {
         version,
         [[relate::Value::Int(SCHEMA_VERSION as i64)]],
         "migrated to this build's version"
+    );
+}
+
+/// The secret the Keep parameter values tests save, and look for.
+const SECRET: &str = "s3cret-token-value";
+
+fn secret_params() -> relatitor_core::session::Params {
+    relatitor_core::session::Params::from([
+        ("token".to_owned(), Value::String(SECRET.into())),
+        ("n".to_owned(), Value::Integer(424242)),
+    ])
+}
+
+/// Whether `value`, or any string inside it, contains `needle`.
+fn holds_text(value: &relate::Value, needle: &str) -> bool {
+    match value {
+        relate::Value::String(s) => s.contains(needle),
+        relate::Value::List(items) => items.iter().any(|v| holds_text(v, needle)),
+        relate::Value::Map(map) => map.values().any(|v| holds_text(v, needle)),
+        _ => false,
+    }
+}
+
+/// Saves a query built with the Keep parameter values switch at `keep`, and
+/// returns the store's folder and the identity it was saved for.
+fn save_secret_query(keep: bool) -> (tempfile::TempDir, StoreIdentity) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    let mut prefs = DatabasePreferences::default();
+    prefs.saved_queries.push(new_saved_query(
+        "With a token".into(),
+        "MATCH (n) WHERE n.token = $token RETURN n LIMIT $n".into(),
+        &secret_params(),
+        keep,
+    ));
+    store.save_database(&id, &prefs);
+    store.flush().unwrap();
+    (dir, id)
+}
+
+#[test]
+fn saved_query_without_values_keeps_no_value_in_the_store() {
+    let (dir, id) = save_secret_query(false);
+    let path = dir.path().join(STORE_FILE);
+
+    let values = read_raw(
+        &path,
+        "MATCH (p:SavedParameter) RETURN p.name, p.value_json",
+    );
+    assert_eq!(values.len(), 2, "one node per name: {values:?}");
+    for row in &values {
+        assert_eq!(row[1], relate::Value::Null, "no value_json: {row:?}");
+    }
+    let kept = read_raw(&path, "MATCH (q:SavedQuery) RETURN q.keeps_values");
+    assert_eq!(kept, [[relate::Value::Bool(false)]]);
+    let nodes = read_raw(&path, "MATCH (n) RETURN properties(n)");
+    assert!(!nodes.is_empty());
+    for row in &nodes {
+        for value in row {
+            assert!(!holds_text(value, SECRET), "{value:?}");
+            assert!(!holds_text(value, "424242"), "{value:?}");
+        }
+    }
+    let bytes = fs::read(&path).unwrap();
+    let found = bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes());
+    assert!(!found, "the secret is not in settings.rl");
+
+    let prefs = SettingsStore::at(dir.path()).load_database(&id).unwrap();
+    let query = &prefs.saved_queries[0];
+    assert!(!query.keeps_values);
+    assert_eq!(query.parameter_names, ["n", "token"], "in order");
+    assert!(query.parameters.is_empty());
+    assert!(params_of(query).is_empty());
+}
+
+#[test]
+fn saved_query_with_values_keeps_them_with_their_types() {
+    let (dir, id) = save_secret_query(true);
+    let path = dir.path().join(STORE_FILE);
+    let kept = read_raw(&path, "MATCH (q:SavedQuery) RETURN q.keeps_values");
+    assert_eq!(kept, [[relate::Value::Bool(true)]]);
+    // The same walk the test without values uses finds the value here.
+    let nodes = read_raw(&path, "MATCH (n) RETURN properties(n)");
+    assert!(nodes.iter().flatten().any(|v| holds_text(v, SECRET)));
+
+    let prefs = SettingsStore::at(dir.path()).load_database(&id).unwrap();
+    let query = &prefs.saved_queries[0];
+    assert!(query.keeps_values);
+    assert!(query.parameter_names.is_empty());
+    assert_eq!(params_of(query), secret_params());
+    assert_eq!(params_of(query)["n"], Value::Integer(424242));
+}
+
+#[test]
+fn a_saved_query_from_before_the_switch_keeps_its_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    // No path in the Cypher text: a fixed one, so Windows backslashes do
+    // not meet a string literal.
+    let id = StoreIdentity::new("/data/old.rl", None);
+    let value_json = serde_json::to_string(&Value::Integer(5)).unwrap();
+    assert!(!value_json.contains('\''), "{value_json}");
+    let schema = format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})");
+    let database = format!(
+        "CREATE (d:Database {{key: '{}', path: '/data/old.rl'}})\
+         -[:HAS_SAVED_QUERY]->(q:SavedQuery {{name: 'Old', statement: 'RETURN $n', order: 0}})\
+         -[:HAS_PARAMETER]->(:SavedParameter {{name: 'n', value_json: '{value_json}', order: 0}})",
+        id.key()
+    );
+    write_raw_store(&path, &[&schema, &database]);
+
+    let store = SettingsStore::at(dir.path());
+    let prefs = store.load_database(&id).unwrap();
+    assert_eq!(store.notice(), None);
+    assert_eq!(
+        prefs.saved_queries,
+        [SavedQuery {
+            name: "Old".into(),
+            statement: "RETURN $n".into(),
+            parameters: vec![SavedParameter {
+                name: "n".into(),
+                value: Value::Integer(5),
+            }],
+            keeps_values: true,
+            parameter_names: Vec::new(),
+        }]
     );
 }
 

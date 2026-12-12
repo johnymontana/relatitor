@@ -38,8 +38,10 @@
 //!                                              size, neutral})        size, neutral: version 2
 //!   -[:HAS_RELATIONSHIP_STYLE]-> (:RelationshipStyle {type, caption, width_by, width})
 //!                                                                     width: version 2
-//!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, statement, order})
+//!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, statement, order, keeps_values})
 //!                                  -[:HAS_PARAMETER]-> (:SavedParameter {name, value_json, order})
+//!                                  keeps_values absent reads as true; value_json absent
+//!                                  when keeps_values is false (issue #273)
 //!   -[:HAS_LENSES]->             (:Lenses {last_lens, map_point_label, map_point_property,
 //!                                          time_date_label, time_date_property, time_grain,
 //!                                          vectors_label, vectors_property, vectors_colour_by})
@@ -55,7 +57,8 @@
 //! replaces its owned nodes in one transaction and keeps its history. History
 //! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
 //! parameter values are stored only when
-//! [`AppSettings::history_stores_values`] is on. A typed parameter value is kept
+//! [`AppSettings::history_stores_values`] is on, and a saved query's only when
+//! it was saved with Keep parameter values on. A typed parameter value is kept
 //! as the JSON of [`crate::result::Value`], which names its type. Paths are
 //! stored as text; a path that is not valid Unicode loses its invalid parts.
 //! A property that is absent or of the wrong type reads as its default.

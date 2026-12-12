@@ -24,7 +24,7 @@ use relatitor_core::shell::{
 };
 
 use super::catalog::{EntryRow, entry_rows};
-use super::saved::{VALUES_NOTE, confirm_words};
+use super::saved::{KEEP_VALUES_LABEL, NAMES_ONLY_NOTE, VALUES_NOTE, confirm_words};
 use super::{SaveStatement, SavedEdit};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::registry::{ActionScope, MapsTo, registry};
@@ -573,6 +573,8 @@ fn save_rename_and_delete_a_statement(cx: &mut TestAppContext) {
                 name: "min".into(),
                 value: Value::Integer(20),
             }],
+            keeps_values: true,
+            parameter_names: Vec::new(),
         }]
     );
     redraw(&shell, cx);
@@ -734,6 +736,102 @@ fn a_saved_statement_reloads_with_its_parameters_after_a_restart(cx: &mut TestAp
     }));
 }
 
+fn keep_values(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, _| s.query.get(id).unwrap().sidebar.keep_values)
+}
+
+#[gpui::test]
+fn keep_parameter_values_off_saves_names_that_load_empty(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    let statement = "MATCH (p:Person) WHERE p.name = $name AND p.token = $token RETURN p";
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            statement.into(),
+            Params::from([
+                ("name".to_owned(), Value::String("p4".into())),
+                (
+                    "token".to_owned(),
+                    Value::String("s3cret-token-value".into()),
+                ),
+            ]),
+            cx,
+        )
+    });
+    redraw(&shell, cx);
+
+    // The field opens with the switch on, and the warning under it.
+    click("saved-save", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-keep-values").is_some());
+    assert!(keep_values(&shell, id, cx), "on by default");
+    assert!(cx.debug_bounds("saved-values-note").is_some());
+    assert!(cx.debug_bounds("saved-names-only-note").is_none());
+    assert_eq!(KEEP_VALUES_LABEL, "Keep parameter values");
+
+    // A click on the switch turns it off: the warning goes, the names-only
+    // line shows. The switch is at the start of its row.
+    let at = bounds("saved-keep-values", cx).unwrap();
+    let track = gpui::point(at.origin.x + px(14.), at.center().y);
+    cx.simulate_click(track, Modifiers::none());
+    cx.run_until_parked();
+    redraw(&shell, cx);
+    assert!(!keep_values(&shell, id, cx), "turned off");
+    assert!(cx.debug_bounds("saved-values-note").is_none());
+    assert!(cx.debug_bounds("saved-names-only-note").is_some());
+    assert_eq!(NAMES_ONLY_NOTE, "Only the parameter names are saved.");
+
+    type_name(&shell, id, "By token", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(
+        saved_queries(&shell, id, cx),
+        [SavedQuery {
+            name: "By token".into(),
+            statement: statement.into(),
+            parameters: Vec::new(),
+            keeps_values: false,
+            parameter_names: vec!["name".into(), "token".into()],
+        }]
+    );
+
+    // Loading it lists the names, empty; nothing runs.
+    set_editor(&shell, id, "RETURN 1", cx);
+    redraw(&shell, cx);
+    click("saved-row-0", Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, id, cx), statement);
+    let rows: Vec<(String, String)> = param_rows(&shell, id, cx)
+        .into_iter()
+        .map(|row| (row.clean_name().to_owned(), row.text))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("name".to_owned(), String::new()),
+            ("token".to_owned(), String::new()),
+        ]
+    );
+    assert!(is_idle(&shell, id, cx));
+
+    // The switch is not remembered: the next save starts with it on.
+    redraw(&shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(keep_values(&shell, id, cx));
+    assert!(cx.debug_bounds("saved-values-note").is_some());
+
+    // The settings store has the names and no value.
+    settings.flush().unwrap();
+    let read = SettingsStore::at(settings_dir.path())
+        .load_database(&store_identity(&DatabaseRef::from_path(&path)))
+        .unwrap();
+    assert_eq!(read.saved_queries, saved_queries(&shell, id, cx));
+    assert!(read.saved_queries[0].parameters.is_empty());
+}
+
 #[gpui::test]
 fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
     let (_db_dir, path) = small_store();
@@ -751,6 +849,8 @@ fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
                         name: "age".into(),
                         value: Value::Integer(7),
                     }],
+                    keeps_values: true,
+                    parameter_names: Vec::new(),
                 })
             },
             cx,

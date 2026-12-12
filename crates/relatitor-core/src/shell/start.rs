@@ -68,6 +68,9 @@ pub enum StartWord {
     Pin,
     /// `save:<name>`: saves the editor's statement under the name.
     SaveQuery(String),
+    /// `save-field`: opens the Save name field of the database showing, with
+    /// its Keep parameter values switch (issue #273). Nothing is saved.
+    SaveField,
     /// `popover:namespace`, `popover:timeout`, `popover:safe-mode` or
     /// `popover:rows`: opens a Query toolbar popover.
     Popover(StartPopover),
@@ -231,6 +234,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "style" => Some(StartWord::Style),
         "expand" => Some(StartWord::Expand),
         "pin" => Some(StartWord::Pin),
+        "save-field" => Some(StartWord::SaveField),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
         other => DatabaseTab::ALL
@@ -348,6 +352,7 @@ impl fmt::Display for StartWord {
             Self::Hide(label) => write!(f, "hide:{label}"),
             Self::Pin => f.write_str("pin"),
             Self::SaveQuery(name) => write!(f, "save:{name}"),
+            Self::SaveField => f.write_str("save-field"),
             Self::Popover(which) => f.write_str(match which {
                 StartPopover::Namespace => "popover:namespace",
                 StartPopover::Timeout => "popover:timeout",
