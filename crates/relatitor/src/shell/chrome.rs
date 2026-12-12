@@ -10,7 +10,6 @@ use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, Theme, mix, with_alpha};
 use crate::ui::button::{HOVER_MIX, PRESSED_MIX};
 use crate::ui::interaction::{Interaction, Interactive, Look};
-use crate::ui::pill::Pill;
 use crate::ui::text_input::TextInput;
 use crate::ui::tooltip::Tooltip;
 
@@ -27,12 +26,14 @@ const TRAFFIC_LIGHTS_WIDTH: f32 = 78.;
 /// they sit in the middle of the title bar.
 pub const TRAFFIC_LIGHTS_POSITION: (f32, f32) = (12., 11.);
 
-/// The words on the engine version pill, such as `Relate v1.6.0`.
+/// The words on the engine version item of the status bar, such as
+/// `Relate v1.6.0`.
 pub fn engine_label() -> String {
     format!("Relate v{ENGINE_VERSION}")
 }
 
-/// The title bar: the app icon and name, the search field and the engine version.
+/// The title bar: the app icon and name and the search field. The engine version
+/// is on the status bar (ADR-0049).
 ///
 /// On macOS the window's own title bar is hidden and this one takes its place:
 /// it moves the window when dragged and zooms it on a double-click, and leaves
@@ -88,7 +89,6 @@ pub fn title_bar(search: &Entity<TextInput>, theme: &Theme) -> impl IntoElement 
                     .child(search.clone()),
             ),
         )
-        .child(Pill::new("engine-version", engine_label()))
 }
 
 /// The colours of a rail item. The item for what is showing sits on a raised

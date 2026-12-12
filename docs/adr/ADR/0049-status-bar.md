@@ -38,3 +38,4 @@ Moving the pill is the recorder's reading of the owner's choice "add a status ba
 - This is what ADR-0005 and `docs/design/cli-map.md` already say.
 - The status bar raises the minimum window height. The shell issue that builds it must restate the minimum window size.
 - The CLI version, the upgrade check and skill status come from the `relate` CLI (ADR-0046). The engine version is `ENGINE_VERSION`, fixed when the app is built.
+- 2026-12-11, built (issue #134): the status bar is 24 high along the bottom of the window in every scope, the engine version pill moved there from the title bar, and other issues add items through an API in `crates/relatitor/src/shell/status_bar.rs`. The minimum window size is restated as 968 × 584 (560 plus the bar).

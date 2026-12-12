@@ -10,7 +10,8 @@ mod route;
 
 pub use layout::{
     DEFAULT_WINDOW, INSPECTOR, MIN_CENTRE_WIDTH, MIN_WINDOW, PanelLimits, PanelState, RAIL_WIDTH,
-    Rect, SIDEBAR, ShellLayout, WindowPlacement, default_size, fit_panels, initial_placement,
+    Rect, SIDEBAR, STATUS_BAR_HEIGHT, ShellLayout, WindowPlacement, default_size, fit_panels,
+    initial_placement,
 };
 pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,

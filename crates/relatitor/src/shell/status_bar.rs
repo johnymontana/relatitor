@@ -1,0 +1,257 @@
+//! The status bar: a thin row along the bottom of the main window (ADR-0049).
+//!
+//! ```text
+//! │ message, such as a settings notice                [Relate v1.6.0] │
+//! ```
+//!
+//! The left holds one message, in the muted colour, with an icon and a word when
+//! it carries a status tone (ADR-0018). The right holds items, each a pill: the
+//! engine version first, then what other issues add through [`StatusBar::add_item`]
+//! (the `relate` CLI items of issue #88). An item may run a registered action when
+//! clicked; the action is looked up in the action registry by id, so every click
+//! runs something listed in the palette and `docs/design/cli-map.md` (ADR-0007).
+//!
+//! The bar is drawn in every scope and is [`STATUS_BAR_HEIGHT`] tall, a fixed
+//! height that is not saved with the layout.
+
+// The item and message API is for issues #88 and #137, which are not built yet;
+// until then only the tests call most of it.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::fmt;
+
+use gpui::{Context, ElementId, SharedString, div, prelude::*, px};
+use relatitor_core::shell::STATUS_BAR_HEIGHT;
+
+use crate::icons::{Icon, icon};
+use crate::theme::ActiveTheme;
+use crate::typography::SMALL;
+use crate::ui::pill::{Pill, PillTone};
+use crate::ui::tooltip::Tooltip;
+
+use super::Shell;
+use super::chrome::engine_label;
+use super::registry::registry;
+
+/// The id of the engine version item, which every status bar starts with.
+pub const ENGINE_ITEM: &str = "engine-version";
+
+/// One item on the right of the status bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusItem {
+    /// A stable id, unique on the bar. Its pill's debug selector is
+    /// `status-item-<id>`.
+    pub id: &'static str,
+    /// The words on the pill.
+    pub label: SharedString,
+    /// An icon before the words.
+    pub icon: Option<Icon>,
+    /// The id of a registered action that a click runs. None makes the item a
+    /// label that takes no input.
+    pub action: Option<&'static str>,
+}
+
+impl StatusItem {
+    /// An item with `label` and no icon or action.
+    pub fn new(id: &'static str, label: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            icon: None,
+            action: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Runs the registered action `id` when the item is clicked.
+    pub fn action(mut self, id: &'static str) -> Self {
+        self.action = Some(id);
+        self
+    }
+}
+
+/// Why an item could not be added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusItemError {
+    /// The bar already has an item with this id.
+    DuplicateId(&'static str),
+    /// The item's action is not in the action registry.
+    UnknownAction(&'static str),
+}
+
+impl fmt::Display for StatusItemError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StatusItemError::DuplicateId(id) => {
+                write!(f, "the status bar already has an item {id}")
+            }
+            StatusItemError::UnknownAction(id) => {
+                write!(f, "the status item's action {id} is not registered")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StatusItemError {}
+
+/// The message on the left of the status bar. A status colour always comes with
+/// an icon and words (ADR-0018).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusMessage {
+    pub text: SharedString,
+    pub icon: Icon,
+    pub tone: PillTone,
+}
+
+/// What the status bar shows. See the module documentation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusBar {
+    message: Option<StatusMessage>,
+    items: Vec<StatusItem>,
+}
+
+impl Default for StatusBar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StatusBar {
+    /// A bar with no message and the engine version item.
+    pub fn new() -> Self {
+        Self {
+            message: None,
+            items: vec![StatusItem::new(ENGINE_ITEM, engine_label())],
+        }
+    }
+
+    /// Adds `item` at the right end, after checking its id is new and its action
+    /// is registered.
+    pub fn add_item(&mut self, item: StatusItem) -> Result<(), StatusItemError> {
+        if self.items.iter().any(|each| each.id == item.id) {
+            return Err(StatusItemError::DuplicateId(item.id));
+        }
+        if let Some(action) = item.action
+            && registry().get(action).is_none()
+        {
+            return Err(StatusItemError::UnknownAction(action));
+        }
+        self.items.push(item);
+        Ok(())
+    }
+
+    /// Removes the item with this id. Returns whether there was one.
+    pub fn remove_item(&mut self, id: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.id != id);
+        self.items.len() != before
+    }
+
+    /// The items, left to right.
+    pub fn items(&self) -> &[StatusItem] {
+        &self.items
+    }
+
+    /// The message set with [`StatusBar::set_message`].
+    pub fn message(&self) -> Option<&StatusMessage> {
+        self.message.as_ref()
+    }
+
+    /// Shows `message` on the left, or clears it.
+    pub fn set_message(&mut self, message: Option<StatusMessage>) {
+        self.message = message;
+    }
+
+    /// The bar.
+    pub fn render(&self, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let message = self.message.clone().map(|message| {
+            let colour = match message.tone {
+                PillTone::Neutral => theme.muted,
+                PillTone::Confirmed => theme.ok,
+                PillTone::Warning => theme.warn,
+                PillTone::Danger => theme.danger,
+            };
+            div()
+                .debug_selector(|| "status-message".into())
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .text_color(colour)
+                .child(icon(message.icon).size(px(12.)))
+                .child(div().min_w_0().truncate().child(message.text))
+        });
+        let items = self.items.iter().map(item_element);
+        SMALL
+            .apply(div())
+            .id("status-bar")
+            .debug_selector(|| "status-bar".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .h(px(STATUS_BAR_HEIGHT))
+            .px(px(10.))
+            .bg(theme.chrome)
+            .border_t_1()
+            .border_color(theme.line)
+            .text_color(theme.muted)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .children(message),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(items),
+            )
+    }
+}
+
+/// One item's pill, in a wrapper tests find as `status-item-<id>`.
+fn item_element(item: &StatusItem) -> impl IntoElement + use<> {
+    let id = item.id;
+    let mut pill = Pill::new(
+        ElementId::Name(format!("status-{id}").into()),
+        item.label.clone(),
+    );
+    if let Some(each) = item.icon {
+        pill = pill.icon(each);
+    }
+    let entry = item.action.and_then(|action| registry().get(action));
+    if let Some(entry) = entry {
+        let action = entry.id;
+        pill = pill.on_click(move |_, window, cx| {
+            if let Some(entry) = registry().get(action) {
+                window.dispatch_action(entry.action(), cx);
+            }
+        });
+    }
+    div()
+        .id(ElementId::Name(format!("status-item-{id}").into()))
+        .debug_selector(move || format!("status-item-{id}"))
+        .flex_none()
+        .when_some(entry, |this, entry| {
+            this.tooltip(Tooltip::text(
+                entry.title,
+                entry.primary_shortcut().map(|shortcut| shortcut.label),
+            ))
+        })
+        .child(pill)
+}
+
+#[cfg(test)]
+mod tests;
