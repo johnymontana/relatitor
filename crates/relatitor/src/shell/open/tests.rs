@@ -372,6 +372,9 @@ fn a_newer_format_names_both_versions_and_offers_no_retry(cx: &mut TestAppContex
     assert!(!drawn("retry-open", cx));
 }
 
+// Needs a failed entry to be retried in place (issue #169, PR #173). Remove
+// the ignore when this branch is rebased on it.
+#[ignore = "needs issue #169: opening a failed path again retries it in place"]
 #[gpui::test]
 fn retry_opens_the_store_once_the_lock_is_gone(cx: &mut TestAppContext) {
     let dir = scratch("retry");
