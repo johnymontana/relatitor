@@ -8,6 +8,7 @@
 pub mod about;
 pub mod basemap;
 pub mod catalog;
+pub mod cli;
 pub mod cypher;
 pub mod engine;
 pub mod explore;

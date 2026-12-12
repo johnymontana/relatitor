@@ -34,5 +34,15 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dev-dependencies]
 tempfile = "3"
 
+# A stand-in for the `relate` CLI, built by cargo for tests/cli.rs, so the runner
+# and supervisor are tested in CI on every platform with no `relate` installed. A
+# target, not a dependency. Std, serde_json and nothing else; it opens no socket.
+[[bin]]
+name = "relatitor-relate-stub"
+path = "tests/stub/relate_stub.rs"
+test = false
+doc = false
+bench = false
+
 [lints]
 workspace = true

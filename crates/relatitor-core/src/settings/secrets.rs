@@ -40,6 +40,17 @@ impl SecretValue {
     pub fn expose(&self) -> &str {
         &self.0
     }
+
+    /// `text` with every occurrence of the secret replaced by `placeholder`, without
+    /// handing the secret to the caller. An empty secret changes nothing. The CLI
+    /// runner checks output with it before passing it on (ADR-0053).
+    pub fn replace_in(&self, text: &str, placeholder: &str) -> String {
+        if self.0.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.0, placeholder)
+        }
+    }
 }
 
 impl fmt::Debug for SecretValue {
