@@ -3,7 +3,7 @@ type: ADR
 id: ADR-0052
 number: 52
 title: "Neo4j and Aura connections live in the settings store, and their passwords only in the system keychain"
-status: proposed
+status: accepted
 date:
   __type: date
   value: 2026-12-12
@@ -61,3 +61,4 @@ Deciding this now, before the sync issue is worked, means the settings model and
 - Costs: a connection with an unsaved password asks every session. A locked or missing keychain on Linux means asking every time. The keychain holds one entry per connection, which the user may see in their keychain tool under `Relatitor`.
 - The issue's acceptance criterion "No credential appears in a log or a settings file" is met by design and checked by the tests above, together with ADR-0053.
 - Open: the web build, and syncing connections between devices. Other kinds of sign-in wait for Relate to support them, and a new ADR.
+- 2026-12-12, accepted by the owner, with the points the draft added: the saved-password field, no credentials inside a URI, the check of CLI output for the password, and the notice about the downloaded Aura file.

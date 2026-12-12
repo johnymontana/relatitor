@@ -3,7 +3,7 @@ type: ADR
 id: ADR-0053
 number: 53
 title: "Credentials reach the relate CLI only in the child process's environment"
-status: proposed
+status: accepted
 date:
   __type: date
   value: 2026-12-12
@@ -65,3 +65,4 @@ Alternatives rejected:
   - The stub CLI test above, which needs no real `relate` and runs in CI on all three platforms.
 - The copied command is not runnable as it stands: the user supplies the password, which is the point.
 - Open: moving to standard input or a file descriptor if Relate offers it.
+- 2026-12-12, accepted by the owner, together with ADR-0052, including the check of CLI output for the password.
