@@ -543,6 +543,80 @@ fn explain_plans_without_running() {
     assert_eq!(count(&session, "MATCH (p:Person) RETURN count(p) AS n"), 5);
 }
 
+/// Issue #192: Explain plans in the namespace it is given, the one Run would
+/// use. In Relate 1.6.0 neither the system namespace nor the ontology
+/// namespace can be read with `MATCH`, so no label exists only there; the
+/// test shows the namespace decides the plan the other way round: `Person`,
+/// which only the data namespace holds, is planned there with no warning,
+/// and refused in each other namespace with the error Run gives there.
+#[test]
+fn explain_plans_in_the_namespace_it_is_given() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("people");
+    build_people(&path);
+    // Sessions open with the ontology preview on (ADR-0035).
+    let session = open(&Location::path(&path), SessionKind::Snapshot);
+    let statement = "MATCH (p:Person) RETURN count(p) AS n";
+    let unknown_label = |notifications: &[relatitor_core::result::Notification]| {
+        notifications
+            .iter()
+            .any(|n| n.code.ends_with("UnknownLabelWarning"))
+    };
+
+    for namespace in [Namespace::System, Namespace::Ontologies] {
+        let explained = session
+            .explain_in(statement, Params::new(), namespace)
+            .wait()
+            .expect_err("no graph to plan against outside the data namespace");
+        let ran = session
+            .run(
+                statement,
+                Params::new(),
+                RunOptions {
+                    namespace,
+                    ..RunOptions::default()
+                },
+            )
+            .wait()
+            .expect_err("no graph to run against outside the data namespace");
+        assert_eq!(explained, ran, "Run and Explain agree in {namespace:?}");
+        assert!(
+            matches!(explained, SessionError::Rejected { .. }),
+            "{explained:?}"
+        );
+    }
+
+    // The last statement ran in the ontology namespace. Explain in the data
+    // namespace, and `explain`, which names it, switch back.
+    let data = session
+        .explain_in(statement, Params::new(), Namespace::Data)
+        .wait()
+        .expect("plans in the data namespace");
+    assert!(!unknown_label(&data.notifications), "{data:?}");
+    session
+        .explain_in(statement, Params::new(), Namespace::System)
+        .wait()
+        .expect_err("plans in the system namespace again");
+    let default = session
+        .explain(statement, Params::new())
+        .wait()
+        .expect("explain plans in the data namespace");
+    assert!(!unknown_label(&default.notifications), "{default:?}");
+
+    // A label the data namespace does not hold warns there, so the absence
+    // of the warning above is `Person` being found.
+    let unknown = session
+        .explain_in(
+            "MATCH (p:Nobody) RETURN count(p) AS n",
+            Params::new(),
+            Namespace::Data,
+        )
+        .wait()
+        .expect("plans an unknown label");
+    assert!(unknown_label(&unknown.notifications), "{unknown:?}");
+    assert_eq!(count(&session, statement), 5);
+}
+
 #[test]
 fn an_invalid_statement_is_rejected() {
     let session = open(&Location::Memory, SessionKind::Snapshot);

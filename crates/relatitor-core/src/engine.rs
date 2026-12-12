@@ -26,7 +26,8 @@ use std::time::SystemTime;
 use crate::catalog::ColdCatalog;
 use crate::result::ResultSet;
 use crate::session::{
-    CancelToken, Explained, Location, OpenConfig, Params, RunOptions, SessionError, Store,
+    CancelToken, Explained, Location, Namespace, OpenConfig, Params, RunOptions, SessionError,
+    Store,
 };
 
 /// The engine version compiled into this build. The status bar shows it, and
@@ -101,8 +102,15 @@ pub trait EngineSession: Send {
 
     /// Plans one statement without running it: the plan, the notifications
     /// and whether it reads or writes. A write is planned even on a read-only
-    /// session, and nothing is changed.
-    fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError>;
+    /// session, and nothing is changed. The statement is planned in
+    /// `namespace`, as [`run`](Self::run) runs in the namespace its options
+    /// name, so a label that exists only there is known to the plan.
+    fn explain(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        namespace: Namespace,
+    ) -> Result<Explained, SessionError>;
 
     /// Runs `statements` in order in one explicit transaction: all of them
     /// are committed, or, when one fails, none is. Each statement carries its

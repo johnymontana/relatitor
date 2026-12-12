@@ -234,10 +234,24 @@ impl Session {
     /// Plans `statement` on the session's thread without running it, and
     /// returns at once. The result holds the plan and the engine's
     /// notifications with their remedies. Safe mode is the session's current
-    /// setting: the one the last statement ran with.
+    /// setting: the one the last statement ran with. The statement is
+    /// planned in the data namespace; [`explain_in`](Self::explain_in) names
+    /// another.
     pub fn explain(&self, statement: impl Into<String>, params: Params) -> Pending<Explained> {
+        self.explain_in(statement, params, Namespace::Data)
+    }
+
+    /// Plans `statement` as [`explain`](Self::explain) does, in `namespace`:
+    /// the namespace a run with the same options would use, so Run and
+    /// Explain agree on which labels exist.
+    pub fn explain_in(
+        &self,
+        statement: impl Into<String>,
+        params: Params,
+        namespace: Namespace,
+    ) -> Pending<Explained> {
         let statement = statement.into();
-        self.submit(move |engine, _| engine.explain(&statement, &params))
+        self.submit(move |engine, _| engine.explain(&statement, &params, namespace))
     }
 
     /// Runs `statements` in one transaction on the session's thread and

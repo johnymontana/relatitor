@@ -384,12 +384,18 @@ impl EngineSession for RelateSession {
         }
     }
 
-    fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError> {
+    fn explain(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        namespace: Namespace,
+    ) -> Result<Explained, SessionError> {
         let params = engine_params(params)?;
         let path = self.path();
         let read_only = self.config.kind.is_read_only();
         let safe_mode = self.config.safe_mode;
         let handle = self.handle(safe_mode)?;
+        set_namespace(&mut handle.conn, namespace, path.as_deref())?;
         // Planning a write changes nothing, so the read access mode is lifted
         // while the statement is classified. A read-only store still cannot
         // be written.
