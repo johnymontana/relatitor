@@ -37,6 +37,8 @@
 //! | Empty state | [`empty_state`] | `layout` |
 //! | Inline progress | [`progress`] | `layout` |
 //! | Typed value, compact and expanded | [`value_view`] | `values` |
+//! | Virtualized list: fixed or measured rows | [`virtual_list`] | `lists` |
+//! | Virtualized table: sticky header, column widths | [`virtual_table`] | `lists` |
 
 pub mod button;
 pub mod context_menu;
@@ -56,6 +58,8 @@ pub mod tab_bar;
 pub mod text_input;
 pub mod tooltip;
 pub mod value_view;
+pub mod virtual_list;
+pub mod virtual_table;
 
 use gpui::{App, InteractiveElement, KeyBinding, actions};
 
@@ -86,6 +90,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(context_menu::key_bindings());
     bindings.extend(popover::key_bindings());
     bindings.extend(split_panel::key_bindings());
+    bindings.extend(virtual_list::key_bindings());
     bindings
 }
 

@@ -163,6 +163,7 @@ Environment variables:
 | Variable | Effect |
 |---|---|
 | `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Nothing is saved |
+| `RELATITOR_GALLERY_MEASURE=1` | Debug builds only. The gallery's `lists` section starts "Measure scrolling" as soon as it is drawn, and prints `LISTS frame_ms p50=.. p95=.. max=..` when done |
 | `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
 | `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture or a missing `relate` CLI fails a test instead of skipping it |
 | `RELATITOR_SETTINGS_DIR=/tmp/rt-settings` | Keeps settings in this folder for the run, as `--settings-dir` does; the flag wins when both are given. An empty value is ignored |
