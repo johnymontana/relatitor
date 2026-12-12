@@ -21,6 +21,9 @@
 //! - [`ResultSummary`], [`status_line`] and [`truncation_note`] are the status
 //!   line's words. None of them calls the row limit protection: the engine
 //!   produces every row and the app keeps the first ones (ADR-0048).
+//! - [`sample`] and [`saved`] are the Query sidebar's (issue #34): the bounded
+//!   sample statement for a label or a type, the names it inserts at the
+//!   cursor, and the rules of the saved statements of a database.
 //!
 //! The one place a statement's text is changed is Profile, which puts the
 //! keyword `PROFILE` in front ([`run::profiled`]). It never writes a value
@@ -32,6 +35,8 @@ mod params;
 pub mod raw;
 mod request;
 mod run;
+pub mod sample;
+pub mod saved;
 pub mod show;
 mod summary;
 

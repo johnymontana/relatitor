@@ -319,6 +319,21 @@ fn written(name: &str, quoted: bool) -> String {
     }
 }
 
+/// A label, relationship type or property key as completion writes it into
+/// a statement: as it is when it is an identifier and not a keyword, else in
+/// backticks ([`quote_name`]). For the Query sidebar's inserts (issue #34).
+///
+/// ```
+/// use relatitor_core::cypher::written_name;
+///
+/// assert_eq!(written_name("Person"), "Person");
+/// assert_eq!(written_name("My Label"), "`My Label`");
+/// assert_eq!(written_name("Match"), "`Match`");
+/// ```
+pub fn written_name(name: &str) -> String {
+    written(name, false)
+}
+
 /// A parameter name as it goes after `$`: a keyword needs no quoting there.
 fn written_parameter(name: &str, quoted: bool) -> String {
     if !quoted && is_identifier(name) {

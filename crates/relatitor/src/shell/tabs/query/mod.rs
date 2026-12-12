@@ -35,6 +35,7 @@ pub(in crate::shell) mod history;
 mod messages;
 pub(in crate::shell) mod namespace;
 mod params;
+pub(in crate::shell) mod sidebar;
 mod state;
 mod status_line;
 mod toolbar;
@@ -110,6 +111,7 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     editor::sync(shell, id, cx);
     shell.ensure_query_tab(id, cx);
     views::graph::prepare(shell, id, cx);
+    sidebar::prepare(shell, id, cx);
 }
 
 /// The Query tab of the database showing. Before its [`QueryTab`] exists it
@@ -190,6 +192,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex_col()
         .min_h_0()
         .map(|this| history::on_actions(this, id, cx))
+        .map(|this| sidebar::on_actions(this, id, cx))
         .on_action(cx.listener(move |shell, _: &ExplainStatement, _, cx| {
             shell.run_query(id, RunKind::Explain, cx)
         }))

@@ -19,6 +19,7 @@ pub use brackets::matching_bracket;
 pub use complete::{
     CompletionContext, CompletionItem, CompletionSource, Completions, ItemKind, MAX_ITEMS, Routine,
     Routines, SHOW_FUNCTIONS, SHOW_PROCEDURES, bound_labels, complete, context_at, load_routines,
+    written_name,
 };
 pub use position::{ErrorPosition, error_position};
 pub use quote::quote_name;

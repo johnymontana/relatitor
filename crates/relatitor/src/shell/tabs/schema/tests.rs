@@ -236,9 +236,10 @@ fn the_schema_tab_lists_properties_once_the_catalog_loads(cx: &mut TestAppContex
     };
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let (shell, cx) = open_shell(choice, cx);
-        // Hold the session's thread so the catalog waits: "Counting…" then
-        // shows for certain.
-        let id = open_on(&shell, &typed, DatabaseTab::Query, cx);
+        // Open on Ask, which reads no catalog (the Query sidebar does, #34),
+        // and hold the session's thread so the catalog waits: "Counting…"
+        // then shows for certain.
+        let id = open_on(&shell, &typed, DatabaseTab::Ask, cx);
         let blocker = block(&shell, id, cx);
         shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Schema, cx));
         redraw(&shell, cx);

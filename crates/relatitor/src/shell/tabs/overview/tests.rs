@@ -231,9 +231,10 @@ fn opening_shows_counting_then_the_numbers(cx: &mut TestAppContext) {
     };
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let (shell, cx) = open_shell(choice, cx);
-        // Open on Query, and hold the session's thread so the load waits
-        // behind a statement: the loading state then shows for certain.
-        let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+        // Open on Ask, which reads no catalog (the Query sidebar does, #34),
+        // and hold the session's thread so the load waits behind a
+        // statement: the loading state then shows for certain.
+        let id = open_on(&shell, &basic, DatabaseTab::Ask, cx);
         let blocker = block(&shell, id, cx);
         shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
         redraw(&shell, cx);
@@ -304,7 +305,8 @@ fn stop_keeps_the_cold_catalog(cx: &mut TestAppContext) {
         return;
     };
     let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
-    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+    // Ask reads no catalog (the Query sidebar does, #34).
+    let id = open_on(&shell, &basic, DatabaseTab::Ask, cx);
     assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
 
     // Hold the session's thread, so the catalog load waits behind it.
@@ -596,12 +598,13 @@ fn a_switch_between_snapshot_and_live_reloads_the_overview(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn ensure_catalog_loads_it_while_the_query_tab_shows(cx: &mut TestAppContext) {
+fn ensure_catalog_loads_it_while_another_tab_shows(cx: &mut TestAppContext) {
     let Some((_dir, basic)) = copy_of("basic.rl") else {
         return;
     };
     let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
-    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+    // Ask reads no catalog itself (the Query sidebar does, #34).
+    let id = open_on(&shell, &basic, DatabaseTab::Ask, cx);
     assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
     assert!(!catalog_state(&shell, id, cx).is_loaded());
 
@@ -609,8 +612,8 @@ fn ensure_catalog_loads_it_while_the_query_tab_shows(cx: &mut TestAppContext) {
     settle(&shell, cx, "the catalog load", loaded(id));
     assert_eq!(
         shell.read_with(cx, |s, _| s.route().tab()),
-        DatabaseTab::Query,
-        "the Query tab still shows"
+        DatabaseTab::Ask,
+        "the Ask tab still shows"
     );
     match catalog_state(&shell, id, cx) {
         CatalogState::Loaded(catalog) => assert_eq!(catalog.nodes, Count::Known(50)),
