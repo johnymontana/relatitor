@@ -5750,6 +5750,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "log",
  "objc2 0.6.5",
+ "relate",
  "relatitor-core",
  "resvg",
  "serde",

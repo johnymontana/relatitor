@@ -12,7 +12,6 @@ use crate::theme::{self, ActiveTheme, Theme, ThemeState};
 use crate::typography::{HEADING, SMALL};
 use crate::ui::button::Button;
 use crate::ui::empty_state::EmptyState;
-use crate::ui::key_value::KeyValueRow;
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
 use crate::ui::segmented::{Segment, SegmentedControl};
@@ -352,42 +351,6 @@ pub fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use
         .child(section("Relationship types", "Types with counts"))
         .child(section("Saved queries", "Saved queries"))
         .child(super::tabs::query::history::sidebar_section(shell, cx))
-}
-
-/// The inspector: the selected element, or what selecting one will show.
-pub fn inspector(route: &Route) -> impl IntoElement {
-    let body = match route.selection() {
-        Some(selected) => div()
-            .flex()
-            .flex_col()
-            .child(SectionCaption::new(format!(
-                "Selected {}",
-                selected.kind().to_lowercase()
-            )))
-            .child(KeyValueRow::new("id", selected.key().to_owned()).mono())
-            .child(
-                SMALL
-                    .apply(div())
-                    .px(px(12.))
-                    .pt(px(8.))
-                    .child(arrives("Properties and actions", Milestone::M1)),
-            )
-            .into_any_element(),
-        None => div()
-            .pt(px(24.))
-            .child(
-                EmptyState::new(Icon::Info, "Nothing selected").message(format!(
-                    "Select a node, relationship or type to see it here. {}.",
-                    arrives("The inspector", Milestone::M1)
-                )),
-            )
-            .into_any_element(),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .child(SectionCaption::new("Inspector").rule())
-        .child(body)
 }
 
 /// The global Ask panel, until M3 builds it.

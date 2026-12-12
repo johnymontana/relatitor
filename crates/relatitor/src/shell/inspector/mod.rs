@@ -1,0 +1,185 @@
+//! The inspector (issue #31): the right-hand panel that shows what is
+//! selected (`docs/design/screens.md`, "Shell" and "Inspector for a node").
+//!
+//! One selection source: the database's selection in the core workspace
+//! (`db.selected_elements()`, its first element `db.selection()`). The graph,
+//! the table's chips, the legend and the inspector's own links all set it; the
+//! inspector draws it.
+//!
+//! - A node ([`node`]): label chips, caption, element id, properties drawn by
+//!   type (vectors as stripes, ADR-0019), a note when two vector properties
+//!   are identical, the actions, and the relationships grouped by type and
+//!   direction in the shared virtual list (#132), read a page at a time.
+//! - A relationship ([`relationship`]): its type, its two ends as chips and
+//!   its properties.
+//! - A label or relationship type ([`schema_type`]): from the catalog.
+//! - Several elements ([`many`]): a count and a list; a click narrows to one.
+//!
+//! Reading happens off the UI thread ([`state`]).
+
+mod many;
+mod node;
+mod relationship;
+mod schema_type;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+use gpui::{AnyElement, Context, Div, SharedString, Window, actions, div, prelude::*, px};
+use relatitor_core::graph::LABEL_SLOTS;
+use relatitor_core::result::{self, Value};
+use relatitor_core::shell::{DatabaseTab, OpenDatabase, Selected};
+
+pub use state::InspectorStates;
+pub(super) use state::prepare as prepare_state;
+
+use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::icons::Icon;
+use crate::shell::Shell;
+use crate::theme::{ActiveTheme, Theme};
+use crate::typography::SMALL;
+use crate::ui::empty_state::EmptyState;
+use crate::ui::section_caption::SectionCaption;
+
+actions!(
+    inspector,
+    [
+        /// Copy the selected element as JSON.
+        CopyJson,
+        /// Copy a statement that matches the selected element by id.
+        CopyCypher,
+    ]
+);
+
+/// Before the shell is drawn: starts reading the element the inspector shows
+/// when it changed.
+pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
+    prepare_state(shell, cx);
+}
+
+/// The colour slot of a chip for a node with `labels` (ADR-0017): the slot
+/// its first label has in the database's Query graph, or the neutral when the
+/// graph has no node with that label.
+// The label colours saved per database (issue #30) replace this with
+// `graph::style::label_slot`.
+fn chip_slot(db: &OpenDatabase, labels: &[String]) -> u32 {
+    let Some(first) = labels.first() else {
+        return LABEL_SLOTS;
+    };
+    db.graph(DatabaseTab::Query)
+        .and_then(|model| {
+            model
+                .nodes()
+                .iter()
+                .find(|n| n.labels.first() == Some(first))
+                .map(|n| n.slot)
+        })
+        .unwrap_or(LABEL_SLOTS)
+}
+
+/// A label chip: the label on its colour, with the label's ink.
+fn label_chip(label: &str, slot: u32, theme: &Theme) -> Div {
+    let colour = theme.label(slot as usize);
+    SMALL
+        .apply(div())
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(9.))
+        .bg(colour.fill)
+        .text_color(colour.ink)
+        .child(SharedString::from(label.to_owned()))
+}
+
+/// A relationship type chip: the type in a neutral outline.
+fn type_chip(rel_type: &str, theme: &Theme) -> Div {
+    SMALL
+        .apply(div())
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme.line_strong)
+        .text_color(theme.muted)
+        .child(SharedString::from(rel_type.to_owned()))
+}
+
+/// A node's caption: its `name`, `title` or `caption`, else `#id`.
+fn caption(node: &result::Node) -> String {
+    result::CAPTION_KEYS
+        .iter()
+        .find_map(|key| match node.properties.get(*key) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| format!("#{}", node.id))
+}
+
+/// A muted line of words, as the inspector says what it is waiting for.
+fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    SMALL
+        .apply(div())
+        .px(px(12.))
+        .py(px(4.))
+        .text_color(theme.muted)
+        .child(text.into())
+}
+
+/// The inspector panel's content for the database showing.
+pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let db = shell.route.workspace().active();
+    let elements = db.map(|db| db.selected_elements().clone());
+    let body = match (db, elements) {
+        (Some(db), Some(elements)) if elements.is_many() => many::render(shell, db, &elements, cx),
+        (Some(db), Some(elements)) => match elements.first() {
+            Some(Selected::Node(_)) => node::render(shell, db, window, cx),
+            Some(Selected::Relationship(_)) => relationship::render(shell, db, cx),
+            Some(selected @ (Selected::Label(_) | Selected::RelationshipType(_))) => {
+                schema_type::render(db, selected, &theme)
+            }
+            None => nothing_selected(),
+        },
+        _ => nothing_selected(),
+    };
+    div()
+        .id("inspector")
+        .debug_selector(|| "inspector".into())
+        .flex()
+        .flex_col()
+        .pb(px(12.))
+        .on_action(cx.listener(|shell, _: &CopyJson, _, cx| shell.inspector_copy_json(cx)))
+        .on_action(cx.listener(|shell, _: &CopyCypher, _, cx| shell.inspector_copy_cypher(cx)))
+        .child(SectionCaption::new("Inspector").rule())
+        .child(body)
+        .into_any_element()
+}
+
+fn nothing_selected() -> AnyElement {
+    div()
+        .pt(px(24.))
+        .debug_selector(|| "inspector-empty".into())
+        .child(
+            EmptyState::new(Icon::Info, "Nothing selected")
+                .message("Select a node, relationship or type to see it here."),
+        )
+        .into_any_element()
+}
+
+/// The inspector's actions. Each changes only the clipboard, so none maps to
+/// a Relate command; none has a shortcut. Copy Cypher gives a statement that
+/// matches by id, which `relate query` runs as it is, with `--param id=…`.
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<CopyJson>(
+        "inspector.copy_json",
+        "Copy the selected element as JSON",
+        ActionScope::Inspector,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<CopyCypher>(
+        "inspector.copy_cypher",
+        "Copy a statement that matches the selected element",
+        ActionScope::Inspector,
+        MapsTo::AppOnly,
+    ))
+}

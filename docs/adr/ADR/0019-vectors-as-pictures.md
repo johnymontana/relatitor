@@ -34,3 +34,4 @@ A 1,536-value embedding printed as numbers tells a reader nothing. Drawn as colo
 - Both storage types are supported: `VECTOR<FLOAT32>(n)` and `LIST<FLOAT>`.
 - Similarity is shown on Relate's rebounded cosine scale, where 1.0 is identical and 0.5 is orthogonal.
 - 2026-12-11, built in M1 (issue #32): stripe, quilt, profile, type line, badges and Copy, for both storage types, with colours from the `--dv-*` role tokens. A 1,536-value stripe lays out and paints in about 2.6 ms in a debug build on macOS.
+- 2026-12-12, the inspector (issue #31) draws a node's vector properties with the expanded value view: the type line, badges and stripe, the quilt on click, and Copy. A note says when two vector properties hold the same values (`vectors::identical_pairs`); the `vectors` fixture's `embedding` and `embeddingList` show it.

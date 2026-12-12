@@ -1,0 +1,32 @@
+//! The statements the inspector runs. Each is a constant; the element id, the
+//! relationship type, the direction, the page and the limits are parameters,
+//! never written into the text. Every read is bounded by a `LIMIT`, so each runs
+//! under safe mode: Relate 1.6.0 refuses an unbounded `MATCH … RETURN`, and a
+//! grouped `count(*)` without a `LIMIT` too.
+
+/// A node by its id.
+pub const NODE_BY_ID: &str = "MATCH (n) WHERE id(n) = $id RETURN n LIMIT 1";
+
+/// A relationship by its id, with its start and end nodes.
+pub const RELATIONSHIP_BY_ID: &str = "MATCH (a)-[r]->(b) WHERE id(r) = $id RETURN r, a, b LIMIT 1";
+
+/// A node's relationships counted by type and direction: `outgoing` is true
+/// when the node is the start. A self-loop is outgoing. At most `$groups`
+/// groups.
+pub const NEIGHBOUR_GROUPS: &str = "MATCH (n)-[r]-() WHERE id(n) = $id \
+     WITH DISTINCT n, r \
+     RETURN type(r) AS type, startNode(r) = n AS outgoing, count(*) AS count \
+     ORDER BY type, outgoing DESC LIMIT $groups";
+
+/// One page of a node's relationships of one type and direction, with the
+/// node at the other end, in id order.
+pub const NEIGHBOURS: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
+     AND type(r) = $type AND (startNode(r) = n) = $outgoing \
+     WITH DISTINCT r, m \
+     RETURN r, m ORDER BY id(r) SKIP $skip LIMIT $limit";
+
+/// The statement Copy Cypher gives for a node: it matches the node by id.
+pub const MATCH_NODE: &str = "MATCH (n) WHERE id(n) = $id RETURN n";
+
+/// The statement Copy Cypher gives for a relationship.
+pub const MATCH_RELATIONSHIP: &str = "MATCH ()-[r]->() WHERE id(r) = $id RETURN r";

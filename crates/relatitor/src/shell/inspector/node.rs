@@ -1,0 +1,486 @@
+//! A node in the inspector: label chips and caption, the element id, the
+//! actions, the properties drawn by type, and the relationships grouped by
+//! type and direction.
+
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, Div, ElementId, SharedString, Window, div, prelude::*, px};
+use relatitor_core::inspect::Neighbour;
+use relatitor_core::result::{self, Map, Value, group_thousands};
+use relatitor_core::shell::{DatabaseId, OpenDatabase};
+use relatitor_core::vectors::identical_pairs;
+
+use super::state::{Details, GroupView, ROW_HEIGHT, RelRow, VISIBLE_ROWS, relationship_rows};
+use super::{caption, chip_slot, label_chip, note};
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::{ActiveTheme, Theme};
+use crate::typography::{BODY, HEADING, MONO, SMALL};
+use crate::ui::button::Button;
+use crate::ui::key_value::{KEY_WIDTH, KeyValueRow};
+use crate::ui::section_caption::SectionCaption;
+use crate::ui::tooltip::Tooltip;
+use crate::ui::value_view::{ValueView, Variant};
+use crate::ui::virtual_list::VirtualList;
+
+/// What the actions not built yet say, and the issue or milestone that builds
+/// each.
+pub const EXPAND_LATER: &str = "Arrives with graph interactions, issue #33";
+pub const FIND_SIMILAR_LATER: &str = "Arrives in M2 · Lenses and operate";
+pub const EDIT_LATER: &str = "Arrives in M4 · Editing";
+
+/// The words a group's heading shows: `→ LINKS` or `← OWNS`.
+pub fn group_title(group: &GroupView) -> String {
+    let arrow = if group.group.outgoing { "→" } else { "←" };
+    format!("{arrow} {}", group.group.rel_type)
+}
+
+/// The words of a Show more row: `Show more · 450 more`, or `Loading…`.
+pub fn more_text(group: &GroupView, loading: bool) -> String {
+    if loading {
+        "Loading…".to_owned()
+    } else {
+        format!(
+            "Show more · {} more",
+            group_thousands(group.remaining() as usize)
+        )
+    }
+}
+
+pub fn render(
+    shell: &Shell,
+    db: &OpenDatabase,
+    _window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let id = db.id();
+    let Some(state) = shell.inspector.get(id) else {
+        return note("Reading the node…", &theme).into_any_element();
+    };
+    let node = match state.details() {
+        Details::Node(details) => Some(details.node.clone()),
+        Details::Loading { node, .. } => node.clone(),
+        _ => None,
+    };
+    let Some(node) = node else {
+        let words = match state.details() {
+            Details::NotFound => "This node is not in the store.".to_owned(),
+            Details::Failed(why) => format!("The node could not be read: {why}"),
+            _ => "Reading the node…".to_owned(),
+        };
+        return div()
+            .debug_selector(|| "inspector-node-waiting".into())
+            .child(note(words, &theme))
+            .into_any_element();
+    };
+    let loaded = matches!(state.details(), Details::Node(_));
+    div()
+        .debug_selector(|| "inspector-node".into())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(header(db, &node, &theme))
+        .child(KeyValueRow::new("element id", node.id.to_string()).mono())
+        .child(actions(&theme, cx))
+        .child(properties(
+            id,
+            &node.properties,
+            &state.open_values,
+            &theme,
+            cx,
+        ))
+        .child(relationships(shell, db, &node, loaded, &theme, cx))
+        .into_any_element()
+}
+
+/// Label chips and the caption.
+fn header(db: &OpenDatabase, node: &result::Node, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .px(px(12.))
+        .pt(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(node.labels.iter().map(|label| {
+                    label_chip(label, chip_slot(db, std::slice::from_ref(label)), theme)
+                }))
+                .when(node.labels.is_empty(), |this| {
+                    this.child(SMALL.apply(div()).text_color(theme.muted).child("No label"))
+                }),
+        )
+        .child(
+            HEADING
+                .apply(div())
+                .debug_selector(|| "inspector-caption".into())
+                .text_color(theme.text)
+                .child(caption(node)),
+        )
+}
+
+/// A button that is not built yet, with what builds it on hover.
+fn later(
+    id: &'static str,
+    label: &'static str,
+    glyph: Icon,
+    why: &'static str,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{id}-tip")))
+        .debug_selector(move || id.into())
+        .tooltip(Tooltip::text(why, None))
+        .child(Button::new(id, label).icon(glyph).disabled(true))
+}
+
+fn actions(_theme: &Theme, cx: &mut Context<Shell>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .px(px(12.))
+        .child(later(
+            "inspector-expand",
+            "Expand neighbours",
+            Icon::Expand,
+            EXPAND_LATER,
+        ))
+        .child(later(
+            "inspector-find-similar",
+            "Find similar",
+            Icon::Vectors,
+            FIND_SIMILAR_LATER,
+        ))
+        .child(later("inspector-edit", "Edit", Icon::Edit, EDIT_LATER))
+        .child(
+            div().debug_selector(|| "inspector-copy-json".into()).child(
+                Button::new("inspector-copy-json", "Copy as JSON")
+                    .icon(Icon::Copy)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.inspector_copy_json(cx))),
+            ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "inspector-copy-cypher".into())
+                .child(
+                    Button::new("inspector-copy-cypher", "Copy Cypher")
+                        .icon(Icon::Code)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.inspector_copy_cypher(cx))),
+                ),
+        )
+}
+
+/// The note under the properties when two vector properties hold the same
+/// values (ADR-0019).
+pub fn identical_notes(properties: &Map) -> Vec<String> {
+    let pairs: Vec<(&str, &Value)> = properties.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    identical_pairs(&pairs)
+        .into_iter()
+        .map(|(a, b)| format!("{a} and {b} hold the same vector."))
+        .collect()
+}
+
+/// One row per property: its key, its value drawn by type, and Copy.
+pub(super) fn properties(
+    id: DatabaseId,
+    properties: &Map,
+    open: &std::collections::HashSet<String>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let notes = identical_notes(properties);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(SectionCaption::new("Properties").count(properties.len() as u64))
+        .when(properties.is_empty(), |this| {
+            this.child(note("No properties.", theme))
+        })
+        .children({
+            let rows: Vec<Div> = properties
+                .iter()
+                .enumerate()
+                .map(|(i, (key, value))| {
+                    property_row(id, i, key, value, open.contains(key), theme, cx)
+                })
+                .collect();
+            rows
+        })
+        .children(notes.into_iter().map(|text| {
+            div()
+                .debug_selector(|| "inspector-identical".into())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .text_color(theme.muted)
+                .child(icon(Icon::Info).size(px(13.)))
+                .child(SMALL.apply(div()).child(text))
+        }))
+}
+
+fn property_row(
+    id: DatabaseId,
+    index: usize,
+    key: &str,
+    value: &Value,
+    expanded: bool,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let selector = format!("inspector-property-{key}");
+    let toggle_key = key.to_owned();
+    let copy_key = key.to_owned();
+    let text = result::table::cell_text(value);
+    let shell = cx.entity().downgrade();
+    div()
+        .debug_selector(move || selector)
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(2.))
+        .child(
+            SMALL
+                .apply(div())
+                .font_family(MONO.face.family())
+                .w(px(KEY_WIDTH))
+                .flex_none()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(theme.muted)
+                .child(key.to_owned()),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                ValueView::new(
+                    ElementId::named_usize("inspector-value", index),
+                    value.clone(),
+                )
+                .variant(Variant::Expanded)
+                .expanded(expanded)
+                .on_toggle(move |_, cx| {
+                    let key = toggle_key.clone();
+                    shell
+                        .update(cx, |shell, cx| shell.inspector_toggle_value(id, &key, cx))
+                        .ok();
+                }),
+            ),
+        )
+        .child(
+            Button::icon_only(
+                ElementId::named_usize("inspector-copy-value", index),
+                Icon::Copy,
+                "Copy value",
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                shell.inspector_copy(text.clone(), &format!("the value of {copy_key}"), cx)
+            })),
+        )
+}
+
+/// What one row of the relationship list draws, worked out before the list
+/// is drawn so the row closure owns it.
+enum RowData {
+    Header {
+        g: usize,
+        title: String,
+        count: u64,
+        open: bool,
+    },
+    Neighbour {
+        neighbour: Neighbour,
+        arrow: &'static str,
+        slot: u32,
+    },
+    More {
+        g: usize,
+        text: String,
+        loading: bool,
+    },
+}
+
+fn relationships(
+    shell: &Shell,
+    db: &OpenDatabase,
+    node: &result::Node,
+    loaded: bool,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let id = db.id();
+    let Some(state) = shell.inspector.get(id) else {
+        return div();
+    };
+    let heading = SectionCaption::new("Relationships");
+    if !loaded {
+        return div()
+            .flex()
+            .flex_col()
+            .child(heading)
+            .child(note("Reading relationships…", theme));
+    }
+    let groups = state.groups();
+    let total: u64 = groups.iter().map(|g| g.group.count).sum();
+    if groups.is_empty() {
+        return div()
+            .flex()
+            .flex_col()
+            .child(heading.count(0))
+            .child(note("No relationships.", theme));
+    }
+    let rows: Vec<RowData> = relationship_rows(groups)
+        .into_iter()
+        .map(|row| match row {
+            RelRow::Header(g) => RowData::Header {
+                g,
+                title: group_title(&groups[g]),
+                count: groups[g].group.count,
+                open: groups[g].open,
+            },
+            RelRow::Neighbour(g, n) => {
+                let neighbour = groups[g].loaded[n].clone();
+                let slot = chip_slot(db, &neighbour.node.labels);
+                RowData::Neighbour {
+                    neighbour,
+                    arrow: if groups[g].group.outgoing {
+                        "→"
+                    } else {
+                        "←"
+                    },
+                    slot,
+                }
+            }
+            RelRow::More(g) => {
+                let loading = state.loading_group == Some(g);
+                RowData::More {
+                    g,
+                    text: more_text(&groups[g], loading),
+                    loading,
+                }
+            }
+        })
+        .collect();
+    let height = ROW_HEIGHT * rows.len().min(VISIBLE_ROWS) as f32;
+    let rows = Rc::new(rows);
+    let row_theme = theme.clone();
+    let shell_entity = cx.entity().downgrade();
+    let inspected = node.clone();
+    let list = VirtualList::new("inspector-relationships", &state.rows, move |ix, _, _| {
+        let Some(row) = rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let theme = &row_theme;
+        let shell = shell_entity.clone();
+        let base = |el: gpui::Stateful<Div>| {
+            BODY.apply(el)
+                .h(px(ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.raised_2))
+        };
+        match row {
+            RowData::Header {
+                g,
+                title,
+                count,
+                open,
+            } => {
+                let g = *g;
+                base(div().id(("inspector-group", g)))
+                    .debug_selector(move || format!("inspector-group-{g}"))
+                    .text_color(theme.text)
+                    .child(
+                        icon(if *open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        })
+                        .size(px(13.)),
+                    )
+                    .child(div().flex_1().min_w_0().child(title.clone()))
+                    .child(
+                        MONO.apply(div())
+                            .text_color(theme.muted)
+                            .child(group_thousands(*count as usize)),
+                    )
+                    .on_click(move |_, _, cx| {
+                        shell
+                            .update(cx, |shell, cx| shell.inspector_toggle_group(id, g, cx))
+                            .ok();
+                    })
+                    .into_any_element()
+            }
+            RowData::Neighbour {
+                neighbour,
+                arrow,
+                slot,
+            } => {
+                let rel = neighbour.relationship.id;
+                let label = neighbour.node.labels.first().cloned();
+                let caption = caption(&neighbour.node);
+                let go = neighbour.clone();
+                let from = inspected.clone();
+                base(div().id(("inspector-neighbour", rel as u64 as usize)))
+                    .debug_selector(move || format!("inspector-neighbour-{rel}"))
+                    .pl(px(28.))
+                    .child(SMALL.apply(div()).text_color(theme.muted).child(*arrow))
+                    .when_some(label, |this, label| {
+                        this.child(label_chip(&label, *slot, theme))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(theme.text)
+                            .child(caption),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let (node, rel) = (go.node.clone(), go.relationship.clone());
+                        let from = from.clone();
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.inspector_go_to(id, &node, &[from], &[rel], cx)
+                            })
+                            .ok();
+                    })
+                    .into_any_element()
+            }
+            RowData::More { g, text, loading } => {
+                let g = *g;
+                let loading = *loading;
+                base(div().id(("inspector-more", g)))
+                    .debug_selector(move || format!("inspector-more-{g}"))
+                    .pl(px(28.))
+                    .text_color(theme.accent)
+                    .child(text.clone())
+                    .when(!loading, |this| {
+                        this.on_click(move |_, _, cx| {
+                            shell
+                                .update(cx, |shell, cx| shell.inspector_show_more(id, g, cx))
+                                .ok();
+                        })
+                    })
+                    .into_any_element()
+            }
+        }
+    });
+    div()
+        .flex()
+        .flex_col()
+        .debug_selector(|| "inspector-relationships".into())
+        .child(heading.count(total))
+        .child(div().h(px(height)).child(list))
+}

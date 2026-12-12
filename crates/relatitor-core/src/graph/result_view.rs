@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::model::{GraphModel, Selection};
 use crate::result::{self, ResultSet, Value};
-use crate::shell::Selected;
+use crate::shell::{Selected, SelectedElements};
 
 /// The longest caption drawn on a node, in characters, the ellipsis included.
 pub const CAPTION_MAX_CHARS: usize = 24;
@@ -269,6 +269,40 @@ pub fn mirror(selected: Option<&Selected>, model: &GraphModel) -> Option<Selecti
         return None;
     }
     let want = selection_for(selected, model);
+    (&want != model.selection()).then_some(want)
+}
+
+/// What the graph selects for every element the inspector lists: the union of
+/// [`selection_for`] each of them, nodes and relationships each once, in the
+/// order the elements give them.
+pub fn selection_for_all(selected: &SelectedElements, model: &GraphModel) -> Selection {
+    let mut all = Selection::default();
+    for item in selected.items() {
+        let part = selection_for(Some(item), model);
+        for id in part.nodes {
+            if !all.nodes.contains(&id) {
+                all.nodes.push(id);
+            }
+        }
+        for id in part.relationships {
+            if !all.relationships.contains(&id) {
+                all.relationships.push(id);
+            }
+        }
+    }
+    all
+}
+
+/// The selection the graph must take so that it agrees with every element the
+/// inspector lists, or none when it already does. As [`mirror`]: the graph
+/// agrees when its own selection stands for exactly these elements
+/// ([`SelectedElements::from_graph`]), or when it selects exactly
+/// [`selection_for_all`] of them, as for a label.
+pub fn mirror_all(selected: &SelectedElements, model: &GraphModel) -> Option<Selection> {
+    if &SelectedElements::from_graph(model.selection()) == selected {
+        return None;
+    }
+    let want = selection_for_all(selected, model);
     (&want != model.selection()).then_some(want)
 }
 

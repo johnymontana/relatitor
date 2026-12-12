@@ -32,11 +32,11 @@ use std::collections::HashMap;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, actions, div, prelude::*};
 use relatitor_core::graph::bridge::Mode;
 use relatitor_core::graph::result_view::{
-    self, LegendChip, ResultGraph, legend as legend_of, mirror, same_elements,
+    self, LegendChip, ResultGraph, legend as legend_of, mirror_all, same_elements,
 };
 use relatitor_core::graph::{GraphNode, Selection};
 use relatitor_core::query::{QueryResult, RunKind};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, ResultSlot, Selected};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, ResultSlot, Selected, SelectedElements};
 
 use crate::icons::Icon;
 use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
@@ -229,11 +229,11 @@ fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace_mut().get_mut(id) else {
         return;
     };
-    let selected = db.selection().cloned();
+    let selected = db.selected_elements().clone();
     let Some(model) = db.graph_mut(DatabaseTab::Query) else {
         return;
     };
-    let Some(selection) = mirror(selected.as_ref(), model) else {
+    let Some(selection) = mirror_all(&selected, model) else {
         return;
     };
     model.select(selection.clone());
@@ -259,7 +259,7 @@ pub(in crate::shell) fn show_selection(
 }
 
 /// Selects exactly `selection` on database `id`'s Query graph, and shows its
-/// first element in the inspector.
+/// elements in the inspector.
 fn select_on_graph(
     shell: &mut Shell,
     id: DatabaseId,
@@ -270,7 +270,7 @@ fn select_on_graph(
     let Some(db) = shell.route.workspace_mut().get_mut(id) else {
         return;
     };
-    db.select(Selected::from_graph(&selection));
+    db.select_many(SelectedElements::from_graph(&selection));
     if let Some(model) = db.graph_mut(DatabaseTab::Query) {
         model.select(selection.clone());
     }

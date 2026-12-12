@@ -15,6 +15,7 @@ mod operate;
 mod overview;
 pub(super) mod query;
 mod schema;
+pub(super) use overview::ensure_catalog;
 pub(super) use overview::{
     OverviewTabs, prepare as prepare_overview, register_actions as register_overview_actions,
 };

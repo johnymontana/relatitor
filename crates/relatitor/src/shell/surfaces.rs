@@ -22,8 +22,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, Window, actions};
-use relatitor_core::graph::GraphModel;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, Selected};
+use relatitor_core::graph::{GraphModel, Selection};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, selected_from_page};
 
 use super::Shell;
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
@@ -165,24 +165,47 @@ impl Shell {
         let Some(tab) = self.surfaces.tab_of(id) else {
             return;
         };
-        let Some(db) = self.route.workspace_mut().get_mut(id) else {
-            return;
-        };
         match event {
             FromPage::SelectionChanged { selection, .. } => {
-                db.select(Selected::from_graph(selection));
-                if let Some(model) = db.graph_mut(tab) {
-                    model.record_selection(selection.clone());
-                }
-                cx.notify();
+                self.record_page_selection(id, tab, selection.clone(), cx);
             }
             FromPage::NodesMoved { positions, .. } => {
-                if let Some(model) = db.graph_mut(tab) {
+                if let Some(model) = self
+                    .route
+                    .workspace_mut()
+                    .get_mut(id)
+                    .and_then(|db| db.graph_mut(tab))
+                {
                     model.record_moves(positions);
                 }
             }
             _ => {}
         }
+    }
+
+    /// A selection made on the graph page of `tab`: every element it stands
+    /// for becomes database `id`'s selection ([`selected_from_page`]: on the
+    /// Overview's schema graph a node is a label), and the model of `tab`
+    /// records it.
+    pub(super) fn record_page_selection(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.route.workspace_mut().get_mut(id) else {
+            return;
+        };
+        let selected = db
+            .graph(tab)
+            .map(|model| selected_from_page(tab, &selection, model))
+            .unwrap_or_default();
+        db.select_many(selected);
+        if let Some(model) = db.graph_mut(tab) {
+            model.record_selection(selection);
+        }
+        cx.notify();
     }
 }
 
