@@ -1,0 +1,47 @@
+// When the page fits a new graph into view (issue #266).
+//
+// A new graph (`setGraph` with nodes) is fitted whole once its first layout settles,
+// without the person pressing Fit. A fit always shows every node (the owner's decision
+// of 2026-12-12, issue #156): NVL draws captions only past about 15.6 px of node radius,
+// so a fitted graph of many nodes shows none until the person zooms in.
+//
+// The page keeps one flag, `pending`, set by `setGraph` when the graph has nodes, and
+// asks this module what to do at each moment that may fit:
+//
+// - `layoutDone`: NVL's first layout of the graph has settled. Fit, and the fit is done.
+// - `timer`: the 3 s render check ran before the layout settled. Fit now so the person
+//   is not left waiting, but stay pending so the real `layoutDone` fits again; if the
+//   layout is no longer moving, it has settled, and the fit is done.
+// - `resize`: the container changed size. Fits only while a fit is pending, so an
+//   ordinary resize keeps the person's viewport. The fit is done once the layout has
+//   settled; before that, `layoutDone` still fits again.
+//
+// A container of zero size (the graph view not showing yet) never fits: NVL cannot fit
+// into nothing. The fit stays pending, and the first nonzero `resize` makes it.
+//
+// Pure, so `npm test` checks it without a browser.
+
+/** The moments at which the page may fit. */
+export const FIT_MOMENTS = Object.freeze(['layoutDone', 'timer', 'resize'])
+
+/**
+ * What the page does at one moment.
+ *
+ * @param {object} state
+ * @param {boolean} state.pending - a new graph waits for its fit
+ * @param {number} state.width - the container's width in CSS pixels
+ * @param {number} state.height - the container's height in CSS pixels
+ * @param {'layoutDone' | 'timer' | 'resize'} state.why - the moment
+ * @param {boolean} [state.settled] - the graph's first layout has settled (for `timer`,
+ *   whether NVL's layout has stopped moving; for `resize`, whether `layoutDone` came)
+ * @returns {{ fit: boolean, pending: boolean }} whether to fit now, and whether a fit is
+ *   still pending afterwards
+ */
+export function fitPlan({ pending, width, height, why, settled = false }) {
+  if (!FIT_MOMENTS.includes(why)) throw new Error(`unknown fit moment ${why}`)
+  if (!pending) return { fit: false, pending: false }
+  const sized = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+  if (!sized) return { fit: false, pending: true }
+  const done = why === 'layoutDone' || settled
+  return { fit: true, pending: !done }
+}

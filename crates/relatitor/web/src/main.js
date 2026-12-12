@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { captionZoomFloor } from './caption_zoom.js'
+import { fitPlan } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -101,6 +101,8 @@ const computedColour = (css) => {
 }
 
 // ---- NVL -----------------------------------------------------------------------
+let fitPending = false // a new graph waits for its fit (see fitIfPending)
+let layoutSettled = false // the current graph's first layout has settled
 const container = document.getElementById('viz')
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
@@ -109,7 +111,11 @@ const nvl = new NVL(container, [], [], {
   disableWebWorkers: true,
   ...(styling() ? { styling: styling() } : {}),
 }, {
-  onLayoutDone: () => checkRendered('layoutDone'),
+  onLayoutDone: () => {
+    layoutSettled = true
+    fitIfPending('layoutDone')
+    checkRendered('layoutDone')
+  },
   onError: (e) => toHost({ t: 'error', message: `nvl: ${e?.message ?? e}` }),
 })
 
@@ -291,17 +297,29 @@ const setMode = (mode) => {
 }
 setMode('pan')
 
-new ResizeObserver(() => toHost({ t: 'resized', width: container.clientWidth, height: container.clientHeight })).observe(container)
+new ResizeObserver(() => {
+  toHost({ t: 'resized', width: container.clientWidth, height: container.clientHeight })
+  fitIfPending('resize')
+}).observe(container)
 
 // ---- fit -----------------------------------------------------------------------
-// Fits these nodes in view, but for a graph small enough to read (up to
-// CAPTION_FLOOR_MAX_NODES nodes) never below the zoom at which NVL draws node captions
-// (./caption_zoom.js). Such a fit stays centred on the graph and may clip its edges.
+// A fit always shows every node it is given (issue #266). NVL draws captions only past
+// about 15.6 px of node radius, so a fitted graph of many nodes shows none until the
+// person zooms in.
 function fitNodes(ids) {
-  const floor = style.nodeCaptions
-    ? captionZoomFloor(ids.map((id) => nodes.get(id)?.size), { maxZoom: nvl.getZoomLimits().maxZoom })
-    : null
-  nvl.fit(ids, floor === null ? undefined : { minZoom: floor })
+  nvl.fit(ids)
+}
+
+// A new graph is fitted whole once its first layout settles, without pressing Fit.
+// `fitPending` is set by setGraph; ./fit_plan.js says when to fit and when the fit is
+// done. Nothing else refits: an update, a restyle, a selection or an ordinary resize
+// keeps the person's viewport. (`fitPending` and `layoutSettled` are declared above
+// NVL, whose layoutDone callback reads them.)
+function fitIfPending(why) {
+  const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
+  const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
+  fitPending = plan.pending
+  if (plan.fit) fitNodes(nvl.getNodes().map((n) => n.id))
 }
 
 // ---- render check --------------------------------------------------------------
@@ -343,7 +361,8 @@ function checkRendered(why) {
   if (!renderPending) return
   renderPending = false
   clearTimeout(renderTimer)
-  fitNodes(nvl.getNodes().map((n) => n.id))
+  // The timer came before the layout settled: fit now, and layoutDone fits again.
+  if (why === 'timer3s') fitIfPending('timer')
   // Retry for up to ~2 s of frames: NVL paints on requestAnimationFrame after layout and fit.
   let tries = 0
   const attempt = () => {
@@ -368,6 +387,8 @@ function setGraph(m) {
   const sn = new Set(m.selection.nodes), sr = new Set(m.selection.relationships)
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n, sn.has(n.id))), m.relationships.map((r) => nvlRel(r, sr.has(r.id))))
   renderPending = m.nodes.length > 0
+  fitPending = m.nodes.length > 0
+  layoutSettled = false
   clearTimeout(renderTimer)
   if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
   return { ...counts(), selection: selectionNow() }
