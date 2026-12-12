@@ -141,12 +141,15 @@ new ZoomInteraction(nvl)
 
 let hovered = null
 const hover = new HoverInteraction(nvl, { drawShadowOnHover: true })
-hover.updateCallback('onHover', (element) => {
+// Rust draws the tooltip (ADR-0011), so the page says where the pointer was when it
+// moved onto an element, in the same CSS pixels a context menu uses.
+hover.updateCallback('onHover', (element, _hits, e) => {
   const target = targetOf(element)
   const key = target ? `${target.kind}:${target.id}` : null
   if (key === hovered) return
   hovered = key
-  toHost({ t: 'hover', target })
+  const at = e && Number.isFinite(e.clientX) ? pagePoint(e) : null
+  toHost({ t: 'hover', target, at })
 })
 
 const click = new ClickInteraction(nvl, { selectOnClick: true })
@@ -396,6 +399,23 @@ function restyle() {
   nvl.updateElementsInGraph([...nodes.values()].map((n) => nvlNode(n)), [...rels.values()].map((r) => nvlRel(r)))
 }
 
+// Lets every node go and lays the graph out again (issue #33). NVL re-runs a layout
+// only when its type changes, so a settled force layout is woken with the nodes'
+// own positions, and any other layout is left and taken again.
+let layout = 'forceDirected'
+function relayout() {
+  const ids = nvl.getNodes().map((n) => n.id)
+  for (const [id, n] of nodes) if (n.pinned) nodes.set(id, { ...n, pinned: null })
+  nvl.unPinNode(ids)
+  if (layout === 'forceDirected') {
+    nvl.setNodePositions(nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y })), true)
+  } else {
+    nvl.setLayout(layout === 'free' ? 'forceDirected' : 'free')
+    nvl.setLayout(layout)
+  }
+  return { nodes: ids.length, layout }
+}
+
 function setTheme(t) {
   theme = t
   const s = document.documentElement.style
@@ -466,7 +486,8 @@ const handlers = {
   },
   setSelection: (m) => setSelection(m.selection),
   setStyle: (m) => { style = m.style; restyle(); return style },
-  setLayout: (m) => { nvl.setLayout(m.layout); return { layout: m.layout } },
+  setLayout: (m) => { layout = m.layout; nvl.setLayout(m.layout); return { layout: m.layout } },
+  relayout: () => relayout(),
   fit: (m) => {
     fitNodes(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))
     // The page's own report of its size and visibility, after one animation frame

@@ -1,13 +1,17 @@
 //! The graph tools row: zoom in, zoom out, fit, select or pan, and, on the
-//! Query graph, the Style button (issue #30) and the search by caption with
-//! its match count. A GPUI text
-//! input, not a field in the page, so copy, paste and undo work (issue #120).
+//! Query graph, the Style button (issue #30), the exploring tools (issue #33:
+//! Expand, Remove from view, Force or Hierarchy, Re-run layout, Reset view),
+//! the count of what is in view, and the search by caption with its match
+//! count. The search is a GPUI text input, not a field in the page, so copy,
+//! paste and undo work (issue #120).
 //!
 //! The row is written for any tab that draws a graph (the Overview's schema
 //! graph is issue #19). Its buttons act only while the database's surface
 //! holds that tab's graph (ADR-0047), and are disabled otherwise.
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
+use relatitor_core::graph::bridge::Layout;
+use relatitor_core::graph::explore::{view_counts, view_counts_text};
 use relatitor_core::shell::{DatabaseId, DatabaseTab};
 
 use super::ZOOM_STEP;
@@ -41,6 +45,14 @@ pub(in crate::shell) fn graph_tools(
         .then(|| shell.query.get(id))
         .flatten()
         .map(|t| (t.views.graph.search.clone(), t.views.graph.matches));
+    let counts = (tab == DatabaseTab::Query)
+        .then(|| shell.route.workspace().get(id))
+        .flatten()
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .map(|model| {
+            let (nodes, relationships) = view_counts(model);
+            view_counts_text(nodes, relationships)
+        });
 
     div()
         .id("graph-tools")
@@ -88,8 +100,23 @@ pub(in crate::shell) fn graph_tools(
         .when(tab == DatabaseTab::Query, |this| {
             this.child(div().w(px(8.)))
                 .child(super::style_panel::style_button(shell, id, cx))
+                .child(div().w(px(8.)))
+                .children(explore_tools(shell, id, cx))
         })
         .child(div().flex_1())
+        .when_some(counts, |this, text| {
+            this.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "graph-counts".into())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted)
+                    .child(text),
+            )
+        })
         .when_some(search, |this, (input, matches)| {
             this.when_some(matches, |this, n| {
                 this.child(
@@ -110,4 +137,88 @@ pub(in crate::shell) fn graph_tools(
             })
         })
         .into_any_element()
+}
+
+/// The Query graph's exploring tools (issue #33): Expand, Remove from view,
+/// the layout, Re-run layout and Reset view. They change the Query graph
+/// only; while the surface shows another tab, they change the model it
+/// reloads from.
+fn explore_tools(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let selection = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .map(|m| m.selection().clone())
+        .unwrap_or_default();
+    let one_node = shell.selected_node(id).is_some();
+    let busy = shell
+        .query
+        .get(id)
+        .and_then(|t| t.views.graph.expand.as_ref())
+        .is_some_and(|runner| runner.read(cx).is_busy());
+    let has_result = shell
+        .query
+        .get(id)
+        .is_some_and(|t| t.views.graph.base.is_some());
+    let layout = shell.graph_layout(id);
+    vec![
+        div()
+            .debug_selector(|| "graph-expand".into())
+            .child(
+                Button::icon_only("graph-expand", Icon::Expand, "Expand the selected node")
+                    .disabled(!one_node || busy)
+                    .on_click(cx.listener(move |shell, _, _, cx| shell.expand_selected(id, cx))),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "graph-remove".into())
+            .child(
+                Button::icon_only(
+                    "graph-remove",
+                    Icon::Close,
+                    "Remove the selected elements from the view",
+                )
+                .disabled(selection.is_empty() || !has_result)
+                .on_click(cx.listener(move |shell, _, _, cx| shell.remove_from_view(id, cx))),
+            )
+            .into_any_element(),
+        div().w(px(8.)).into_any_element(),
+        div()
+            .debug_selector(|| "graph-layout".into())
+            .child(
+                SegmentedControl::new("graph-layout")
+                    .option(Segment::new("Force"))
+                    .option(Segment::new("Hierarchy"))
+                    .selected(usize::from(layout == Layout::Hierarchical))
+                    .on_select(cx.listener(move |shell, index: &usize, _, cx| {
+                        let layout = if *index == 1 {
+                            Layout::Hierarchical
+                        } else {
+                            Layout::ForceDirected
+                        };
+                        shell.set_graph_layout(id, layout, cx)
+                    })),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "graph-relayout".into())
+            .child(
+                Button::icon_only(
+                    "graph-relayout",
+                    Icon::Sync,
+                    "Unpin every node and lay the graph out again",
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| shell.relayout_graph(id, cx))),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "graph-reset".into())
+            .child(
+                Button::icon_only("graph-reset", Icon::History, "Show the last result again")
+                    .disabled(!has_result)
+                    .on_click(cx.listener(move |shell, _, _, cx| shell.reset_graph_view(id, cx))),
+            )
+            .into_any_element(),
+    ]
 }

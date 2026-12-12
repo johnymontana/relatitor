@@ -15,8 +15,7 @@
 //! on the page comes back through `Shell::on_page_event`; the legend, the
 //! search and other views (the Table) set `db.selection()`, and [`prepare`]
 //! brings the graph in step with it before every frame
-//! (`result_view::mirror`). Hover is not used: hover over the web view is not
-//! confirmed with real input (issue #119).
+//! (`result_view::mirror`).
 //!
 //! Tools act only while the surface holds the Query graph, since the surface
 //! is shared with the Overview (ADR-0047).
@@ -29,7 +28,18 @@
 //! [`restyle`] redraws the graph in place, keeping the viewport and the moved
 //! nodes. The legend shows the labels, or the groups or amounts of the label
 //! coloured by a property.
+//!
+//! Exploring (issue #33, [`explore`]). The graph showing is the last result
+//! plus what was added, minus what was removed or hidden, worked out in the
+//! core (`relatitor_core::graph::explore`): expand a node (the tools, the
+//! inspector, or a double click on the page) to add its neighbours, remove
+//! the selected elements from the view, hide a label from its legend chip,
+//! choose a force-directed or hierarchical layout, run the layout again, and
+//! reset the view to the result. A result with the same elements keeps the
+//! exploration; any other result starts afresh. The page says where the
+//! pointer rests, and the view draws a tip there.
 
+mod explore;
 mod legend;
 mod style_panel;
 mod tools;
@@ -40,22 +50,27 @@ mod tests;
 use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, Entity, Subscription, Window, actions, div, prelude::*};
-use relatitor_core::graph::bridge::Mode;
+use relatitor_core::graph::bridge::{Layout, Mode};
+use relatitor_core::graph::explore::{ExpandWarning, Exploration, explored_graph, visible};
 use relatitor_core::graph::result_view::{self, ResultGraph, mirror_all, same_elements};
 use relatitor_core::graph::style::Legend;
 use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, Selection};
+use relatitor_core::inspect::expand::{ExpandRequest, Expansion};
 use relatitor_core::query::{QueryResult, RunKind};
+use relatitor_core::result;
 use relatitor_core::settings::DatabasePreferences;
 use relatitor_core::shell::{
     DatabaseId, DatabaseTab, PreferencesState, ResultSlot, Selected, SelectedElements,
 };
 
 use crate::icons::Icon;
+use crate::query_runner::QueryRunner;
 use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
 use crate::ui::empty_state::EmptyState;
 use crate::ui::search_field::SearchField;
 use crate::ui::text_input::{InputEvent, TextInput};
 
+pub(in crate::shell) use explore::add_to_view;
 pub(in crate::shell) use tools::graph_tools;
 
 actions!(
@@ -72,6 +87,18 @@ actions!(
         ToggleSelectMode,
         /// Open or close the graph style panel.
         OpenStylePanel,
+        /// Expand the selected node: add its neighbours to the view.
+        ExpandNeighbours,
+        /// Remove the selected elements from the view, not from the data.
+        RemoveFromView,
+        /// Show the last result again, as it came.
+        ResetView,
+        /// Lay the graph out by force.
+        LayoutForce,
+        /// Lay the graph out as a hierarchy.
+        LayoutHierarchy,
+        /// Let every node go and lay the graph out again.
+        Relayout,
     ]
 );
 
@@ -97,6 +124,27 @@ pub struct GraphView {
     style_open: bool,
     /// What the style panel shows: a label or a relationship type.
     style_target: Option<style_panel::StyleTarget>,
+    /// The last result's nodes and relationships, which the exploration
+    /// starts from (issue #33). None before the first result.
+    base: Option<result::Graph>,
+    /// What was added, removed, hidden and pinned since that result.
+    exploration: Exploration,
+    /// How many nodes and relationships the graph holds with hidden labels
+    /// shown.
+    full_counts: (usize, usize),
+    /// The Query graph's layout. The Overview keeps its own.
+    layout: Layout,
+    /// The tip over the element under the pointer.
+    hover: Option<explore::HoverTip>,
+    /// Reads the neighbours of an expansion, made on first need.
+    expand: Option<Entity<QueryRunner<Expansion>>>,
+    /// An expansion that could pass the node limit, waiting for Expand
+    /// anyway.
+    pending: Option<(ExpandRequest, ExpandWarning)>,
+    /// What the last expansion did, when it is worth saying.
+    notice: Option<String>,
+    /// A node limit for the tests, instead of `VIEW_NODE_LIMIT`.
+    view_limit: Option<usize>,
 }
 
 impl GraphView {
@@ -109,17 +157,33 @@ impl GraphView {
     pub fn style_open(&self) -> bool {
         self.style_open
     }
+
+    /// What was changed in the graph since the last result.
+    pub fn exploration(&self) -> &Exploration {
+        &self.exploration
+    }
+
+    /// What the notice under the tools says, if anything.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Whether an expansion has run and ended, and none is reading.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
+    pub fn expansion_ended(&self, cx: &gpui::App) -> bool {
+        self.expand
+            .as_ref()
+            .is_some_and(|runner| !runner.read(cx).is_busy())
+    }
 }
 
-/// The graph of a finished statement: the rows of a Run or a Profile; an
-/// Explain runs nothing and has none. Drawn with the database's preferences
-/// when they are loaded.
-fn graph_of_result(result: &QueryResult, prefs: Option<&DatabasePreferences>) -> ResultGraph {
+/// The nodes and relationships of a finished statement: those in the rows of
+/// a Run or a Profile; an Explain runs nothing and has none.
+fn base_of(result: &QueryResult) -> result::Graph {
     match result.output.rows() {
-        Some(rows) if result.request.kind != RunKind::Explain => {
-            result_view::result_graph(rows, prefs)
-        }
-        _ => ResultGraph::default(),
+        Some(rows) if result.request.kind != RunKind::Explain => rows.graph(),
+        _ => result::Graph::default(),
     }
 }
 
@@ -132,9 +196,11 @@ fn loaded(state: &PreferencesState) -> Option<&DatabasePreferences> {
 }
 
 /// Database `id` has a new result in `db.result()`. A result replaces the
-/// Query graph, unless it holds the same elements; a failed statement leaves
-/// the graph as it is. A replaced graph also empties the search field and
-/// hides its count (issue #214).
+/// Query graph, unless it holds the same elements as the last one, which
+/// keeps the graph and what was explored in it (issue #33); a failed
+/// statement leaves the graph as it is. A replaced graph also empties the
+/// search field and hides its count (issue #214), and starts a new
+/// exploration.
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
@@ -142,19 +208,28 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let ResultSlot::Ready(result) = db.result() else {
         return;
     };
+    let Some(tab) = shell.query.get(id) else {
+        return;
+    };
+    let base = base_of(result);
+    let view = &tab.views.graph;
+    let same = !base.nodes.is_empty()
+        && view.base.as_ref().is_some_and(|old| {
+            same_elements(
+                &GraphModel::from_result(old),
+                &GraphModel::from_result(&base),
+            )
+        });
+    let kept = Exploration::default();
+    let exploration = if same { &view.exploration } else { &kept };
     let ResultGraph {
         model,
         captions,
         legend,
-    } = graph_of_result(result, loaded(db.preferences()));
-    let same = !model.nodes().is_empty()
-        && db
-            .graph(DatabaseTab::Query)
-            .is_some_and(|current| same_elements(current, &model));
-    let search = shell
-        .query
-        .get(id)
-        .and_then(|tab| tab.views.graph.search.clone());
+    } = explored_graph(&base, exploration, loaded(db.preferences()));
+    let full_counts = (model.nodes().len(), model.relationships().len());
+    let model = visible(&model, exploration);
+    let search = view.search.clone();
     // The same elements keep the graph and the search text, so the count is
     // worked out again against the new captions; the selection is left as it
     // is. Any other result clears the text: it was typed for another graph.
@@ -165,9 +240,17 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             .unwrap_or_default();
         let count = (!text.trim().is_empty())
             .then(|| result_view::search(&model, &captions, &text).nodes.len());
-        restyle_in_place(shell, id, DatabaseTab::Query, &model, cx);
+        explore::apply_view(shell, id, &model, cx);
         count
     } else {
+        // Any expansion still reading was for the old graph.
+        if let Some(runner) = shell
+            .query
+            .get(id)
+            .and_then(|tab| tab.views.graph.expand.clone())
+        {
+            runner.update(cx, |runner, cx| runner.stop(cx));
+        }
         shell.set_graph(id, DatabaseTab::Query, model, cx);
         None
     };
@@ -176,6 +259,14 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         view.legend = legend;
         view.captions = captions;
         view.matches = matches;
+        view.full_counts = full_counts;
+        view.base = Some(base);
+        if !same {
+            view.exploration.clear();
+            view.pending = None;
+            view.notice = None;
+            view.hover = None;
+        }
     }
     if !same && let Some(search) = search {
         search.update(cx, |input, cx| input.set_text("", cx));
@@ -247,25 +338,11 @@ pub(in crate::shell) fn restyle_in_place(
 /// Draws database `id`'s Query graph again with its preferences, in place:
 /// after they load, after the slots are assigned, and after each change in
 /// the style panel. The legend and the captions for the search follow.
+///
+/// What was explored stays: the graph is worked out again from the last
+/// result and the exploration ([`explore::refresh`]).
 pub(in crate::shell) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(db) = shell.route.workspace().get(id) else {
-        return;
-    };
-    let ResultSlot::Ready(result) = db.result() else {
-        return;
-    };
-    let ResultGraph {
-        model,
-        captions,
-        legend,
-    } = graph_of_result(result, loaded(db.preferences()));
-    restyle_in_place(shell, id, DatabaseTab::Query, &model, cx);
-    if let Some(tab) = shell.query.get_mut(id) {
-        let view = &mut tab.views.graph;
-        view.legend = legend;
-        view.captions = captions;
-    }
-    cx.notify();
+    explore::refresh(shell, id, cx);
 }
 
 /// Before the Query tab of database `id` is drawn: makes the search field
@@ -292,11 +369,29 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
     } else {
         Mode::Pan
     };
+    let layout = view.layout;
     sync_selection(shell, id, cx);
-    if let Some(surface) = query_surface(shell, id)
-        && surface.read(cx).mode() != mode
-    {
-        surface.update(cx, |surface, _| surface.set_mode(mode));
+    match query_surface(shell, id) {
+        Some(surface) => {
+            let (now_mode, now_layout) = {
+                let s = surface.read(cx);
+                (s.mode(), s.layout())
+            };
+            if now_mode != mode {
+                surface.update(cx, |surface, _| surface.set_mode(mode));
+            }
+            if now_layout != layout {
+                surface.update(cx, |surface, _| surface.set_layout(layout));
+            }
+        }
+        // The surface shows another tab: no tip. (With no surface at all
+        // there is no page to draw a tip over, and `hover_layer` draws none.)
+        None if shell.surfaces.tab_of(id).is_some() => {
+            if let Some(tab) = shell.query.get_mut(id) {
+                tab.views.graph.hover = None;
+            }
+        }
+        None => {}
     }
 }
 
@@ -484,7 +579,8 @@ impl Shell {
 }
 
 /// What the Graph view shows when the surface does not: a result with no
-/// nodes says so; one with nodes says the surface is not available here.
+/// nodes says so; one whose every node is hidden says so; one with nodes
+/// says the surface is not available here.
 fn empty_state(shell: &Shell, id: DatabaseId) -> AnyElement {
     let (nodes, relationships) = shell
         .route
@@ -492,7 +588,14 @@ fn empty_state(shell: &Shell, id: DatabaseId) -> AnyElement {
         .get(id)
         .and_then(|db| db.graph(DatabaseTab::Query))
         .map_or((0, 0), |m| (m.nodes().len(), m.relationships().len()));
-    let state = if nodes == 0 {
+    let all_hidden = shell
+        .query
+        .get(id)
+        .is_some_and(|t| t.views.graph.full_counts.0 > 0);
+    let state = if nodes == 0 && all_hidden {
+        EmptyState::new(Icon::Eye, "Every node in view is hidden")
+            .message("Show a label again with its eye in the legend, or reset the view.")
+    } else if nodes == 0 {
         EmptyState::new(Icon::Graph, "This result has no nodes or relationships")
             .message("The Table view shows its rows.")
     } else {
@@ -526,7 +629,11 @@ pub fn render(
         .workspace()
         .get(id)
         .and_then(|db| db.graph(DatabaseTab::Query))
-        .is_some_and(|m| !m.nodes().is_empty());
+        .is_some_and(|m| !m.nodes().is_empty())
+        || shell
+            .query
+            .get(id)
+            .is_some_and(|t| t.views.graph.full_counts.0 > 0);
     let graph = crate::shell::tabs::graph_or(shell, DatabaseTab::Query, || empty_state(shell, id));
     div()
         .id("graph-view")
@@ -550,17 +657,34 @@ pub fn render(
         .on_action(
             cx.listener(move |shell, _: &OpenStylePanel, _, cx| shell.toggle_style_panel(id, cx)),
         )
+        .on_action(
+            cx.listener(move |shell, _: &ExpandNeighbours, _, cx| shell.expand_selected(id, cx)),
+        )
+        .on_action(
+            cx.listener(move |shell, _: &RemoveFromView, _, cx| shell.remove_from_view(id, cx)),
+        )
+        .on_action(cx.listener(move |shell, _: &ResetView, _, cx| shell.reset_graph_view(id, cx)))
+        .on_action(cx.listener(move |shell, _: &LayoutForce, _, cx| {
+            shell.set_graph_layout(id, Layout::ForceDirected, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &LayoutHierarchy, _, cx| {
+            shell.set_graph_layout(id, Layout::Hierarchical, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &Relayout, _, cx| shell.relayout_graph(id, cx)))
         .when(has_nodes, |this| {
             this.child(graph_tools(shell, id, DatabaseTab::Query, cx))
+                .children(explore::notice_row(shell, id, cx))
                 .child(legend::legend_row(shell, id, cx))
         })
         .child(div().flex_1().min_h_0().child(graph))
+        .children(explore::hover_layer(shell, id, cx))
         .into_any_element()
 }
 
 /// Registers the Graph view's actions. Listed in `shell::registry::PROVIDERS`.
-/// Each changes only what the graph surface shows, so none maps to a Relate
-/// command; none has a shortcut yet (the shortcut map is issue #36).
+/// Expand reads a node's neighbours with a bounded statement; each of the
+/// others changes only what the graph surface shows, so none maps to a
+/// Relate command. None has a shortcut yet (the shortcut map is issue #36).
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     use ActionScope::Database;
     use MapsTo::AppOnly;
@@ -592,6 +716,42 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<OpenStylePanel>(
         "graph.style",
         "Open the graph style panel",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ExpandNeighbours>(
+        "graph.expand",
+        "Expand the selected node's neighbours",
+        Database,
+        MapsTo::Relate("MATCH … WHERE id(n) = $id · bounded neighbours"),
+    ))?;
+    r.register(ActionEntry::new::<RemoveFromView>(
+        "graph.remove_from_view",
+        "Remove the selected elements from the view",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ResetView>(
+        "graph.reset_view",
+        "Show the last result again",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<LayoutForce>(
+        "graph.layout_force",
+        "Lay the graph out by force",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<LayoutHierarchy>(
+        "graph.layout_hierarchy",
+        "Lay the graph out as a hierarchy",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<Relayout>(
+        "graph.relayout",
+        "Unpin every node and lay the graph out again",
         Database,
         AppOnly,
     ))

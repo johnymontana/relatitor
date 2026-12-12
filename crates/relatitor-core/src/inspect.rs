@@ -21,6 +21,7 @@
 //! that matches the element by id, the id as a parameter
 //! ([`match_statement`], [`cypher_to_copy`]).
 
+pub mod expand;
 pub mod statements;
 
 #[cfg(test)]
@@ -36,7 +37,8 @@ use crate::session::{
 use crate::shell::Selected;
 
 pub use statements::{
-    MATCH_NODE, MATCH_RELATIONSHIP, NEIGHBOUR_GROUPS, NEIGHBOURS, NODE_BY_ID, RELATIONSHIP_BY_ID,
+    EXPAND_ALL, EXPAND_DIRECTION, EXPAND_TYPE, MATCH_NODE, MATCH_RELATIONSHIP, NEIGHBOUR_GROUPS,
+    NEIGHBOURS, NODE_BY_ID, RELATIONSHIP_BY_ID,
 };
 
 /// How many neighbours one page of a group reads. Provisional: a screenful of

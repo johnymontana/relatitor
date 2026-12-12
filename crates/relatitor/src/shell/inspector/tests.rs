@@ -14,6 +14,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::Count;
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::Selection;
+use relatitor_core::graph::bridge::{FromPage, SelectionSource};
 use relatitor_core::graph::result_view::result_graph;
 use relatitor_core::inspect::NEIGHBOUR_PAGE;
 use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
@@ -687,4 +688,120 @@ fn a_label_chip_takes_the_saved_slot(cx: &mut TestAppContext) {
     });
     assert_eq!(slot_of("Person", &shell, cx), person.graph_slot());
     assert_eq!(slot_of("Nowhere", &shell, cx), LABEL_SLOTS);
+}
+
+// ---- expanding from the inspector, and a box on the page (issue #33) --------
+
+/// Waits for the Graph view's expansion of database `id` to end.
+fn expanded(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the expansion ends", |s, cx| {
+        s.query
+            .get(id)
+            .is_some_and(|tab| tab.views.graph.expansion_ended(cx))
+    });
+    cx.run_until_parked();
+}
+
+fn query_graph_counts(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (usize, usize) {
+    shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Query))
+            .map_or((0, 0), |m| (m.nodes().len(), m.relationships().len()))
+    })
+}
+
+#[gpui::test]
+fn the_inspector_expands_a_node_and_a_group(cx: &mut TestAppContext) {
+    let (_dir, path) = hub_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .expect("the hub");
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    read(&shell, id, cx);
+    assert!(drawn("inspector-expand".into(), cx));
+    assert!(drawn("inspector-group-expand-0".into(), cx));
+
+    // The `:LINKS` group: 500, read to the cap of 100 in id order, with the
+    // hub, and a notice that there may be more.
+    click("inspector-group-expand-0".into(), cx);
+    expanded(&shell, id, cx);
+    assert_eq!(
+        query_graph_counts(&shell, id, cx),
+        (1 + relatitor_core::graph::explore::EXPAND_LIMIT, 100)
+    );
+    let notice = shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .views
+            .graph
+            .notice()
+            .map(str::to_owned)
+    });
+    assert_eq!(
+        notice.as_deref(),
+        Some(
+            "Showing the first 100 neighbours. Expand a relationship group in the inspector for others."
+        )
+    );
+    // The click on the button did not close the group.
+    assert!(shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().groups()[0].open));
+
+    // The `:OWNS` group adds its one owner. Close `:LINKS` so its header is
+    // in view.
+    shell.update(cx, |s, cx| s.inspector_toggle_group(id, 0, cx));
+    cx.run_until_parked();
+    click("inspector-group-expand-1".into(), cx);
+    expanded(&shell, id, cx);
+    assert_eq!(query_graph_counts(&shell, id, cx), (102, 101));
+
+    // Expand neighbours reads every relationship either way, to the cap:
+    // nothing new here, so the counts stay.
+    click("inspector-expand".into(), cx);
+    expanded(&shell, id, cx);
+    let (nodes_after, rels_after) = query_graph_counts(&shell, id, cx);
+    assert!(nodes_after >= 102 && rels_after >= 101);
+}
+
+#[gpui::test]
+fn a_box_on_the_page_shows_how_many_are_selected(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    let three: Vec<String> = nodes(&shell, id, cx)
+        .iter()
+        .take(3)
+        .map(|n| n.id.to_string())
+        .collect();
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(
+            id,
+            DatabaseTab::Query,
+            &FromPage::SelectionChanged {
+                selection: Selection::of_nodes(three.clone()),
+                source: SelectionSource::Box,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(drawn("inspector-many-count".into(), cx));
+    let selected = shell.read_with(cx, |s, _| s.route.selected_elements().clone());
+    assert_eq!(
+        selected,
+        SelectedElements::from_graph(&Selection::of_nodes(three))
+    );
+    assert_eq!(count_title(3), "3 selected");
 }

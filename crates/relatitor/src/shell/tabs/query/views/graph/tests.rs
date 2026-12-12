@@ -509,8 +509,18 @@ fn counts_read_as_words() {
         slot: 0,
         count: 12_408,
     };
-    assert_eq!(chip_count(&chip, false), "12,408");
-    assert_eq!(chip_count(&chip, true), "12,408 · selected");
+    assert_eq!(chip_count(&chip, false, false), "12,408");
+    assert_eq!(chip_count(&chip, true, false), "12,408 · selected");
+    assert_eq!(chip_count(&chip, false, true), "12,408 · hidden");
+    assert_eq!(chip_count(&chip, true, true), "12,408 · selected · hidden");
+    assert_eq!(
+        super::legend::eye_tip("Person", false),
+        "Hide Person from the graph"
+    );
+    assert_eq!(
+        super::legend::eye_tip("Person", true),
+        "Show Person in the graph"
+    );
 }
 
 #[test]
@@ -583,4 +593,561 @@ fn a_new_graph_clears_the_search_and_the_same_one_keeps_it(cx: &mut TestAppConte
     run(&shell, id, PATHS, RunKind::Run, cx);
     assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(10)));
     assert_eq!(query_graph(&shell, id, cx).selection(), &selected);
+}
+
+// ---- exploring (issue #33) --------------------------------------------------
+
+use relatitor_core::graph::Point;
+use relatitor_core::graph::bridge::{FromPage, Layout, SelectionSource, Target};
+use relatitor_core::inspect::expand::{ExpandRequest, Expansion, load_expansion};
+use relatitor_core::session::{Params, RunOptions};
+
+use crate::query_runner::RunState;
+
+/// Whether database `id`'s expansion runner is reading.
+fn expanding(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.query
+            .get(id)
+            .unwrap()
+            .views
+            .graph
+            .expand
+            .as_ref()
+            .is_some_and(|runner| runner.read(cx).is_busy())
+    })
+}
+
+/// Waits for database `id`'s expansion to end, and draws again.
+fn settle_expansion(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if !expanding(shell, id, cx) {
+            break;
+        }
+        assert!(started.elapsed() < PATIENCE, "the expansion did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    redraw(shell, cx);
+}
+
+/// Selects exactly `selection` on database `id`'s Query graph, as a click or
+/// a box on the page does.
+fn select_on_page(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    selection: Selection,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(
+            id,
+            DatabaseTab::Query,
+            &FromPage::SelectionChanged {
+                selection,
+                source: SelectionSource::Click,
+            },
+            cx,
+        )
+    });
+    redraw(shell, cx);
+}
+
+/// The ids of a model's nodes and relationships, sorted.
+fn element_ids(model: &GraphModel) -> (Vec<String>, Vec<String>) {
+    let mut nodes: Vec<String> = model.nodes().iter().map(|n| n.id.clone()).collect();
+    let mut rels: Vec<String> = model.relationships().iter().map(|r| r.id.clone()).collect();
+    nodes.sort();
+    rels.sort();
+    (nodes, rels)
+}
+
+/// What an expansion of `request` reads, straight from the session.
+fn read_expansion(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    request: ExpandRequest,
+    cx: &mut VisualTestContext,
+) -> Expansion {
+    let pending = shell.read_with(cx, |s, _| {
+        let session = s.workspace().get(id).and_then(|db| db.session()).unwrap();
+        load_expansion(session, request, RunOptions::default())
+    });
+    pending.wait().expect("the expansion reads")
+}
+
+fn view_notice(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.notice.clone()
+    })
+}
+
+fn exploration_empty(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .views
+            .graph
+            .exploration()
+            .is_empty()
+    })
+}
+
+fn first_with_label(model: &GraphModel, label: &str) -> String {
+    model
+        .nodes()
+        .iter()
+        .find(|n| n.labels == [label])
+        .unwrap_or_else(|| panic!("a node labelled {label}"))
+        .id
+        .clone()
+}
+
+#[gpui::test]
+fn expanding_a_node_adds_its_neighbours_once(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let before = query_graph(&shell, id, cx);
+    let node = first_with_label(&before, "Person");
+    select_on_page(&shell, id, Selection::of_nodes([node.clone()]), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.selected_node(id)),
+        node.parse().ok()
+    );
+
+    // The action, as the tools' Expand button and `graph.expand` run it.
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    assert!(
+        expanding(&shell, id, cx),
+        "the expansion reads on its runner"
+    );
+    assert!(
+        !shell.read_with(cx, |s, cx| s
+            .query
+            .get(id)
+            .unwrap()
+            .runner
+            .read(cx)
+            .is_busy()),
+        "the statement runner is left alone"
+    );
+    settle_expansion(&shell, id, cx);
+
+    let read = read_expansion(&shell, id, ExpandRequest::all(node.parse().unwrap()), cx);
+    assert!(!read.neighbours.is_empty());
+    let after = query_graph(&shell, id, cx);
+    let (mut want_nodes, mut want_rels) = element_ids(&before);
+    for n in &read.neighbours {
+        want_nodes.push(n.node.id.to_string());
+        want_rels.push(n.relationship.id.to_string());
+    }
+    want_nodes.sort();
+    want_nodes.dedup();
+    want_rels.sort();
+    want_rels.dedup();
+    assert_eq!(element_ids(&after), (want_nodes, want_rels));
+    // The nodes that were there keep their captions.
+    for n in before.nodes() {
+        assert_eq!(after.node(&n.id).unwrap().caption, n.caption);
+    }
+
+    // The same expansion again adds nothing, and says so.
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    settle_expansion(&shell, id, cx);
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&after)
+    );
+    assert_eq!(
+        view_notice(&shell, id, cx).as_deref(),
+        Some(super::explore::NOTHING_NEW_TEXT)
+    );
+
+    // A restyle keeps what was added.
+    shell.update(cx, |s, cx| super::restyle(s, id, cx));
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&after)
+    );
+    // So does the same result again.
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&after)
+    );
+    assert!(!exploration_empty(&shell, id, cx));
+    // A different result starts afresh.
+    run(
+        &shell,
+        id,
+        "MATCH p=(:Person)-[:WORKS_AT]->(:Company) RETURN p LIMIT 3",
+        RunKind::Run,
+        cx,
+    );
+    assert_eq!(query_graph(&shell, id, cx).relationships().len(), 3);
+    assert!(exploration_empty(&shell, id, cx));
+}
+
+#[gpui::test]
+fn a_double_click_on_a_node_expands_it(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let before = query_graph(&shell, id, cx);
+    let company = first_with_label(&before, "Company");
+    let double_click = FromPage::NodeDoubleClick {
+        id: company.clone(),
+        modifiers: Default::default(),
+    };
+    // On another tab's graph a double click does nothing here.
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Overview, &double_click, cx)
+    });
+    assert!(!expanding(&shell, id, cx));
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Query, &double_click, cx)
+    });
+    settle_expansion(&shell, id, cx);
+    let read = read_expansion(&shell, id, ExpandRequest::all(company.parse().unwrap()), cx);
+    assert!(!read.neighbours.is_empty());
+    let after = query_graph(&shell, id, cx);
+    for n in &read.neighbours {
+        assert!(after.node(&n.node.id.to_string()).is_some());
+        assert!(after.relationship(&n.relationship.id.to_string()).is_some());
+    }
+}
+
+#[gpui::test]
+fn a_large_expansion_asks_first_and_runs_only_when_confirmed(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let before = query_graph(&shell, id, cx);
+    let node = first_with_label(&before, "Company");
+    // A limit the view is at already: any expansion could pass it.
+    shell.update(cx, |s, _| {
+        s.query.get_mut(id).unwrap().views.graph.view_limit = Some(before.nodes().len());
+    });
+    select_on_page(&shell, id, Selection::of_nodes([node.clone()]), cx);
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    redraw(&shell, cx);
+    let pending = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.pending.clone()
+    });
+    let (request, warning) = pending.expect("the view asks first");
+    assert_eq!(request, ExpandRequest::all(node.parse().unwrap()));
+    assert_eq!(warning.in_view, before.nodes().len());
+    assert!(!expanding(&shell, id, cx), "nothing runs until confirmed");
+    assert!(cx.debug_bounds("graph-expand-anyway").is_some());
+
+    // Cancel: nothing ran, nothing changed.
+    let cancel = cx.debug_bounds("graph-expand-cancel").expect("Cancel");
+    cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+    redraw(&shell, cx);
+    assert!(shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.pending.is_none()
+    }));
+    assert!(!expanding(&shell, id, cx));
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&before)
+    );
+
+    // Asked again and confirmed: it runs.
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    redraw(&shell, cx);
+    let confirm = cx
+        .debug_bounds("graph-expand-anyway")
+        .expect("Expand anyway");
+    cx.simulate_click(confirm.center(), gpui::Modifiers::none());
+    settle_expansion(&shell, id, cx);
+    assert!(query_graph(&shell, id, cx).nodes().len() > before.nodes().len());
+}
+
+#[gpui::test]
+fn removing_from_the_view_runs_nothing_and_keeps_the_store(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let stored = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        let pending = shell.read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .and_then(|db| db.session())
+                .unwrap()
+                .run(
+                    "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(DISTINCT n), count(r)",
+                    Params::new(),
+                    RunOptions::default(),
+                )
+        });
+        format!("{:?}", pending.wait().unwrap().rows)
+    };
+    let in_store = stored(&shell, cx);
+    let before = query_graph(&shell, id, cx);
+    let gone: Vec<String> = before
+        .nodes()
+        .iter()
+        .take(2)
+        .map(|n| n.id.clone())
+        .collect();
+    select_on_page(&shell, id, Selection::of_nodes(gone.clone()), cx);
+
+    shell.update(cx, |s, cx| s.remove_from_view(id, cx));
+    redraw(&shell, cx);
+    // Nothing was sent to the session: both runners are idle.
+    shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        assert!(!tab.runner.read(cx).is_busy());
+        assert!(
+            tab.views
+                .graph
+                .expand
+                .as_ref()
+                .is_none_or(|r| matches!(r.read(cx).state(), RunState::Idle))
+        );
+    });
+    let after = query_graph(&shell, id, cx);
+    for gone in &gone {
+        assert!(after.node(gone).is_none());
+        assert!(
+            after
+                .relationships()
+                .iter()
+                .all(|r| &r.from != gone && &r.to != gone)
+        );
+    }
+    assert_eq!(after.nodes().len(), before.nodes().len() - 2);
+    assert_eq!(selection(&shell, id, cx), None);
+    assert_eq!(stored(&shell, cx), in_store, "the store is as it was");
+
+    // A restyle keeps them out.
+    shell.update(cx, |s, cx| super::restyle(s, id, cx));
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&after)
+    );
+    // Reset brings the result back as it came.
+    shell.update(cx, |s, cx| s.reset_graph_view(id, cx));
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&before)
+    );
+    assert!(exploration_empty(&shell, id, cx));
+}
+
+#[gpui::test]
+fn a_legend_eye_hides_and_shows_a_label(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    redraw(&shell, cx);
+    let before = query_graph(&shell, id, cx);
+
+    // The eye is its own hit target: it hides, and does not select.
+    let eye = cx
+        .debug_bounds("legend-eye-Company")
+        .expect("the eye is drawn");
+    cx.simulate_click(eye.center(), gpui::Modifiers::none());
+    redraw(&shell, cx);
+    assert_eq!(selection(&shell, id, cx), None);
+    let hidden = query_graph(&shell, id, cx);
+    assert!(!hidden.nodes().is_empty());
+    assert!(hidden.nodes().iter().all(|n| n.labels != ["Company"]));
+    assert!(
+        hidden.relationships().is_empty(),
+        "WORKS_AT ends at a company"
+    );
+    // The chip stays.
+    let legend = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.legend().clone()
+    });
+    match legend {
+        Legend::Labels(chips) => assert!(chips.iter().any(|c| c.label == "Company")),
+        other => panic!("a legend of labels, not {other:?}"),
+    }
+    assert!(cx.debug_bounds("legend-chip-Company").is_some());
+
+    // The chip's words still select.
+    shell.update(cx, |s, cx| s.toggle_graph_label(id, "Person", cx));
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Label("Person".into()))
+    );
+
+    // Shown again: every element is back.
+    shell.update(cx, |s, cx| s.toggle_label_hidden(id, "Company", cx));
+    redraw(&shell, cx);
+    assert_eq!(
+        element_ids(&query_graph(&shell, id, cx)),
+        element_ids(&before)
+    );
+
+    // Every label hidden: the legend stays to undo it.
+    shell.update(cx, |s, cx| {
+        s.toggle_label_hidden(id, "Company", cx);
+        s.toggle_label_hidden(id, "Person", cx);
+    });
+    redraw(&shell, cx);
+    assert!(query_graph(&shell, id, cx).nodes().is_empty());
+    assert!(cx.debug_bounds("legend-eye-Person").is_some());
+}
+
+#[gpui::test]
+fn the_layout_and_the_tip_belong_to_the_query_graph(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.graph_layout(id)),
+        Layout::ForceDirected
+    );
+    shell.update(cx, |s, cx| s.set_graph_layout(id, Layout::Hierarchical, cx));
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    redraw(&shell, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.graph_layout(id)),
+        Layout::Hierarchical
+    );
+
+    // Re-run layout lets every pinned node go.
+    let node = first_with_label(&query_graph(&shell, id, cx), "Person");
+    let moved = FromPage::NodesMoved {
+        positions: vec![NodePosition {
+            id: node.clone(),
+            x: 5.,
+            y: 6.,
+        }],
+        trusted: true,
+    };
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Query, &moved, cx)
+    });
+    assert!(
+        query_graph(&shell, id, cx)
+            .node(&node)
+            .unwrap()
+            .pinned
+            .is_some()
+    );
+    assert!(!exploration_empty(&shell, id, cx), "the pin is kept");
+    shell.update(cx, |s, cx| s.relayout_graph(id, cx));
+    assert!(
+        query_graph(&shell, id, cx)
+            .nodes()
+            .iter()
+            .all(|n| n.pinned.is_none())
+    );
+
+    // The tip follows the page's hover, for the Query graph only.
+    let hover = |target: Option<Target>| FromPage::Hover {
+        at: target.as_ref().map(|_| Point { x: 10., y: 20. }),
+        target,
+    };
+    let on_node = hover(Some(Target::Node { id: node.clone() }));
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Overview, &on_node, cx)
+    });
+    assert!(shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.hover.is_none()
+    }));
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Query, &on_node, cx)
+    });
+    let tip = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.hover.clone()
+    });
+    assert_eq!(
+        tip,
+        Some(super::explore::HoverTip {
+            target: Target::Node { id: node.clone() },
+            at: Point { x: 10., y: 20. },
+        })
+    );
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(id, DatabaseTab::Query, &hover(None), cx)
+    });
+    assert!(shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.hover.is_none()
+    }));
+}
+
+#[gpui::test]
+fn the_tools_count_what_is_in_view(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    redraw(&shell, cx);
+    for selector in [
+        "graph-counts",
+        "graph-expand",
+        "graph-remove",
+        "graph-layout",
+        "graph-relayout",
+        "graph-reset",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+    }
+}
+
+#[test]
+fn the_exploring_actions_are_registered_without_shortcuts() {
+    let registry = crate::shell::registry();
+    let expand = registry.get("graph.expand").expect("graph.expand");
+    assert_eq!(
+        expand.maps_to,
+        crate::shell::MapsTo::Relate("MATCH … WHERE id(n) = $id · bounded neighbours")
+    );
+    for id in [
+        "graph.expand",
+        "graph.remove_from_view",
+        "graph.reset_view",
+        "graph.layout_force",
+        "graph.layout_hierarchy",
+        "graph.relayout",
+    ] {
+        let entry = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is registered"));
+        assert!(entry.shortcuts.is_empty(), "{id} has no shortcut yet (#36)");
+        assert!(!entry.title.to_lowercase().contains("query"), "{id}");
+        if id != "graph.expand" {
+            assert_eq!(entry.maps_to, crate::shell::MapsTo::AppOnly, "{id}");
+        }
+    }
+    assert_eq!(
+        super::explore::capped_text(100),
+        "Showing the first 100 neighbours. Expand a relationship group in the inspector for others."
+    );
 }

@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, Window, actions};
+use relatitor_core::graph::bridge::Layout;
 use relatitor_core::graph::{GraphModel, Selection};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, selected_from_page};
 
@@ -98,8 +99,15 @@ impl GraphSurfaces {
             if held.tab != tab {
                 held.tab = tab;
                 let model = model.clone();
-                held.surface
-                    .update(cx, |surface, _| surface.set_graph(model));
+                // Each tab sets its own layout; a tab that sets none (the
+                // Overview's schema graph) gets the default, never another
+                // tab's (issue #33).
+                held.surface.update(cx, |surface, _| {
+                    surface.set_graph(model);
+                    if surface.layout() != Layout::default() {
+                        surface.set_layout(Layout::default());
+                    }
+                });
             }
             return Some(held.surface.clone());
         }
@@ -158,13 +166,28 @@ impl Shell {
         self.open_paths(paths, cx)
     }
 
-    /// What a database's graph page reports: a selection becomes that database's
-    /// selection, for the inspector, and is recorded in the model of the tab the
-    /// surface shows, as are moved nodes, so a reload keeps both.
+    /// What a database's graph page reports, for the tab whose graph the
+    /// surface holds. See [`Self::handle_page_event`].
     fn on_page_event(&mut self, id: DatabaseId, event: &FromPage, cx: &mut Context<Self>) {
         let Some(tab) = self.surfaces.tab_of(id) else {
             return;
         };
+        self.handle_page_event(id, tab, event, cx);
+    }
+
+    /// What the graph page of `tab` reports: a selection becomes that
+    /// database's selection, for the inspector, and is recorded in the model of
+    /// `tab`, as are moved nodes, so a reload keeps both. On the Query graph
+    /// (issue #33) a double click on a node expands it, the pointer resting on
+    /// an element shows its tip, and moved nodes keep their place when hidden
+    /// and shown again.
+    pub(super) fn handle_page_event(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        event: &FromPage,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             FromPage::SelectionChanged { selection, .. } => {
                 self.record_page_selection(id, tab, selection.clone(), cx);
@@ -178,6 +201,15 @@ impl Shell {
                 {
                     model.record_moves(positions);
                 }
+                if tab == DatabaseTab::Query {
+                    self.record_query_pins(id, positions);
+                }
+            }
+            FromPage::NodeDoubleClick { id: node, .. } => {
+                self.on_node_double_click(id, tab, node, cx);
+            }
+            FromPage::Hover { target, at } => {
+                self.on_graph_hover(id, tab, target.as_ref(), *at, cx);
             }
             _ => {}
         }

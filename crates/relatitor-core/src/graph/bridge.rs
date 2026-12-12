@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 4;
+pub const BRIDGE_VERSION: u32 = 5;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +69,9 @@ pub enum ToPage {
     SetLayout {
         layout: Layout,
     },
+    /// Let every node go and run the layout again (issue #33). NVL runs a
+    /// layout again only when its type changes, so this asks for it.
+    Relayout,
     /// Zoom to fit these nodes, or every node when the list is empty.
     Fit {
         nodes: Vec<String>,
@@ -124,7 +127,7 @@ pub enum ToPage {
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 19] = [
+    pub const KINDS: [&'static str; 20] = [
         "setGraph",
         "add",
         "update",
@@ -132,6 +135,7 @@ impl ToPage {
         "setSelection",
         "setStyle",
         "setLayout",
+        "relayout",
         "fit",
         "zoom",
         "zoomBy",
@@ -164,6 +168,7 @@ impl ToPage {
             | Self::SetSelection { .. }
             | Self::SetStyle { .. }
             | Self::SetLayout { .. }
+            | Self::Relayout
             | Self::Fit { .. }
             | Self::Zoom { .. }
             | Self::ZoomBy { .. }
@@ -182,6 +187,7 @@ impl ToPage {
             Self::SetSelection { .. } => "setSelection",
             Self::SetStyle { .. } => "setStyle",
             Self::SetLayout { .. } => "setLayout",
+            Self::Relayout => "relayout",
             Self::Fit { .. } => "fit",
             Self::Zoom { .. } => "zoom",
             Self::ZoomBy { .. } => "zoomBy",
@@ -315,9 +321,12 @@ pub enum FromPage {
     CanvasClick {
         modifiers: Modifiers,
     },
-    /// The pointer moved onto an element, or off every element.
+    /// The pointer moved onto an element, or off every element. `at` is where
+    /// the pointer was, in CSS pixels from the page's top left corner, as
+    /// [`FromPage::ContextMenu`] has it; none when the page could not tell.
     Hover {
         target: Option<Target>,
+        at: Option<Point>,
     },
     /// The user changed the selection by clicking or by drawing a box.
     SelectionChanged {
@@ -551,6 +560,7 @@ pub mod samples {
             ToPage::SetLayout {
                 layout: Layout::Hierarchical,
             },
+            ToPage::Relayout,
             ToPage::Fit { nodes: vec![] },
             ToPage::Zoom { scale: 1.5 },
             ToPage::ZoomBy { factor: 1.25 },
@@ -626,6 +636,7 @@ pub mod samples {
             },
             FromPage::Hover {
                 target: Some(Target::Relationship { id: "10".into() }),
+                at: Some(Point { x: 140., y: 96.5 }),
             },
             FromPage::SelectionChanged {
                 selection: selection(),
@@ -797,7 +808,7 @@ mod tests {
         assert_eq!(cmd["nodes"][1]["pinned"], json!({ "x": 12.5, "y": -3.0 }));
         assert_eq!(cmd["relationships"][0]["type"], "LIVES_IN");
         assert_eq!(cmd["selection"]["relationships"], json!(["10"]));
-        let theme = serde_json::to_value(&samples::to_page()[11]).unwrap();
+        let theme = serde_json::to_value(&samples::to_page()[12]).unwrap();
         assert!(theme["theme"]["selectHalo"].is_string());
         assert!(theme["theme"]["labelFills"].is_array());
         assert!(theme["theme"]["amountFills"].is_array());
@@ -825,14 +836,24 @@ mod tests {
                 at: None
             }
         );
-        let hover: FromPage = serde_json::from_str(r#"{"t":"hover","target":null}"#).unwrap();
-        assert_eq!(hover, FromPage::Hover { target: None });
         let hover: FromPage =
-            serde_json::from_str(r#"{"t":"hover","target":{"kind":"node","id":"4"}}"#).unwrap();
+            serde_json::from_str(r#"{"t":"hover","target":null,"at":null}"#).unwrap();
         assert_eq!(
             hover,
             FromPage::Hover {
-                target: Some(Target::Node { id: "4".into() })
+                target: None,
+                at: None
+            }
+        );
+        let hover: FromPage = serde_json::from_str(
+            r#"{"t":"hover","target":{"kind":"node","id":"4"},"at":{"x":12,"y":30.5}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hover,
+            FromPage::Hover {
+                target: Some(Target::Node { id: "4".into() }),
+                at: Some(Point { x: 12., y: 30.5 })
             }
         );
         let ack: FromPage =

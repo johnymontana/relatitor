@@ -18,6 +18,7 @@
 //! the app crate.
 
 pub mod bridge;
+pub mod explore;
 mod model;
 pub mod result_view;
 pub mod schema_view;
