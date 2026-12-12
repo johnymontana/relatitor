@@ -54,6 +54,7 @@ crates/
     tests/                bridge schema, colour literals, graph self-test (ignored by default)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
     src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
+    src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions
     src/session.rs, session/ open a store, run and explain statements on a session thread
     src/result.rs, result/   the typed result model: values, result sets, plans, notifications
     src/settings/            settings files, and the keychain for secrets

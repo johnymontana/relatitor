@@ -35,6 +35,11 @@ pub enum SessionError {
         /// because a parameter cannot be passed to the engine.
         code: Option<String>,
         message: String,
+        /// The byte range of the statement the engine located the error at,
+        /// when it reports one. Relate 1.6.0 attaches one to semantic errors
+        /// such as an undefined variable; a parse error gives its position in
+        /// the message instead (see `crate::cypher::error_position`).
+        span: Option<std::ops::Range<usize>>,
     },
     /// The store could not be read or written: a file system or storage
     /// failure, or a store that is damaged.

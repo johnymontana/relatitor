@@ -55,7 +55,17 @@ The summary of one store, with no query typed. ADR-0041.
 
 The Neo4j Browser job. ADR-0031.
 
-- **Editor.** Cypher with highlighting (keywords, labels, relationship types, strings, parameters), line numbers, and completion drawn from the schema. Fira Code with ligatures.
+- **Editor.** Cypher with highlighting (keywords, labels, relationship types, strings, parameters), line numbers, and completion drawn from the schema. Fira Code with ligatures. The design brief's example, which must highlight with distinct colours for keywords and labels in both themes (strings and parameters are checked with a second line, `WHERE e.name = 'Ada' AND m.id = $id`):
+
+  ```cypher
+  MATCH (m:Message)-[:MENTIONS]->(e:Entity)
+  OPTIONAL MATCH (s:Statement)-[:ABOUT]->(e)
+  RETURN m, e, s LIMIT 25
+  ```
+
+  Colours: keywords in the accent, labels and relationship types in the confirmed green (`--ok`), strings, parameters and numbers in the note colour, comments muted, the rest in the text colour.
+
+  Built in M1 (issue #21), not yet in the Query tab: the editor, with line numbers, bracket matching, auto-indent, `//` comment toggling, find, undo and redo, and copy and paste through GPUI. Tab indents; Escape then Tab moves the focus on. Cmd-Enter asks to run. A syntax error the engine reports is underlined where it says, with its message under the editor; the engine places parse errors only, so an error such as an undefined variable shows its message without a position. Completion is #22.
 - **Toolbar.** Run (Cmd-Enter), Explain, Profile, Params, then guardrail pills: statement timeout (default 30 s, always on; its length can change), safe mode (refuses an unbounded `MATCH`, on by default), row limit (a display limit labelled "Show first N rows", default 1,000), and the session namespace. The timeout and Stop protect the app; the row limit does not bound memory. Changing safe mode reopens the store, says the snapshot was refreshed, and is refused while a statement runs (ADR-0048).
 - **Result tabs.** Graph, Table, Plan, Raw. A status line gives nodes, relationships and elapsed time.
 - **Graph result.** Drawn by NVL. Legend chips per label with counts. Tools: zoom, fit, select, search. Selecting a node fills the inspector and draws the selection ring. A click on the graph that closes a context menu only closes the menu; it does not also act on the graph (ADR-0011, issue #121).

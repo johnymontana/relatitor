@@ -247,6 +247,7 @@ fn engine_params(
         reason: Rejection::Invalid,
         code: None,
         message,
+        span: None,
     })
 }
 
@@ -324,6 +325,11 @@ pub(crate) fn session_error(err: &relate::Error, path: Option<&Path>) -> Session
                 reason,
                 code: Some(info.neo4j_code.to_owned()),
                 message,
+                // ADR-0800 in Relate: the innermost span the error was raised
+                // at, in bytes of the statement as given.
+                span: err
+                    .span()
+                    .map(|span| span.start() as usize..span.end() as usize),
             }
         }
     }

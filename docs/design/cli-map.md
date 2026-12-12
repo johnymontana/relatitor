@@ -7,7 +7,7 @@ The milestone column says when a row is planned, not that it is built. No row is
 | Relate | In Relatitor | Milestone |
 |---|---|---|
 | `relate info` | Headline numbers when a database is opened (M1). Fleet rows and the preview panel (M5). Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. | M1, M5 |
-| `relate query · --param · --mode envelope` | The query workspace. The envelope's column types drive typed result tables. | M1 |
+| `relate query · --param · --mode envelope` | The query workspace. Run (⌘↵) in the editor, the action `query.run`. The envelope's column types drive typed result tables. | M1 |
 | `EXPLAIN · PROFILE · notifications` | A Plan tab with each notification and its remedy shown beside the query. Also the validation step behind Ask. | M1 |
 | `--read-only[=snapshot\|live]` | The default way to open. Live follows another process's commits as they land. | M1 |
 | `--safe · --timeout · --max-rows` | Guardrail switches in the query toolbar. The timeout is always on; the row limit is a display limit (ADR-0048). | M1 |

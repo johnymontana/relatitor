@@ -15,6 +15,7 @@
 //! activates the focused control, and the line at the top says which one did.
 
 mod components;
+mod editor;
 mod lists;
 mod values;
 
@@ -98,6 +99,11 @@ pub const SECTIONS: &[Section] = &[
         render: Draw::Live(components::inputs),
     },
     Section {
+        slug: "editor",
+        title: "Cypher editor",
+        render: Draw::Live(editor::editor),
+    },
+    Section {
         slug: "toggles",
         title: "Switch and segmented control",
         render: Draw::Live(components::toggles),
@@ -153,6 +159,8 @@ pub struct Gallery {
     pub values: values::ValuesDemo,
     /// The live components' state.
     pub demo: Demo,
+    /// The Cypher editors.
+    pub editor: editor::EditorDemo,
     /// The virtualized list's and table's state.
     pub lists: lists::ListsDemo,
     _appearance: Option<Subscription>,
@@ -168,6 +176,7 @@ impl Gallery {
             values: values::ValuesDemo::default(),
             section,
             demo: Demo::new(cx),
+            editor: editor::EditorDemo::new(cx),
             lists: lists::ListsDemo::new(cx),
             _appearance: None,
         }
