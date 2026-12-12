@@ -1,0 +1,779 @@
+//! The Query sidebar's labels, types and saved statements, headless (issue
+//! #34). No graph surface is made (`SurfacePolicy::Never`), so these run on
+//! every platform in CI.
+//!
+//! The database is a small store the embedded engine writes in a temporary
+//! folder, so no fixture is needed. Settings, where a test keeps any, are in
+//! another temporary folder (`SettingsStore::at`), never the real one.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
+};
+use relatitor_core::catalog::Count;
+use relatitor_core::query::history::store_identity;
+use relatitor_core::query::sample::{SAMPLE_LIMIT, label_sample, relationship_type_sample};
+use relatitor_core::query::{ParamKind, ParamRow, QueryOutput};
+use relatitor_core::result::Value;
+use relatitor_core::session::{Params, RunOptions};
+use relatitor_core::settings::{SavedParameter, SavedQuery, SettingsStore, ThemeChoice};
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, ShellLayout,
+};
+
+use super::catalog::{EntryRow, entry_rows};
+use super::saved::{VALUES_NOTE, confirm_words};
+use super::{SaveStatement, SavedEdit};
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::registry::{ActionScope, MapsTo, registry};
+use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How many `:Person` nodes the store has: more than a sample asks for.
+const PEOPLE: usize = 30;
+
+/// A temporary folder, removed when dropped.
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new(what: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "relatitor-sidebar-test-{what}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("a temporary folder");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A directory store: `:Person` nodes with `name` and `age`, two `:My Label`
+/// nodes, `:KNOWS` between people and one `:Tick`s` relationship.
+fn small_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new("db");
+    let path = dir.path().join("people");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    for statement in [
+        format!(
+            "UNWIND range(1, {PEOPLE}) AS i \
+             CREATE (:Person {{name: 'p' + toString(i), age: i}})"
+        ),
+        "CREATE (:`My Label` {title: 'one'}), (:`My Label` {title: 'two'})".to_owned(),
+        "MATCH (a:Person), (b:Person) WHERE b.age = a.age + 1 CREATE (a)-[:KNOWS]->(b)".to_owned(),
+        "MATCH (a:`My Label` {title: 'one'}), (b:Person {age: 1}) \
+         CREATE (a)-[:`Tick``s` {since: 2020}]->(b)"
+            .to_owned(),
+    ] {
+        conn.query(&statement)
+            .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    }
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
+}
+
+fn open_shell<'a>(
+    settings: Option<&SettingsStore>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let store = settings.cloned();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            store,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    // Tall, so every section of the sidebar is drawn.
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// Advances the test clock and real time until `until` holds.
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    until: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        // A frame runs `prepare`, which starts the catalog loading.
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        if cx.update(|_, cx| until(shell.read(cx), cx)) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens `path` on the Query tab and waits for its catalog and its saved
+/// statements to be read.
+fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(path), cx)
+    });
+    settle(shell, cx, "the store opened", |s, _| {
+        s.workspace().get(id).map(|db| db.state().clone()) != Some(OpenState::Opening)
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .map(|db| db.state().clone())),
+        Some(OpenState::Open)
+    );
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    settle(shell, cx, "the catalog and preferences loaded", |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        s.query.get(id).is_some()
+            && db.catalog().is_loaded()
+            && matches!(db.preferences(), PreferencesState::Loaded(_))
+    });
+    id
+}
+
+fn rows(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (Vec<EntryRow>, Vec<EntryRow>) {
+    shell.read_with(cx, |s, _| {
+        entry_rows(s.workspace().get(id).unwrap().catalog())
+    })
+}
+
+fn label_index(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> usize {
+    rows(shell, id, cx)
+        .0
+        .iter()
+        .position(|row| row.name == name)
+        .unwrap_or_else(|| panic!("label {name} is listed"))
+}
+
+fn type_index(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> usize {
+    rows(shell, id, cx)
+        .1
+        .iter()
+        .position(|row| row.name == name)
+        .unwrap_or_else(|| panic!("type {name} is listed"))
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// Where the element with debug selector `selector` was drawn, if it was.
+fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    // The test context takes a selector that lives for the whole test run.
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    cx.debug_bounds(selector)
+}
+
+fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestContext) {
+    let at = bounds(selector, cx).unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(at.center(), modifiers);
+    cx.run_until_parked();
+}
+
+fn editor_text(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().editor.read(cx).text().to_owned()
+    })
+}
+
+fn set_editor(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        let editor = s.query.get(id).unwrap().editor.clone();
+        editor.update(cx, |e, cx| e.set_text(text, cx));
+    });
+    cx.run_until_parked();
+}
+
+/// A count straight from the store, to check the catalog's against.
+fn count_of(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    statement: &str,
+    cx: &mut VisualTestContext,
+) -> u64 {
+    let pending = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .expect("an open session")
+            .run(statement, Params::new(), RunOptions::default())
+    });
+    match pending.wait().expect("the count runs").rows[0][0] {
+        Value::Integer(n) => u64::try_from(n).unwrap(),
+        ref other => panic!("a count, not {other:?}"),
+    }
+}
+
+fn saved_queries(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Vec<SavedQuery> {
+    shell.read_with(cx, |s, _| {
+        match s.workspace().get(id).unwrap().preferences() {
+            PreferencesState::Loaded(prefs) => prefs.saved_queries.clone(),
+            other => panic!("preferences loaded, not {other:?}"),
+        }
+    })
+}
+
+fn param_rows(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Vec<ParamRow> {
+    shell.read_with(cx, |s, cx| s.query.get(id).unwrap().params.to_rows(cx))
+}
+
+fn is_idle(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
+}
+
+fn type_name(shell: &Entity<Shell>, id: DatabaseId, name: &str, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        let input = s.query.get(id).unwrap().sidebar.name_input.clone();
+        input.update(cx, |i, cx| i.set_text(name, cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn labels_and_types_are_listed_with_the_overviews_counts(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("sidebar-labels").is_some());
+    assert!(cx.debug_bounds("sidebar-types").is_some());
+    assert!(cx.debug_bounds("sidebar-counting").is_none(), "loaded");
+
+    let (labels, types) = rows(&shell, id, cx);
+    let names: Vec<&str> = labels.iter().map(|r| r.name.as_str()).collect();
+    assert!(
+        names.contains(&"Person") && names.contains(&"My Label"),
+        "{names:?}"
+    );
+    let type_names: Vec<&str> = types.iter().map(|r| r.name.as_str()).collect();
+    assert!(
+        type_names.contains(&"KNOWS") && type_names.contains(&"Tick`s"),
+        "{type_names:?}"
+    );
+    for ix in 0..labels.len() {
+        assert!(bounds(&format!("sidebar-label-{ix}"), cx).is_some());
+    }
+    for ix in 0..types.len() {
+        assert!(bounds(&format!("sidebar-type-{ix}"), cx).is_some());
+    }
+
+    // The sidebar's counts are the catalog's known counts, the numbers the
+    // Overview's rows are given, and they are right.
+    let catalog = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .catalog()
+            .catalog()
+            .cloned()
+            .unwrap()
+    });
+    for (row, entry) in labels.iter().zip(&catalog.labels) {
+        assert_eq!(row.name, entry.name);
+        assert_eq!(row.count, entry.count.known());
+    }
+    for (row, entry) in types.iter().zip(&catalog.relationship_types) {
+        assert_eq!(row.name, entry.name);
+        assert_eq!(row.count, entry.count.known());
+    }
+    let person = &labels[label_index(&shell, id, "Person", cx)];
+    assert_eq!(person.count, Some(PEOPLE as u64));
+    assert_eq!(
+        person.count,
+        Some(count_of(&shell, id, "MATCH (n:Person) RETURN count(n)", cx))
+    );
+    let knows = &types[type_index(&shell, id, "KNOWS", cx)];
+    assert_eq!(
+        knows.count,
+        Some(count_of(
+            &shell,
+            id,
+            "MATCH ()-[r:KNOWS]->() RETURN count(r)",
+            cx
+        ))
+    );
+    assert_eq!(knows.count, Some(PEOPLE as u64 - 1));
+
+    // The Overview draws the same catalog: switching to it reads nothing new.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("overview-labels").is_some());
+    let after = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .catalog()
+            .catalog()
+            .cloned()
+            .unwrap()
+    });
+    assert_eq!(after.labels, catalog.labels);
+    assert_eq!(
+        after.labels.iter().map(|l| l.count).collect::<Vec<_>>(),
+        catalog
+            .labels
+            .iter()
+            .map(|l| l.count)
+            .collect::<Vec<Count>>()
+    );
+}
+
+#[gpui::test]
+fn a_click_on_a_label_or_type_runs_its_sample(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    redraw(&shell, cx);
+
+    let person = label_index(&shell, id, "Person", cx);
+    click(&format!("sidebar-label-{person}"), Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, id, cx), label_sample("Person"));
+    settle(&shell, cx, "the sample ran", |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
+            && matches!(
+                s.workspace().get(id).unwrap().result(),
+                ResultSlot::Ready(_)
+            )
+    });
+    let result = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
+    let ResultSlot::Ready(result) = result else {
+        panic!("a result");
+    };
+    assert_eq!(result.request.statement, label_sample("Person"));
+    let QueryOutput::Rows(set) = &result.output else {
+        panic!("rows");
+    };
+    assert_eq!(set.rows.len(), SAMPLE_LIMIT);
+    for row in &set.rows {
+        match &row[0] {
+            Value::Node(node) => assert_eq!(node.labels, ["Person"]),
+            other => panic!("a node, not {other:?}"),
+        }
+    }
+
+    // A type with a backtick in its name: quoted by the core, its ends come
+    // with it.
+    let ticks = type_index(&shell, id, "Tick`s", cx);
+    redraw(&shell, cx);
+    click(&format!("sidebar-type-{ticks}"), Modifiers::none(), cx);
+    assert_eq!(
+        editor_text(&shell, id, cx),
+        relationship_type_sample("Tick`s")
+    );
+    settle(&shell, cx, "the type sample ran", |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
+            && matches!(
+                s.workspace().get(id).unwrap().result(),
+                ResultSlot::Ready(r) if r.request.statement == relationship_type_sample("Tick`s")
+            )
+    });
+    let result = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
+    let ResultSlot::Ready(result) = result else {
+        panic!("a result");
+    };
+    let QueryOutput::Rows(set) = &result.output else {
+        panic!("rows");
+    };
+    assert_eq!(set.rows.len(), 1);
+    assert!(matches!(&set.rows[0][1], Value::Relationship(r) if r.rel_type == "Tick`s"));
+}
+
+#[gpui::test]
+fn option_click_inserts_at_the_cursor_and_runs_nothing(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    set_editor(&shell, id, "", cx);
+    redraw(&shell, cx);
+
+    let spaced = label_index(&shell, id, "My Label", cx);
+    click(&format!("sidebar-label-{spaced}"), Modifiers::alt(), cx);
+    assert_eq!(editor_text(&shell, id, cx), ":`My Label`");
+    let knows = type_index(&shell, id, "KNOWS", cx);
+    click(&format!("sidebar-type-{knows}"), Modifiers::alt(), cx);
+    assert_eq!(editor_text(&shell, id, cx), ":`My Label`:KNOWS");
+
+    // Nothing ran, and the editor has the focus to go on typing.
+    assert!(is_idle(&shell, id, cx));
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
+        ResultSlot::Empty
+    );
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn a_label_opens_to_its_properties_which_insert(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    set_editor(&shell, id, "", cx);
+    redraw(&shell, cx);
+
+    let person = label_index(&shell, id, "Person", cx);
+    let props = rows(&shell, id, cx).0[person].properties.clone();
+    let names: Vec<&str> = props.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["age", "name"]);
+    assert!(bounds(&format!("sidebar-label-{person}-prop-0"), cx).is_none());
+    click(
+        &format!("sidebar-label-chevron-{person}"),
+        Modifiers::none(),
+        cx,
+    );
+    redraw(&shell, cx);
+    assert!(shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .sidebar
+            .open_labels
+            .contains("Person")
+    }));
+    click(
+        &format!("sidebar-label-{person}-prop-1"),
+        Modifiers::none(),
+        cx,
+    );
+    assert_eq!(editor_text(&shell, id, cx), "name");
+    assert!(is_idle(&shell, id, cx));
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+
+    // A type's properties too.
+    let ticks = type_index(&shell, id, "Tick`s", cx);
+    click(
+        &format!("sidebar-type-chevron-{ticks}"),
+        Modifiers::none(),
+        cx,
+    );
+    redraw(&shell, cx);
+    click(
+        &format!("sidebar-type-{ticks}-prop-0"),
+        Modifiers::none(),
+        cx,
+    );
+    assert_eq!(editor_text(&shell, id, cx), "namesince");
+
+    // The chevron closes it again.
+    click(
+        &format!("sidebar-label-chevron-{person}"),
+        Modifiers::none(),
+        cx,
+    );
+    redraw(&shell, cx);
+    assert!(bounds(&format!("sidebar-label-{person}-prop-0"), cx).is_none());
+}
+
+#[gpui::test]
+fn save_rename_and_delete_a_statement(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    let statement = "MATCH (p:Person) WHERE p.age > $min\nRETURN p";
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            statement.into(),
+            Params::from([("min".to_owned(), Value::Integer(20))]),
+            cx,
+        )
+    });
+    redraw(&shell, cx);
+
+    // Save opens the name field with the first line, and the note.
+    click("saved-save", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-name-field").is_some());
+    assert!(cx.debug_bounds("saved-values-note").is_some());
+    assert_eq!(
+        VALUES_NOTE,
+        "Parameter values are saved with it. Values can hold secrets."
+    );
+    let offered = shell.read_with(cx, |s, cx| {
+        s.query
+            .get(id)
+            .unwrap()
+            .sidebar
+            .name_input
+            .read(cx)
+            .text()
+            .to_owned()
+    });
+    assert_eq!(offered, "MATCH (p:Person) WHERE p.age > $min");
+    type_name(&shell, id, "Adults", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(
+        saved_queries(&shell, id, cx),
+        [SavedQuery {
+            name: "Adults".into(),
+            statement: statement.into(),
+            parameters: vec![SavedParameter {
+                name: "min".into(),
+                value: Value::Integer(20),
+            }],
+        }]
+    );
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-name-field").is_none());
+    assert!(cx.debug_bounds("saved-row-0").is_some());
+
+    // The action opens the field too; a taken name is refused with the words.
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.dispatch_action(SaveStatement);
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().sidebar.editing),
+        Some(SavedEdit::New)
+    );
+    type_name(&shell, id, " adults ", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-name-error").is_some());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .query
+            .get(id)
+            .unwrap()
+            .sidebar
+            .name_error
+            .clone()),
+        Some("A saved statement already has this name.".into())
+    );
+    assert_eq!(saved_queries(&shell, id, cx).len(), 1);
+    type_name(&shell, id, "Everyone", cx);
+    set_editor(&shell, id, "MATCH (p:Person) RETURN p", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 2);
+
+    // Rename: a name the other has is refused, a new one is kept.
+    redraw(&shell, cx);
+    click("saved-rename-1", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(
+        cx.debug_bounds("saved-values-note").is_none(),
+        "no note to rename"
+    );
+    type_name(&shell, id, "ADULTS", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, id, cx)[1].name, "Everyone");
+    type_name(&shell, id, "Everybody", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, id, cx)[1].name, "Everybody");
+
+    // Delete asks first.
+    redraw(&shell, cx);
+    click("saved-delete-0", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-confirm-delete").is_some());
+    assert_eq!(confirm_words("Adults"), "Delete Adults?");
+    assert_eq!(
+        saved_queries(&shell, id, cx).len(),
+        2,
+        "nothing deleted yet"
+    );
+    click("saved-delete-confirm", Modifiers::none(), cx);
+    let left = saved_queries(&shell, id, cx);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].name, "Everybody");
+
+    // The settings store has the same list.
+    settings.flush().unwrap();
+    let read = SettingsStore::at(settings_dir.path())
+        .load_database(&store_identity(&DatabaseRef::from_path(&path)))
+        .unwrap();
+    assert_eq!(read.saved_queries, left);
+}
+
+#[gpui::test]
+fn a_saved_statement_reloads_with_its_parameters_after_a_restart(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    let statement = "MATCH (p:Person) WHERE p.age >= $min AND p.age < $max AND p.name <> $name \
+                     AND $flag AND size($tags) = 2 RETURN p";
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            statement.into(),
+            Params::from([
+                ("min".to_owned(), Value::Integer(3)),
+                ("max".to_owned(), Value::Float(10.5)),
+                ("name".to_owned(), Value::String("p4".into())),
+                ("flag".to_owned(), Value::Boolean(true)),
+                (
+                    "tags".to_owned(),
+                    Value::List(vec![Value::Integer(1), Value::String("two".into())]),
+                ),
+            ]),
+            cx,
+        )
+    });
+    redraw(&shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    type_name(&shell, id, "Typed", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    let saved = saved_queries(&shell, id, cx);
+    assert_eq!(saved.len(), 1);
+    // The first shell's own saves (its layout) are done before the restart.
+    cx.executor().advance_clock(crate::shell::SAVE_DELAY);
+    cx.run_until_parked();
+    settings.flush().unwrap();
+
+    // The next launch: a new store over the same folder.
+    let reopened = SettingsStore::at(settings_dir.path());
+    let read = reopened
+        .load_database(&store_identity(&DatabaseRef::from_path(&path)))
+        .unwrap();
+    assert_eq!(read.saved_queries, saved, "saved with every value and type");
+    // The window draws the new shell in place of the first.
+    let restarted = cx.update(|window, cx| {
+        let store = reopened.clone();
+        window.replace_root(cx, |window, cx| {
+            Shell::new(
+                ShellLayout::default(),
+                Some(store),
+                SurfacePolicy::Never,
+                window,
+                cx,
+            )
+        })
+    });
+    drop(shell);
+    let again = open_query(&restarted, &path, cx);
+    assert_eq!(saved_queries(&restarted, again, cx), saved);
+
+    // Loading it by name, as the palette will, fills the editor and the
+    // Params rows with each value and its kind; nothing runs.
+    set_editor(&restarted, again, "RETURN 1", cx);
+    restarted.update(cx, |s, cx| s.open_saved_query(again, "TYPED", cx));
+    cx.run_until_parked();
+    assert_eq!(editor_text(&restarted, again, cx), statement);
+    let mut params: Vec<(String, ParamKind, String)> = param_rows(&restarted, again, cx)
+        .into_iter()
+        .map(|row| (row.clean_name().to_owned(), row.kind, row.text))
+        .collect();
+    params.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        params,
+        [
+            ("flag".to_owned(), ParamKind::Boolean, "true".to_owned()),
+            ("max".to_owned(), ParamKind::Float, "10.5".to_owned()),
+            ("min".to_owned(), ParamKind::Integer, "3".to_owned()),
+            ("name".to_owned(), ParamKind::String, "p4".to_owned()),
+            ("tags".to_owned(), ParamKind::Json, "[1,\"two\"]".to_owned()),
+        ]
+    );
+    assert!(is_idle(&restarted, again, cx));
+    assert!(restarted.read_with(cx, |s, _| {
+        s.query.get(again).unwrap().last_request.is_none()
+    }));
+}
+
+#[gpui::test]
+fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    // With no settings store, saved statements work for the run.
+    shell.update(cx, |s, cx| {
+        s.change_preferences(
+            id,
+            |prefs| {
+                prefs.saved_queries.push(SavedQuery {
+                    name: "Older".into(),
+                    statement: "MATCH (p:Person) WHERE p.age = $age RETURN p".into(),
+                    parameters: vec![SavedParameter {
+                        name: "age".into(),
+                        value: Value::Integer(7),
+                    }],
+                })
+            },
+            cx,
+        )
+    });
+    set_editor(&shell, id, "RETURN 1", cx);
+    redraw(&shell, cx);
+    click("saved-row-0", Modifiers::none(), cx);
+    assert_eq!(
+        editor_text(&shell, id, cx),
+        "MATCH (p:Person) WHERE p.age = $age RETURN p"
+    );
+    let rows = param_rows(&shell, id, cx);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].kind, rows[0].text.as_str()),
+        (ParamKind::Integer, "7")
+    );
+    assert!(is_idle(&shell, id, cx));
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+}
+
+#[test]
+fn saving_is_registered_as_an_app_only_sidebar_action_with_no_shortcut() {
+    let entry = registry()
+        .get("saved_query.save")
+        .expect("saved_query.save is registered");
+    assert_eq!(entry.scope, ActionScope::Sidebar);
+    assert_eq!(entry.maps_to, MapsTo::AppOnly);
+    assert!(entry.shortcuts.is_empty());
+    assert!(!entry.title.to_lowercase().contains("query"));
+    let map = include_str!("../../../../../../../docs/design/cli-map.md");
+    assert!(map.contains("| `saved_query.save` |"));
+}

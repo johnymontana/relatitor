@@ -3,7 +3,7 @@
 //! [`super::tabs`]. Until the milestones that build them, each is an empty state
 //! that says what is coming and when.
 
-use gpui::{App, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, Window, div, prelude::*, px};
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{DatabaseTab, Milestone, Mode, Route, ShellLayout};
 
@@ -326,30 +326,14 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
         )
 }
 
-/// The sidebar inside Query: the history of the database showing (issue #29),
-/// and the sections M1 fills next.
+/// The sidebar inside Query: the labels, relationship types and saved
+/// statements of the database showing (issue #34), then its history (issue
+/// #29).
 pub fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
-    let muted = cx.theme().muted;
-    let section = |title: &'static str, what: &'static str| {
-        div()
-            .flex()
-            .flex_col()
-            .child(SectionCaption::new(title))
-            .child(
-                SMALL
-                    .apply(div())
-                    .px(px(12.))
-                    .pb(px(4.))
-                    .text_color(muted)
-                    .child(SharedString::from(arrives(what, Milestone::M1))),
-            )
-    };
     div()
         .flex()
         .flex_col()
-        .child(section("Labels", "Labels with counts"))
-        .child(section("Relationship types", "Types with counts"))
-        .child(section("Saved queries", "Saved queries"))
+        .child(super::tabs::query::sidebar::sections(shell, cx))
         .child(super::tabs::query::history::sidebar_section(shell, cx))
 }
 

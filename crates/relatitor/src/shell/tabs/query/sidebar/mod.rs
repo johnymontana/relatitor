@@ -1,0 +1,452 @@
+//! The Query sidebar's labels, relationship types and saved statements
+//! (issue #34, `docs/design/screens.md` "Shell" and "C. Query workspace").
+//! The History section below them is [`super::history`].
+//!
+//! Labels and relationship types come from the catalog the Overview loads
+//! (`CatalogState` in the workspace), with the same counts the Overview shows:
+//! each row is a `ListRow` given the catalog's known count, as the Overview's
+//! rows are. [`prepare`] starts the catalog loading when the Query tab shows.
+//! A label has its colour slot's dot (ADR-0017); a type is neutral.
+//!
+//! - A click on a label or type runs a bounded sample of it
+//!   ([`Shell::run_label_sample`], [`Shell::run_type_sample`]): the statement
+//!   is built in the core (`relatitor_core::query::sample`), loaded into the
+//!   editor and run under the tab's guardrails, as the SHOW actions are.
+//! - Option-click (alt) inserts it at the editor's cursor instead
+//!   (`:Person`), and nothing runs. The click lands in the sidebar, so the
+//!   editor's own pointer handling, which selects text on a drag or a
+//!   shift-click and has no Option gesture, is not involved.
+//! - The chevron lists a label's or type's properties; a click on one inserts
+//!   it at the cursor.
+//!
+//! Saved statements are kept in the database's preferences in the settings
+//! store (ADR-0051), with their parameter values, each with its type
+//! (`relatitor_core::query::saved`). Save opens a name field under the
+//! caption; Enter saves. A click on a saved statement loads it and its values
+//! into the editor and runs nothing, as the history does. Rename reuses the
+//! field; Delete asks first.
+
+mod catalog;
+mod saved;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable, InteractiveElement, Subscription,
+    Window, actions, div, prelude::*,
+};
+use relatitor_core::query::sample::{label_sample, relationship_type_sample};
+use relatitor_core::query::saved::{
+    self as saved_rules, check_name, default_name, find, params_of, saved_parameters,
+};
+use relatitor_core::query::{RunKind, params_from_rows};
+use relatitor_core::settings::{DatabasePreferences, SavedQuery};
+use relatitor_core::shell::{DatabaseId, OpenDatabase, OpenState, PreferencesState};
+
+use super::messages;
+use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
+use crate::ui::text_input::{InputEvent, TextInput};
+
+actions!(
+    saved_query,
+    [
+        /// Save the statement in the editor, with its parameter values, for
+        /// this database. Asks for a name.
+        SaveStatement,
+    ]
+);
+
+/// What the name field is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedEdit {
+    /// Saving the editor's statement.
+    New,
+    /// Renaming saved statement `n`.
+    Rename(usize),
+}
+
+/// The sidebar's own state, kept in each database's Query tab.
+pub struct SidebarState {
+    /// The labels whose properties are listed.
+    pub open_labels: BTreeSet<String>,
+    /// The relationship types whose properties are listed.
+    pub open_types: BTreeSet<String>,
+    /// The name field is open, and what for.
+    pub editing: Option<SavedEdit>,
+    /// The name field.
+    pub name_input: Entity<TextInput>,
+    /// Why the name typed was refused.
+    pub name_error: Option<String>,
+    /// Delete was pressed on saved statement `n`: the sidebar asks to confirm.
+    pub confirm_delete: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SidebarState {
+    /// The sidebar state of `db`'s Query tab.
+    pub fn new(db: &OpenDatabase, cx: &mut Context<Shell>) -> Self {
+        let id = db.id();
+        let name_input = cx.new(|cx| TextInput::new(cx).placeholder("Name"));
+        let subscriptions =
+            vec![
+                cx.subscribe(&name_input, move |shell, _, event: &InputEvent, cx| {
+                    if *event == InputEvent::Submitted {
+                        shell.submit_saved_name(id, cx);
+                    }
+                }),
+            ];
+        Self {
+            open_labels: BTreeSet::new(),
+            open_types: BTreeSet::new(),
+            editing: None,
+            name_input,
+            name_error: None,
+            confirm_delete: None,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+/// Before the shell draws, while database `id`'s Query tab shows: starts the
+/// catalog loading if it has not for this session. Cheap every frame.
+pub fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    crate::shell::tabs::ensure_catalog(shell, id, cx);
+}
+
+/// The Labels, Relationship types and Saved queries sections for the
+/// database showing.
+pub(in crate::shell) fn sections(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    let Some(db) = shell
+        .route
+        .workspace()
+        .active()
+        .filter(|db| db.state() == &OpenState::Open)
+    else {
+        return div().into_any_element();
+    };
+    let id = db.id();
+    let tab = shell.query.get(id);
+    div()
+        .id("query-sidebar")
+        .debug_selector(|| "query-sidebar".into())
+        .flex()
+        .flex_col()
+        .map(|this| on_actions(this, id, cx))
+        .child(catalog::sections(db, tab.map(|t| &t.sidebar), cx))
+        .child(saved::section(db, tab.map(|t| &t.sidebar), cx))
+        .into_any_element()
+}
+
+/// Handles the sidebar's actions for database `id`: on the Query tab and on
+/// the sidebar itself.
+pub fn on_actions<E: InteractiveElement>(el: E, id: DatabaseId, cx: &mut Context<Shell>) -> E {
+    el.on_action(
+        cx.listener(move |shell, _: &SaveStatement, window, cx| shell.start_saving(id, window, cx)),
+    )
+}
+
+/// Registers the sidebar's actions. Listed in `shell::registry::PROVIDERS`.
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<SaveStatement>(
+        "saved_query.save",
+        // Not "query": the palette's search for "query" finds the Query tab.
+        "Save the statement for this database",
+        ActionScope::Sidebar,
+        MapsTo::AppOnly,
+    ))
+}
+
+/// The saved statements of `db`, once its preferences are loaded.
+fn saved_list(db: &OpenDatabase) -> Option<&[SavedQuery]> {
+    match db.preferences() {
+        PreferencesState::Loaded(prefs) => Some(&prefs.saved_queries),
+        _ => None,
+    }
+}
+
+impl Shell {
+    /// Loads a bounded sample of the nodes with `label` into database `id`'s
+    /// editor and runs it. A statement already running refuses it, as Run
+    /// does, and the editor keeps the new text.
+    pub(in crate::shell) fn run_label_sample(
+        &mut self,
+        id: DatabaseId,
+        label: &str,
+        cx: &mut Context<Shell>,
+    ) {
+        self.open_in_query(id, label_sample(label), Default::default(), cx);
+        self.run_query(id, RunKind::Run, cx);
+    }
+
+    /// Loads a bounded sample of the relationships of `rel_type`, with their
+    /// ends, into database `id`'s editor and runs it.
+    pub(in crate::shell) fn run_type_sample(
+        &mut self,
+        id: DatabaseId,
+        rel_type: &str,
+        cx: &mut Context<Shell>,
+    ) {
+        self.open_in_query(
+            id,
+            relationship_type_sample(rel_type),
+            Default::default(),
+            cx,
+        );
+        self.run_query(id, RunKind::Run, cx);
+    }
+
+    /// Inserts `text` at the cursor of database `id`'s editor, in place of
+    /// its selection, and gives the editor the focus. Nothing runs.
+    pub(in crate::shell) fn insert_in_editor(
+        &mut self,
+        id: DatabaseId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let editor = tab.editor.clone();
+        editor.update(cx, |editor, cx| editor.insert_at_cursor(text, cx));
+        let handle = editor.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Loads the saved statement named `name` (case ignored) of database
+    /// `id`, with its parameter values, into the editor. Nothing runs. For
+    /// the palette (issue #36), its first caller.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::shell) fn open_saved_query(
+        &mut self,
+        id: DatabaseId,
+        name: &str,
+        cx: &mut Context<Shell>,
+    ) {
+        let Some(index) = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(saved_list)
+            .and_then(|list| find(list, name))
+        else {
+            return;
+        };
+        self.open_saved_at(id, index, cx);
+    }
+
+    /// Loads saved statement `index` of database `id` into the editor.
+    fn open_saved_at(&mut self, id: DatabaseId, index: usize, cx: &mut Context<Shell>) {
+        let Some(query) = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(saved_list)
+            .and_then(|list| list.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let params = params_of(&query);
+        self.open_in_query(id, query.statement, params, cx);
+    }
+
+    /// Lists, or stops listing, the properties of a label or a type.
+    fn toggle_sidebar_entry(
+        &mut self,
+        id: DatabaseId,
+        name: &str,
+        is_type: bool,
+        cx: &mut Context<Shell>,
+    ) {
+        self.update_query_tab(id, cx, |tab, _| {
+            let open = if is_type {
+                &mut tab.sidebar.open_types
+            } else {
+                &mut tab.sidebar.open_labels
+            };
+            if !open.remove(name) {
+                open.insert(name.to_owned());
+            }
+        });
+    }
+
+    /// Opens the name field to save the statement in database `id`'s editor,
+    /// with a name made from its first line, and gives it the focus. Waits
+    /// for the saved statements to be read; an empty editor says so.
+    pub(in crate::shell) fn start_saving(
+        &mut self,
+        id: DatabaseId,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        if self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(saved_list)
+            .is_none()
+        {
+            return;
+        }
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let statement = tab.editor.read(cx).text().to_owned();
+        if statement.trim().is_empty() {
+            self.set_query_notice(id, Some(messages::empty_statement_notice()), cx);
+            return;
+        }
+        self.open_name_field(id, SavedEdit::New, &default_name(&statement), window, cx);
+    }
+
+    /// Opens the name field to rename saved statement `index`.
+    fn start_renaming(
+        &mut self,
+        id: DatabaseId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let Some(name) = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(saved_list)
+            .and_then(|list| list.get(index))
+            .map(|q| q.name.clone())
+        else {
+            return;
+        };
+        self.open_name_field(id, SavedEdit::Rename(index), &name, window, cx);
+    }
+
+    fn open_name_field(
+        &mut self,
+        id: DatabaseId,
+        edit: SavedEdit,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let Some(tab) = self.query.get_mut(id) else {
+            return;
+        };
+        tab.sidebar.editing = Some(edit);
+        tab.sidebar.name_error = None;
+        tab.sidebar.confirm_delete = None;
+        let input = tab.sidebar.name_input.clone();
+        input.update(cx, |input, cx| input.set_text(name, cx));
+        let handle = input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Closes the name field; nothing is saved.
+    fn cancel_saved_edit(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.sidebar.editing = None;
+            tab.sidebar.name_error = None;
+        });
+    }
+
+    /// Enter in the name field, or its Save button: saves the editor's
+    /// statement with its parameter values under the name, or renames. A
+    /// name that is empty, too long or taken is refused with the reason, and
+    /// a Params row that is not a value refuses the save as Run does.
+    pub(in crate::shell) fn submit_saved_name(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let Some(edit) = tab.sidebar.editing else {
+            return;
+        };
+        let Some(list) = self.route.workspace().get(id).and_then(saved_list) else {
+            return;
+        };
+        let typed = tab.sidebar.name_input.read(cx).text().to_owned();
+        let except = match edit {
+            SavedEdit::New => None,
+            SavedEdit::Rename(index) => Some(index),
+        };
+        let name = match check_name(list, &typed, except) {
+            Ok(name) => name,
+            Err(err) => {
+                let reason = err.to_string();
+                self.update_query_tab(id, cx, |tab, _| tab.sidebar.name_error = Some(reason));
+                return;
+            }
+        };
+        let change: Box<dyn FnOnce(&mut DatabasePreferences)> = match edit {
+            SavedEdit::New => {
+                let statement = tab.editor.read(cx).text().to_owned();
+                let rows = tab.params.to_rows(cx);
+                let params = match params_from_rows(&rows) {
+                    Ok(params) => params,
+                    Err((at, err)) => {
+                        let row_name = rows
+                            .get(at)
+                            .map(|row| row.clean_name().to_owned())
+                            .unwrap_or_default();
+                        let notice = messages::bad_param_notice(at, &row_name, &err);
+                        self.set_query_notice(id, Some(notice), cx);
+                        return;
+                    }
+                };
+                let query = SavedQuery {
+                    name,
+                    statement,
+                    parameters: saved_parameters(&params),
+                };
+                Box::new(move |prefs| {
+                    // The name was checked against this same list above.
+                    let _ = saved_rules::save(&mut prefs.saved_queries, query);
+                })
+            }
+            SavedEdit::Rename(index) => Box::new(move |prefs| {
+                let _ = saved_rules::rename(&mut prefs.saved_queries, index, &name);
+            }),
+        };
+        self.change_preferences(id, change, cx);
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.sidebar.editing = None;
+            tab.sidebar.name_error = None;
+        });
+    }
+
+    /// The first press of Delete on saved statement `index`: the sidebar asks
+    /// to confirm.
+    fn ask_to_delete_saved(&mut self, id: DatabaseId, index: usize, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.sidebar.confirm_delete = Some(index);
+            tab.sidebar.editing = None;
+        });
+    }
+
+    fn cancel_delete_saved(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| tab.sidebar.confirm_delete = None);
+    }
+
+    /// Deletes the saved statement Delete was pressed on, here and in the
+    /// settings store.
+    fn delete_saved(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        let Some(index) = self
+            .query
+            .get(id)
+            .and_then(|tab| tab.sidebar.confirm_delete)
+        else {
+            return;
+        };
+        self.change_preferences(
+            id,
+            |prefs| {
+                saved_rules::delete(&mut prefs.saved_queries, index);
+            },
+            cx,
+        );
+        self.cancel_delete_saved(id, cx);
+    }
+}
