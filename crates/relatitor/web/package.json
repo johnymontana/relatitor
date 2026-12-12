@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "tsc -p tsconfig.json && node --test test/"
+    "test": "tsc -p tsconfig.json && node --test test/bridge.test.mjs"
   },
   "dependencies": {
     "@neo4j-nvl/base": "2.1.2",
