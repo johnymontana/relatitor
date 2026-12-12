@@ -234,6 +234,53 @@ fn a_failed_open_draws_its_error_and_leaves_the_other_alone(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn opening_a_failed_path_again_retries_in_place(cx: &mut TestAppContext) {
+    let Some(basic) = fixture("basic") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-retry-open-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let store = dir.join("store");
+
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_db(&shell, &store, cx);
+    assert!(matches!(state(&shell, id, cx), Some(OpenState::Failed(_))));
+    assert!(drawn("database-failed", cx));
+
+    // Fix the problem: a directory store appears at the path.
+    copy_dir(&basic, &store);
+    let again = open_db(&shell, &store, cx);
+    assert_eq!(again, id, "the failed entry is opened again in place");
+    assert_eq!(state(&shell, id, cx), Some(OpenState::Open));
+    assert_eq!(shell.read_with(cx, |s, _| s.workspace().len()), 1);
+    redraw(&shell, cx);
+    assert!(!drawn("database-failed", cx));
+
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Copies the directory `from` to `to`, which must not exist.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+#[gpui::test]
 fn the_opening_and_closing_states_draw_in_both_themes(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();

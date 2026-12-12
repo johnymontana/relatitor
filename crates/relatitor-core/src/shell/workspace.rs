@@ -49,6 +49,14 @@ pub enum OpenState {
     Closing,
 }
 
+impl OpenState {
+    /// Whether its session could not be opened. Opening its path again tries
+    /// again, in place ([`Workspace::begin_open`]).
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed(_))
+    }
+}
+
 /// The last result of a database's query workspace. The query runner (issue
 /// #131) fills it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -200,11 +208,19 @@ impl Workspace {
 
     /// Adds `database`, opening, and shows it. If a store at the same path is
     /// already in the workspace, shows that one instead and returns its id: a
-    /// store is never opened twice. Check [`OpenDatabase::state`] and
-    /// [`OpenDatabase::session`] to know whether an open is still to run; or use
-    /// [`find`](Self::find) first.
+    /// store is never opened twice. A database that failed to open is opened
+    /// again in place: it shows as opening, keeps its id, tab, selection and
+    /// graphs, and the caller runs [`open_session`] again. Check
+    /// [`OpenDatabase::state`] and [`OpenDatabase::session`] to know whether an
+    /// open is still to run; or use [`find`](Self::find) first.
     pub fn begin_open(&mut self, database: DatabaseRef) -> DatabaseId {
         if let Some(id) = self.find(database.path()) {
+            if let Some(db) = self.get_mut(id).filter(|db| db.state.is_failed()) {
+                // The failed attempt's finish_open has already arrived, so no
+                // late reply can land on the new attempt.
+                db.state = OpenState::Opening;
+                db.database = database;
+            }
             self.active = Some(id);
             return id;
         }
@@ -217,7 +233,9 @@ impl Workspace {
 
     /// The database open from the store at `path`, ignoring a trailing separator
     /// and `.` parts. One that is closing does not count: its store is being
-    /// released, and opening it again makes a new entry.
+    /// released, and opening it again makes a new entry. One that failed to
+    /// open counts: opening it again tries again in place
+    /// ([`begin_open`](Self::begin_open)).
     pub fn find(&self, path: &Path) -> Option<DatabaseId> {
         self.databases
             .iter()
@@ -380,7 +398,7 @@ pub fn open_session(engine: &dyn Engine, database: &DatabaseRef) -> Result<Sessi
 mod tests {
     use super::*;
     use crate::engine::RelateEngine;
-    use crate::session::SessionKind;
+    use crate::session::{Params, RunOptions, SessionKind};
 
     fn memory_session() -> Session {
         Session::open_snapshot(&RelateEngine, &Location::Memory).expect("a memory store opens")
@@ -429,6 +447,78 @@ mod tests {
         };
         assert!(workspace.finish_open(id, Err(err.clone())).is_none());
         assert_eq!(workspace.get(id).unwrap().state(), &OpenState::Failed(err));
+    }
+
+    #[test]
+    fn a_failed_open_is_retried_in_place() {
+        let mut workspace = Workspace::new();
+        let id = workspace.begin_open(DatabaseRef::from_path("/nowhere"));
+        let err = SessionError::NotFound {
+            path: "/nowhere".into(),
+        };
+        assert!(workspace.finish_open(id, Err(err)).is_none());
+        assert!(workspace.get(id).unwrap().state().is_failed());
+        {
+            let db = workspace.get_mut(id).unwrap();
+            db.set_tab(DatabaseTab::Query);
+            db.select(Some(Selected::Node("n1".into())));
+        }
+
+        assert_eq!(
+            workspace.begin_open(DatabaseRef::from_path("/nowhere/")),
+            id
+        );
+        assert_eq!(workspace.len(), 1);
+        assert_eq!(workspace.active_id(), Some(id));
+        let db = workspace.get(id).unwrap();
+        assert_eq!(db.state(), &OpenState::Opening);
+        assert!(!db.state().is_failed());
+        assert_eq!(db.tab(), DatabaseTab::Query);
+        assert_eq!(db.selection(), Some(&Selected::Node("n1".into())));
+
+        assert!(workspace.finish_open(id, Ok(memory_session())).is_none());
+        assert_eq!(workspace.get(id).unwrap().state(), &OpenState::Open);
+        assert_eq!(workspace.len(), 1);
+        // An open database is shown, not opened again.
+        assert_eq!(workspace.begin_open(DatabaseRef::from_path("/nowhere")), id);
+        assert_eq!(workspace.get(id).unwrap().state(), &OpenState::Open);
+    }
+
+    #[test]
+    fn a_store_made_after_a_failed_open_opens_on_the_second_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.rl");
+        let database = DatabaseRef::from_path(&path);
+        let mut workspace = Workspace::new();
+
+        let id = workspace.begin_open(database.clone());
+        let result = open_session(&RelateEngine, &database);
+        assert!(
+            matches!(result, Err(SessionError::NotFound { .. })),
+            "{result:?}"
+        );
+        assert!(workspace.finish_open(id, result).is_none());
+        assert!(workspace.get(id).unwrap().state().is_failed());
+
+        // Fix the problem: make the store.
+        let writer = Session::create_writer(&RelateEngine, &path, false).unwrap();
+        writer
+            .run_in_transaction(
+                vec![("CREATE (:Thing)".to_owned(), Params::new())],
+                RunOptions::unguarded(),
+            )
+            .wait()
+            .unwrap();
+        drop(writer);
+
+        // Open it again, without closing the failed entry first.
+        assert_eq!(workspace.begin_open(database.clone()), id);
+        let result = open_session(&RelateEngine, &database);
+        assert!(workspace.finish_open(id, result).is_none());
+        let db = workspace.get(id).unwrap();
+        assert_eq!(db.state(), &OpenState::Open);
+        assert_eq!(db.session().map(Session::kind), Some(SessionKind::Snapshot));
+        assert_eq!(workspace.len(), 1);
     }
 
     #[test]

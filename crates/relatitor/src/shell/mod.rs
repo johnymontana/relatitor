@@ -255,11 +255,20 @@ impl Shell {
 
     /// Opens the store `database` names, read-only (ADR-0006), and shows it. It
     /// shows as opening at once; the session opens off the UI thread. A store
-    /// that is already open is shown, not opened again.
+    /// that is already open is shown, not opened again; one that failed to open
+    /// is opened again in place.
     pub fn open_database(&mut self, database: DatabaseRef, cx: &mut Context<Self>) -> DatabaseId {
         self.route.show_database();
         cx.notify();
-        if let Some(id) = self.route.workspace().find(database.path()) {
+        // A store that failed to open falls through: begin_open opens it again
+        // in place, under the same id.
+        if let Some(id) = self.route.workspace().find(database.path())
+            && !self
+                .route
+                .workspace()
+                .get(id)
+                .is_some_and(|db| db.state().is_failed())
+        {
             self.route.workspace_mut().activate(id);
             return id;
         }
