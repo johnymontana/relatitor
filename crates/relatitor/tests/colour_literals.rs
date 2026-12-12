@@ -171,20 +171,19 @@ fn line_violations(line: &str) -> Vec<String> {
                     found.push(format!("0x{}", &hex[..len]));
                 }
             }
-            // `rgb(`, `rgba(` or `hsla(` as a call, not part of a longer name.
+            // `rgb(`, `rgba(` or `hsla(` as a call, not part of a longer name; or
+            // a named colour called as gpui's, in code.
             c if c.is_ascii_alphabetic() && !before.is_some_and(is_ident) => {
                 let word_len = line[i..]
                     .find(|c: char| !is_ident(c))
                     .unwrap_or(line.len() - i);
                 let word = &line[i..i + word_len];
                 let call = line[i + word_len..].starts_with('(');
-                if CONSTRUCTORS.contains(&word) && call {
-                    found.push(format!("{word}("));
-                } else if NAMED.contains(&word)
-                    && call
+                let constructor = CONSTRUCTORS.contains(&word);
+                let named = NAMED.contains(&word)
                     && parts[i] == Part::Code
-                    && is_named_colour_call(line, i)
-                {
+                    && is_named_colour_call(line, i);
+                if call && (constructor || named) {
                     found.push(format!("{word}("));
                 }
             }
