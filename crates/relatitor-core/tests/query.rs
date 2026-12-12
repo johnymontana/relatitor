@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use relatitor_core::engine::RelateEngine;
-use relatitor_core::query::{self, QueryGuardrails, QueryOutput, QueryRequest, RunKind};
+use relatitor_core::query::{self, QueryGuardrails, QueryOutput, QueryRequest, RowLimit, RunKind};
 use relatitor_core::result::Value;
 use relatitor_core::session::{Location, Params, Rejection, Session, SessionError};
 use relatitor_core::shell::{DatabaseRef, Mode, open_session_with};
@@ -80,7 +80,9 @@ fn an_unbounded_match_is_refused_in_safe_mode_and_trimmed_without_it() {
     )
     .expect("the copy opens");
     assert!(session.safe_mode());
-    let g = QueryGuardrails::default().with_row_limit(10).unwrap();
+    let g = QueryGuardrails::default()
+        .with_row_limit(RowLimit::First(10))
+        .unwrap();
 
     let refused = run(
         &session,
@@ -121,6 +123,47 @@ fn an_unbounded_match_is_refused_in_safe_mode_and_trimmed_without_it() {
     assert_eq!(
         query::truncation_note(&summary).as_deref(),
         Some("showing the first 10 of 50")
+    );
+}
+
+/// Issue #274: with All rows no row is dropped, so the result is not cut and
+/// the header says nothing about it; the first 1,000 rows cuts the same
+/// statement. The timeout is set either way.
+#[test]
+fn all_rows_keeps_every_row_and_the_result_is_not_cut() {
+    const STATEMENT: &str = "UNWIND range(1, 2500) AS i RETURN i";
+    let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+
+    let all = QueryGuardrails::default()
+        .with_row_limit(RowLimit::All)
+        .unwrap();
+    let r = request(&session, STATEMENT, RunKind::Run, all);
+    assert_eq!(r.options.row_limit, None);
+    assert_eq!(r.options.timeout, Some(Duration::from_secs(30)));
+    let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
+        panic!("runs with All rows");
+    };
+    assert_eq!(rows.rows.len(), 2_500);
+    assert_eq!(rows.total_rows, 2_500);
+    assert!(!rows.truncated);
+    let summary = query::ResultSummary::of(&rows);
+    assert_eq!(query::truncation_note(&summary), None);
+
+    let first = QueryGuardrails::default()
+        .with_row_limit(RowLimit::First(1_000))
+        .unwrap();
+    let r = request(&session, STATEMENT, RunKind::Run, first);
+    assert_eq!(r.options.timeout, Some(Duration::from_secs(30)));
+    let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
+        panic!("runs with the first 1,000 rows");
+    };
+    assert_eq!(rows.rows.len(), 1_000);
+    assert_eq!(rows.total_rows, 2_500);
+    assert!(rows.truncated);
+    let summary = query::ResultSummary::of(&rows);
+    assert_eq!(
+        query::truncation_note(&summary).as_deref(),
+        Some("showing the first 1,000 of 2,500")
     );
 }
 

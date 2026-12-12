@@ -41,8 +41,9 @@ pub mod show;
 mod summary;
 
 pub use guardrails::{
-    GuardrailError, MAX_ROW_LIMIT, MAX_TIMEOUT, QueryGuardrails, ROW_LIMIT_PRESETS,
-    TIMEOUT_PRESETS, duration_text, parse_row_limit, parse_timeout, row_limit_label, timeout_label,
+    ALL_ROWS_NOTE, GuardrailError, MAX_ROW_LIMIT, MAX_TIMEOUT, QueryGuardrails, ROW_LIMIT_PRESETS,
+    RowLimit, TIMEOUT_PRESETS, duration_text, parse_row_limit, parse_timeout, row_limit_label,
+    timeout_label,
 };
 pub use params::{
     ParamError, ParamKind, ParamRow, missing_parameters, param_row, parameter_names,
