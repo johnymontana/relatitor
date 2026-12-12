@@ -29,10 +29,15 @@
 //!
 //! The highlighting comes from `relatitor_core::cypher::tokenize`, which is for
 //! display only. The editor never builds Cypher; it holds the text.
+//!
+//! Completion (issue #22) is in [`complete`]: a list under the word being
+//! typed, from a source the owner pushes in with
+//! [`CodeEditor::set_completion_source`].
 
 mod actions;
 mod buffer;
 mod comment;
+mod complete;
 mod element;
 mod find;
 mod history;
@@ -50,6 +55,10 @@ use gpui::{
 use relatitor_core::cypher::{ErrorPosition, Token, tokenize};
 
 pub use actions::{register_actions, registered_key_bindings};
+pub use complete::{
+    AcceptCompletion, COMPLETING_CONTEXT, CloseCompletion, CompletionNext, CompletionPrevious,
+    ShowCompletions, preview_list,
+};
 
 use crate::icons::{Icon, icon};
 use crate::theme::ActiveTheme;
@@ -180,6 +189,17 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("shift-f3", FindPrevious, find),
         ]);
     }
+    // Completion. The list's keys come last, so they win over the editor's
+    // own for the same keys while the list is open (`completing`).
+    let completing = Some(COMPLETING_CONTEXT);
+    bindings.extend([
+        KeyBinding::new("ctrl-space", ShowCompletions, context),
+        KeyBinding::new("down", CompletionNext, completing),
+        KeyBinding::new("up", CompletionPrevious, completing),
+        KeyBinding::new("tab", AcceptCompletion, completing),
+        KeyBinding::new("enter", AcceptCompletion, completing),
+        KeyBinding::new("escape", CloseCompletion, completing),
+    ]);
     bindings
 }
 
@@ -278,6 +298,8 @@ pub struct CodeEditor {
     is_selecting: bool,
     /// Escape was the last key: the next Tab moves the focus on.
     tab_leaves: bool,
+    /// The completion list and its source (issue #22).
+    completion: complete::CompletionState,
     _find_events: Subscription,
 }
 
@@ -307,6 +329,7 @@ impl CodeEditor {
             max_lines: None,
             is_selecting: false,
             tab_leaves: false,
+            completion: complete::CompletionState::default(),
             _find_events: find_events,
         }
     }
@@ -462,7 +485,10 @@ impl CodeEditor {
         self.record(before, change, false, cx);
     }
 
+    /// After any edit. The completion list closes; typing opens it again
+    /// ([`Self::completion_after_typing`]).
     fn text_changed(&mut self, cx: &mut Context<Self>) {
+        self.completion.close();
         self.tokens = tokenize(self.buffer.text());
         self.syntax_error = None;
         if self.find.open {
@@ -484,6 +510,8 @@ impl CodeEditor {
         self.tab_leaves = false;
         window.notify_text_selection_changed(&self.focus_handle);
         self.scroll_to_cursor();
+        let kept = self.open_completion_word();
+        self.completion_follow(kept, cx);
         cx.notify();
     }
 
@@ -551,19 +579,23 @@ impl CodeEditor {
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_leaves = false;
+        let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.backspace() {
             self.record(before, change, true, cx);
             self.edited(window);
+            self.completion_follow(kept, cx);
         }
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_leaves = false;
+        let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.delete() {
             self.record(before, change, true, cx);
             self.edited(window);
+            self.completion_follow(kept, cx);
         }
     }
 
@@ -934,9 +966,11 @@ impl EntityInputHandler for CodeEditor {
         cx: &mut Context<Self>,
     ) {
         self.tab_leaves = false;
+        let kept = self.open_completion_word();
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         self.replace(range, new_text, true, cx);
         self.edited(window);
+        self.completion_after_typing(kept, new_text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -998,10 +1032,20 @@ impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let focused = self.focus_handle.is_focused(window);
+        if !focused {
+            // The list belongs to typing in the editor: it closes when the
+            // focus goes elsewhere.
+            self.completion.close();
+        }
         let line_height = MONO.line_height_px();
+        let key_context = if self.completion.is_open() {
+            complete::KEY_CONTEXT_COMPLETING
+        } else {
+            CONTEXT
+        };
         let text_area = div()
             .id("code-editor-text")
-            .key_context(CONTEXT)
+            .key_context(key_context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .w_full()
@@ -1041,6 +1085,11 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::run))
             .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(Self::show_completions))
+            .on_action(cx.listener(Self::completion_next))
+            .on_action(cx.listener(Self::completion_previous))
+            .on_action(cx.listener(Self::accept_completion))
+            .on_action(cx.listener(Self::close_completion))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

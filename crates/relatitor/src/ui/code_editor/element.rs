@@ -1,7 +1,8 @@
 //! Draws the editor: the line-number gutter, the current line, find matches,
 //! the selection, matching brackets, each line of highlighted text, the syntax
 //! error's underline and the caret. It registers the input handler while the
-//! editor has the focus.
+//! editor has the focus, and places the completion list under the word it
+//! completes.
 //!
 //! Everything in the text area is drawn `scroll_x` to the left and clipped at
 //! the gutter, so a long line scrolls sideways under a fixed gutter. The
@@ -353,11 +354,35 @@ impl Element for EditorElement {
             )
         });
 
+        // The completion list, under the word it completes, once the lines
+        // are shaped so it sits where the word is drawn now.
+        let popup = if self.focused {
+            editor
+                .completion_popup(&theme, self.editor.clone())
+                .map(|(list, word_start)| {
+                    let word_start = word_start.min(cursor);
+                    let x = lines[cursor_line].x_for_index(
+                        word_start.max(buffer.line_range(cursor_line).start)
+                            - buffer.line_range(cursor_line).start,
+                    );
+                    let word = Bounds::new(
+                        point(origin_x + x, top(cursor_line)),
+                        size(px(1.), line_height),
+                    );
+                    (list, word)
+                })
+        } else {
+            None
+        };
+
         if reveal || scroll_x != editor.scroll_x {
             self.editor.update(cx, |editor, _| {
                 editor.scroll_x = scroll_x;
                 editor.pending_reveal = false;
             });
+        }
+        if let Some((list, word)) = popup {
+            super::complete::draw_popup(list, word, window, cx);
         }
 
         Prepaint {

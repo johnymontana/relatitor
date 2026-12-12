@@ -106,6 +106,7 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
         return;
     }
     let id = db.id();
+    editor::sync(shell, id, cx);
     shell.ensure_query_tab(id, cx);
 }
 
