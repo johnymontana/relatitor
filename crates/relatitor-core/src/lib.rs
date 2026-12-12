@@ -11,6 +11,7 @@ pub mod cypher;
 pub mod engine;
 pub mod geo;
 pub mod graph;
+pub mod inspect;
 pub mod query;
 pub mod result;
 pub mod session;

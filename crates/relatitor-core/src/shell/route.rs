@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::layout::ShellLayout;
+use super::selection::SelectedElements;
 use super::workspace::{OpenDatabase, Workspace};
 use crate::graph::Selection as GraphSelection;
 
@@ -282,7 +283,7 @@ pub struct Panels {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct IdleView {
     tab: DatabaseTab,
-    selection: Option<Selected>,
+    selection: SelectedElements,
 }
 
 /// Which scope, database, tab and selection are showing. The one place the
@@ -338,10 +339,16 @@ impl Route {
             .map_or(self.idle.tab, OpenDatabase::tab)
     }
 
+    /// The element the inspector shows: the first selected one.
     pub fn selection(&self) -> Option<&Selected> {
+        self.selected_elements().first()
+    }
+
+    /// Every selected element of the database showing, in order.
+    pub fn selected_elements(&self) -> &SelectedElements {
         match self.workspace.active() {
-            Some(db) => db.selection(),
-            None => self.idle.selection.as_ref(),
+            Some(db) => db.selected_elements(),
+            None => &self.idle.selection,
         }
     }
 
@@ -410,8 +417,13 @@ impl Route {
 
     /// Records what is selected, for the inspector.
     pub fn select(&mut self, selection: Option<Selected>) {
+        self.select_many(selection.into());
+    }
+
+    /// Records several selected elements, for the inspector's list.
+    pub fn select_many(&mut self, selection: SelectedElements) {
         match self.workspace.active_mut() {
-            Some(db) => db.select(selection),
+            Some(db) => db.select_many(selection),
             None => self.idle.selection = selection,
         }
     }

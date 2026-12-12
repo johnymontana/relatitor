@@ -29,6 +29,7 @@
 mod about;
 mod chrome;
 mod home;
+mod inspector;
 mod open;
 mod pages;
 mod panel;
@@ -152,6 +153,8 @@ pub struct Shell {
     recents: Vec<PathBuf>,
     /// The Query tab of each open database (issue #23).
     query: tabs::QueryTabs,
+    /// The inspector of each open database (issue #31).
+    inspector: inspector::InspectorStates,
 }
 
 impl Shell {
@@ -204,6 +207,7 @@ impl Shell {
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
             query: tabs::QueryTabs::new(),
+            inspector: inspector::InspectorStates::new(),
         };
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
@@ -351,6 +355,7 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
+        self.inspector.drop_for(id);
         let Some(session) = self.route.workspace_mut().begin_close(id) else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.
@@ -575,6 +580,7 @@ impl Render for Shell {
 
         self.prepare_surface(window, cx);
         tabs::prepare_query(self, window, cx);
+        inspector::prepare(self, window, cx);
         let centre = match self.route.scope() {
             Scope::Database => pages::database(self, window, cx).into_any_element(),
             Scope::Fleet => pages::fleet(self, cx).into_any_element(),
@@ -606,7 +612,7 @@ impl Render for Shell {
             )
             .when_some(right, |this, (which, width)| {
                 let content = match which {
-                    RightPanel::Inspector => pages::inspector(&self.route).into_any_element(),
+                    RightPanel::Inspector => inspector::render(self, window, cx),
                     RightPanel::Ask => pages::ask_panel(cx).into_any_element(),
                 };
                 this.child(panel::side_panel(Side::Right, width, content, cx))

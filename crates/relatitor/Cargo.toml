@@ -34,6 +34,10 @@ gpui = { workspace = true, features = ["test-support"] }
 # Renders the app icon for the macOS bundle (examples/app_icon.rs, issue #38). The
 # same version gpui already uses, so it adds no new crate to Cargo.lock.
 resvg = { version = "=0.49.0", default-features = false }
+# Builds stores for the inspector's tests (a node with hundreds of
+# relationships, which no fixture has). The same pinned engine as
+# relatitor-core, already in Cargo.lock; it moves with it (ADR-0045).
+relate = "=1.6.0"
 
 # Reads the NVL version from web/package.json for the About section.
 [build-dependencies]

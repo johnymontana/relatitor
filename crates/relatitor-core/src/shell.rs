@@ -9,6 +9,7 @@
 mod layout;
 mod opening;
 mod route;
+mod selection;
 mod workspace;
 
 pub use layout::{
@@ -20,6 +21,7 @@ pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};
 pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,
 };
+pub use selection::{SelectedElements, selected_from_page};
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, ResultSlot, Workspace, open_session, open_session_as,
     open_session_with,

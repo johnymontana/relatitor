@@ -19,6 +19,7 @@
 use std::path::{Component, Path};
 
 use super::route::{DatabaseRef, DatabaseTab, Mode, Selected};
+use super::selection::SelectedElements;
 use crate::catalog::CatalogState;
 use crate::engine::Engine;
 use crate::graph::GraphModel;
@@ -82,7 +83,8 @@ pub struct OpenDatabase {
     session: Option<Session>,
     mode: Mode,
     tab: DatabaseTab,
-    selection: Option<Selected>,
+    /// What the inspector shows: one element, several, or none (issue #31).
+    selection: SelectedElements,
     result: ResultSlot,
     /// The graph of the Overview tab: the schema graph (issue #133 fills it).
     overview_graph: GraphModel,
@@ -101,7 +103,7 @@ impl OpenDatabase {
             session: None,
             mode: Mode::ReadOnlySnapshot,
             tab: DatabaseTab::Overview,
-            selection: None,
+            selection: SelectedElements::none(),
             result: ResultSlot::Empty,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
@@ -147,12 +149,24 @@ impl OpenDatabase {
         self.tab = tab;
     }
 
-    /// What the inspector shows for this database.
+    /// What the inspector shows for this database: the first selected
+    /// element, when there is one.
     pub fn selection(&self) -> Option<&Selected> {
-        self.selection.as_ref()
+        self.selection.first()
     }
 
+    /// Selects one element, or nothing.
     pub fn select(&mut self, selection: Option<Selected>) {
+        self.selection = selection.into();
+    }
+
+    /// Every selected element, in order.
+    pub fn selected_elements(&self) -> &SelectedElements {
+        &self.selection
+    }
+
+    /// Selects every element of `selection`.
+    pub fn select_many(&mut self, selection: SelectedElements) {
         self.selection = selection;
     }
 

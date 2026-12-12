@@ -1,0 +1,657 @@
+//! The inspector, headless (issue #31). No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The fixture tests copy `typed.rl`, `vectors.rl` or `basic.rl` from
+//! `fixtures/out` into a temporary folder first. CI builds the fixtures and
+//! sets `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips the
+//! test with a message. The store with a node of 500 relationships is built
+//! here, with the embedded engine.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::catalog::Count;
+use relatitor_core::graph::Selection;
+use relatitor_core::graph::result_view::result_graph;
+use relatitor_core::inspect::NEIGHBOUR_PAGE;
+use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
+use relatitor_core::result::{Node, Value};
+use relatitor_core::session::{Params, RunOptions};
+use relatitor_core::settings::ThemeChoice;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, Selected, SelectedElements,
+    ShellLayout,
+};
+
+use super::many::count_title;
+use super::node::{group_title, identical_notes, more_text};
+use super::schema_type::{count_text, property_text};
+use super::state::{Details, GroupView, RelRow, missing_from, relationship_rows};
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::{Shell, SurfacePolicy, key_bindings, registry};
+use crate::theme;
+use crate::ui;
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    // Tall, so a node's properties are all drawn in the panel.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A temporary folder, removed when dropped.
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "relatitor-inspector-test-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("a temporary folder");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of fixture `name`'s `.rl` file in a temporary folder, or None, with
+/// a message, when the fixtures are not built.
+fn fixture_copy(name: &str) -> Option<(TempFolder, PathBuf)> {
+    let file = format!("{name}.rl");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(&file);
+    if !fixture.exists() {
+        let reason = format!("fixture `{file}` has not been built; run scripts/build-fixtures.sh");
+        if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+            panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+        }
+        eprintln!("SKIPPED: {reason}");
+        return None;
+    }
+    let dir = TempFolder::new();
+    let path = dir.path().join(&file);
+    std::fs::copy(&fixture, &path).expect("copy the fixture");
+    Some((dir, path))
+}
+
+/// A directory store with a hub node: 500 outgoing `:LINKS` to leaves and one
+/// incoming `:OWNS`.
+fn hub_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new();
+    let path = dir.path().join("hub");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    for statement in [
+        "CREATE (:Hub {name: 'hub'})",
+        "MATCH (h:Hub) UNWIND range(1, 500) AS i \
+         CREATE (h)-[:LINKS]->(:Leaf {name: 'leaf ' + toString(i)})",
+        "MATCH (h:Hub) CREATE (:Owner {name: 'owner'})-[:OWNS]->(h)",
+    ] {
+        conn.query(statement)
+            .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    }
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
+}
+
+fn open(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(path), cx)
+    });
+    let started = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let state = shell.read_with(cx, |s, _| {
+            s.workspace().get(id).map(|db| db.state().clone())
+        });
+        if state != Some(OpenState::Opening) {
+            assert_eq!(state, Some(OpenState::Open));
+            return id;
+        }
+        assert!(started.elapsed() < PATIENCE, "the store did not open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs `statement` on database `id`'s session from the test, waiting.
+fn query(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    statement: &str,
+    cx: &mut VisualTestContext,
+) -> Vec<Vec<Value>> {
+    let pending = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .expect("an open session")
+            .run(statement, Params::new(), RunOptions::default())
+    });
+    pending.wait().expect("the test statement runs").rows
+}
+
+fn nodes(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Vec<Node> {
+    query(shell, id, "MATCH (n) RETURN n LIMIT 1000", cx)
+        .into_iter()
+        .filter_map(|row| match row.into_iter().next() {
+            Some(Value::Node(node)) => Some(node),
+            _ => None,
+        })
+        .collect()
+}
+
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if cx.update(|_, cx| done(shell.read(cx), cx)) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn select(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    selected: Option<Selected>,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, cx| {
+        if let Some(db) = s.route.workspace_mut().get_mut(id) {
+            db.select(selected);
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Waits until the inspector of `id` has read what it shows.
+fn read(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the inspector reads", |s, cx| {
+        s.inspector.get(id).is_some_and(|state| {
+            !state.is_busy(cx) && !matches!(state.details(), Details::Loading { .. })
+        })
+    });
+}
+
+fn details(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Details {
+    shell.read_with(cx, |s, _| {
+        s.inspector.get(id).expect("an inspector").details().clone()
+    })
+}
+
+fn drawn(selector: String, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+        .is_some()
+}
+
+fn click(selector: String, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(Box::leak(selector.clone().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> String {
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default()
+}
+
+/// Every node of `fixture`, one at a time: the inspector reads it and draws a
+/// row for each of its properties.
+fn every_node_renders(fixture: &str, cx: &mut TestAppContext) -> Option<usize> {
+    let (_dir, path) = fixture_copy(fixture)?;
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let all = nodes(&shell, id, cx);
+    assert!(!all.is_empty());
+    let mut identical = 0;
+    for node in &all {
+        select(&shell, id, Some(Selected::Node(node.id.to_string())), cx);
+        read(&shell, id, cx);
+        let Details::Node(read) = details(&shell, id, cx) else {
+            panic!("node {} reads as a node", node.id);
+        };
+        assert_eq!(read.node.properties, node.properties);
+        assert!(drawn("inspector-node".into(), cx));
+        for key in node.properties.keys() {
+            assert!(
+                drawn(format!("inspector-property-{key}"), cx),
+                "{fixture}: node {} draws its `{key}` row",
+                node.id
+            );
+        }
+        if drawn("inspector-identical".into(), cx) {
+            identical += 1;
+        }
+    }
+    Some(identical)
+}
+
+#[gpui::test]
+fn every_property_type_in_the_typed_fixture_renders(cx: &mut TestAppContext) {
+    every_node_renders("typed", cx);
+}
+
+#[gpui::test]
+fn every_property_type_in_the_vectors_fixture_renders(cx: &mut TestAppContext) {
+    let Some(identical) = every_node_renders("vectors", cx) else {
+        return;
+    };
+    // Each item holds the same vector as a VECTOR and as a LIST<FLOAT>.
+    assert!(identical > 0, "the identical-vectors note shows");
+}
+
+#[gpui::test]
+fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    // A result the Query tab would hold, and its graph.
+    let statement = "MATCH (p:Person)-[k:KNOWS]->(q:Person) RETURN p, k, q LIMIT 5";
+    let rows = shell
+        .read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .and_then(|db| db.session())
+                .unwrap()
+                .run(statement, Params::new(), RunOptions::default())
+        })
+        .wait()
+        .unwrap();
+    let person = match &rows.rows[0][0] {
+        Value::Node(n) => n.clone(),
+        other => panic!("not a node: {other:?}"),
+    };
+    let model = result_graph(&rows).model;
+    shell.update(cx, |s, cx| {
+        let db = s.route.workspace_mut().get_mut(id).unwrap();
+        db.set_result(ResultSlot::Ready(Box::new(QueryResult {
+            request: QueryRequest {
+                statement: statement.into(),
+                params: Params::new(),
+                kind: RunKind::Run,
+                options: RunOptions::default(),
+            },
+            output: QueryOutput::Rows(rows.clone()),
+            took: Duration::ZERO,
+            snapshot_at: std::time::SystemTime::now(),
+        })));
+        db.set_graph(DatabaseTab::Query, model);
+        cx.notify();
+    });
+
+    // The table's chip: through `select_result_element`.
+    let key = person.id.to_string();
+    shell.update(cx, |s, cx| {
+        s.select_result_element(id, Some(Selected::Node(key.clone())), cx)
+    });
+    cx.run_until_parked();
+    // The result holds the node: it shows at once, before the read ends.
+    let first = details(&shell, id, cx);
+    match &first {
+        Details::Loading { node: Some(n), .. } => assert_eq!(n.id, person.id),
+        Details::Node(d) => assert_eq!(d.node.id, person.id),
+        other => panic!("the node shows at once, not {other:?}"),
+    }
+    read(&shell, id, cx);
+    let from_table = details(&shell, id, cx);
+    assert!(matches!(&from_table, Details::Node(d) if d.node.id == person.id));
+
+    // Cleared, then the same node clicked on the graph page.
+    select(&shell, id, None, cx);
+    assert!(drawn("inspector-empty".into(), cx));
+    shell.update(cx, |s, cx| {
+        s.record_page_selection(
+            id,
+            DatabaseTab::Query,
+            Selection::of_nodes([key.clone()]),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    read(&shell, id, cx);
+    assert_eq!(details(&shell, id, cx), from_table);
+    assert!(drawn("inspector-node".into(), cx));
+
+    // Copy as JSON and Copy Cypher.
+    shell.update(cx, |s, cx| s.inspector_copy_json(cx));
+    let json: serde_json::Value = serde_json::from_str(&clipboard(cx)).expect("JSON");
+    assert_eq!(json["type"], "NODE");
+    assert_eq!(json["value"]["id"], person.id);
+    shell.update(cx, |s, cx| s.inspector_copy_cypher(cx));
+    assert_eq!(
+        clipboard(cx),
+        format!("// Parameters: id = {key}\nMATCH (n) WHERE id(n) = $id RETURN n")
+    );
+    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    assert!(message.is_some_and(|m| m.text.contains("statement")));
+
+    // A relationship from the graph: its type and two ends.
+    let rel = match &rows.rows[0][1] {
+        Value::Relationship(r) => r.clone(),
+        other => panic!("not a relationship: {other:?}"),
+    };
+    shell.update(cx, |s, cx| {
+        s.record_page_selection(
+            id,
+            DatabaseTab::Query,
+            Selection {
+                nodes: Vec::new(),
+                relationships: vec![rel.id.to_string()],
+            },
+            cx,
+        )
+    });
+    read(&shell, id, cx);
+    let Details::Relationship(d) = details(&shell, id, cx) else {
+        panic!("a relationship reads as one");
+    };
+    assert_eq!((d.start.id, d.end.id), (rel.start, rel.end));
+    assert!(drawn("inspector-relationship".into(), cx));
+    assert!(drawn("inspector-start".into(), cx) && drawn("inspector-end".into(), cx));
+    // Its end selects that node.
+    click("inspector-end".into(), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route.selection().cloned()),
+        Some(Selected::Node(rel.end.to_string()))
+    );
+}
+
+#[gpui::test]
+fn a_box_of_three_nodes_shows_a_count_and_a_list(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let three: Vec<String> = nodes(&shell, id, cx)
+        .iter()
+        .take(3)
+        .map(|n| n.id.to_string())
+        .collect();
+    shell.update(cx, |s, cx| {
+        let db = s.route.workspace_mut().get_mut(id).unwrap();
+        db.select_many(SelectedElements::from_graph(&Selection::of_nodes(
+            three.clone(),
+        )));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(drawn("inspector-many-count".into(), cx));
+    assert_eq!(count_title(3), "3 selected");
+    shell.read_with(cx, |s, _| {
+        let state = s.inspector.get(id).unwrap();
+        assert_eq!(state.showing(), None, "nothing is read for several");
+    });
+    // A click on the second narrows to it.
+    click("inspector-many-1".into(), cx);
+    let selected = shell.read_with(cx, |s, _| s.route.selected_elements().clone());
+    assert_eq!(
+        selected,
+        SelectedElements::one(Selected::Node(three[1].clone()))
+    );
+    read(&shell, id, cx);
+    assert!(matches!(details(&shell, id, cx), Details::Node(_)));
+}
+
+#[gpui::test]
+fn a_label_shows_its_count_properties_and_constraints(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    // Leave the Overview, so the inspector is what asks for the catalog.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Schema, cx));
+    select(&shell, id, Some(Selected::Label("Person".into())), cx);
+    settle(&shell, cx, "the catalog loads", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.catalog().is_loaded())
+    });
+    cx.run_until_parked();
+    assert!(drawn("inspector-type-count".into(), cx));
+    assert!(drawn("inspector-type-property-id".into(), cx));
+    shell.update(cx, |s, cx| s.inspector_copy_json(cx));
+    let json: serde_json::Value = serde_json::from_str(&clipboard(cx)).expect("JSON");
+    assert_eq!(json["name"], "Person");
+    assert_eq!(json["count"], 30);
+    assert!(
+        json["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "person_id_unique")
+    );
+}
+
+#[gpui::test]
+fn a_node_with_500_relationships_reads_a_page_per_click(cx: &mut TestAppContext) {
+    let (_dir, path) = hub_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .expect("the hub");
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    read(&shell, id, cx);
+    let groups = shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().groups().to_vec());
+    assert_eq!(groups[0].group.count, 500);
+    assert_eq!(groups[0].loaded.len(), NEIGHBOUR_PAGE, "capped at a page");
+    assert!(groups[0].open);
+    let rows = relationship_rows(&groups);
+    assert!(rows.contains(&RelRow::More(0)), "with Show more");
+    assert!(drawn("inspector-relationships".into(), cx));
+    assert!(drawn("inspector-group-0".into(), cx));
+
+    // Two clicks before the first page arrives read one page.
+    shell.update(cx, |s, cx| {
+        s.inspector_show_more(id, 0, cx);
+        s.inspector_show_more(id, 0, cx);
+    });
+    read(&shell, id, cx);
+    let loaded = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.inspector.get(id).unwrap().groups()[0].loaded.len()
+        })
+    };
+    assert_eq!(loaded(&shell, cx), 2 * NEIGHBOUR_PAGE);
+    shell.update(cx, |s, cx| s.inspector_show_more(id, 0, cx));
+    read(&shell, id, cx);
+    assert_eq!(loaded(&shell, cx), 3 * NEIGHBOUR_PAGE);
+
+    // Closing and opening a group keeps what it read.
+    shell.update(cx, |s, cx| s.inspector_toggle_group(id, 0, cx));
+    shell.update(cx, |s, cx| s.inspector_toggle_group(id, 0, cx));
+    assert_eq!(loaded(&shell, cx), 3 * NEIGHBOUR_PAGE);
+
+    // A click on a neighbour selects it and puts it on the Query graph.
+    let first = shell.read_with(cx, |s, _| {
+        s.inspector.get(id).unwrap().groups()[0].loaded[0].clone()
+    });
+    click(format!("inspector-neighbour-{}", first.relationship.id), cx);
+    let (selected, graph) = shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        (
+            db.selection().cloned(),
+            db.graph(DatabaseTab::Query).unwrap().clone(),
+        )
+    });
+    assert_eq!(selected, Some(Selected::Node(first.node.id.to_string())));
+    assert!(graph.node(&first.node.id.to_string()).is_some());
+    assert!(graph.node(&hub.id.to_string()).is_some());
+    assert!(
+        graph
+            .relationship(&first.relationship.id.to_string())
+            .is_some()
+    );
+}
+
+#[test]
+fn the_relationship_rows_follow_the_groups() {
+    use relatitor_core::inspect::NeighbourGroup;
+    let group = |rel_type: &str, outgoing, count, open, loaded: usize| GroupView {
+        group: NeighbourGroup {
+            rel_type: rel_type.into(),
+            outgoing,
+            count,
+        },
+        open,
+        loaded: (0..loaded)
+            .map(|i| relatitor_core::inspect::Neighbour {
+                relationship: relatitor_core::result::Relationship {
+                    id: i as i64,
+                    start: 0,
+                    end: 1,
+                    rel_type: rel_type.into(),
+                    properties: Default::default(),
+                },
+                node: Node {
+                    id: 1,
+                    labels: Vec::new(),
+                    properties: Default::default(),
+                },
+            })
+            .collect(),
+    };
+    let groups = vec![
+        group("LINKS", true, 3, true, 2),
+        group("OWNS", false, 1, false, 0),
+        group("SELF", true, 1, true, 1),
+    ];
+    assert_eq!(
+        relationship_rows(&groups),
+        [
+            RelRow::Header(0),
+            RelRow::Neighbour(0, 0),
+            RelRow::Neighbour(0, 1),
+            RelRow::More(0),
+            RelRow::Header(1),
+            RelRow::Header(2),
+            RelRow::Neighbour(2, 0),
+        ]
+    );
+    assert_eq!(group_title(&groups[0]), "→ LINKS");
+    assert_eq!(group_title(&groups[1]), "← OWNS");
+    assert_eq!(more_text(&groups[0], false), "Show more · 1 more");
+    assert_eq!(more_text(&groups[0], true), "Loading…");
+}
+
+#[test]
+fn words_for_types_and_counts() {
+    assert_eq!(count_text(Count::Known(1024)), "1,024");
+    assert_eq!(count_text(Count::Unknown), "unknown");
+    let property = relatitor_core::catalog::PropertyEntry {
+        name: "id".into(),
+        types: vec!["INTEGER NOT NULL".into()],
+        mandatory: Some(true),
+    };
+    assert_eq!(property_text(&property), "INTEGER NOT NULL · mandatory");
+    let vectors = relatitor_core::result::Map::from([
+        (
+            "a".to_owned(),
+            Value::List((0..8).map(|i| Value::Float(i as f64)).collect()),
+        ),
+        (
+            "b".to_owned(),
+            Value::List((0..8).map(|i| Value::Float(i as f64)).collect()),
+        ),
+        ("c".to_owned(), Value::Integer(1)),
+    ]);
+    assert_eq!(identical_notes(&vectors), ["a and b hold the same vector."]);
+}
+
+#[test]
+fn only_missing_elements_are_added_to_the_graph() {
+    let node = |id: i64| Node {
+        id,
+        labels: vec!["Person".into()],
+        properties: Default::default(),
+    };
+    let rel = relatitor_core::result::Relationship {
+        id: 10,
+        start: 1,
+        end: 2,
+        rel_type: "KNOWS".into(),
+        properties: Default::default(),
+    };
+    let dangling = relatitor_core::result::Relationship {
+        id: 11,
+        start: 1,
+        end: 99,
+        ..rel.clone()
+    };
+    let mut model = relatitor_core::graph::GraphModel::new();
+    let (nodes, rels) = missing_from(&mut model, &[node(1)], &[]);
+    model.add(nodes, rels).unwrap();
+    let (nodes, rels) = missing_from(&mut model, &[node(1), node(2), node(2)], &[rel, dangling]);
+    assert_eq!(
+        nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        ["2"]
+    );
+    assert_eq!(
+        rels.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["10"]
+    );
+}
+
+#[test]
+fn the_inspector_registers_its_copy_actions() {
+    let registry = registry();
+    for id in ["inspector.copy_json", "inspector.copy_cypher"] {
+        let entry = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is registered"));
+        assert!(entry.shortcuts.is_empty());
+    }
+}
