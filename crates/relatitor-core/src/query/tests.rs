@@ -191,7 +191,8 @@ fn a_row_limit_is_required_and_bounded() {
 fn the_defaults_always_have_a_timeout_and_a_row_limit() {
     let g = QueryGuardrails::from_defaults(&Guardrails::default());
     assert_eq!(g.timeout, Duration::from_secs(30));
-    assert_eq!(g.row_limit, 1000);
+    assert_eq!(g.row_limit, RowLimit::First(1000));
+    assert_eq!(g.row_limit, RowLimit::DEFAULT);
     assert_eq!(g.namespace, Namespace::Data);
 
     let zero = QueryGuardrails::from_defaults(&Guardrails {
@@ -200,7 +201,7 @@ fn the_defaults_always_have_a_timeout_and_a_row_limit() {
         row_limit: 0,
     });
     assert_eq!(zero.timeout, Duration::from_secs(30));
-    assert_eq!(zero.row_limit, 1000);
+    assert_eq!(zero.row_limit, RowLimit::First(1000));
 
     let huge = QueryGuardrails::from_defaults(&Guardrails {
         timeout_secs: u32::MAX,
@@ -208,7 +209,7 @@ fn the_defaults_always_have_a_timeout_and_a_row_limit() {
         row_limit: u32::MAX,
     });
     assert_eq!(huge.timeout, MAX_TIMEOUT);
-    assert_eq!(huge.row_limit, MAX_ROW_LIMIT);
+    assert_eq!(huge.row_limit, RowLimit::First(MAX_ROW_LIMIT));
 }
 
 #[test]
@@ -239,8 +240,56 @@ fn the_timeout_cannot_be_removed() {
         g.with_timeout(Duration::from_secs(5)).unwrap().timeout,
         Duration::from_secs(5)
     );
-    assert_eq!(g.with_row_limit(0), Err(GuardrailError::RowLimitRequired));
-    assert_eq!(g.with_row_limit(10).unwrap().row_limit, 10);
+    assert_eq!(
+        g.with_row_limit(RowLimit::First(0)),
+        Err(GuardrailError::RowLimitRequired)
+    );
+    assert_eq!(
+        g.with_row_limit(RowLimit::First(10)).unwrap().row_limit,
+        RowLimit::First(10)
+    );
+}
+
+#[test]
+fn all_rows_keeps_every_row_and_keeps_the_timeout() {
+    assert_eq!(RowLimit::First(5).kept(), Some(5));
+    assert_eq!(RowLimit::All.kept(), None);
+
+    let g = QueryGuardrails::default()
+        .with_row_limit(RowLimit::All)
+        .expect("All rows is always allowed");
+    assert_eq!(g.row_limit, RowLimit::All);
+    for safe_mode in [true, false] {
+        let options = g.run_options(safe_mode);
+        assert_eq!(options.row_limit, None, "no row is dropped");
+        assert_eq!(options.timeout, Some(Duration::from_secs(30)));
+    }
+    // The timeout stays on and can still change, but never go.
+    let g = g.with_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(g.run_options(false).timeout, Some(Duration::from_secs(5)));
+    assert_eq!(
+        g.with_timeout(Duration::ZERO),
+        Err(GuardrailError::TimeoutRequired)
+    );
+
+    // The first N rows is still bounded on both sides.
+    assert_eq!(
+        g.with_row_limit(RowLimit::First(0)),
+        Err(GuardrailError::RowLimitRequired)
+    );
+    assert_eq!(
+        g.with_row_limit(RowLimit::First(MAX_ROW_LIMIT + 1)),
+        Err(GuardrailError::TooManyRows)
+    );
+    assert_eq!(
+        g.with_row_limit(RowLimit::First(MAX_ROW_LIMIT))
+            .unwrap()
+            .row_limit,
+        RowLimit::First(MAX_ROW_LIMIT)
+    );
+    // Typed entry still caps at the largest N; "all" is a button, not text.
+    assert_eq!(parse_row_limit("all"), Err(GuardrailError::NotACount));
+    assert_eq!(row_limit_label(RowLimit::All), "Show all rows");
 }
 
 #[test]
@@ -254,10 +303,10 @@ fn the_presets_are_allowed() {
     for n in ROW_LIMIT_PRESETS {
         assert_eq!(
             QueryGuardrails::default()
-                .with_row_limit(n)
+                .with_row_limit(RowLimit::First(n))
                 .unwrap()
                 .row_limit,
-            n
+            RowLimit::First(n)
         );
     }
 }
@@ -269,8 +318,12 @@ fn labels_read_as_the_design_writes_them() {
     assert_eq!(timeout_label(Duration::from_secs(90)), "Timeout 90 s");
     assert_eq!(timeout_label(Duration::from_secs(3600)), "Timeout 1 h");
     assert_eq!(timeout_label(Duration::from_millis(50)), "Timeout 50 ms");
-    assert_eq!(row_limit_label(1000), "Show first 1,000 rows");
-    assert_eq!(row_limit_label(1), "Show first 1 row");
+    assert_eq!(
+        row_limit_label(RowLimit::First(1000)),
+        "Show first 1,000 rows"
+    );
+    assert_eq!(row_limit_label(RowLimit::First(1)), "Show first 1 row");
+    assert_eq!(row_limit_label(RowLimit::All), "Show all rows");
 }
 
 fn node(id: i64) -> Value {
@@ -369,7 +422,12 @@ fn no_label_calls_the_row_limit_protection() {
         status_line(&summary, Duration::from_millis(41)),
         truncation_note(&summary).unwrap(),
     ];
-    texts.extend(ROW_LIMIT_PRESETS.iter().map(|n| row_limit_label(*n)));
+    texts.extend(
+        ROW_LIMIT_PRESETS
+            .iter()
+            .map(|n| row_limit_label(RowLimit::First(*n))),
+    );
+    texts.push(row_limit_label(RowLimit::All));
     texts.extend(TIMEOUT_PRESETS.iter().map(|d| timeout_label(*d)));
     texts.extend(
         [
@@ -385,6 +443,15 @@ fn no_label_calls_the_row_limit_protection() {
         for word in ["protect", "memory", "safe"] {
             assert!(!lower.contains(word), "{text:?} says {word:?}");
         }
+    }
+
+    // The All rows line says "memory" on purpose: it names what bounds memory
+    // then, the timeout, and still calls nothing protection or safe.
+    let note = ALL_ROWS_NOTE.to_lowercase();
+    assert!(note.contains("memory"), "{ALL_ROWS_NOTE:?}");
+    assert!(note.contains("timeout"), "{ALL_ROWS_NOTE:?}");
+    for word in ["protect", "safe"] {
+        assert!(!note.contains(word), "{ALL_ROWS_NOTE:?} says {word:?}");
     }
 }
 

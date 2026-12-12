@@ -7,13 +7,15 @@
 //! - **Safe mode.** `Safe mode on` or `Safe mode off`, with an icon as well as
 //!   the word. Changing it opens the store again and refreshes the snapshot,
 //!   and is refused while a statement runs.
-//! - **Row limit.** `Show first 1,000 rows`: a display limit, never called
-//!   protection.
+//! - **Row limit.** `Show first 1,000 rows`, or `Show all rows` after the All
+//!   rows choice, with a line saying memory use is then bounded only by the
+//!   timeout: a display limit, never called protection.
 //! - **Namespace.** `neo4j`, `system` or `system_ontologies`.
 
 use gpui::{Context, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{
-    ROW_LIMIT_PRESETS, RunKind, TIMEOUT_PRESETS, duration_text, row_limit_label, timeout_label,
+    ALL_ROWS_NOTE, ROW_LIMIT_PRESETS, RowLimit, RunKind, TIMEOUT_PRESETS, duration_text,
+    row_limit_label, timeout_label,
 };
 use relatitor_core::result::group_thousands;
 use relatitor_core::shell::DatabaseId;
@@ -275,17 +277,31 @@ fn row_limit_panel(
 ) -> gpui::Div {
     let current = tab.guardrails.row_limit;
     let presets = ROW_LIMIT_PRESETS.iter().enumerate().map(|(at, n)| {
-        let n = *n;
-        Button::new(("row-limit-preset", at), group_thousands(n))
-            .kind(if n == current {
+        let limit = RowLimit::First(*n);
+        Button::new(("row-limit-preset", at), group_thousands(*n))
+            .kind(if limit == current {
                 ButtonKind::Primary
             } else {
                 ButtonKind::Default
             })
-            .on_click(cx.listener(move |shell, _, _, cx| shell.set_query_row_limit(id, n, cx)))
+            .on_click(cx.listener(move |shell, _, _, cx| shell.set_query_row_limit(id, limit, cx)))
             .into_any_element()
     });
     let presets = preset_row(presets);
+    let all =
+        tagged(
+            "row-limit-all",
+            Button::new("row-limit-all", "All rows")
+                .kind(if current == RowLimit::All {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Default
+                })
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.set_query_row_limit(id, RowLimit::All, cx)
+                })),
+        );
+    let all_note = note(ALL_ROWS_NOTE, theme).debug_selector(|| "row-limit-all-note".into());
     let input = tab.row_limit_input.clone();
     popover_panel(theme)
         .w(px(280.))
@@ -296,6 +312,8 @@ fn row_limit_panel(
             theme,
         ))
         .child(presets)
+        .child(div().flex().child(all))
+        .child(all_note)
         .child(
             div()
                 .flex()

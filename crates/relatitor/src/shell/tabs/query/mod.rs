@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::cypher;
 use relatitor_core::query::{
-    self, QueryFailure, QueryRequest, QueryResult, ResultSummary, RunKind, param_row,
+    self, QueryFailure, QueryRequest, QueryResult, ResultSummary, RowLimit, RunKind, param_row,
     parameter_names, params_from_rows, parse_row_limit, parse_timeout,
 };
 use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
@@ -653,7 +653,9 @@ impl Shell {
         }
     }
 
-    fn set_query_row_limit(&mut self, id: DatabaseId, limit: usize, cx: &mut Context<Shell>) {
+    /// Sets database `id`'s row limit: the first N rows or all of them. A
+    /// display limit only (ADR-0048); the timeout is untouched.
+    fn set_query_row_limit(&mut self, id: DatabaseId, limit: RowLimit, cx: &mut Context<Shell>) {
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_row_limit(limit) {
                 Ok(guardrails) => {
@@ -668,7 +670,7 @@ impl Shell {
 
     fn apply_query_row_limit_text(&mut self, id: DatabaseId, text: &str, cx: &mut Context<Shell>) {
         match parse_row_limit(text) {
-            Ok(limit) => self.set_query_row_limit(id, limit, cx),
+            Ok(n) => self.set_query_row_limit(id, RowLimit::First(n), cx),
             Err(err) => self.update_query_tab(id, cx, |tab, _| {
                 tab.guardrail_error = Some(err.to_string());
             }),

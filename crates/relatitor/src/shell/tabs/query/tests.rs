@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::query::{
-    QueryFailure, QueryGuardrails, QueryOutput, QueryRequest, QueryResult, ResultSummary, RunKind,
+    QueryFailure, QueryGuardrails, QueryOutput, QueryRequest, QueryResult, ResultSummary, RowLimit,
+    RunKind, row_limit_label,
 };
 use relatitor_core::result::{QueryKind, ResultSet, Timings, Value};
 use relatitor_core::session::{Params, SessionError};
@@ -275,7 +276,7 @@ fn showing_query_makes_its_tab_with_the_toolbar_and_pills(cx: &mut TestAppContex
     }
     let g = shell.read_with(cx, |s, _| s.query_guardrails(id)).unwrap();
     assert_eq!(g.timeout, Duration::from_secs(30));
-    assert_eq!(g.row_limit, 1000);
+    assert_eq!(g.row_limit, RowLimit::First(1000));
 
     // Closing the database drops its Query tab.
     shell.update(cx, |s, cx| s.close_database(id, cx));
@@ -472,7 +473,9 @@ fn safe_mode_changes_only_when_idle_and_says_the_snapshot_was_refreshed(cx: &mut
     assert!(after > before);
 
     // Now it runs, trimmed to the row limit, with the timeout still on.
-    shell.update(cx, |s, cx| s.set_query_row_limit(id, 10, cx));
+    shell.update(cx, |s, cx| {
+        s.set_query_row_limit(id, RowLimit::First(10), cx)
+    });
     set_statement(&shell, id, "MATCH (n) RETURN n", cx);
     run(&shell, id, RunKind::Run, cx);
     assert!(matches!(
@@ -645,7 +648,7 @@ fn the_timeout_field_refuses_empty_and_keeps_the_old_timeout(cx: &mut TestAppCon
             .read_with(cx, |s, _| s.query_guardrails(id))
             .unwrap()
             .row_limit,
-        1000
+        RowLimit::First(1000)
     );
     shell.update(cx, |s, cx| s.apply_query_row_limit_text(id, "5,000", cx));
     assert_eq!(
@@ -653,8 +656,80 @@ fn the_timeout_field_refuses_empty_and_keeps_the_old_timeout(cx: &mut TestAppCon
             .read_with(cx, |s, _| s.query_guardrails(id))
             .unwrap()
             .row_limit,
-        5000
+        RowLimit::First(5000)
     );
+}
+
+/// Issue #274: the row limit popover offers All rows with its line about
+/// memory; choosing it sets the pill to `Show all rows`, and a result is kept
+/// whole, so the table says nothing about it being cut. The timeout stays.
+#[gpui::test]
+fn choosing_all_rows_sets_the_pill_and_runs_without_a_limit(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+
+    // A small first-N limit cuts the statement first, as the counterpart.
+    const STATEMENT: &str = "UNWIND range(1, 25) AS i RETURN i";
+    shell.update(cx, |s, cx| {
+        s.set_query_row_limit(id, RowLimit::First(10), cx)
+    });
+    set_statement(&shell, id, STATEMENT, cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    let rows = result.output.rows().unwrap();
+    assert_eq!(rows.rows.len(), 10);
+    assert!(rows.truncated);
+    redraw(&shell, cx);
+    assert!(drawn("query-truncation", cx));
+    assert!(drawn("table-truncation-note", cx));
+
+    // The popover offers All rows and says what bounds memory then.
+    shell.update(cx, |s, cx| {
+        s.toggle_query_popover(id, ToolbarPopover::RowLimit, cx)
+    });
+    redraw(&shell, cx);
+    assert!(drawn("row-limit-all", cx));
+    assert!(drawn("row-limit-all-note", cx));
+
+    shell.update(cx, |s, cx| s.set_query_row_limit(id, RowLimit::All, cx));
+    let g = shell.read_with(cx, |s, _| s.query_guardrails(id)).unwrap();
+    assert_eq!(g.row_limit, RowLimit::All);
+    assert_eq!(g.timeout, Duration::from_secs(30));
+    // The pill draws `row_limit_label` of the tab's limit.
+    assert_eq!(row_limit_label(g.row_limit), "Show all rows");
+    redraw(&shell, cx);
+    assert!(drawn("guardrail-row-limit", cx));
+    assert!(!drawn("row-limit-all", cx), "choosing closes the popover");
+
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(result.request.options.row_limit, None);
+    assert_eq!(
+        result.request.options.timeout,
+        Some(Duration::from_secs(30))
+    );
+    let rows = result.output.rows().unwrap();
+    assert_eq!(rows.rows.len(), 25);
+    assert_eq!(rows.total_rows, 25);
+    assert!(!rows.truncated);
+    redraw(&shell, cx);
+    assert!(!drawn("query-truncation", cx), "the result is not cut");
+    assert!(!drawn("table-truncation-note", cx), "the table is not cut");
 }
 
 #[gpui::test]

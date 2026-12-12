@@ -3,8 +3,9 @@
 //! namespace. Safe mode belongs to the session, since changing it opens the
 //! store again ([`Session::set_safe_mode`](crate::session::Session::set_safe_mode)).
 //!
-//! The presets and the largest values allowed are provisional: the design
-//! gives the defaults (30 s, 1,000 rows) but no list.
+//! The row limit is either the first N rows or all of them
+//! ([`RowLimit::All`]). With all rows no row is dropped, and memory use is then
+//! bounded only by the statement timeout ([`ALL_ROWS_NOTE`]).
 
 use std::fmt;
 use std::time::Duration;
@@ -24,6 +25,35 @@ pub const TIMEOUT_PRESETS: [Duration; 4] = [
 /// The row limits the row limit pill offers.
 pub const ROW_LIMIT_PRESETS: [usize; 4] = [100, 1_000, 10_000, 100_000];
 
+/// The line under the All rows choice. It names what bounds memory then, and
+/// calls nothing protection (ADR-0048).
+pub const ALL_ROWS_NOTE: &str =
+    "All rows: nothing is dropped, and memory use is then bounded only by the statement timeout.";
+
+/// How many rows of a result are kept and shown. A display limit, never
+/// protection (ADR-0048): the engine produces every row either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLimit {
+    /// Keep the first `n` rows; more than zero, at most [`MAX_ROW_LIMIT`].
+    First(usize),
+    /// Keep every row.
+    All,
+}
+
+impl RowLimit {
+    /// The limit a new Query tab starts with.
+    pub const DEFAULT: Self = Self::First(1_000);
+
+    /// The most rows kept, or `None` to keep every row: what
+    /// [`RunOptions::row_limit`] takes.
+    pub fn kept(self) -> Option<usize> {
+        match self {
+            Self::First(n) => Some(n),
+            Self::All => None,
+        }
+    }
+}
+
 /// The longest timeout allowed.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 
@@ -36,9 +66,8 @@ pub const MAX_ROW_LIMIT: usize = 1_000_000;
 pub struct QueryGuardrails {
     /// More than zero, at most [`MAX_TIMEOUT`].
     pub timeout: Duration,
-    /// More than zero, at most [`MAX_ROW_LIMIT`]. A display limit: the engine
-    /// still produces every row.
-    pub row_limit: usize,
+    /// A display limit: the engine still produces every row.
+    pub row_limit: RowLimit,
     pub namespace: Namespace,
 }
 
@@ -89,8 +118,8 @@ impl std::error::Error for GuardrailError {}
 impl QueryGuardrails {
     /// The guardrails a new Query tab starts with, from the saved defaults. A
     /// zero or missing timeout becomes the default 30 s and a zero row limit
-    /// the default 1,000: the timeout is never off, and the pill offers no
-    /// "all rows". Values past the largest allowed are brought down to it.
+    /// the default 1,000: the timeout is never off. All rows is chosen in the
+    /// pill and not remembered here. Values past the largest allowed are brought down to it.
     pub fn from_defaults(defaults: &Guardrails) -> Self {
         let fallback = Guardrails::default();
         let row_limit = if defaults.row_limit == 0 {
@@ -100,7 +129,7 @@ impl QueryGuardrails {
         };
         Self {
             timeout: defaults.timeout().min(MAX_TIMEOUT),
-            row_limit: (row_limit as usize).min(MAX_ROW_LIMIT),
+            row_limit: RowLimit::First((row_limit as usize).min(MAX_ROW_LIMIT)),
             namespace: Namespace::Data,
         }
     }
@@ -110,7 +139,7 @@ impl QueryGuardrails {
     pub fn run_options(&self, safe_mode: bool) -> RunOptions {
         RunOptions {
             timeout: Some(self.timeout),
-            row_limit: Some(self.row_limit),
+            row_limit: self.row_limit.kept(),
             safe_mode,
             namespace: self.namespace,
         }
@@ -127,17 +156,17 @@ impl QueryGuardrails {
         }
     }
 
-    /// The same guardrails with row limit `n`, if it is allowed.
-    pub fn with_row_limit(self, n: usize) -> Result<Self, GuardrailError> {
-        if n == 0 {
-            Err(GuardrailError::RowLimitRequired)
-        } else if n > MAX_ROW_LIMIT {
-            Err(GuardrailError::TooManyRows)
-        } else {
-            Ok(Self {
-                row_limit: n,
+    /// The same guardrails with row limit `limit`, if it is allowed. All rows
+    /// is always allowed; the first N rows needs N from 1 to
+    /// [`MAX_ROW_LIMIT`].
+    pub fn with_row_limit(self, limit: RowLimit) -> Result<Self, GuardrailError> {
+        match limit {
+            RowLimit::First(0) => Err(GuardrailError::RowLimitRequired),
+            RowLimit::First(n) if n > MAX_ROW_LIMIT => Err(GuardrailError::TooManyRows),
+            _ => Ok(Self {
+                row_limit: limit,
                 ..self
-            })
+            }),
         }
     }
 
@@ -182,7 +211,8 @@ pub fn parse_timeout(text: &str) -> Result<Duration, GuardrailError> {
 }
 
 /// The row limit `text` gives, such as `1000` or `1,000`. Zero, empty and
-/// more than [`MAX_ROW_LIMIT`] are refused.
+/// more than [`MAX_ROW_LIMIT`] are refused. All rows is a choice of its own,
+/// not typed.
 pub fn parse_row_limit(text: &str) -> Result<usize, GuardrailError> {
     let digits: String = text
         .trim()
@@ -199,8 +229,8 @@ pub fn parse_row_limit(text: &str) -> Result<usize, GuardrailError> {
         return Err(GuardrailError::TooManyRows);
     };
     QueryGuardrails::default()
-        .with_row_limit(n)
-        .map(|g| g.row_limit)
+        .with_row_limit(RowLimit::First(n))
+        .map(|_| n)
 }
 
 /// A length of time in short words: `500 ms`, `30 s`, `2 min`, `1 h`, or
@@ -225,9 +255,14 @@ pub fn timeout_label(d: Duration) -> String {
     format!("Timeout {}", duration_text(d))
 }
 
-/// The row limit pill's words: `Show first 1,000 rows`. A display limit,
-/// never described as protection (ADR-0048).
-pub fn row_limit_label(n: usize) -> String {
-    let rows = if n == 1 { "row" } else { "rows" };
-    format!("Show first {} {rows}", group_thousands(n))
+/// The row limit pill's words: `Show first 1,000 rows` or `Show all rows`. A
+/// display limit, never described as protection (ADR-0048).
+pub fn row_limit_label(limit: RowLimit) -> String {
+    match limit {
+        RowLimit::First(n) => {
+            let rows = if n == 1 { "row" } else { "rows" };
+            format!("Show first {} {rows}", group_thousands(n))
+        }
+        RowLimit::All => "Show all rows".to_owned(),
+    }
 }
