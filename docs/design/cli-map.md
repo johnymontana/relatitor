@@ -2,7 +2,7 @@
 
 Every action in Relatitor maps to something Relate already does (ADR-0007). This table is that mapping. Verified against Relate v1.6.0.
 
-The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`. It moves to the status bar when that is built (ADR-0049).
+The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. Its tab, scope and panel actions are listed in the last section. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`. It moves to the status bar when that is built (ADR-0049).
 
 | Relate | In Relatitor | Milestone |
 |---|---|---|
@@ -40,3 +40,25 @@ The app embeds the Relate engine crates (ADR-0005, ADR-0045), and most rows abov
 The app reaches all five through the installed `relate` CLI, run as a subprocess behind a small trait in the core (ADR-0046). It checks `relate --version` against the engine version and reports a mismatch, reads only machine output (`--json` or `--mode envelope`), passes values as arguments, never interpolated, and serves on loopback only (ADR-0040).
 
 `--max-rows` is a CLI flag, not an engine option. The app keeps the row limit itself, after the engine has produced every row, so it is a display limit ("Show first N rows"), not protection. The statement timeout is always on (ADR-0048).
+
+## Actions that change only the app's view
+
+These actions change what the window shows and run nothing in Relate, so they map to no Relate command (ADR-0007). Every action, these included, is registered in `crates/relatitor/src/shell/registry.rs`, and a test checks that each registered action has its row in this file. Shortcuts are written for macOS; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
+
+| Action id | Title | Shortcut |
+|---|---|---|
+| `shell.show_overview` | Show the Overview tab | ⌘1 |
+| `shell.show_query` | Show the Query tab | ⌘2 |
+| `shell.show_ask` | Show the Ask tab | ⌘3 |
+| `shell.show_explore` | Show the Explore tab | ⌘4 |
+| `shell.show_ontology` | Show the Ontology tab | ⌘5 |
+| `shell.show_schema` | Show the Schema tab | ⌘6 |
+| `shell.show_operate` | Show the Operate tab | ⌘7 |
+| `shell.next_tab` | Show the next database tab | Ctrl+Tab, ⌥⌘→ |
+| `shell.previous_tab` | Show the previous database tab | Ctrl+Shift+Tab, ⌥⌘← |
+| `shell.show_fleet` | Show fleet home | none |
+| `shell.show_database` | Show the current database | none |
+| `shell.show_settings` | Show the settings page | ⌘, |
+| `shell.toggle_ask` | Open or close the global Ask panel | none |
+| `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
+| `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |

@@ -19,10 +19,15 @@
 //! modifier and are global (ADR-0010), so they work while the graph page has the
 //! keyboard. The arrow keys move a focused panel edge, bound only in the
 //! divider's key context.
+//!
+//! Actions. Every action the app can run is registered in [`registry`], with its
+//! id, title, shortcuts and what it maps to in Relate; [`key_bindings`] is built
+//! from it.
 
 mod chrome;
 mod pages;
 mod panel;
+mod registry;
 
 use std::time::Duration;
 
@@ -44,6 +49,10 @@ use crate::ui::{self, search_field::SearchField, text_input::TextInput};
 
 pub use chrome::TRAFFIC_LIGHTS_POSITION;
 pub use panel::Side;
+#[allow(unused_imports)] // The palette (issue #36) is the first user outside the shell.
+pub use registry::{
+    ActionEntry, ActionRegistry, ActionScope, MapsTo, Provider, RegistryError, Shortcut, registry,
+};
 
 actions!(
     shell,
@@ -97,40 +106,10 @@ pub(crate) const fn keys(mac: &'static str, other: &'static str) -> &'static str
     }
 }
 
-/// `keys` with the platform's command modifier in front: Cmd on macOS, Ctrl
-/// elsewhere. (GPUI's `secondary-` needs the platform at parse time, which
-/// `KeyBinding::new` does not give it.)
-#[cfg(target_os = "macos")]
-macro_rules! command {
-    ($keys:literal) => {
-        concat!("cmd-", $keys)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! command {
-    ($keys:literal) => {
-        concat!("ctrl-", $keys)
-    };
-}
-
-/// The shell's shortcuts. Each has a modifier, so each is global (ADR-0010).
+/// The shell's shortcuts, built from the action registry ([`registry()`]). Each
+/// has a modifier, so each is global (ADR-0010).
 pub fn key_bindings() -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new(command!("1"), ShowOverview, None),
-        KeyBinding::new(command!("2"), ShowQuery, None),
-        KeyBinding::new(command!("3"), ShowAsk, None),
-        KeyBinding::new(command!("4"), ShowExplore, None),
-        KeyBinding::new(command!("5"), ShowOntology, None),
-        KeyBinding::new(command!("6"), ShowSchema, None),
-        KeyBinding::new(command!("7"), ShowOperate, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new(command!("alt-right"), NextTab, None),
-        KeyBinding::new(command!("alt-left"), PreviousTab, None),
-        KeyBinding::new(command!(","), ShowSettings, None),
-        KeyBinding::new(command!("b"), ToggleSidebar, None),
-        KeyBinding::new(command!("alt-b"), ToggleInspector, None),
-    ]
+    registry().key_bindings()
 }
 
 /// Writes the layout to the app settings, a moment after the last change.
