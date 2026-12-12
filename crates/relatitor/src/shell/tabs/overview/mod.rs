@@ -7,7 +7,8 @@
 //! - Labels and relationship types with their counts.
 //! - The catalog: indexes by kind, and constraints.
 //! - Findings, catalog-level only, each with an "Open in Query" button.
-//! - A slot for the schema graph, which issue #19 fills.
+//! - The schema graph (issue #19): labels as nodes and relationship types
+//!   as edges, on the database's graph surface ([`schema_graph`]).
 //!
 //! [`prepare`] starts loading when the Overview of an open database first
 //! shows; [`state`] says how. Everything loads off the UI thread, shows as
@@ -17,6 +18,7 @@
 mod catalog_list;
 mod findings;
 mod headline;
+mod schema_graph;
 mod state;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*, px};
@@ -25,13 +27,11 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
 
 pub use state::OverviewTabs;
 
-use super::super::pages::arrives;
 use super::super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
 use crate::ui::button::Button;
-use crate::ui::empty_state::EmptyState;
 
 actions!(
     overview,
@@ -67,6 +67,7 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     }
     let id = db.id();
     state::ensure(shell, id, cx);
+    schema_graph::prepare(shell, id, cx);
 }
 
 /// Starts loading database `id`'s catalog if it has not loaded for its
@@ -83,9 +84,11 @@ pub(in crate::shell) fn ensure_catalog(shell: &mut Shell, id: DatabaseId, cx: &m
 /// Stops counting. The cold catalog, if there is one, stays.
 fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if let Some(tab) = shell.overview.get(id) {
-        let (runner, vectors) = (tab.runner.clone(), tab.vectors.clone());
+        let (runner, vectors, schema) =
+            (tab.runner.clone(), tab.vectors.clone(), tab.schema.clone());
         runner.update(cx, |r, cx| r.stop(cx));
         vectors.update(cx, |r, cx| r.stop(cx));
+        schema.update(cx, |r, cx| r.stop(cx));
     }
 }
 
@@ -137,16 +140,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
         .border_1()
         .border_color(theme.line)
         .overflow_hidden()
-        .child(super::graph_or(shell, DatabaseTab::Overview, || {
-            super::placeholder_element(
-                EmptyState::new(
-                    Icon::Graph,
-                    arrives("The schema graph", DatabaseTab::Overview.milestone()),
-                )
-                .message("Labels as nodes and relationship types as edges.")
-                .into_any_element(),
-            )
-        }));
+        .child(schema_graph::slot(shell, id, cx));
 
     let lists = catalog_list::labels_and_types(catalog, &tab.labels, &tab.types, cx);
     let entries = catalog_list::catalog_entries(catalog, cx);

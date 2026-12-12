@@ -20,6 +20,7 @@
 pub mod bridge;
 mod model;
 pub mod result_view;
+pub mod schema_view;
 pub mod style;
 
 pub use model::{
