@@ -91,6 +91,7 @@ The workspace, from the repository root:
 
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)  # the graph surface web bundle; needed before any cargo build on macOS
+(cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check
 cargo build --workspace                                # build both crates
 cargo test --workspace                                 # unit tests and the UI-dependency check
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
@@ -103,6 +104,8 @@ cargo test -p relatitor --test graph_selftest -- --ignored --test-threads=1  # t
 ```
 
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
+
+The bridge messages between Rust and the page are defined twice, as serde types in `crates/relatitor-core/src/graph/bridge.rs` and as TypeScript types in `crates/relatitor/web/src/bridge.ts`, with a version number the page reports at ready. `web/test/bridge-samples.json` holds one sample of every message, written by Rust: `cargo test` fails when it is out of date, and `npm test` fails when the TypeScript schema does not match it. After changing a message on purpose, change both files, bump `BRIDGE_VERSION` in both, then run `RELATITOR_BLESS=1 cargo test -p relatitor --test bridge_schema` and `npm test`.
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if a hex colour or a `rgb(`, `rgba(` or `hsla(` call appears anywhere else in the app crate (ADR-0016).
 

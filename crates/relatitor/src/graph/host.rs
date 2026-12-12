@@ -23,9 +23,9 @@ const GUARDS_JS: &str = r#"
     while (q.length) window.ipc.postMessage(q.shift());
   };
   const post = (m) => { q.push(JSON.stringify(m)); flush(); };
-  window.addEventListener('error', (e) => post({ t: 'error', msg: `${e.message} @${e.filename}:${e.lineno}` }));
-  document.addEventListener('securitypolicyviolation', (e) => post({ t: 'error', msg: `CSP blocked ${e.violatedDirective}: ${e.blockedURI}` }));
-  window.addEventListener('unhandledrejection', (e) => post({ t: 'error', msg: `unhandledrejection: ${e.reason}` }));
+  window.addEventListener('error', (e) => post({ t: 'error', message: `${e.message} @${e.filename}:${e.lineno}` }));
+  document.addEventListener('securitypolicyviolation', (e) => post({ t: 'error', message: `CSP blocked ${e.violatedDirective}: ${e.blockedURI}` }));
+  window.addEventListener('unhandledrejection', (e) => post({ t: 'error', message: `unhandledrejection: ${e.reason}` }));
 })();
 "#;
 

@@ -135,6 +135,15 @@ jobs:
         working-directory: crates/relatitor/web
         run: npm ci && npm run build
 
+      # The page's half of the bridge schema check (ADR-0009): tsc checks the
+      # TypeScript types against the run-time schema, and node checks every sample
+      # Rust writes against it. Rust's half is crates/relatitor/tests/bridge_schema.rs,
+      # which runs with the tests on every platform.
+      - name: Check the graph page's bridge schema
+        if: runner.os == 'macOS'
+        working-directory: crates/relatitor/web
+        run: npm test
+
       - name: Formatting
         run: cargo fmt --all --check
 

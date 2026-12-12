@@ -5,16 +5,19 @@
 //! parent and the web view follows that slot, including during a live resize. When the
 //! surface is not rendered, as when its tab is not shown, GPUI hides the web view.
 //!
-//! Rust owns the graph and the page is a view (ADR-0009). The page gets the graph and
-//! the theme before it loads, and commands over the typed [`bridge`] after it reports
-//! ready; commands sent earlier wait in a queue. Every page message is re-emitted as a
-//! GPUI event, so the owner can react to clicks and drags.
+//! Rust owns the graph and the page is a view (ADR-0009). The surface holds a
+//! [`GraphModel`] from the core; every change goes to the model first and reaches the
+//! page as a typed command over the [`bridge`]. Commands sent before the page reports
+//! ready wait in a queue. When the page reloads and reports ready again, the surface
+//! sends the theme, the style and a full snapshot of the graph and its selection, so
+//! nothing is lost. Every page message is re-emitted as a GPUI event, so the owner can
+//! react to clicks, drags and errors; a page error never takes the app down.
 //!
 //! Only macOS hosts the web view so far. On Windows and Linux the surface draws a
-//! labelled placeholder (ADR-0008 lists those hosts as not built).
+//! labelled placeholder (ADR-0008 lists those hosts as not built), and the model and
+//! the bridge still compile and are unit-tested there.
 
-// Off macOS only the placeholder is drawn, so most of the bridge goes unused there.
-// It is still compiled and unit-tested on every platform.
+// Off macOS only the placeholder is drawn, so most of the surface goes unused there.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 pub mod bridge;
@@ -28,16 +31,17 @@ mod host;
 pub mod selftest;
 
 use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
+use relatitor_core::graph::bridge::{GraphStyle, Layout, Mode, ThemeColours};
+use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, ModelError, Selection};
 use serde_json::json;
 
 use crate::theme::{ActiveTheme, Appearance, Theme, ThemeState};
-use bridge::{FromJs, ToJs};
-use page::{PageGraph, PageTheme};
+use bridge::{BRIDGE_VERSION, Command, FromPage, Link, ToPage};
 
 /// What the page is told about the run before it loads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SurfaceOptions {
-    /// The page reports extra detail for the self-test (a synthetic click after it renders).
+    /// The page checks every message it sends against the schema, for the self-test.
     pub selftest: bool,
     /// Self-test only: the page drops one acknowledgement, so the watchdog must fire.
     pub sabotage: bool,
@@ -59,7 +63,7 @@ impl Default for SelfTestOptions {
         Self {
             sabotage: false,
             allow_drag_fallback: false,
-            timeout: std::time::Duration::from_secs(30),
+            timeout: std::time::Duration::from_secs(60),
         }
     }
 }
@@ -67,7 +71,7 @@ impl Default for SelfTestOptions {
 impl SelfTestOptions {
     /// Command-line help for the self-test flags.
     pub const USAGE: &str = "  --selftest              run the graph surface self-test and exit (macOS, needs a GUI session)
-  --selftest-timeout N    fail the self-test after N seconds (default 30)
+  --selftest-timeout N    fail the self-test after N seconds (default 60)
   --selftest-sabotage     drop one page acknowledgement; the self-test must time out (exit 2)
   --selftest-allow-drag-fallback
                           accept the API fallback when the real drag handler does not fire";
@@ -110,20 +114,22 @@ pub fn run_selftest(_: SelfTestOptions, _: &mut gpui::App) {
     std::process::exit(1);
 }
 
-/// The script that runs in the page before anything else: the run options, the theme
-/// and the graph, and the theme's canvas and text colours as CSS variables so the
-/// first paint is already in the right theme.
-fn init_script(options: SurfaceOptions, theme: &PageTheme, graph: &PageGraph) -> String {
+/// The script that runs in the page before anything else, on every load: the run
+/// options, the bridge version and the theme, the theme's canvas and text colours as
+/// CSS variables so the first paint is already in the right theme, and a stand-in
+/// bridge that keeps any command delivered before the page's own bridge exists.
+fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
     let config = json!({
         "selftest": options.selftest,
         "sabotage": options.sabotage,
+        "version": BRIDGE_VERSION,
         "theme": theme,
-        "graph": graph.to_json(),
     });
     format!(
         "window.__RELATITOR = {config};\n\
          (() => {{ const t = window.__RELATITOR.theme, s = document.documentElement.style;\n\
-         s.setProperty('--canvas', t.canvas); s.setProperty('--text', t.text); }})();"
+         s.setProperty('--canvas', t.canvas); s.setProperty('--text', t.text); }})();\n\
+         window.nvlBridge = {{ early: [], receive(m) {{ this.early.push(m); }} }};"
     )
 }
 
@@ -133,13 +139,14 @@ pub struct GraphSurface {
     host: Option<host::NativeHost>,
     /// Why the web view could not be created, shown in its place.
     error: Option<String>,
-    graph: PageGraph,
-    /// The page has posted `ready`, so `window.nvlBridge` exists.
-    ready: bool,
-    /// Commands sent before the page was ready, in order.
-    outbox: Vec<ToJs>,
-    next_req: u64,
-    added: u64,
+    model: GraphModel,
+    style: GraphStyle,
+    layout: Layout,
+    mode: Mode,
+    theme: ThemeColours,
+    link: Link,
+    /// The last error the page reported, or that delivering a command met.
+    last_error: Option<String>,
     /// The slot's bounds, recorded each frame, in window-relative logical pixels.
     slot: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The page's graph container size, in CSS pixels, as last reported.
@@ -150,15 +157,22 @@ pub struct GraphSurface {
     _theme: gpui::Subscription,
 }
 
-impl EventEmitter<FromJs> for GraphSurface {}
+impl EventEmitter<FromPage> for GraphSurface {}
 
+// The surface's whole API is built here; the main window and the self-test use part of
+// it until the query workspace and editing use the rest.
+#[allow(dead_code)]
 impl GraphSurface {
-    /// Creates the surface with the sample graph and the current theme.
-    pub fn new(options: SurfaceOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Creates the surface showing `model`, in the current theme.
+    pub fn new(
+        options: SurfaceOptions,
+        model: GraphModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let theme = cx.theme().clone();
-        let graph = PageGraph::sample();
-        let page_theme = PageTheme::from_theme(&theme);
-        let script = init_script(options, &page_theme, &graph);
+        let colours = page::theme_colours(&theme);
+        let script = init_script(options, &colours);
         let _theme = cx.observe_global::<ThemeState>(|this, cx| {
             let theme = cx.theme().clone();
             if theme.appearance != this.page_appearance {
@@ -170,17 +184,21 @@ impl GraphSurface {
             #[cfg(target_os = "macos")]
             host: None,
             error: None,
-            graph,
-            ready: false,
-            outbox: Vec::new(),
-            next_req: 1,
-            added: 0,
+            model,
+            style: GraphStyle::default(),
+            layout: Layout::default(),
+            mode: Mode::default(),
+            theme: colours,
+            link: Link::new(),
+            last_error: None,
             slot: Default::default(),
             page_size: None,
             page_appearance: theme.appearance,
             _pump: None,
             _theme,
         };
+        // The first command the page gets is the graph.
+        surface.send(surface.model.snapshot());
         surface.create_host(&script, &theme, window, cx);
         surface
     }
@@ -221,54 +239,104 @@ impl GraphSurface {
     #[cfg(not(target_os = "macos"))]
     fn create_host(&mut self, _: &str, _: &Theme, _: &mut Window, _: &mut Context<Self>) {}
 
-    /// Sends a command, or queues it until the page is ready.
-    pub fn send(&mut self, msg: ToJs) {
-        if !self.ready {
-            // Off macOS there is no page, so nothing is ever ready.
-            self.outbox.push(msg);
-        } else {
-            #[cfg(target_os = "macos")]
-            if let Some(host) = &self.host
-                && let Err(err) = host.post(&msg.script())
-            {
-                log::warn!("graph surface: could not send {}: {err}", msg.name());
+    /// Sends a command, or queues it until the page is ready. Returns the request id
+    /// the page acknowledges it with.
+    pub fn send(&mut self, body: ToPage) -> u64 {
+        if matches!(body, ToPage::SelftestReload) {
+            // Deliver the reload, then hold everything until the page is back.
+            let (req_id, now) = self.link.send(body);
+            if let Some(cmd) = now {
+                self.deliver(&cmd);
             }
+            self.link.reloading();
+            return req_id;
         }
-    }
-
-    /// A fresh request id for a command that is acknowledged.
-    pub fn next_req(&mut self) -> u64 {
-        let req = self.next_req;
-        self.next_req += 1;
-        req
-    }
-
-    /// Adds a node, and a relationship to it from `from`, to the graph and the page.
-    /// Returns the request id the page acknowledges.
-    pub fn add_node_and_rel(&mut self, from: &str) -> u64 {
-        self.added += 1;
-        let n = self.added;
-        let (node, rel) = self.graph.add_node_and_rel(
-            &format!("n{n}"),
-            "New",
-            &format!("New {n}"),
-            from,
-            &format!("x{n}"),
-            "LINKS_TO",
-        );
-        let req_id = self.next_req();
-        self.send(ToJs::AddNodeAndRel { node, rel, req_id });
+        let (req_id, now) = self.link.send(body);
+        if let Some(cmd) = now {
+            self.deliver(&cmd);
+        }
         req_id
     }
 
-    /// Zooms the page to fit every node. Returns the request id.
+    /// Runs a command's script in the page. Off macOS there is no page, so nothing is
+    /// ever ready and nothing gets here.
+    fn deliver(&mut self, cmd: &Command) {
+        #[cfg(target_os = "macos")]
+        if let Some(host) = &self.host
+            && let Err(err) = host.post(&bridge::script(cmd))
+        {
+            let message = format!("could not send {}: {err}", cmd.body.name());
+            log::warn!("graph surface: {message}");
+            self.last_error = Some(message);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cmd;
+    }
+
+    /// Replaces the graph, keeping nothing of the old one.
+    pub fn set_graph(&mut self, model: GraphModel) -> u64 {
+        self.model = model;
+        self.send(self.model.snapshot())
+    }
+
+    /// Adds nodes and relationships, replacing any with the same id.
+    pub fn add(
+        &mut self,
+        nodes: Vec<GraphNode>,
+        relationships: Vec<GraphRelationship>,
+    ) -> Result<u64, ModelError> {
+        let cmd = self.model.add(nodes, relationships)?;
+        Ok(self.send(cmd))
+    }
+
+    /// Restyles nodes and relationships the graph already holds.
+    pub fn update(
+        &mut self,
+        nodes: Vec<GraphNode>,
+        relationships: Vec<GraphRelationship>,
+    ) -> Result<u64, ModelError> {
+        let cmd = self.model.update(nodes, relationships)?;
+        Ok(self.send(cmd))
+    }
+
+    /// Removes nodes, with their relationships, and relationships.
+    pub fn remove(&mut self, nodes: &[String], relationships: &[String]) -> u64 {
+        let cmd = self.model.remove(nodes, relationships);
+        self.send(cmd)
+    }
+
+    /// Selects exactly these elements.
+    pub fn select(&mut self, selection: Selection) -> u64 {
+        let cmd = self.model.select(selection);
+        self.send(cmd)
+    }
+
+    pub fn set_style(&mut self, style: GraphStyle) -> u64 {
+        self.style = style.clone();
+        self.send(ToPage::SetStyle { style })
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) -> u64 {
+        self.layout = layout;
+        self.send(ToPage::SetLayout { layout })
+    }
+
+    /// What a drag on the canvas does: select, pan or draw.
+    pub fn set_mode(&mut self, mode: Mode) -> u64 {
+        self.mode = mode;
+        self.send(ToPage::SetMode { mode })
+    }
+
+    /// Zooms to fit every node.
     pub fn fit(&mut self) -> u64 {
-        let req_id = self.next_req();
-        self.send(ToJs::Fit { req_id });
-        req_id
+        self.send(ToPage::Fit { nodes: Vec::new() })
     }
 
-    /// Recolours the page for `theme`. Returns the request id.
+    pub fn zoom(&mut self, scale: f64) -> u64 {
+        self.send(ToPage::Zoom { scale })
+    }
+
+    /// Recolours the page for `theme`.
     pub fn show_theme(&mut self, theme: &Theme, cx: &mut Context<Self>) -> u64 {
         self.page_appearance = theme.appearance;
         #[cfg(target_os = "macos")]
@@ -277,17 +345,25 @@ impl GraphSurface {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = cx;
-        let req_id = self.next_req();
-        self.send(ToJs::Theme {
-            theme: PageTheme::from_theme(theme),
-            req_id,
-        });
-        req_id
+        self.theme = page::theme_colours(theme);
+        self.send(ToPage::SetTheme {
+            theme: self.theme.clone(),
+        })
     }
 
     /// The graph Rust holds.
-    pub fn graph(&self) -> &PageGraph {
-        &self.graph
+    pub fn model(&self) -> &GraphModel {
+        &self.model
+    }
+
+    /// How many times the page has loaded.
+    pub fn loads(&self) -> u32 {
+        self.link.loads()
+    }
+
+    /// The last error the page reported, or that delivering a command met.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     /// The slot's bounds in the last frame, in window-relative logical pixels.
@@ -312,37 +388,60 @@ impl GraphSurface {
         self.host.as_ref().map(|host| host.assets())
     }
 
+    /// What a reloaded page needs to show what Rust holds.
+    fn state(&self) -> Vec<ToPage> {
+        vec![
+            ToPage::SetTheme {
+                theme: self.theme.clone(),
+            },
+            ToPage::SetStyle {
+                style: self.style.clone(),
+            },
+            ToPage::SetLayout {
+                layout: self.layout,
+            },
+            ToPage::SetMode { mode: self.mode },
+            self.model.snapshot(),
+        ]
+    }
+
     fn on_message(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let msg: FromJs = match serde_json::from_str(raw) {
-            Ok(msg) => msg,
-            Err(err) => {
-                log::warn!("graph surface: unreadable page message ({err}): {raw}");
-                return;
-            }
-        };
+        let mut msg = bridge::parse(raw);
         match &msg {
-            FromJs::Ready { w, h, .. } => {
-                self.page_size = Some((*w, *h));
-                if self.ready {
-                    // The page reloaded. Replaying the graph is not built yet.
-                    log::warn!("graph surface: the page reported ready again");
-                }
-                self.ready = true;
-                for queued in std::mem::take(&mut self.outbox) {
-                    self.send(queued);
+            FromPage::Ready {
+                version,
+                width,
+                height,
+                ..
+            } => {
+                self.page_size = Some((*width, *height));
+                let state = self.state();
+                match self.link.on_ready(*version, move || state) {
+                    Ok(commands) => {
+                        for cmd in &commands {
+                            self.deliver(cmd);
+                        }
+                    }
+                    // Tell the owner, instead of the ready the page sent.
+                    Err(message) => msg = FromPage::Error { message },
                 }
             }
-            FromJs::Resized { w, h } => self.page_size = Some((*w, *h)),
-            FromJs::Ack {
+            FromPage::Resized { width, height } => self.page_size = Some((*width, *height)),
+            FromPage::SelectionChanged { selection, .. } => {
+                self.model.record_selection(selection.clone());
+            }
+            FromPage::NodesMoved { positions, .. } => self.model.record_moves(positions),
+            FromPage::Ack {
                 cmd,
                 ok: false,
                 detail,
                 ..
-            } => {
-                log::warn!("graph surface: the page refused {cmd}: {detail}");
-            }
-            FromJs::Error { msg } => log::warn!("graph surface: page error: {msg}"),
+            } => log::warn!("graph surface: the page refused {cmd}: {detail}"),
             _ => {}
+        }
+        if let FromPage::Error { message } = &msg {
+            log::warn!("graph surface: page error: {message}");
+            self.last_error = Some(message.clone());
         }
         cx.emit(msg);
         cx.notify();
@@ -380,7 +479,7 @@ impl Render for GraphSurface {
 
     #[cfg(not(target_os = "macos"))]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = (&self.error, &self.graph);
+        let _ = (&self.error, &self.model);
         placeholder(
             "Graph surface placeholder: the NVL web view is hosted on macOS only so far. \
              Windows and Linux hosts are not built yet (ADR-0008)."
@@ -440,16 +539,14 @@ mod tests {
     }
 
     #[test]
-    fn the_init_script_carries_options_theme_and_graph() {
-        let theme = PageTheme::from_theme(&Theme::dark());
-        let graph = PageGraph::sample();
+    fn the_init_script_carries_options_version_and_theme() {
+        let theme = page::theme_colours(&Theme::dark());
         let script = init_script(
             SurfaceOptions {
                 selftest: true,
                 sabotage: false,
             },
             &theme,
-            &graph,
         );
         let json = script
             .strip_prefix("window.__RELATITOR = ")
@@ -459,12 +556,14 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(config["selftest"], true);
         assert_eq!(config["sabotage"], false);
+        assert_eq!(config["version"], BRIDGE_VERSION);
         assert_eq!(config["theme"]["canvas"], theme.canvas);
         assert_eq!(config["theme"]["appearance"], "dark");
-        assert_eq!(
-            config["graph"]["nodes"].as_array().unwrap().len(),
-            graph.nodes.len()
+        assert!(
+            config.get("graph").is_none(),
+            "the graph comes over the bridge"
         );
         assert!(script.contains("setProperty('--canvas', t.canvas)"));
+        assert!(script.contains("window.nvlBridge = { early: []"));
     }
 }

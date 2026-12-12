@@ -10,6 +10,11 @@
 //!
 //! The same run by hand is `cargo run -p relatitor -- --selftest`. Exit codes are in
 //! `src/graph/selftest.rs`.
+//!
+//! Among its stages: 500 nodes and 1,000 relationships drawn, a selection made in Rust
+//! and read back from the page, a click on a node coming back as a selection event,
+//! a page reload that restores the same graph and selection, and deliberate page
+//! errors that surface in Rust while the app carries on.
 
 #![cfg(target_os = "macos")]
 
@@ -32,16 +37,23 @@ fn the_self_test_passes() {
     assert_eq!(code, 0, "exit code");
     assert!(stdout.lines().any(|l| l == "SELFTEST PASS"), "{stdout}");
     for stage in [
-        "SELFTEST ready ",
-        "SELFTEST rendered ",
-        "SELFTEST ack addNodeAndRel ok",
+        "SELFTEST ready version=1 ",
+        "SELFTEST rendered nodes=500 rels=1000 ",
+        "SELFTEST ack setSelection ok",
+        "SELFTEST rx nodeClick ",
+        "SELFTEST rx selectionChanged source=Click ",
+        "SELFTEST ack add ok",
         "SELFTEST rx nodesMoved ",
+        "SELFTEST moved node=",
         "SELFTEST resize panel ok",
         "SELFTEST resize window ok",
         "SELFTEST ack theme dark ok",
         "SELFTEST ack theme light ok",
         "SELFTEST hidden ok",
         "SELFTEST shown ok",
+        "SELFTEST reload ok loads=2 nodes=501 rels=1001 ",
+        "SELFTEST error in command surfaced",
+        "SELFTEST error outside command surfaced",
         "SELFTEST offline ok",
     ] {
         assert!(stdout.contains(stage), "missing {stage:?} in\n{stdout}");

@@ -1,0 +1,779 @@
+//! The typed bridge between Rust and the graph page (ADR-0009).
+//!
+//! Rust sends [`Command`]s: a [`ToPage`] body and an optional request id. The page
+//! answers a command that has a request id with [`FromPage::Ack`], and reports
+//! gestures and errors as [`FromPage`] messages. Both travel as JSON: commands are
+//! tagged by `cmd`, page messages by `t`, and field names are camelCase.
+//!
+//! The page's copy of these types is `crates/relatitor/web/src/bridge.ts`. They must
+//! agree, and [`BRIDGE_VERSION`] changes whenever they change: the page reports its
+//! version in [`FromPage::Ready`], and the app refuses a page of another version.
+//! [`samples`] holds one example of every message; the app crate's
+//! `tests/bridge_schema.rs` keeps `web/test/bridge-samples.json` equal to it, and the
+//! web project's `npm test` checks every sample against the TypeScript schema.
+//!
+//! The message set is an internal API, versioned with the app.
+
+use serde::{Deserialize, Serialize};
+
+use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
+
+/// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
+pub const BRIDGE_VERSION: u32 = 1;
+
+/// A command to the page, as sent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Command {
+    /// Set when the page should acknowledge the command; the acknowledgement carries
+    /// it back.
+    pub req_id: Option<u64>,
+    #[serde(flatten)]
+    pub body: ToPage,
+}
+
+/// What a command asks of the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ToPage {
+    /// Replace everything the page shows with this graph and selection. Sent when the
+    /// page loads and again whenever it reloads.
+    SetGraph {
+        nodes: Vec<GraphNode>,
+        relationships: Vec<GraphRelationship>,
+        selection: Selection,
+    },
+    /// Add these elements, replacing any with the same id.
+    Add {
+        nodes: Vec<GraphNode>,
+        relationships: Vec<GraphRelationship>,
+    },
+    /// Restyle elements the page already shows.
+    Update {
+        nodes: Vec<GraphNode>,
+        relationships: Vec<GraphRelationship>,
+    },
+    /// Remove elements by id.
+    Remove {
+        nodes: Vec<String>,
+        relationships: Vec<String>,
+    },
+    /// Select exactly these elements.
+    SetSelection {
+        selection: Selection,
+    },
+    /// How every element is drawn.
+    SetStyle {
+        style: GraphStyle,
+    },
+    SetLayout {
+        layout: Layout,
+    },
+    /// Zoom to fit these nodes, or every node when the list is empty.
+    Fit {
+        nodes: Vec<String>,
+    },
+    /// Set the zoom level: 1 is NVL's natural size.
+    Zoom {
+        scale: f64,
+    },
+    /// What a drag on the canvas does.
+    SetMode {
+        mode: Mode,
+    },
+    /// The theme's colours.
+    SetTheme {
+        theme: ThemeColours,
+    },
+    /// Self-test only: click a node with DOM mouse events, so the page's own click
+    /// handler runs.
+    SelftestClick {
+        node: String,
+    },
+    /// Self-test only: drag the first node with DOM mouse events.
+    SelftestDrag,
+    /// Self-test only: reload the page.
+    SelftestReload,
+    /// Self-test only: throw an error, inside the command or later on its own.
+    SelftestThrow {
+        asynchronous: bool,
+    },
+    /// Self-test only: report the page origin and the resources it loaded.
+    OfflineReport,
+}
+
+impl ToPage {
+    /// Every command name, in declaration order.
+    pub const KINDS: [&'static str; 16] = [
+        "setGraph",
+        "add",
+        "update",
+        "remove",
+        "setSelection",
+        "setStyle",
+        "setLayout",
+        "fit",
+        "zoom",
+        "setMode",
+        "setTheme",
+        "selftestClick",
+        "selftestDrag",
+        "selftestReload",
+        "selftestThrow",
+        "offlineReport",
+    ];
+
+    /// The command's name, as its `cmd` field and its acknowledgement carry it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SetGraph { .. } => "setGraph",
+            Self::Add { .. } => "add",
+            Self::Update { .. } => "update",
+            Self::Remove { .. } => "remove",
+            Self::SetSelection { .. } => "setSelection",
+            Self::SetStyle { .. } => "setStyle",
+            Self::SetLayout { .. } => "setLayout",
+            Self::Fit { .. } => "fit",
+            Self::Zoom { .. } => "zoom",
+            Self::SetMode { .. } => "setMode",
+            Self::SetTheme { .. } => "setTheme",
+            Self::SelftestClick { .. } => "selftestClick",
+            Self::SelftestDrag => "selftestDrag",
+            Self::SelftestReload => "selftestReload",
+            Self::SelftestThrow { .. } => "selftestThrow",
+            Self::OfflineReport => "offlineReport",
+        }
+    }
+}
+
+/// How the page draws every element. Colours, captions and sizes per element come
+/// with the elements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphStyle {
+    pub node_captions: bool,
+    pub relationship_captions: bool,
+    /// Relationship line width, in NVL's units.
+    pub relationship_width: f64,
+}
+
+impl Default for GraphStyle {
+    fn default() -> Self {
+        Self {
+            node_captions: true,
+            relationship_captions: true,
+            relationship_width: 1.,
+        }
+    }
+}
+
+/// NVL's layouts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Layout {
+    #[default]
+    ForceDirected,
+    Hierarchical,
+    Grid,
+    Circular,
+    /// No layout: nodes stay where they are put.
+    Free,
+}
+
+/// What a drag on the canvas does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// Draws a selection box.
+    Select,
+    /// Pans the view.
+    #[default]
+    Pan,
+    /// Draws a relationship from a node. The page reports it as a proposal
+    /// ([`FromPage::DrawEnded`]) and does not keep it.
+    Draw,
+}
+
+/// The theme's colours, as CSS colour strings, from the app's role tokens
+/// (ADR-0016) and label slots (ADR-0017). The page writes no colour of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeColours {
+    pub appearance: Appearance,
+    /// The graph canvas.
+    pub canvas: String,
+    pub text: String,
+    /// Relationships and their captions.
+    pub muted: String,
+    /// The ring around a selected element.
+    pub select: String,
+    /// The band inside the selection ring.
+    pub select_halo: String,
+    /// The label fills in slot order, then the neutral.
+    pub label_fills: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    Dark,
+    Light,
+}
+
+/// A message from the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FromPage {
+    /// The page has loaded and takes commands. Sent again after a reload.
+    Ready {
+        /// The page's [`BRIDGE_VERSION`].
+        version: u32,
+        width: f64,
+        height: f64,
+        webgl2: bool,
+        href: String,
+    },
+    /// NVL has drawn the graph a `setGraph` gave it. `non_blank` is false if its
+    /// canvases came out empty.
+    Rendered {
+        node_count: usize,
+        relationship_count: usize,
+        non_blank: bool,
+        colours: usize,
+        why: String,
+    },
+    NodeClick {
+        id: String,
+        modifiers: Modifiers,
+        /// False when the click was made by a script, as the self-test's is.
+        trusted: bool,
+    },
+    NodeDoubleClick {
+        id: String,
+        modifiers: Modifiers,
+    },
+    RelationshipClick {
+        id: String,
+        modifiers: Modifiers,
+    },
+    /// A click on empty canvas.
+    CanvasClick {
+        modifiers: Modifiers,
+    },
+    /// The pointer moved onto an element, or off every element.
+    Hover {
+        target: Option<Target>,
+    },
+    /// The user changed the selection by clicking or by drawing a box.
+    SelectionChanged {
+        selection: Selection,
+        source: SelectionSource,
+    },
+    /// The user dragged nodes; they stay where they were dropped.
+    NodesMoved {
+        positions: Vec<NodePosition>,
+        trusted: bool,
+    },
+    /// A relationship drawn in draw mode: a proposal, not shown as real until Rust
+    /// adds it. `to` is the end node, or none when the drag ended on empty canvas at
+    /// `at` (graph coordinates).
+    DrawEnded {
+        from: String,
+        to: Option<String>,
+        at: Option<Point>,
+    },
+    /// A right click, or the context menu key. `at` is in CSS pixels from the page's
+    /// top left corner.
+    ContextMenu {
+        at: Point,
+        target: Option<Target>,
+    },
+    /// A key pressed while the page has focus (ADR-0010).
+    KeyDown {
+        key: String,
+        code: String,
+        modifiers: Modifiers,
+        repeat: bool,
+    },
+    /// A script error, a content security policy violation, an unhandled rejection or
+    /// a command that failed.
+    Error {
+        message: String,
+    },
+    /// The graph container changed size, in CSS pixels.
+    Resized {
+        width: f64,
+        height: f64,
+    },
+    /// The answer to a command that has a request id. `detail` is what the page read
+    /// back after it ran the command.
+    Ack {
+        cmd: String,
+        req_id: Option<u64>,
+        ok: bool,
+        detail: serde_json::Value,
+    },
+    /// The answer to [`ToPage::OfflineReport`].
+    Resources {
+        origin: String,
+        names: Vec<String>,
+    },
+}
+
+impl FromPage {
+    /// Every message name, in declaration order.
+    pub const KINDS: [&'static str; 16] = [
+        "ready",
+        "rendered",
+        "nodeClick",
+        "nodeDoubleClick",
+        "relationshipClick",
+        "canvasClick",
+        "hover",
+        "selectionChanged",
+        "nodesMoved",
+        "drawEnded",
+        "contextMenu",
+        "keyDown",
+        "error",
+        "resized",
+        "ack",
+        "resources",
+    ];
+
+    /// The message's name, as its `t` field carries it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ready { .. } => "ready",
+            Self::Rendered { .. } => "rendered",
+            Self::NodeClick { .. } => "nodeClick",
+            Self::NodeDoubleClick { .. } => "nodeDoubleClick",
+            Self::RelationshipClick { .. } => "relationshipClick",
+            Self::CanvasClick { .. } => "canvasClick",
+            Self::Hover { .. } => "hover",
+            Self::SelectionChanged { .. } => "selectionChanged",
+            Self::NodesMoved { .. } => "nodesMoved",
+            Self::DrawEnded { .. } => "drawEnded",
+            Self::ContextMenu { .. } => "contextMenu",
+            Self::KeyDown { .. } => "keyDown",
+            Self::Error { .. } => "error",
+            Self::Resized { .. } => "resized",
+            Self::Ack { .. } => "ack",
+            Self::Resources { .. } => "resources",
+        }
+    }
+}
+
+/// The modifier keys held during a gesture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+/// The element under a gesture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Target {
+    Node { id: String },
+    Relationship { id: String },
+}
+
+/// How the user changed the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SelectionSource {
+    /// A click on a node or relationship.
+    Click,
+    /// A selection box.
+    Box,
+    /// A click on empty canvas, which clears the selection.
+    Canvas,
+}
+
+pub mod samples {
+    //! One example of every message, for the schema check between Rust and the page.
+    //!
+    //! `crates/relatitor/web/test/bridge-samples.json` holds [`json`]'s output. The
+    //! app crate's `tests/bridge_schema.rs` fails when the file and this module
+    //! differ (set `RELATITOR_BLESS=1` to rewrite it), and the web project's
+    //! `npm test` checks every sample against `web/src/bridge.ts`.
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::graph::model::DEFAULT_NODE_SIZE;
+
+    /// 2^53 + 1: an id a JavaScript number cannot hold, so the samples show it as text.
+    const BIG_ID: &str = "9007199254740993";
+
+    fn nodes() -> Vec<GraphNode> {
+        vec![
+            GraphNode {
+                id: BIG_ID.into(),
+                labels: vec!["Person".into(), "Author".into()],
+                caption: "Ada".into(),
+                slot: 0,
+                size: DEFAULT_NODE_SIZE,
+                pinned: None,
+            },
+            GraphNode {
+                id: "2".into(),
+                labels: vec!["City".into()],
+                caption: "London".into(),
+                slot: 1,
+                size: 40.,
+                pinned: Some(Point { x: 12.5, y: -3. }),
+            },
+        ]
+    }
+
+    fn relationships() -> Vec<GraphRelationship> {
+        vec![GraphRelationship {
+            id: "10".into(),
+            from: BIG_ID.into(),
+            to: "2".into(),
+            rel_type: "LIVES_IN".into(),
+            caption: "LIVES_IN".into(),
+        }]
+    }
+
+    fn selection() -> Selection {
+        Selection {
+            nodes: vec![BIG_ID.into()],
+            relationships: vec!["10".into()],
+        }
+    }
+
+    fn command(req_id: Option<u64>, body: ToPage) -> Command {
+        Command { req_id, body }
+    }
+
+    /// Every command, each with a request id but the last.
+    pub fn to_page() -> Vec<Command> {
+        let bodies = vec![
+            ToPage::SetGraph {
+                nodes: nodes(),
+                relationships: relationships(),
+                selection: selection(),
+            },
+            ToPage::Add {
+                nodes: nodes(),
+                relationships: relationships(),
+            },
+            ToPage::Update {
+                nodes: nodes(),
+                relationships: vec![],
+            },
+            ToPage::Remove {
+                nodes: vec!["2".into()],
+                relationships: vec!["10".into()],
+            },
+            ToPage::SetSelection {
+                selection: selection(),
+            },
+            ToPage::SetStyle {
+                style: GraphStyle::default(),
+            },
+            ToPage::SetLayout {
+                layout: Layout::Hierarchical,
+            },
+            ToPage::Fit { nodes: vec![] },
+            ToPage::Zoom { scale: 1.5 },
+            ToPage::SetMode { mode: Mode::Draw },
+            ToPage::SetTheme {
+                // Placeholders: the app fills these from its theme tokens.
+                theme: ThemeColours {
+                    appearance: Appearance::Dark,
+                    canvas: "var(--deep)".into(),
+                    text: "var(--text)".into(),
+                    muted: "var(--muted)".into(),
+                    select: "var(--select)".into(),
+                    select_halo: "var(--select-halo)".into(),
+                    label_fills: vec!["var(--c1)".into(), "var(--c-other)".into()],
+                },
+            },
+            ToPage::SelftestClick { node: "2".into() },
+            ToPage::SelftestDrag,
+            ToPage::SelftestReload,
+            ToPage::SelftestThrow { asynchronous: true },
+            ToPage::OfflineReport,
+        ];
+        let last = bodies.len();
+        bodies
+            .into_iter()
+            .enumerate()
+            .map(|(i, body)| command((i + 1 < last).then_some(i as u64 + 1), body))
+            .collect()
+    }
+
+    /// Every page message.
+    pub fn from_page() -> Vec<FromPage> {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        vec![
+            FromPage::Ready {
+                version: BRIDGE_VERSION,
+                width: 800.,
+                height: 600.,
+                webgl2: true,
+                href: "relatitor://localhost/index.html".into(),
+            },
+            FromPage::Rendered {
+                node_count: 500,
+                relationship_count: 1000,
+                non_blank: true,
+                colours: 40,
+                why: "layoutDone".into(),
+            },
+            FromPage::NodeClick {
+                id: BIG_ID.into(),
+                modifiers: shift,
+                trusted: true,
+            },
+            FromPage::NodeDoubleClick {
+                id: "2".into(),
+                modifiers: Modifiers::default(),
+            },
+            FromPage::RelationshipClick {
+                id: "10".into(),
+                modifiers: Modifiers::default(),
+            },
+            FromPage::CanvasClick {
+                modifiers: Modifiers::default(),
+            },
+            FromPage::Hover {
+                target: Some(Target::Relationship { id: "10".into() }),
+            },
+            FromPage::SelectionChanged {
+                selection: selection(),
+                source: SelectionSource::Box,
+            },
+            FromPage::NodesMoved {
+                positions: vec![NodePosition {
+                    id: "2".into(),
+                    x: 1.5,
+                    y: -2.,
+                }],
+                trusted: true,
+            },
+            FromPage::DrawEnded {
+                from: "2".into(),
+                to: None,
+                at: Some(Point { x: 100., y: 40. }),
+            },
+            FromPage::ContextMenu {
+                at: Point { x: 320., y: 200. },
+                target: Some(Target::Node { id: "2".into() }),
+            },
+            FromPage::KeyDown {
+                key: "Delete".into(),
+                code: "Delete".into(),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            FromPage::Error {
+                message: "receive(fit): boom".into(),
+            },
+            FromPage::Resized {
+                width: 640.,
+                height: 480.,
+            },
+            FromPage::Ack {
+                cmd: "setSelection".into(),
+                req_id: Some(5),
+                ok: true,
+                detail: json!({ "nodes": [BIG_ID], "relationships": ["10"] }),
+            },
+            FromPage::Resources {
+                origin: "relatitor://localhost/index.html".into(),
+                names: vec![],
+            },
+        ]
+    }
+
+    /// The samples file: the version and every message in both directions.
+    pub fn json() -> String {
+        let doc = json!({
+            "version": BRIDGE_VERSION,
+            "toPage": to_page(),
+            "fromPage": from_page(),
+        });
+        let mut text = serde_json::to_string_pretty(&doc).expect("the samples serialize");
+        text.push('\n');
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn every_command_has_a_sample_and_names_itself_as_it_serializes() {
+        let samples = samples::to_page();
+        let names: Vec<&str> = samples.iter().map(|c| c.body.name()).collect();
+        assert_eq!(names, ToPage::KINDS);
+        for cmd in &samples {
+            assert_eq!(serde_json::to_value(cmd).unwrap()["cmd"], cmd.body.name());
+        }
+    }
+
+    #[test]
+    fn every_page_message_has_a_sample_and_names_itself_as_it_serializes() {
+        let samples = samples::from_page();
+        let names: Vec<&str> = samples.iter().map(FromPage::name).collect();
+        assert_eq!(names, FromPage::KINDS);
+        for msg in &samples {
+            assert_eq!(serde_json::to_value(msg).unwrap()["t"], msg.name());
+        }
+    }
+
+    #[test]
+    fn every_command_round_trips() {
+        for cmd in samples::to_page() {
+            let text = serde_json::to_string(&cmd).unwrap();
+            let back: Command = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, cmd, "{text}");
+        }
+    }
+
+    #[test]
+    fn every_page_message_round_trips() {
+        for msg in samples::from_page() {
+            let text = serde_json::to_string(&msg).unwrap();
+            let back: FromPage = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, msg, "{text}");
+        }
+    }
+
+    #[test]
+    fn commands_have_the_shape_the_page_reads() {
+        let fit = Command {
+            req_id: Some(7),
+            body: ToPage::Fit { nodes: vec![] },
+        };
+        assert_eq!(
+            serde_json::to_value(&fit).unwrap(),
+            json!({ "cmd": "fit", "reqId": 7, "nodes": [] })
+        );
+        let report = Command {
+            req_id: None,
+            body: ToPage::OfflineReport,
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            json!({ "cmd": "offlineReport", "reqId": null })
+        );
+        let mode = serde_json::to_value(Command {
+            req_id: None,
+            body: ToPage::SetMode { mode: Mode::Select },
+        })
+        .unwrap();
+        assert_eq!(mode["mode"], "select");
+        let layout = serde_json::to_value(Command {
+            req_id: None,
+            body: ToPage::SetLayout {
+                layout: Layout::ForceDirected,
+            },
+        })
+        .unwrap();
+        assert_eq!(layout["layout"], "forceDirected");
+    }
+
+    #[test]
+    fn elements_serialize_in_camel_case_with_string_ids() {
+        let cmd = serde_json::to_value(&samples::to_page()[0]).unwrap();
+        let node = &cmd["nodes"][0];
+        assert_eq!(node["id"], "9007199254740993");
+        assert!(node["pinned"].is_null());
+        assert_eq!(cmd["nodes"][1]["pinned"], json!({ "x": 12.5, "y": -3.0 }));
+        assert_eq!(cmd["relationships"][0]["type"], "LIVES_IN");
+        assert_eq!(cmd["selection"]["relationships"], json!(["10"]));
+        let theme = serde_json::to_value(&samples::to_page()[10]).unwrap();
+        assert!(theme["theme"]["selectHalo"].is_string());
+        assert!(theme["theme"]["labelFills"].is_array());
+        assert_eq!(theme["theme"]["appearance"], "dark");
+    }
+
+    #[test]
+    fn page_messages_parse_from_what_the_page_writes() {
+        let ready: FromPage = serde_json::from_str(
+            r#"{"t":"ready","version":1,"width":800,"height":600,"webgl2":true,"href":"relatitor://localhost/index.html"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ready, FromPage::Ready { version: 1, .. }));
+
+        // JSON.stringify leaves out undefined fields; an absent optional is none.
+        let draw: FromPage = serde_json::from_str(r#"{"t":"drawEnded","from":"1"}"#).unwrap();
+        assert_eq!(
+            draw,
+            FromPage::DrawEnded {
+                from: "1".into(),
+                to: None,
+                at: None
+            }
+        );
+        let hover: FromPage = serde_json::from_str(r#"{"t":"hover","target":null}"#).unwrap();
+        assert_eq!(hover, FromPage::Hover { target: None });
+        let hover: FromPage =
+            serde_json::from_str(r#"{"t":"hover","target":{"kind":"node","id":"4"}}"#).unwrap();
+        assert_eq!(
+            hover,
+            FromPage::Hover {
+                target: Some(Target::Node { id: "4".into() })
+            }
+        );
+        let ack: FromPage =
+            serde_json::from_str(r#"{"t":"ack","cmd":"fit","reqId":3,"ok":true,"detail":null}"#)
+                .unwrap();
+        assert_eq!(
+            ack,
+            FromPage::Ack {
+                cmd: "fit".into(),
+                req_id: Some(3),
+                ok: true,
+                detail: Value::Null
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_or_malformed_page_messages_are_refused() {
+        for bad in [
+            r#"{"t":"teleport"}"#,
+            r#"{"width":1}"#,
+            r#"{"t":"nodeClick","id":7,"modifiers":{"shift":false,"ctrl":false,"alt":false,"meta":false},"trusted":true}"#,
+            r#"{"t":"selectionChanged","selection":{"nodes":[],"relationships":[]},"source":"lasso"}"#,
+        ] {
+            assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_kind_lists_have_no_repeats() {
+        let to: BTreeSet<&str> = ToPage::KINDS.into_iter().collect();
+        assert_eq!(to.len(), ToPage::KINDS.len());
+        let from: BTreeSet<&str> = FromPage::KINDS.into_iter().collect();
+        assert_eq!(from.len(), FromPage::KINDS.len());
+    }
+
+    #[test]
+    fn the_samples_file_carries_the_version_and_both_directions() {
+        let doc: Value = serde_json::from_str(&samples::json()).unwrap();
+        assert_eq!(doc["version"], BRIDGE_VERSION);
+        assert_eq!(doc["toPage"].as_array().unwrap().len(), ToPage::KINDS.len());
+        assert_eq!(
+            doc["fromPage"].as_array().unwrap().len(),
+            FromPage::KINDS.len()
+        );
+    }
+}

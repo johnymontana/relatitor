@@ -1,63 +1,82 @@
 // The graph surface page: NVL inside a web view in the GPUI window (ADR-0008).
 //
 // Rust owns the graph and the page is a view (ADR-0009). Before this script runs, the
-// app's initialization script sets window.__RELATITOR to the run options, the theme
-// and the graph, and installs error, CSP-violation and unhandled-rejection listeners.
+// app's initialization script sets window.__RELATITOR to the run options, the bridge
+// version and the theme, installs error, CSP-violation and unhandled-rejection
+// listeners, and puts a stand-in window.nvlBridge that keeps early commands.
 //
 // Bridge: page -> Rust with window.ipc.postMessage(JSON); Rust -> page with
-// window.nvlBridge.receive(obj). The Rust half is crates/relatitor/src/graph/bridge.rs.
-// Ported from spikes/nvl-gpui-desktop/web/src/main.js.
+// window.nvlBridge.receive(command). The messages are typed in ./bridge.ts, which
+// mirrors crates/relatitor-core/src/graph/bridge.rs. The page keeps only what it needs
+// to draw: Rust's nodes and relationships by id, the theme and the style. A gesture
+// that would change data, such as a drawn relationship, is reported and not kept.
 import { NVL } from '@neo4j-nvl/base'
 import {
   ZoomInteraction, PanInteraction, DragNodeInteraction, ClickInteraction,
-  HoverInteraction, BoxSelectInteraction,
+  HoverInteraction, BoxSelectInteraction, DrawInteraction,
 } from '@neo4j-nvl/interaction-handlers'
+import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 
-const cfg = window.__RELATITOR ?? { selftest: false, sabotage: false, theme: null, graph: { nodes: [], rels: [] } }
+const cfg = window.__RELATITOR ?? { selftest: false, sabotage: false, theme: null }
 
-const toHost = (msg) => {
+const post = (msg) => {
   const s = JSON.stringify(msg)
   if (window.ipc?.postMessage) window.ipc.postMessage(s)
   else console.log('[no host]', s)
+}
+// Every message is checked against the schema before it goes, so a page that drifts
+// from the Rust types says so instead of sending something Rust cannot read.
+const toHost = (msg) => {
+  const problems = checkMessage(msg)
+  if (problems.length > 0) post({ t: 'error', message: `schema: ${problems.join('; ')}` })
+  else post(msg)
 }
 
 // The listeners are normally installed by the host before any markup is parsed, so a
 // blocked static resource in index.html is reported too. Fallback for a plain browser:
 if (!window.__RELATITOR_GUARDS) {
-  window.addEventListener('error', (e) => toHost({ t: 'error', msg: `${e.message} @${e.filename}:${e.lineno}` }))
-  document.addEventListener('securitypolicyviolation', (e) => toHost({ t: 'error', msg: `CSP blocked ${e.violatedDirective}: ${e.blockedURI}` }))
-  window.addEventListener('unhandledrejection', (e) => toHost({ t: 'error', msg: `unhandledrejection: ${e.reason}` }))
+  window.addEventListener('error', (e) => post({ t: 'error', message: `${e.message} @${e.filename}:${e.lineno}` }))
+  document.addEventListener('securitypolicyviolation', (e) => post({ t: 'error', message: `CSP blocked ${e.violatedDirective}: ${e.blockedURI}` }))
+  window.addEventListener('unhandledrejection', (e) => post({ t: 'error', message: `unhandledrejection: ${e.reason}` }))
 }
 
-// ---- theme and styling ---------------------------------------------------------
+// ---- what Rust gave us ---------------------------------------------------------
 // Every colour comes from the app's theme (role tokens and label slots); none is
-// written here. NVL nodes have no labels field, so the page keeps labels, properties
-// and the label slot beside NVL.
+// written here.
 let theme = cfg.theme
+let style = { nodeCaptions: true, relationshipCaptions: true, relationshipWidth: 1 }
+const nodes = new Map() // id -> GraphNode, as Rust sent it
+const rels = new Map() // id -> GraphRelationship
+
 const fill = (slot) => {
   const fills = theme?.labelFills ?? []
   return fills[Math.min(slot ?? fills.length - 1, fills.length - 1)]
 }
-const info = new Map() // id -> { labels, properties, slot }
-const remember = (n) => info.set(n.id, { labels: n.labels ?? [], properties: n.properties ?? {}, slot: n.slot })
-const styleNode = (n) => ({ id: n.id, color: fill(n.slot), caption: n.caption ?? n.id, size: 30 })
-const styleRel = (r) => ({ id: r.id, from: r.from, to: r.to, caption: r.type, color: theme?.muted })
+// NVL's form of a node. A node that is not pinned keeps the position the layout gave it.
+const nvlNode = (n, selected) => ({
+  id: n.id,
+  color: fill(n.slot),
+  caption: style.nodeCaptions ? n.caption : '',
+  size: n.size,
+  pinned: n.pinned !== null,
+  ...(n.pinned ? { x: n.pinned.x, y: n.pinned.y } : {}),
+  ...(selected === undefined ? {} : { selected }),
+})
+const nvlRel = (r, selected) => ({
+  id: r.id,
+  from: r.from,
+  to: r.to,
+  caption: style.relationshipCaptions ? r.caption : '',
+  color: theme?.muted,
+  width: style.relationshipWidth,
+  ...(selected === undefined ? {} : { selected }),
+})
 const styling = () => theme && {
   defaultNodeColor: fill(theme.labelFills.length - 1),
   defaultRelationshipColor: theme.muted,
   selectedBorderColor: theme.select,
   selectedInnerBorderColor: theme.selectHalo,
   overlayLineColor: theme.text,
-}
-
-const applyTheme = (t) => {
-  theme = t
-  const s = document.documentElement.style
-  s.setProperty('--canvas', t.canvas)
-  s.setProperty('--text', t.text)
-  const nodes = nvl.getNodes().map((n) => ({ id: n.id, color: fill(info.get(n.id)?.slot) }))
-  const rels = nvl.getRelationships().map((r) => ({ id: r.id, color: t.muted }))
-  nvl.updateElementsInGraph(nodes, rels)
 }
 
 // The browser's own reading of a CSS colour, so two spellings of one colour compare equal.
@@ -70,11 +89,9 @@ const computedColour = (css) => {
   return c
 }
 
-// ---- the graph ---------------------------------------------------------------
-cfg.graph.nodes.forEach(remember)
+// ---- NVL -----------------------------------------------------------------------
 const container = document.getElementById('viz')
-let renderedSent = false
-const nvl = new NVL(container, cfg.graph.nodes.map(styleNode), cfg.graph.rels.map(styleRel), {
+const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
   layout: 'forceDirected',
   disableTelemetry: true,
@@ -82,43 +99,127 @@ const nvl = new NVL(container, cfg.graph.nodes.map(styleNode), cfg.graph.rels.ma
   ...(styling() ? { styling: styling() } : {}),
 }, {
   onLayoutDone: () => checkRendered('layoutDone'),
-  onError: (e) => toHost({ t: 'error', msg: `nvl: ${e?.message ?? e}` }),
+  onError: (e) => toHost({ t: 'error', message: `nvl: ${e?.message ?? e}` }),
 })
-setTimeout(() => checkRendered('timer3s'), 3000)
 
-// ---- interactions --------------------------------------------------------------
-const reportNodeClick = (node, synthetic) => {
-  const p = info.get(node.id) ?? { labels: [], properties: {} }
-  toHost({ t: 'nodeClick', id: node.id, labels: p.labels, properties: p.properties, synthetic })
+const selectionNow = () => ({
+  nodes: nvl.getSelectedNodes().map((n) => n.id),
+  relationships: nvl.getSelectedRelationships().map((r) => r.id),
+})
+const counts = () => ({ nodes: nvl.getNodes().length, relationships: nvl.getRelationships().length })
+
+// ---- gestures ------------------------------------------------------------------
+const modifiers = (e) => ({ shift: !!e?.shiftKey, ctrl: !!e?.ctrlKey, alt: !!e?.altKey, meta: !!e?.metaKey })
+const targetOf = (element) => {
+  if (!element) return null
+  return { kind: 'from' in element ? 'relationship' : 'node', id: element.id }
 }
-let dragFired = null // resolver used by the self-test
-const reportMoved = (ids, synthetic) => {
+const pagePoint = (e) => {
+  const r = container.getBoundingClientRect()
+  return { x: e.clientX - r.left, y: e.clientY - r.top }
+}
+
+let selftestDragDone = null // set while the self-test drags
+const reportMoved = (ids, trusted) => {
   const set = new Set(ids)
   const positions = nvl.getNodePositions().filter((p) => set.has(p.id)).map(({ id, x, y }) => ({ id, x, y }))
-  toHost({ t: 'nodesMoved', positions, synthetic })
+  toHost({ t: 'nodesMoved', positions, trusted })
 }
 
 new ZoomInteraction(nvl)
-new PanInteraction(nvl)
-new HoverInteraction(nvl, { drawShadowOnHover: true })
-const click = new ClickInteraction(nvl, { selectOnClick: true })
-click.updateCallback('onNodeClick', (n) => reportNodeClick(n, false))
-click.updateCallback('onCanvasClick', () => toHost({ t: 'canvasClick' }))
-const drag = new DragNodeInteraction(nvl)
-// onDragEnd nodes carry ids only; positions are read back from NVL.
-drag.updateCallback('onDragEnd', (ns) => {
-  const ids = ns.map((n) => n.id)
-  if (dragFired) { dragFired(ids); dragFired = null } else reportMoved(ids, false)
-})
-new BoxSelectInteraction(nvl, { selectOnRelease: true })
 
-new ResizeObserver(() => toHost({ t: 'resized', w: container.clientWidth, h: container.clientHeight })).observe(container)
+let hovered = null
+const hover = new HoverInteraction(nvl, { drawShadowOnHover: true })
+hover.updateCallback('onHover', (element) => {
+  const target = targetOf(element)
+  const key = target ? `${target.kind}:${target.id}` : null
+  if (key === hovered) return
+  hovered = key
+  toHost({ t: 'hover', target })
+})
+
+const click = new ClickInteraction(nvl, { selectOnClick: true })
+click.updateCallback('onNodeClick', (n, _hits, e) => {
+  toHost({ t: 'nodeClick', id: n.id, modifiers: modifiers(e), trusted: !!e?.isTrusted })
+  toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'click' })
+})
+click.updateCallback('onRelationshipClick', (r, _hits, e) => {
+  toHost({ t: 'relationshipClick', id: r.id, modifiers: modifiers(e) })
+  toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'click' })
+})
+click.updateCallback('onCanvasClick', (e) => {
+  toHost({ t: 'canvasClick', modifiers: modifiers(e) })
+  toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'canvas' })
+})
+click.updateCallback('onNodeDoubleClick', (n, _hits, e) => toHost({ t: 'nodeDoubleClick', id: n.id, modifiers: modifiers(e) }))
+const contextMenu = (element, e) => toHost({ t: 'contextMenu', at: pagePoint(e), target: targetOf(element) })
+click.updateCallback('onNodeRightClick', (n, _hits, e) => contextMenu(n, e))
+click.updateCallback('onRelationshipRightClick', (r, _hits, e) => contextMenu(r, e))
+click.updateCallback('onCanvasRightClick', (e) => contextMenu(null, e))
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'ContextMenu') {
+    const r = container.getBoundingClientRect()
+    toHost({ t: 'contextMenu', at: { x: r.width / 2, y: r.height / 2 }, target: null })
+  }
+  toHost({ t: 'keyDown', key: e.key, code: e.code, modifiers: modifiers(e), repeat: e.repeat })
+})
+
+// What a drag on the canvas does depends on the mode. Each mode owns its handlers.
+let modeHandlers = []
+const dragHandler = () => {
+  const drag = new DragNodeInteraction(nvl)
+  // onDragEnd nodes carry ids only; positions are read back from NVL. A dragged node
+  // stays where it was dropped, here and in Rust's model.
+  drag.updateCallback('onDragEnd', (ns, e) => {
+    const ids = ns.map((n) => n.id)
+    ids.forEach((id) => nvl.pinNode(id))
+    reportMoved(ids, !!e?.isTrusted)
+    if (selftestDragDone) { selftestDragDone(); selftestDragDone = null }
+  })
+  return drag
+}
+const setMode = (mode) => {
+  modeHandlers.forEach((h) => h.destroy())
+  modeHandlers = []
+  if (mode === 'pan') {
+    modeHandlers.push(new PanInteraction(nvl), dragHandler())
+  } else if (mode === 'select') {
+    const box = new BoxSelectInteraction(nvl, { selectOnRelease: true })
+    box.updateCallback('onBoxSelect', () => toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'box' }))
+    modeHandlers.push(box, dragHandler())
+  } else if (mode === 'draw') {
+    const draw = new DrawInteraction(nvl)
+    draw.updateCallback('onDrawEnded', (rel, node) => {
+      if (!rel) return
+      // NVL has drawn the proposal into the graph; take it out again. Rust stages it
+      // and sends it back with `add` if it accepts it.
+      const at = node ? nvl.getPositionById(node.id) : null
+      nvl.removeRelationshipsWithIds([rel.id])
+      if (node) nvl.removeNodesWithIds([node.id])
+      toHost({
+        t: 'drawEnded',
+        from: rel.from,
+        to: node ? null : rel.to,
+        at: at && Number.isFinite(at.x) ? { x: at.x, y: at.y } : null,
+      })
+    })
+    modeHandlers.push(draw)
+  } else {
+    throw new Error(`unknown mode ${mode}`)
+  }
+}
+setMode('pan')
+
+new ResizeObserver(() => toHost({ t: 'resized', width: container.clientWidth, height: container.clientHeight })).observe(container)
 
 // ---- render check --------------------------------------------------------------
-// Samples NVL's live on-screen canvases (not getImageDataUrl, which redraws off
-// screen) and checks they are visible: CSS visibility, inside the viewport, and
-// hit-testable at the first node (elementFromPoint). It cannot prove that the OS
-// composited the web view into the window; only a screenshot shows that.
+// After each setGraph, samples NVL's live on-screen canvases (not getImageDataUrl,
+// which redraws off screen) and checks they are visible: CSS visibility, inside the
+// viewport, and hit-testable at the first node (elementFromPoint). It cannot prove that
+// the OS composited the web view into the window; only a screenshot shows that.
+let renderPending = false
+let renderTimer = null
 function liveCanvasReport() {
   const canvases = [...container.querySelectorAll('canvas')]
   const vw = window.innerWidth, vh = window.innerHeight
@@ -140,13 +241,17 @@ function liveCanvasReport() {
   const n = nvl.getNodes()[0]
   const rect = container.getBoundingClientRect()
   const hit = n?.clientPosition ? document.elementFromPoint(rect.left + n.clientPosition.x, rect.top + n.clientPosition.y) : null
-  const hitOk = !!hit && hit.tagName === 'CANVAS' && container.contains(hit)
-  return { canvases: canvases.length, visibleCanvases: visible.length, colours: seen.size, hitOk, hit: hit ? hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : '') : 'none' }
+  // NVL stacks its canvases in wrapper elements, and which layer is on top depends on
+  // the zoom, so any element inside the graph container counts.
+  const hitOk = !!hit && hit !== container && container.contains(hit)
+  const name = (el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '')
+  return { canvases: canvases.length, visibleCanvases: visible.length, colours: seen.size, hitOk, hit: hit ? name(hit) : 'none' }
 }
 
 function checkRendered(why) {
-  if (renderedSent) return
-  renderedSent = true
+  if (!renderPending) return
+  renderPending = false
+  clearTimeout(renderTimer)
   nvl.fit(nvl.getNodes().map((n) => n.id))
   // Retry for up to ~2 s of frames: NVL paints on requestAnimationFrame after layout and fit.
   let tries = 0
@@ -155,81 +260,188 @@ function checkRendered(why) {
     // Node fills and captions give many colours; one or two means blank.
     const nonBlank = r.visibleCanvases > 0 && r.colours > 2 && r.hitOk
     if (!nonBlank && ++tries < 40) return setTimeout(attempt, 50)
-    toHost({ t: 'rendered', nodeCount: nvl.getNodes().length, relCount: nvl.getRelationships().length, nonBlank, colours: r.colours, why: `${why} live=${r.visibleCanvases}/${r.canvases} hit=${r.hit}` })
-    if (cfg.selftest) reportNodeClick(nvl.getNodes()[0], true) // the real click handler's function
+    const { nodes: nodeCount, relationships: relationshipCount } = counts()
+    toHost({ t: 'rendered', nodeCount, relationshipCount, nonBlank, colours: r.colours, why: `${why} live=${r.visibleCanvases}/${r.canvases} hit=${r.hit}` })
   }
   requestAnimationFrame(() => requestAnimationFrame(attempt))
 }
 
-// ---- synthetic drag (self-test) ------------------------------------------------
+// ---- commands ------------------------------------------------------------------
+function setGraph(m) {
+  nvl.removeRelationshipsWithIds(nvl.getRelationships().map((r) => r.id))
+  nvl.removeNodesWithIds(nvl.getNodes().map((n) => n.id))
+  nodes.clear()
+  rels.clear()
+  m.nodes.forEach((n) => nodes.set(n.id, n))
+  m.relationships.forEach((r) => rels.set(r.id, r))
+  const sn = new Set(m.selection.nodes), sr = new Set(m.selection.relationships)
+  nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n, sn.has(n.id))), m.relationships.map((r) => nvlRel(r, sr.has(r.id))))
+  renderPending = m.nodes.length > 0
+  clearTimeout(renderTimer)
+  if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
+  return { ...counts(), selection: selectionNow() }
+}
+
+function upsert(m) {
+  m.nodes.forEach((n) => nodes.set(n.id, n))
+  m.relationships.forEach((r) => rels.set(r.id, r))
+  nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n)), m.relationships.map((r) => nvlRel(r)))
+  return counts()
+}
+
+function setSelection(selection) {
+  const wantNodes = new Set(selection.nodes.filter((id) => nodes.has(id)))
+  const wantRels = new Set(selection.relationships.filter((id) => rels.has(id)))
+  const nodeUpdates = [
+    ...nvl.getSelectedNodes().filter((n) => !wantNodes.has(n.id)).map((n) => ({ id: n.id, selected: false })),
+    ...[...wantNodes].map((id) => ({ id, selected: true })),
+  ]
+  const relUpdates = [
+    ...nvl.getSelectedRelationships().filter((r) => !wantRels.has(r.id)).map((r) => ({ id: r.id, selected: false })),
+    ...[...wantRels].map((id) => ({ id, selected: true })),
+  ]
+  nvl.updateElementsInGraph(nodeUpdates, relUpdates)
+  return selectionNow()
+}
+
+function restyle() {
+  nvl.updateElementsInGraph([...nodes.values()].map((n) => nvlNode(n)), [...rels.values()].map((r) => nvlRel(r)))
+}
+
+function setTheme(t) {
+  theme = t
+  const s = document.documentElement.style
+  s.setProperty('--canvas', t.canvas)
+  s.setProperty('--text', t.text)
+  restyle()
+  // Read back what the page and NVL now use.
+  const background = getComputedStyle(document.body).backgroundColor
+  const first = nvl.getNodes()[0]
+  const nodeColour = first ? nvl.getNodeById(first.id).color : null
+  const wantNode = first ? fill(nodes.get(first.id)?.slot) : null
+  const ok = background === computedColour(t.canvas) && nodeColour === wantNode
+  return { ok, detail: { appearance: t.appearance, background, nodeColour } }
+}
+
+// Self-test only: a click on a node made of DOM mouse events, so NVL's own click
+// handler decides what was hit and reports it.
+function selftestClick(id) {
+  const n = nvl.getNodes().find((q) => q.id === id)
+  if (!n?.clientPosition) throw new Error(`node ${id} is not on screen`)
+  const rect = container.getBoundingClientRect()
+  const x = rect.left + n.clientPosition.x, y = rect.top + n.clientPosition.y
+  const target = document.elementFromPoint(x, y) ?? container
+  const ev = (type, buttons) => new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons, view: window })
+  target.dispatchEvent(ev('mousedown', 1))
+  target.dispatchEvent(ev('mouseup', 0))
+  target.dispatchEvent(ev('click', 0))
+  return { node: id, at: [x, y], hit: target.tagName.toLowerCase() }
+}
+
+// Self-test only: drags the first node with DOM mouse events. Resolves with the path
+// that moved it: NVL's drag handler, or the API when the handler did not fire.
 function selftestDrag() {
   const n = nvl.getNodes()[0]
   const rect = container.getBoundingClientRect()
   const x0 = rect.left + n.clientPosition.x, y0 = rect.top + n.clientPosition.y
   const target = container.querySelector('canvas:last-of-type') ?? container
   const ev = (type, x, y, buttons) => new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons, view: window })
-  let done = false
-  dragFired = (ids) => { done = true; reportMoved(ids, 'dom-events') }
-  target.dispatchEvent(ev('mousedown', x0, y0, 1))
-  for (let i = 1; i <= 6; i++) target.dispatchEvent(ev('mousemove', x0 + i * 10, y0 + i * 5, 1))
-  target.dispatchEvent(ev('mouseup', x0 + 60, y0 + 30, 0))
-  setTimeout(() => {
-    if (done) return
-    dragFired = null
-    const p = nvl.getNodePositions().find((q) => q.id === n.id)
-    nvl.setNodePositions([{ id: n.id, x: p.x + 60, y: p.y + 30, pinned: true }], true)
-    reportMoved([n.id], 'api-fallback')
-  }, 1000)
-  return { node: n.id, at: [x0, y0] }
+  return new Promise((resolve) => {
+    let done = false
+    selftestDragDone = () => { done = true; resolve({ node: n.id, path: 'dom-events' }) }
+    target.dispatchEvent(ev('mousedown', x0, y0, 1))
+    for (let i = 1; i <= 6; i++) target.dispatchEvent(ev('mousemove', x0 + i * 10, y0 + i * 5, 1))
+    target.dispatchEvent(ev('mouseup', x0 + 60, y0 + 30, 0))
+    setTimeout(() => {
+      if (done) return
+      selftestDragDone = null
+      const p = nvl.getNodePositions().find((q) => q.id === n.id)
+      nvl.setNodePositions([{ id: n.id, x: p.x + 60, y: p.y + 30, pinned: true }], true)
+      reportMoved([n.id], false)
+      resolve({ node: n.id, path: 'api-fallback' })
+    }, 1000)
+  })
 }
 
-// ---- inbound bridge ------------------------------------------------------------
-const ack = (cmd, reqId, ok, detail) => toHost({ t: 'ack', cmd, reqId, ok, detail })
-window.nvlBridge = {
-  receive(m) {
-    try {
-      switch (m.cmd) {
-        case 'addNodeAndRel': {
-          remember(m.node)
-          const before = nvl.getNodes().length
-          nvl.addAndUpdateElementsInGraph([styleNode(m.node)], [styleRel(m.rel)])
-          const ids = nvl.getNodes().map((n) => n.id) // read back from NVL, not from our own state
-          if (cfg.sabotage) return // deliberately drop the ack so the watchdog fires
-          ack(m.cmd, m.reqId, ids.length === before + 1 && ids.includes(m.node.id), { nodes: ids.length, rels: nvl.getRelationships().length, hasNew: ids.includes(m.node.id) })
-          break
-        }
-        case 'fit': {
-          const ids = nvl.getNodes().map((n) => n.id)
-          nvl.fit(ids)
-          ack(m.cmd, m.reqId, true, { nodes: ids.length, scale: nvl.getScale() })
-          break
-        }
-        case 'theme': {
-          applyTheme(m.theme)
-          // Read back what the page and NVL now use.
-          const background = getComputedStyle(document.body).backgroundColor
-          const first = nvl.getNodes()[0]
-          const nodeColour = first ? nvl.getNodeById(first.id).color : null
-          const wantNode = first ? fill(info.get(first.id)?.slot) : null
-          const ok = background === computedColour(m.theme.canvas) && nodeColour === wantNode
-          ack(m.cmd, m.reqId, ok, { appearance: m.theme.appearance, background, nodeColour })
-          break
-        }
-        case 'selftestDrag':
-          ack(m.cmd, m.reqId, true, selftestDrag())
-          break
-        case 'offlineReport':
-          // In WKWebView the resource timing list is empty for custom-scheme loads, so
-          // `names` proves nothing there; the CSP listener and Rust's request log do.
-          toHost({ t: 'resources', origin: location.href, names: performance.getEntriesByType('resource').map((e) => e.name) })
-          break
-        default:
-          ack(m.cmd, m.reqId, false, 'unknown cmd')
-      }
-    } catch (e) {
-      toHost({ t: 'error', msg: `receive(${m.cmd}): ${e?.message ?? e}` })
-    }
+// Each handler returns the acknowledgement's detail, `{ ok, detail }` to say whether
+// it worked, or a promise of either. A throw becomes an error message and a refusal.
+const handlers = {
+  setGraph: (m) => setGraph(m),
+  add: (m) => upsert(m),
+  update: (m) => upsert(m),
+  remove: (m) => {
+    m.relationships.forEach((id) => rels.delete(id))
+    m.nodes.forEach((id) => nodes.delete(id))
+    nvl.removeRelationshipsWithIds(m.relationships)
+    nvl.removeNodesWithIds(m.nodes)
+    return counts()
+  },
+  setSelection: (m) => setSelection(m.selection),
+  setStyle: (m) => { style = m.style; restyle(); return style },
+  setLayout: (m) => { nvl.setLayout(m.layout); return { layout: m.layout } },
+  fit: (m) => {
+    nvl.fit(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))
+    return { nodes: nvl.getNodes().length, scale: nvl.getScale() }
+  },
+  zoom: (m) => { nvl.setZoom(m.scale); return { scale: nvl.getScale() } },
+  setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
+  setTheme: (m) => setTheme(m.theme),
+  selftestClick: (m) => selftestClick(m.node),
+  selftestDrag: () => selftestDrag(),
+  selftestReload: () => { setTimeout(() => location.reload(), 50); return {} },
+  selftestThrow: (m) => {
+    if (!m.asynchronous) throw new Error('selftest: a deliberate error inside a command')
+    setTimeout(() => { throw new Error('selftest: a deliberate error outside any command') }, 0)
+    return {}
+  },
+  offlineReport: () => {
+    // In WKWebView the resource timing list is empty for custom-scheme loads, so
+    // `names` proves nothing there; the CSP listener and Rust's request log do.
+    toHost({ t: 'resources', origin: location.href, names: performance.getEntriesByType('resource').map((e) => e.name) })
+    return {}
   },
 }
 
-toHost({ t: 'ready', w: container.clientWidth, h: container.clientHeight, webgl2: !!document.createElement('canvas').getContext('webgl2'), href: location.href })
+const ack = (m, ok, detail) => {
+  if (m.reqId === null || m.reqId === undefined) return
+  // Self-test sabotage: drop one acknowledgement, so Rust's watchdog must fire.
+  if (cfg.sabotage && m.cmd === 'add') return
+  toHost({ t: 'ack', cmd: m.cmd, reqId: m.reqId, ok, detail: detail ?? null })
+}
+const settle = (m, result) => {
+  if (result && typeof result === 'object' && 'ok' in result && 'detail' in result) ack(m, result.ok, result.detail)
+  else ack(m, true, result)
+}
+const fail = (m, e) => {
+  toHost({ t: 'error', message: `receive(${m?.cmd}): ${e?.message ?? e}` })
+  ack(m, false, `${e?.message ?? e}`)
+}
+
+function receive(m) {
+  const problems = checkCommand(m)
+  if (problems.length > 0) {
+    toHost({ t: 'error', message: `receive: ${problems.join('; ')}` })
+    if (m && typeof m === 'object' && 'reqId' in m && typeof m.cmd === 'string') ack(m, false, problems)
+    return
+  }
+  try {
+    const result = handlers[m.cmd](m)
+    if (result instanceof Promise) result.then((r) => settle(m, r), (e) => fail(m, e))
+    else settle(m, result)
+  } catch (e) {
+    fail(m, e)
+  }
+}
+
+const early = window.nvlBridge?.early ?? []
+window.nvlBridge = { receive }
+early.forEach(receive)
+
+toHost({
+  t: 'ready',
+  version: BRIDGE_VERSION,
+  width: container.clientWidth,
+  height: container.clientHeight,
+  webgl2: !!document.createElement('canvas').getContext('webgl2'),
+  href: location.href,
+})

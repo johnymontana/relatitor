@@ -1,26 +1,38 @@
 //! The graph surface self-test: `relatitor --selftest`.
 //!
-//! A port of the spike's self-test (`spikes/nvl-gpui-desktop`). It opens a window with
-//! a side panel and a [`GraphSurface`], drives the page through the bridge, prints one
+//! A port of the spike's self-test (`spikes/nvl-gpui-desktop`), extended for the typed
+//! bridge. It opens a window with a side panel and a [`GraphSurface`] holding 500
+//! nodes and 1,000 relationships, drives the page through the bridge, prints one
 //! `SELFTEST` line per stage and exits. It needs a GUI session: the window must be on
 //! screen, so it cannot run headless or in CI.
 //!
-//! Exit codes, as in the spike:
+//! The stages, in order: the page is ready and draws the whole graph; Rust selects a
+//! node and the page reports that selection back; a click on another node, made of
+//! DOM mouse events so NVL's own handler runs, comes back as a click and a selection
+//! event and updates Rust's model; a node and a relationship are added; fit; a node is
+//! dragged and Rust pins it; the panel and the window are resized; the theme is
+//! switched both ways; the surface is hidden and shown; the page reloads and Rust
+//! sends the same graph and selection again; a deliberate error inside a command and
+//! another outside any command each come back as an error message while the app
+//! carries on; the page made no request outside the app.
+//!
+//! Exit codes:
 //!
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | `SELFTEST PASS` |
 //! | 2 | timeout |
-//! | 3 | a page error, including a content security policy violation |
+//! | 3 | an unexpected page error, including a content security policy violation |
 //! | 4 | blank render |
 //! | 5 | the web view is not aligned with its slot, or not hidden or shown with it |
 //! | 6 | a bad acknowledgement |
 //! | 7 | the offline check failed |
 //! | 8 | the real drag handler did not fire |
+//! | 9 | a selection did not match between Rust and the page |
+//! | 10 | the reloaded page does not show what Rust holds |
 //!
 //! The spike's inspector and draw-mode stages are not ported: the app has no inspector
-//! yet, and drawing relationships belongs to editing. Stages added here: a window
-//! resize, a theme switch in both directions, and hiding and showing the surface.
+//! yet, and drawing relationships belongs to editing.
 
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -29,9 +41,13 @@ use gpui::{
     App, Bounds, Context, Entity, IntoElement, Render, Subscription, Task, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
+use relatitor_core::graph::{
+    DEFAULT_NODE_SIZE, GraphNode, GraphRelationship, LABEL_SLOTS, Selection,
+};
+use serde_json::Value;
 
-use super::bridge::{FromJs, ToJs};
-use super::{GraphSurface, SelfTestOptions as Options, SurfaceOptions};
+use super::bridge::{FromPage, ToPage};
+use super::{GraphSurface, SelfTestOptions as Options, SurfaceOptions, page};
 use crate::theme::{ActiveTheme, Appearance, Theme};
 
 /// Pass, and the failure codes.
@@ -44,16 +60,27 @@ pub mod exit {
     pub const BAD_ACK: i32 = 6;
     pub const OFFLINE: i32 = 7;
     pub const NO_DRAG: i32 = 8;
+    pub const SELECTION: i32 = 9;
+    pub const RELOAD: i32 = 10;
 }
 
 /// How far the web view may be from its slot, in logical pixels.
 pub const TOLERANCE: f64 = 2.;
 
+/// The size of the self-test graph.
+pub const NODES: usize = 500;
+pub const RELATIONSHIPS: usize = 1000;
+
+/// The node Rust selects, and the node the synthetic click selects, by position.
+const SELECTED_BY_RUST: usize = 3;
+const CLICKED: usize = 7;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Ready,
     Rendered,
-    NodeClick,
+    SelectFromRust,
+    ClickSelect,
     AddAck,
     FitAck,
     Moved,
@@ -63,6 +90,9 @@ enum Stage {
     ThemeBack,
     Hidden,
     Shown,
+    Reload,
+    ErrorInCommand,
+    ErrorOutside,
     Offline,
     Done,
 }
@@ -81,6 +111,18 @@ fn fail(code: i32, line: impl AsRef<str>) -> ! {
 /// Whether two lengths agree within [`TOLERANCE`].
 pub fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= TOLERANCE
+}
+
+/// The ids in a JSON list of strings, as the page reads them back.
+fn id_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Opens the self-test window. The process exits when the test ends.
@@ -115,6 +157,8 @@ struct SelfTest {
     sent_at: Option<Instant>,
     /// The page size before a resize stage changed the layout.
     resize_from: (f64, f64),
+    /// The page reported the drag before acknowledging it.
+    moved_seen: bool,
     recheck: Option<Task<()>>,
     _events: Subscription,
     _appearance: Subscription,
@@ -131,7 +175,8 @@ impl SelfTest {
             selftest: true,
             sabotage: options.sabotage,
         };
-        let surface = cx.new(|cx| GraphSurface::new(surface_options, window, cx));
+        let graph = page::large_graph(NODES, RELATIONSHIPS);
+        let surface = cx.new(|cx| GraphSurface::new(surface_options, graph, window, cx));
         let events = cx.subscribe_in(&surface, window, |this, _, msg, window, cx| {
             this.on_message(msg, window, cx)
         });
@@ -156,6 +201,7 @@ impl SelfTest {
             graph_shown: true,
             sent_at: None,
             resize_from: (0., 0.),
+            moved_seen: false,
             recheck: None,
             _events: events,
             _appearance: crate::theme::observe_system_appearance(window),
@@ -172,85 +218,164 @@ impl SelfTest {
             .map_or(-1., |t| t.elapsed().as_secs_f64() * 1000.)
     }
 
-    fn on_message(&mut self, msg: &FromJs, window: &mut Window, cx: &mut Context<Self>) {
+    /// The id of the node at `index` in Rust's model.
+    fn node_id(&self, index: usize, cx: &App) -> String {
+        self.surface.read(cx).model().nodes()[index].id.clone()
+    }
+
+    fn send(&mut self, body: ToPage, cx: &mut Context<Self>) {
+        st(format!("tx {}", body.name()));
+        self.sent_at = Some(Instant::now());
+        self.surface.update(cx, |surface, _| surface.send(body));
+    }
+
+    fn on_message(&mut self, msg: &FromPage, window: &mut Window, cx: &mut Context<Self>) {
         let stage = self.stage;
         match msg {
-            FromJs::Error { msg } => fail(
-                exit::PAGE_ERROR,
-                format!("js error at stage={stage:?}: {msg}"),
-            ),
-            FromJs::Ready { w, h, webgl2, .. } if stage == Stage::Ready => {
+            FromPage::Error { message } => self.on_error(message, cx),
+            FromPage::Ready {
+                version,
+                width,
+                height,
+                webgl2,
+                ..
+            } if stage == Stage::Ready => {
                 st(format!(
-                    "ready webgl2={webgl2} page={w}x{h} t={}ms",
+                    "ready version={version} webgl2={webgl2} page={width}x{height} t={}ms",
                     self.ms()
                 ));
                 self.stage = Stage::Rendered;
             }
-            FromJs::Rendered {
+            FromPage::Ready { .. } if stage == Stage::Reload => {
+                let loads = self.surface.read(cx).loads();
+                st(format!("rx ready again loads={loads} t={}ms", self.ms()));
+            }
+            FromPage::Rendered {
                 node_count,
-                rel_count,
+                relationship_count,
                 non_blank,
                 colours,
                 why,
             } if stage == Stage::Rendered => {
                 st(format!(
-                    "rendered nodes={node_count} rels={rel_count} nonBlank={non_blank} colours={colours} via={why} t={}ms",
+                    "rendered nodes={node_count} rels={relationship_count} nonBlank={non_blank} colours={colours} via={why} t={}ms",
                     self.ms()
                 ));
                 if !non_blank {
                     fail(exit::BLANK, "blank render");
                 }
-                let expected = self.surface.read(cx).graph().nodes.len();
-                if *node_count != expected {
+                let model = self.surface.read(cx).model();
+                let held = (model.nodes().len(), model.relationships().len());
+                if (*node_count, *relationship_count) != held || held != (NODES, RELATIONSHIPS) {
                     fail(
                         exit::BAD_ACK,
-                        format!("the page drew {node_count} nodes, Rust holds {expected}"),
-                    );
-                }
-                self.stage = Stage::NodeClick;
-            }
-            FromJs::NodeClick { id, synthetic, .. } if stage == Stage::NodeClick => {
-                st(format!("rx nodeClick id={id} synthetic={synthetic}"));
-                st("tx addNodeAndRel");
-                self.stage = Stage::AddAck;
-                self.sent_at = Some(Instant::now());
-                let from = id.clone();
-                self.surface
-                    .update(cx, |surface, _| surface.add_node_and_rel(&from));
-            }
-            FromJs::Ack {
-                cmd, ok, detail, ..
-            } => self.on_ack(cmd, *ok, detail, window, cx),
-            FromJs::NodesMoved {
-                positions,
-                synthetic,
-            } if stage == Stage::Moved => {
-                let ids: Vec<&str> = positions.iter().map(|p| p.id.as_str()).collect();
-                st(format!("rx nodesMoved ids={ids:?} path={synthetic}"));
-                if synthetic != "dom-events" && !self.options.allow_drag_fallback {
-                    fail(
-                        exit::NO_DRAG,
                         format!(
-                            "drag: the real DragNodeInteraction onDragEnd did not fire (path={synthetic}); pass --selftest-allow-drag-fallback to accept"
+                            "the page drew {node_count} nodes and {relationship_count} relationships, Rust holds {held:?}"
                         ),
                     );
                 }
-                // Change the GPUI layout: the side panel widens, the slot narrows.
-                self.resize_from = self.surface.read(cx).page_size().unwrap_or_default();
-                self.panel_wide = true;
-                self.stage = Stage::PanelResize;
-                cx.notify();
+                self.stage = Stage::SelectFromRust;
+                let id = self.node_id(SELECTED_BY_RUST, cx);
+                st(format!("tx setSelection node={id}"));
+                self.sent_at = Some(Instant::now());
+                self.surface
+                    .update(cx, |surface, _| surface.select(Selection::of_nodes([id])));
             }
-            FromJs::Resized { w, h }
+            FromPage::NodeClick { id, trusted, .. } if stage == Stage::ClickSelect => {
+                st(format!("rx nodeClick id={id} trusted={trusted}"));
+            }
+            FromPage::SelectionChanged { selection, source } if stage == Stage::ClickSelect => {
+                let clicked = self.node_id(CLICKED, cx);
+                let held = self.surface.read(cx).model().selection().clone();
+                st(format!(
+                    "rx selectionChanged source={source:?} nodes={:?} rust={:?}",
+                    selection.nodes, held.nodes
+                ));
+                if selection.nodes != [clicked.clone()] || held != Selection::of_nodes([clicked]) {
+                    fail(
+                        exit::SELECTION,
+                        format!("the click selected {selection:?}; Rust holds {held:?}"),
+                    );
+                }
+                self.add_node(cx);
+            }
+            FromPage::Ack {
+                cmd, ok, detail, ..
+            } => self.on_ack(cmd, *ok, detail, window, cx),
+            FromPage::NodesMoved { positions, trusted } if stage == Stage::Moved => {
+                let ids: Vec<&str> = positions.iter().map(|p| p.id.as_str()).collect();
+                st(format!("rx nodesMoved ids={ids:?} trusted={trusted}"));
+                self.moved_seen = true;
+            }
+            FromPage::Resized { width, height }
                 if matches!(stage, Stage::PanelResize | Stage::WindowResize)
-                    && (!near(*w, self.resize_from.0) || !near(*h, self.resize_from.1)) =>
+                    && (!near(*width, self.resize_from.0)
+                        || !near(*height, self.resize_from.1)) =>
             {
                 self.check_alignment(false, window, cx);
             }
-            FromJs::Resources { origin, names } if stage == Stage::Offline => {
+            FromPage::Resources { origin, names } if stage == Stage::Offline => {
                 self.check_offline(origin, names, cx)
             }
             _ => {}
+        }
+    }
+
+    /// Page errors fail the run, except the two the error stages cause on purpose.
+    fn on_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        let surfaced = self.surface.read(cx).last_error().unwrap_or_default();
+        match self.stage {
+            Stage::ErrorInCommand if message.contains("deliberate error inside a command") => {
+                st(format!(
+                    "error in command surfaced: {message} (last_error={surfaced:?})"
+                ));
+                self.stage = Stage::ErrorOutside;
+                self.send(ToPage::SelftestThrow { asynchronous: true }, cx);
+            }
+            Stage::ErrorOutside if message.contains("deliberate error outside any command") => {
+                st(format!(
+                    "error outside command surfaced: {message} (last_error={surfaced:?})"
+                ));
+                // The app carries on: the page still answers.
+                self.stage = Stage::Offline;
+                self.surface
+                    .update(cx, |surface, _| surface.send(ToPage::OfflineReport));
+            }
+            stage => fail(
+                exit::PAGE_ERROR,
+                format!("js error at stage={stage:?}: {message}"),
+            ),
+        }
+    }
+
+    fn add_node(&mut self, cx: &mut Context<Self>) {
+        let from = self.node_id(CLICKED, cx);
+        let node = GraphNode {
+            id: "selftest-new".into(),
+            labels: vec!["New".into()],
+            caption: "New".into(),
+            slot: LABEL_SLOTS,
+            size: DEFAULT_NODE_SIZE,
+            pinned: None,
+        };
+        let rel = GraphRelationship {
+            id: "selftest-link".into(),
+            from,
+            to: node.id.clone(),
+            rel_type: "LINKS_TO".into(),
+            caption: "LINKS_TO".into(),
+        };
+        st("tx add");
+        self.stage = Stage::AddAck;
+        self.sent_at = Some(Instant::now());
+        let result = self
+            .surface
+            .update(cx, |surface, _| surface.add(vec![node], vec![rel]));
+        if let Err(err) = result {
+            fail(
+                exit::BAD_ACK,
+                format!("the model refused the new node: {err}"),
+            );
         }
     }
 
@@ -258,35 +383,50 @@ impl SelfTest {
         &mut self,
         cmd: &str,
         ok: bool,
-        detail: &serde_json::Value,
+        detail: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match (self.stage, cmd) {
-            (Stage::AddAck, "addNodeAndRel") => {
-                if !ok {
-                    fail(exit::BAD_ACK, format!("addNodeAndRel ack not ok: {detail}"));
-                }
-                let held = self.surface.read(cx).graph().nodes.len();
-                if detail["nodes"] != held {
+            (Stage::SelectFromRust, "setSelection") => {
+                let want = self.node_id(SELECTED_BY_RUST, cx);
+                let shown = id_list(&detail["nodes"]);
+                if !ok || shown != [want.clone()] {
                     fail(
-                        exit::BAD_ACK,
-                        format!(
-                            "the page holds {} nodes, Rust holds {held}",
-                            detail["nodes"]
-                        ),
+                        exit::SELECTION,
+                        format!("Rust selected {want}; the page shows {detail}"),
                     );
                 }
                 st(format!(
-                    "ack addNodeAndRel ok nodes={} rels={} rtt_ms={:.2}",
-                    detail["nodes"],
-                    detail["rels"],
+                    "ack setSelection ok page={shown:?} rtt_ms={:.2}",
                     self.rtt()
                 ));
-                st("tx fit");
+                self.stage = Stage::ClickSelect;
+                let node = self.node_id(CLICKED, cx);
+                self.send(ToPage::SelftestClick { node }, cx);
+            }
+            (Stage::ClickSelect, "selftestClick") => {
+                if !ok {
+                    fail(exit::BAD_ACK, format!("selftestClick ack not ok: {detail}"));
+                }
+                st(format!("ack selftestClick ok {detail}"));
+            }
+            (Stage::AddAck, "add") => {
+                let held = self.surface.read(cx).model().nodes().len();
+                if !ok || detail["nodes"] != held {
+                    fail(
+                        exit::BAD_ACK,
+                        format!("add: the page holds {detail}, Rust holds {held} nodes"),
+                    );
+                }
+                st(format!(
+                    "ack add ok nodes={} rels={} rtt_ms={:.2}",
+                    detail["nodes"],
+                    detail["relationships"],
+                    self.rtt()
+                ));
                 self.stage = Stage::FitAck;
-                self.sent_at = Some(Instant::now());
-                self.surface.update(cx, |surface, _| surface.fit());
+                self.send(ToPage::Fit { nodes: vec![] }, cx);
             }
             (Stage::FitAck, "fit") => {
                 if !ok {
@@ -296,13 +436,43 @@ impl SelfTest {
                 self.stage = Stage::Moved;
                 // Let fit's zoom animation settle before the synthetic drag.
                 self.after(Duration::from_millis(700), window, cx, |this, _, cx| {
-                    this.surface.update(cx, |surface, _| {
-                        let req_id = surface.next_req();
-                        surface.send(ToJs::SelftestDrag { req_id });
-                    });
+                    this.send(ToPage::SelftestDrag, cx);
                 });
             }
-            (Stage::ThemeOther | Stage::ThemeBack, "theme") => {
+            (Stage::Moved, "selftestDrag") => {
+                let path = detail["path"].as_str().unwrap_or_default();
+                st(format!("ack selftestDrag path={path}"));
+                if path != "dom-events" && !self.options.allow_drag_fallback {
+                    fail(
+                        exit::NO_DRAG,
+                        format!(
+                            "drag: the real DragNodeInteraction onDragEnd did not fire (path={path}); pass --selftest-allow-drag-fallback to accept"
+                        ),
+                    );
+                }
+                let node = detail["node"].as_str().unwrap_or_default();
+                let pinned = self
+                    .surface
+                    .read(cx)
+                    .model()
+                    .node(node)
+                    .and_then(|n| n.pinned);
+                if !self.moved_seen || pinned.is_none() {
+                    fail(
+                        exit::BAD_ACK,
+                        format!(
+                            "the drag of {node} did not reach Rust's model (pinned={pinned:?})"
+                        ),
+                    );
+                }
+                st(format!("moved node={node} pinned={pinned:?}"));
+                // Change the GPUI layout: the side panel widens, the slot narrows.
+                self.resize_from = self.surface.read(cx).page_size().unwrap_or_default();
+                self.panel_wide = true;
+                self.stage = Stage::PanelResize;
+                cx.notify();
+            }
+            (Stage::ThemeOther | Stage::ThemeBack, "setTheme") => {
                 let want = self.theme_for_stage(cx);
                 let want_name = match want.appearance {
                     Appearance::Dark => "dark",
@@ -336,8 +506,48 @@ impl SelfTest {
                     );
                 }
             }
+            (Stage::Reload, "setGraph") => self.check_reload(ok, detail, cx),
             _ => {}
         }
+    }
+
+    /// After the reload, the page must show the graph and selection Rust holds.
+    fn check_reload(&mut self, ok: bool, detail: &Value, cx: &mut Context<Self>) {
+        let surface = self.surface.read(cx);
+        let loads = surface.loads();
+        let model = surface.model();
+        let held = (model.nodes().len(), model.relationships().len());
+        let selection = model.selection().clone();
+        let shown = (
+            detail["nodes"].as_u64().unwrap_or_default() as usize,
+            detail["relationships"].as_u64().unwrap_or_default() as usize,
+        );
+        let shown_selection = Selection {
+            nodes: id_list(&detail["selection"]["nodes"]),
+            relationships: id_list(&detail["selection"]["relationships"]),
+        };
+        if !ok || loads < 2 || shown != held || shown_selection != selection {
+            fail(
+                exit::RELOAD,
+                format!(
+                    "after the reload (loads={loads}) the page shows {shown:?} and {shown_selection:?}; Rust holds {held:?} and {selection:?}"
+                ),
+            );
+        }
+        st(format!(
+            "reload ok loads={loads} nodes={} rels={} selection={:?} rtt_ms={:.2}",
+            shown.0,
+            shown.1,
+            shown_selection.nodes,
+            self.rtt()
+        ));
+        self.stage = Stage::ErrorInCommand;
+        self.send(
+            ToPage::SelftestThrow {
+                asynchronous: false,
+            },
+            cx,
+        );
     }
 
     /// The theme the current theme stage sends: the other one, then the current one.
@@ -435,9 +645,9 @@ impl SelfTest {
                 self.send_theme(cx);
             }
             Stage::Shown => {
-                self.stage = Stage::Offline;
-                self.surface
-                    .update(cx, |surface, _| surface.send(ToJs::OfflineReport));
+                // Reload the page: Rust must send the same graph and selection again.
+                self.stage = Stage::Reload;
+                self.send(ToPage::SelftestReload, cx);
             }
             _ => {}
         }
@@ -544,7 +754,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_codes_match_the_spike() {
+    fn exit_codes_are_distinct_and_extend_the_spike() {
         assert_eq!(
             [
                 exit::PASS,
@@ -554,9 +764,11 @@ mod tests {
                 exit::MISALIGNED,
                 exit::BAD_ACK,
                 exit::OFFLINE,
-                exit::NO_DRAG
+                exit::NO_DRAG,
+                exit::SELECTION,
+                exit::RELOAD,
             ],
-            [0, 2, 3, 4, 5, 6, 7, 8]
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
     }
 
@@ -565,5 +777,25 @@ mod tests {
         assert!(near(100., 102.));
         assert!(near(100., 98.));
         assert!(!near(100., 102.5));
+    }
+
+    #[test]
+    fn the_selftest_graph_is_the_size_the_issue_asks_for() {
+        let graph = page::large_graph(NODES, RELATIONSHIPS);
+        assert_eq!(graph.nodes().len(), 500);
+        assert_eq!(graph.relationships().len(), 1000);
+        assert_ne!(
+            graph.nodes()[SELECTED_BY_RUST].id,
+            graph.nodes()[CLICKED].id
+        );
+    }
+
+    #[test]
+    fn id_lists_read_strings_only() {
+        assert_eq!(
+            id_list(&serde_json::json!(["9007199254740993", 4, "x"])),
+            ["9007199254740993", "x"]
+        );
+        assert!(id_list(&Value::Null).is_empty());
     }
 }
