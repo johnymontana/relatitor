@@ -22,7 +22,7 @@ use super::route::{DatabaseRef, DatabaseTab, Mode, Selected};
 use crate::catalog::CatalogState;
 use crate::engine::Engine;
 use crate::graph::GraphModel;
-use crate::result::ResultSet;
+use crate::query::{QueryFailure, QueryResult};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
 
 /// One open database, for as long as it is open. Ids are never reused within a
@@ -58,18 +58,19 @@ impl OpenState {
     }
 }
 
-/// The last result of a database's query workspace. The query runner (issue
-/// #131) fills it.
+/// The last result of a database's query workspace. The Query tab (issue #23)
+/// fills it when a statement ends; the result views and the history read it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ResultSlot {
     /// Nothing has run yet.
     #[default]
     Empty,
-    /// The statement's result. Boxed: a result set is large beside the other
-    /// variants.
-    Ready(Box<ResultSet>),
-    /// Why the statement did not complete.
-    Failed(SessionError),
+    /// The statement completed: its request, its rows or plan, how long it
+    /// took and the snapshot it ran on. Boxed: a result is large beside the
+    /// other variants.
+    Ready(Box<QueryResult>),
+    /// The statement did not complete: its request and why.
+    Failed(Box<QueryFailure>),
 }
 
 /// One database the window has open. See the module documentation.
@@ -428,11 +429,8 @@ pub fn open_session(engine: &dyn Engine, database: &DatabaseRef) -> Result<Sessi
     open_session_as(engine, database, Mode::ReadOnlySnapshot)
 }
 
-/// Opens `database` in `mode` with `engine`: a snapshot, or read-only following
-/// its writer live, which the engine allows only for a directory store (it
-/// refuses a `.rl` file with [`SessionError::Unsupported`]). Edit mode is refused
-/// with [`SessionError::Unsupported`]: it is not built, and only it may take the
-/// writer lease (ADR-0006).
+/// Opens `database` in `mode` with `engine`, with safe mode on: see
+/// [`open_session_with`].
 ///
 /// This blocks while the store loads: call it off the UI thread.
 pub fn open_session_as(
@@ -440,10 +438,27 @@ pub fn open_session_as(
     database: &DatabaseRef,
     mode: Mode,
 ) -> Result<Session, SessionError> {
+    open_session_with(engine, database, mode, true)
+}
+
+/// Opens `database` in `mode` with `engine` and safe mode on or off: a
+/// snapshot, or read-only following its writer live, which the engine allows only for a directory store (it
+/// refuses a `.rl` file with [`SessionError::Unsupported`]). Edit mode is refused
+/// with [`SessionError::Unsupported`]: it is not built, and only it may take the
+/// writer lease (ADR-0006).
+///
+/// This blocks while the store loads: call it off the UI thread.
+pub fn open_session_with(
+    engine: &dyn Engine,
+    database: &DatabaseRef,
+    mode: Mode,
+    safe_mode: bool,
+) -> Result<Session, SessionError> {
     let location = Location::Path(database.path.clone());
+    let config = |kind| OpenConfig::new(kind).with_safe_mode(safe_mode);
     match mode {
-        Mode::ReadOnlySnapshot => Session::open_snapshot(engine, &location),
-        Mode::ReadOnlyLive => Session::open(engine, &location, OpenConfig::new(SessionKind::Live)),
+        Mode::ReadOnlySnapshot => Session::open(engine, &location, config(SessionKind::Snapshot)),
+        Mode::ReadOnlyLive => Session::open(engine, &location, config(SessionKind::Live)),
         Mode::Editing => Err(SessionError::Unsupported {
             message: "edit mode is not built yet; every store opens read-only (ADR-0006)".into(),
         }),
@@ -635,7 +650,16 @@ mod tests {
             let db = workspace.get_mut(a).unwrap();
             db.set_tab(DatabaseTab::Query);
             db.select(Some(Selected::Node("n1".into())));
-            db.set_result(ResultSlot::Failed(SessionError::Cancelled));
+            db.set_result(ResultSlot::Failed(Box::new(QueryFailure {
+                request: crate::query::QueryRequest {
+                    statement: "RETURN 1".into(),
+                    params: Params::new(),
+                    kind: crate::query::RunKind::Run,
+                    options: RunOptions::default(),
+                },
+                error: SessionError::Cancelled,
+                took: std::time::Duration::ZERO,
+            })));
             let mut graph = GraphModel::new();
             graph.slots_mut().slot("Person");
             assert!(db.set_graph(DatabaseTab::Query, graph.clone()));

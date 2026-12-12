@@ -22,4 +22,5 @@ pub use route::{
 };
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, ResultSlot, Workspace, open_session, open_session_as,
+    open_session_with,
 };

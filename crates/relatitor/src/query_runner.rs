@@ -36,6 +36,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Context, EventEmitter, Task};
+use relatitor_core::query::{self, QueryOutput, QueryRequest};
 use relatitor_core::result::ResultSet;
 use relatitor_core::session::{
     CancelToken, Explained, Params, Pending, RunOptions, Session, SessionError,
@@ -281,6 +282,22 @@ pub fn explain_statement(
     cx: &mut Context<QueryRunner<Explained>>,
 ) -> Result<(), RunRefused> {
     runner.start(cx, || session.explain(statement, params))
+}
+
+/// Sends the Query tab's `request` to `session` through `runner`: Run,
+/// Explain or Profile ([`query::start`]), with a timeout always on (see
+/// [`guarded`]). Values go in as parameters only.
+pub fn run_query(
+    runner: &mut QueryRunner<QueryOutput>,
+    session: &Session,
+    request: QueryRequest,
+    cx: &mut Context<QueryRunner<QueryOutput>>,
+) -> Result<(), RunRefused> {
+    let request = QueryRequest {
+        options: guarded(request.options),
+        ..request
+    };
+    runner.start(cx, || query::start(session, &request))
 }
 
 #[cfg(test)]

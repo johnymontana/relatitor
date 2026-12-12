@@ -1,0 +1,155 @@
+//! What one database's Query tab keeps: its editor, its runners, its
+//! guardrails, its Params rows and what it last said.
+
+use std::time::{Instant, SystemTime};
+
+use gpui::{AppContext as _, Context, Entity, Subscription};
+use relatitor_core::query::{QueryGuardrails, QueryOutput, QueryRequest, ResultSummary, RunKind};
+use relatitor_core::settings::Guardrails;
+use relatitor_core::shell::OpenDatabase;
+
+use super::messages::QueryNotice;
+use super::params::ParamsPanel;
+use super::views::{ResultView, ResultViews};
+use crate::query_runner::{QueryRunner, RunEvent};
+use crate::shell::Shell;
+use crate::ui::code_editor::{CodeEditor, EditorEvent};
+use crate::ui::text_input::{InputEvent, TextInput};
+
+/// The statement a new Query tab starts with.
+pub const DEFAULT_STATEMENT: &str = "MATCH (n) RETURN n LIMIT 25";
+
+/// How many lines the editor shows before it scrolls.
+pub const EDITOR_LINES: usize = 8;
+
+/// Which toolbar pill has its popover open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarPopover {
+    Timeout,
+    SafeMode,
+    RowLimit,
+    Namespace,
+}
+
+/// One database's Query tab. Made the first time the tab shows for an open
+/// database, dropped when the database closes.
+pub struct QueryTab {
+    pub editor: Entity<CodeEditor>,
+    /// Runs the statements: Run, Explain and Profile.
+    pub runner: Entity<QueryRunner<QueryOutput>>,
+    /// Opens the store again for a change of safe mode.
+    pub reopen: Entity<QueryRunner<SystemTime>>,
+    pub params: ParamsPanel,
+    pub guardrails: QueryGuardrails,
+    pub popover: Option<ToolbarPopover>,
+    pub notice: Option<QueryNotice>,
+    pub view: ResultView,
+    #[allow(dead_code)] // Read by the views #24, #25, #27 and #28 build.
+    pub views: ResultViews,
+    /// The statement sent last, as it was sent.
+    pub last_request: Option<QueryRequest>,
+    /// The last result's counts, worked out once when it arrived.
+    pub summary: Option<ResultSummary>,
+    /// The timeout popover's field for a length not in the presets.
+    pub timeout_input: Entity<TextInput>,
+    /// The row limit popover's field for a number not in the presets.
+    pub row_limit_input: Entity<TextInput>,
+    /// Why the value typed in the open popover was refused; the old value
+    /// stays.
+    pub guardrail_error: Option<String>,
+    /// When the statement running now was sent.
+    pub(super) started: Option<Instant>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl QueryTab {
+    /// A Query tab for `db`, with the guardrails from `defaults`.
+    pub fn new(db: &OpenDatabase, defaults: &Guardrails, cx: &mut Context<Shell>) -> Self {
+        let id = db.id();
+        let editor = cx.new(|cx| {
+            let mut editor = CodeEditor::new(cx)
+                .with_text(DEFAULT_STATEMENT)
+                .max_lines(EDITOR_LINES);
+            super::editor::configure(&mut editor, db, cx);
+            editor
+        });
+        let runner = cx.new(|_| QueryRunner::new());
+        let reopen = cx.new(|_| QueryRunner::new());
+        let timeout_input = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder("Other: 45 s, 2 min")
+                .mono(true)
+        });
+        let row_limit_input =
+            cx.new(|cx| TextInput::new(cx).placeholder("Other: 5,000").mono(true));
+        let subscriptions = vec![
+            cx.subscribe(
+                &editor,
+                move |shell, _, event: &EditorEvent, cx| match event {
+                    EditorEvent::Run => shell.run_query(id, RunKind::Run, cx),
+                    EditorEvent::Changed => shell.refresh_query_params(id, cx),
+                },
+            ),
+            cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
+                if *event == RunEvent::Done {
+                    shell.on_query_done(id, cx);
+                }
+                cx.notify();
+            }),
+            // The elapsed time moves while a statement runs.
+            cx.observe(&runner, |_, _, cx| cx.notify()),
+            cx.subscribe(&reopen, move |shell, _, event: &RunEvent, cx| {
+                if *event == RunEvent::Done {
+                    shell.on_reopen_done(id, cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&reopen, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &timeout_input,
+                move |shell, input, event: &InputEvent, cx| {
+                    if *event == InputEvent::Submitted {
+                        let text = input.read(cx).text().to_owned();
+                        shell.apply_query_timeout_text(id, &text, cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &row_limit_input,
+                move |shell, input, event: &InputEvent, cx| {
+                    if *event == InputEvent::Submitted {
+                        let text = input.read(cx).text().to_owned();
+                        shell.apply_query_row_limit_text(id, &text, cx);
+                    }
+                },
+            ),
+        ];
+        let mut params = ParamsPanel::new();
+        let names = relatitor_core::query::parameter_names(DEFAULT_STATEMENT);
+        params.sync_names(&names, cx);
+        Self {
+            editor,
+            runner,
+            reopen,
+            params,
+            guardrails: QueryGuardrails::from_defaults(defaults),
+            popover: None,
+            notice: None,
+            view: ResultView::default(),
+            views: ResultViews::default(),
+            last_request: None,
+            summary: None,
+            timeout_input,
+            row_limit_input,
+            guardrail_error: None,
+            started: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Whether a statement is running or stopping, or the store is being
+    /// opened again.
+    pub fn is_busy(&self, cx: &gpui::App) -> bool {
+        self.runner.read(cx).is_busy() || self.reopen.read(cx).is_busy()
+    }
+}

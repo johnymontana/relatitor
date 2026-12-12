@@ -29,6 +29,9 @@ use crate::icons::Icon;
 use crate::ui::button::Button;
 use crate::ui::empty_state::EmptyState;
 use crate::ui::progress::InlineProgress;
+pub(super) use query::{
+    QueryTabs, prepare as prepare_query, register_actions as register_query_actions,
+};
 
 /// The content of `tab` for the database showing, or the state it is in.
 pub fn content(

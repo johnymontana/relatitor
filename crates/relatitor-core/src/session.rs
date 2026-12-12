@@ -13,6 +13,13 @@
 //! A statement's values always travel as [`Params`]. No function here takes
 //! a statement with values written into its text.
 //!
+//! Safe mode is fixed when a store is opened (ADR-0048). A statement whose
+//! [`RunOptions::safe_mode`] differs from the session's opens the store again
+//! first; [`Session::set_safe_mode`] does the same on purpose. The app always
+//! passes [`Session::safe_mode`] in its options, so only `set_safe_mode` opens
+//! a store again, and the user is told the snapshot was refreshed.
+//! [`Session::snapshot_time`] says when the store was last loaded.
+//!
 //! ```
 //! use relatitor_core::engine::RelateEngine;
 //! use relatitor_core::result::Value;
@@ -35,7 +42,7 @@ mod store;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub use cancel::CancelToken;
 pub use error::{Rejection, SessionError};
@@ -57,7 +64,26 @@ pub struct Session {
     kind: SessionKind,
     jobs: Option<Sender<Job>>,
     state: Arc<Mutex<WorkerState>>,
+    /// Safe mode and the load time, as the session thread last saw them.
+    info: Arc<Mutex<SessionInfo>>,
     worker: Option<JoinHandle<()>>,
+}
+
+/// What the session thread last saw of its store: refreshed after every
+/// statement, so an implicit reopen shows here too.
+#[derive(Debug, Clone, Copy)]
+struct SessionInfo {
+    safe_mode: bool,
+    loaded_at: SystemTime,
+}
+
+impl SessionInfo {
+    fn of(engine: &dyn EngineSession) -> Self {
+        Self {
+            safe_mode: engine.safe_mode(),
+            loaded_at: engine.loaded_at(),
+        }
+    }
 }
 
 impl Session {
@@ -134,6 +160,7 @@ impl Session {
 
     fn start(engine: &dyn Engine, store: Store, config: OpenConfig) -> Result<Self, SessionError> {
         let opened = engine.open(&store, config)?;
+        let info = Arc::new(Mutex::new(SessionInfo::of(opened.as_ref())));
         let (jobs, inbox) = mpsc::channel();
         let state = Arc::new(Mutex::new(WorkerState::default()));
         let worker_state = Arc::clone(&state);
@@ -148,6 +175,7 @@ impl Session {
             kind: config.kind,
             jobs: Some(jobs),
             state,
+            info,
             worker: Some(worker),
         })
     }
@@ -160,6 +188,35 @@ impl Session {
     /// How this session holds its store.
     pub fn kind(&self) -> SessionKind {
         self.kind
+    }
+
+    /// Whether safe mode is on for the store as it is open now. Pass it in
+    /// [`RunOptions::safe_mode`] so a statement does not reopen the store.
+    pub fn safe_mode(&self) -> bool {
+        self.info().safe_mode
+    }
+
+    /// When the store was last loaded: when the session opened it, or opened
+    /// it again for a change of safe mode. A snapshot holds the store as it
+    /// was then.
+    pub fn snapshot_time(&self) -> SystemTime {
+        self.info().loaded_at
+    }
+
+    /// Turns safe mode on or off by opening the store again on the session's
+    /// thread, and returns at once. For a snapshot this loads the store as it
+    /// is now; the result is the new load time. It runs after the statements
+    /// already sent. A store in memory and a writer refuse it with
+    /// [`SessionError::Unsupported`] (ADR-0048).
+    pub fn set_safe_mode(&self, on: bool) -> Pending<SystemTime> {
+        self.submit(move |engine, _| {
+            engine.reopen(on)?;
+            Ok(engine.loaded_at())
+        })
+    }
+
+    fn info(&self) -> SessionInfo {
+        *self.info.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `statement` with `params` on the session's thread and returns at
@@ -215,11 +272,19 @@ impl Session {
         let (reply, result) = mpsc::channel();
         let cancel = CancelToken::new();
         let token = cancel.clone();
+        let info = Arc::clone(&self.info);
         let job = Job {
             cancel: cancel.clone(),
             work: Box::new(move |step| {
                 let outcome = match step {
-                    Step::Run(engine) => work(engine, &token),
+                    Step::Run(engine) => {
+                        let outcome = work(engine, &token);
+                        // Before the reply, so a caller that waited sees the
+                        // store as the statement left it.
+                        *info.lock().unwrap_or_else(PoisonError::into_inner) =
+                            SessionInfo::of(engine);
+                        outcome
+                    }
                     Step::Skip(err) => Err(err),
                 };
                 // The caller may have dropped its `Pending`; that is fine.

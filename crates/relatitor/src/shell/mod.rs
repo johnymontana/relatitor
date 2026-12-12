@@ -47,10 +47,10 @@ use gpui::{
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::graph::GraphModel;
 use relatitor_core::session::Session;
-use relatitor_core::settings::SettingsStore;
+use relatitor_core::settings::{Guardrails, SettingsStore};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, Rect, RightPanel, Route, SIDEBAR,
-    Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session,
+    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenState, Rect, RightPanel, Route,
+    SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session_with,
 };
 
 use crate::theme::ActiveTheme;
@@ -149,6 +149,8 @@ pub struct Shell {
     status: status_bar::StatusBar,
     /// Recently opened stores, most recent first (`open.rs`, ADR-0037).
     recents: Vec<PathBuf>,
+    /// The Query tab of each open database (issue #23).
+    query: tabs::QueryTabs,
 }
 
 impl Shell {
@@ -199,6 +201,7 @@ impl Shell {
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
+            query: tabs::QueryTabs::new(),
         };
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
@@ -292,7 +295,10 @@ impl Shell {
         }
         let id = self.route.workspace_mut().begin_open(database.clone());
         let path = database.path().to_path_buf();
-        let opening = cx.background_spawn(async move { open_session(&RelateEngine, &database) });
+        let safe_mode = self.default_guardrails().safe_mode;
+        let opening = cx.background_spawn(async move {
+            open_session_with(&RelateEngine, &database, Mode::ReadOnlySnapshot, safe_mode)
+        });
         cx.spawn(async move |this, cx| {
             let mut result = Some(opening.await);
             let unwanted = this
@@ -320,6 +326,16 @@ impl Shell {
         id
     }
 
+    /// The guardrails a new Query tab starts with: the saved defaults, or the
+    /// built-in ones when there is no settings store.
+    pub(crate) fn default_guardrails(&self) -> Guardrails {
+        self.persist
+            .store
+            .as_ref()
+            .map(|store| store.load_app().default_guardrails)
+            .unwrap_or_default()
+    }
+
     /// Closes database `id`: drops its graph surface, shows it as closing, and
     /// drops its session off the UI thread, which cancels a running statement and
     /// releases the store; then removes it. If it was showing, the next open
@@ -328,6 +344,7 @@ impl Shell {
         if self.route.workspace().get(id).is_none() {
             return;
         }
+        self.query.drop_for(id);
         self.surfaces.drop_for(id);
         cx.notify();
         self.overview.drop_for(id);
@@ -553,6 +570,7 @@ impl Render for Shell {
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
         self.prepare_surface(window, cx);
+        tabs::prepare_query(self, window, cx);
         let centre = match self.route.scope() {
             Scope::Database => pages::database(self, window, cx).into_any_element(),
             Scope::Fleet => pages::fleet(self, cx).into_any_element(),

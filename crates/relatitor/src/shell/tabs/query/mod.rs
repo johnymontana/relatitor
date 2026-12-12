@@ -1,0 +1,640 @@
+//! The Query tab (issue #23): Cypher in, run under visible guardrails, the
+//! result out as a graph, a table, a plan or raw JSON (ADR-0031, ADR-0048).
+//!
+//! ```text
+//! ┌ toolbar: Run · Explain · Profile · Params   Timeout · Safe mode · Rows · ns ┐
+//! │ editor (8 lines)                                                           │
+//! │ params panel, when open                                                    │
+//! │ notice line, when there is something to say                                │
+//! │ Graph  Table  Plan  Raw                                                    │
+//! │ the selected result view                                                   │
+//! └ status line: rows · nodes · relationships · time, and the truncation note ─┘
+//! ```
+//!
+//! Each open database has its own [`QueryTab`], made the first time its Query
+//! tab shows ([`prepare`]) and dropped when it closes. A statement runs through
+//! the tab's query runner, off the UI thread; Run becomes Stop while it runs,
+//! and a second statement is refused, not queued (#156). Everything the
+//! statement needs is built in the core: the parameters from the Params rows,
+//! the guardrails, the PROFILE keyword (`relatitor_core::query`). The app never
+//! builds Cypher, and reads errors by their type, never their text.
+//!
+//! Safe mode belongs to the session, since changing it opens the store again
+//! ([`Shell::set_query_safe_mode`]); every statement runs with the session's
+//! current setting, so nothing else reopens it.
+//!
+//! The seams for the next issues: the result views in [`views`] (#24, #25, #27,
+//! #28), `history.rs` (#29), `editor.rs` (completion, #22), `namespace.rs`
+//! (#35), and [`Shell::open_in_query`], which loads a statement without running
+//! it (the history, the Overview findings).
+
+mod actions;
+mod editor;
+mod history;
+mod messages;
+mod namespace;
+mod params;
+mod state;
+mod status_line;
+mod toolbar;
+mod views;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use relatitor_core::cypher;
+use relatitor_core::query::{
+    self, QueryFailure, QueryRequest, QueryResult, ResultSummary, RunKind, param_row,
+    parameter_names, params_from_rows, parse_row_limit, parse_timeout,
+};
+use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
+
+pub use actions::register_actions;
+use actions::{ExplainStatement, ProfileStatement, StopStatement};
+#[allow(unused_imports)] // The next wave's views and tests name these.
+pub use messages::QueryNotice;
+pub use state::{QueryTab, ToolbarPopover};
+#[allow(unused_imports)]
+pub use views::ResultView;
+
+use crate::icons::Icon;
+use crate::query_runner::{RunState, run_query};
+use crate::shell::Shell;
+use crate::theme::ActiveTheme;
+use crate::ui::code_editor::SyntaxError;
+use crate::ui::empty_state::EmptyState;
+use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
+
+/// The Query tab of every open database that has shown it.
+#[derive(Default)]
+pub struct QueryTabs {
+    by_database: HashMap<DatabaseId, QueryTab>,
+}
+
+impl QueryTabs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: DatabaseId) -> Option<&QueryTab> {
+        self.by_database.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: DatabaseId) -> Option<&mut QueryTab> {
+        self.by_database.get_mut(&id)
+    }
+
+    /// Drops database `id`'s Query tab. Dropping its runner cancels a
+    /// statement still running.
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.by_database.remove(&id);
+    }
+}
+
+/// Makes the Query tab of the database showing, if it is open and showing
+/// its Query tab and has none yet. Called before the shell draws.
+pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
+    if shell.route.scope() != Scope::Database {
+        return;
+    }
+    let Some(db) = shell.route.workspace().active() else {
+        return;
+    };
+    if db.state() != &OpenState::Open || db.tab() != DatabaseTab::Query {
+        return;
+    }
+    let id = db.id();
+    shell.ensure_query_tab(id, cx);
+}
+
+/// The Query tab of the database showing. Before its [`QueryTab`] exists it
+/// draws the graph surface when the Query graph has nodes, as the debug start
+/// word `sample` makes it, and otherwise the empty state.
+pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    let Some((id, tab)) = shell
+        .route()
+        .workspace()
+        .active()
+        .and_then(|db| Some((db.id(), shell.query.get(db.id())?)))
+    else {
+        return super::graph_or(shell, DatabaseTab::Query, || {
+            super::not_built(DatabaseTab::Query)
+        });
+    };
+    let theme = cx.theme().clone();
+    let shell_entity = cx.entity().downgrade();
+    let selected = ResultView::ALL
+        .iter()
+        .position(|view| *view == tab.view)
+        .unwrap_or(0);
+    let result_tabs = ResultView::ALL
+        .iter()
+        .fold(
+            TabBar::new("result-tabs", TabBarKind::Secondary),
+            |bar, view| bar.tab(Tab::new(view.title()).icon(view.icon())),
+        )
+        .selected(selected)
+        .on_select(move |index, _, cx| {
+            if let Some(view) = ResultView::ALL.get(*index).copied() {
+                shell_entity
+                    .update(cx, |shell, cx| shell.show_result_view(id, view, cx))
+                    .ok();
+            }
+        });
+    let slot = shell
+        .route()
+        .workspace()
+        .get(id)
+        .map_or(&ResultSlot::Empty, |db| db.result());
+    let result = match slot {
+        ResultSlot::Ready(result) => views::render(tab.view, shell, id, result, window, cx),
+        ResultSlot::Failed(failure) => super::graph_or(shell, DatabaseTab::Query, || {
+            crate::shell::pages::placeholder(
+                EmptyState::new(
+                    Icon::Warning,
+                    format!("{} did not complete", failure.request.kind.title()),
+                )
+                .message("The notice above the result says why."),
+            )
+        }),
+        ResultSlot::Empty => super::graph_or(shell, DatabaseTab::Query, || {
+            crate::shell::pages::placeholder(
+                EmptyState::new(Icon::Code, "Run a statement to see its result")
+                    .message("Run with ⌘↵ in the editor, or the Run button. Explain plans it without running it."),
+            )
+        }),
+    };
+    div()
+        .id("query-tab")
+        .debug_selector(|| "query-tab".into())
+        .size_full()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .on_action(cx.listener(move |shell, _: &ExplainStatement, _, cx| {
+            shell.run_query(id, RunKind::Explain, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &ProfileStatement, _, cx| {
+            shell.run_query(id, RunKind::Profile, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &StopStatement, _, cx| shell.stop_query(id, cx)))
+        .child(toolbar::toolbar(shell, id, tab, cx))
+        .child(
+            div()
+                .debug_selector(|| "query-editor".into())
+                .flex_none()
+                .bg(theme.raised)
+                .border_b_1()
+                .border_color(theme.line)
+                .child(tab.editor.clone()),
+        )
+        .when(tab.params.is_open(), |this| {
+            this.child(params::panel(id, &tab.params, cx))
+        })
+        .when_some(tab.notice.as_ref(), |this, notice| {
+            this.child(messages::notice_line(notice, &theme))
+        })
+        .child(
+            div()
+                .flex_none()
+                .px(px(12.))
+                .pt(px(6.))
+                .bg(theme.ground)
+                .child(result_tabs),
+        )
+        .child(div().flex_1().min_h_0().child(result))
+        .child(status_line::render(shell, id, tab, cx))
+        .into_any_element()
+}
+
+/// The parameter rows for `params`, in name order.
+#[cfg_attr(not(test), allow(dead_code))] // open_in_query's first callers are #18 and #29.
+fn rows_for(params: &Params) -> Vec<query::ParamRow> {
+    params
+        .iter()
+        .map(|(name, value)| param_row(name, value))
+        .collect()
+}
+
+impl Shell {
+    /// Makes database `id`'s Query tab if it has none, when it is open.
+    fn ensure_query_tab(&mut self, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
+        if self.query.get(id).is_some() {
+            return true;
+        }
+        let defaults = self.default_guardrails();
+        let Some(db) = self
+            .route
+            .workspace()
+            .get(id)
+            .filter(|db| db.state() == &OpenState::Open)
+        else {
+            return false;
+        };
+        let tab = QueryTab::new(db, &defaults, cx);
+        self.query.by_database.insert(id, tab);
+        true
+    }
+
+    /// Loads `statement` and `params` into database `id`'s Query tab and shows
+    /// it, without running anything. For the history (#29) and the Overview
+    /// findings (#18).
+    #[cfg_attr(not(test), allow(dead_code))] // #18 and #29 are its first callers.
+    pub fn open_in_query(
+        &mut self,
+        id: DatabaseId,
+        statement: String,
+        params: Params,
+        cx: &mut Context<Shell>,
+    ) {
+        if !self.ensure_query_tab(id, cx) {
+            return;
+        }
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.editor
+                .update(cx, |editor, cx| editor.set_text(&statement, cx));
+            tab.params.set_rows(&rows_for(&params), cx);
+            let names = parameter_names(&statement);
+            tab.params.sync_names(&names, cx);
+            tab.params.set_open(!params.is_empty() || !names.is_empty());
+            tab.notice = None;
+        }
+        if self.route.workspace_mut().activate(id) {
+            self.route.show_database();
+        }
+        self.select_tab(DatabaseTab::Query, cx);
+    }
+
+    /// Runs, explains or profiles the statement in database `id`'s editor. A
+    /// second statement while one runs, or while the store reopens, is refused
+    /// with a notice. A parameter with no value is reported and nothing is
+    /// sent.
+    pub(crate) fn run_query(&mut self, id: DatabaseId, kind: RunKind, cx: &mut Context<Shell>) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        if tab.is_busy(cx) {
+            self.set_query_notice(id, Some(messages::busy_notice()), cx);
+            return;
+        }
+        let statement = tab.editor.read(cx).text().to_owned();
+        if statement.trim().is_empty() {
+            self.set_query_notice(id, Some(messages::empty_statement_notice()), cx);
+            return;
+        }
+        let rows = tab.params.to_rows(cx);
+        let params = match params_from_rows(&rows) {
+            Ok(params) => params,
+            Err((at, err)) => {
+                let name = rows
+                    .get(at)
+                    .map(|row| row.clean_name().to_owned())
+                    .unwrap_or_default();
+                self.set_query_notice(id, Some(messages::bad_param_notice(at, &name, &err)), cx);
+                return;
+            }
+        };
+        let request = QueryRequest {
+            statement,
+            params,
+            kind,
+            options: tab.guardrails.run_options(session.safe_mode()),
+        };
+        if let Err(missing) = query::check(&request) {
+            let names = parameter_names(&request.statement);
+            if let Some(tab) = self.query.get_mut(id) {
+                tab.params.sync_names(&names, cx);
+                tab.params.set_open(true);
+            }
+            self.set_query_notice(id, Some(messages::missing_params_notice(&missing)), cx);
+            return;
+        }
+        let runner = tab.runner.clone();
+        let editor = tab.editor.clone();
+        let sent = request.clone();
+        let started = runner.update(cx, |r, cx| run_query(r, session, sent, cx));
+        if started.is_err() {
+            self.set_query_notice(id, Some(messages::busy_notice()), cx);
+            return;
+        }
+        editor.update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.last_request = Some(request);
+            tab.started = Some(Instant::now());
+            tab.notice = None;
+            tab.popover = None;
+        }
+        cx.notify();
+    }
+
+    /// Asks database `id`'s running statement to stop. The toolbar shows
+    /// Stopping until the engine returns.
+    pub(crate) fn stop_query(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        if let Some(tab) = self.query.get(id) {
+            tab.runner.update(cx, |r, cx| r.stop(cx));
+        }
+    }
+
+    /// Turns safe mode on or off for database `id` by opening its store again,
+    /// which refreshes the snapshot (ADR-0048). Refused while a statement
+    /// runs.
+    pub(crate) fn set_query_safe_mode(
+        &mut self,
+        id: DatabaseId,
+        on: bool,
+        cx: &mut Context<Shell>,
+    ) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        if tab.is_busy(cx) {
+            self.set_query_notice(id, Some(messages::safe_mode_busy_notice()), cx);
+            return;
+        }
+        if session.safe_mode() == on {
+            return;
+        }
+        let reopen = tab.reopen.clone();
+        let started = reopen.update(cx, |r, cx| r.start(cx, || session.set_safe_mode(on)));
+        let notice = match started {
+            Ok(()) => messages::reopening_notice(on),
+            Err(_) => messages::safe_mode_busy_notice(),
+        };
+        self.set_query_notice(id, Some(notice), cx);
+    }
+
+    /// The store of database `id` was opened again, or could not be.
+    fn on_reopen_done(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let state = tab.reopen.read(cx).state().clone();
+        tab.reopen.update(cx, |r, _| r.take_result());
+        let on = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .is_some_and(|s| s.safe_mode());
+        let notice = match state {
+            RunState::Finished { .. } => messages::refreshed_notice(on),
+            RunState::Failed(err) => messages::safe_mode_failed_notice(&err),
+            RunState::TimedOut { limit } => {
+                messages::safe_mode_failed_notice(&SessionError::TimedOut { limit })
+            }
+            RunState::Cancelled => messages::safe_mode_failed_notice(&SessionError::Cancelled),
+            RunState::Idle | RunState::Running { .. } | RunState::Stopping { .. } => return,
+        };
+        self.set_query_notice(id, Some(notice), cx);
+    }
+
+    /// Database `id`'s statement ended: keeps the result or the failure in the
+    /// workspace, picks the view, says what went wrong, and tells the views and
+    /// the history.
+    fn on_query_done(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        let Some(tab) = self.query.get(id) else {
+            return;
+        };
+        let Some(request) = tab.last_request.clone() else {
+            return;
+        };
+        let state = tab.runner.read(cx).state().clone();
+        let output = tab.runner.update(cx, |r, _| r.take_result());
+        let ran_for = tab.started.map_or(Duration::ZERO, |s| s.elapsed());
+        let editor = tab.editor.clone();
+        let snapshot_at = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .map(|s| s.snapshot_time());
+
+        let outcome: Result<QueryResult, QueryFailure> = match (state, output) {
+            (RunState::Finished { took }, Some(output)) => Ok(QueryResult {
+                request,
+                output,
+                took,
+                snapshot_at: snapshot_at.unwrap_or_else(std::time::SystemTime::now),
+            }),
+            (state, _) => Err(QueryFailure {
+                request,
+                error: match state {
+                    RunState::Failed(err) => err,
+                    RunState::TimedOut { limit } => SessionError::TimedOut { limit },
+                    RunState::Cancelled => SessionError::Cancelled,
+                    _ => SessionError::Closed,
+                },
+                took: ran_for,
+            }),
+        };
+
+        // What the tab shows.
+        let (view, summary, notice, syntax) = match &outcome {
+            Ok(result) => (
+                Some(views::default_view(result)),
+                result.output.rows().map(ResultSummary::of),
+                None,
+                None,
+            ),
+            Err(failure) => {
+                let syntax = match &failure.error {
+                    err @ SessionError::Rejected {
+                        reason: Rejection::Invalid,
+                        message,
+                        ..
+                    } => cypher::error_position(&failure.request.statement, err).map(|position| {
+                        SyntaxError {
+                            position,
+                            message: message.clone(),
+                        }
+                    }),
+                    _ => None,
+                };
+                (
+                    None,
+                    None,
+                    Some(messages::notice_for_error(&failure.error)),
+                    syntax,
+                )
+            }
+        };
+        if let Some(tab) = self.query.get_mut(id) {
+            if let Some(view) = view {
+                tab.view = view;
+            }
+            tab.summary = summary;
+            tab.notice = notice;
+            tab.started = None;
+        }
+        editor.update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
+
+        history::record(self, id, outcome.as_ref(), cx);
+        let slot = match outcome {
+            Ok(result) => ResultSlot::Ready(Box::new(result)),
+            Err(failure) => ResultSlot::Failed(Box::new(failure)),
+        };
+        if let Some(db) = self.route.workspace_mut().get_mut(id) {
+            db.set_result(slot);
+        }
+        views::on_result(self, id, cx);
+        cx.notify();
+    }
+
+    fn set_query_notice(
+        &mut self,
+        id: DatabaseId,
+        notice: Option<QueryNotice>,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.notice = notice;
+            cx.notify();
+        }
+    }
+
+    fn update_query_tab(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Shell>,
+        change: impl FnOnce(&mut QueryTab, &mut Context<Shell>),
+    ) {
+        if let Some(tab) = self.query.get_mut(id) {
+            change(tab, cx);
+            cx.notify();
+        }
+    }
+
+    /// The editor of database `id` changed: the Params rows follow its
+    /// `$names`.
+    fn refresh_query_params(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, cx| {
+            let names = parameter_names(tab.editor.read(cx).text());
+            tab.params.sync_names(&names, cx);
+        });
+    }
+
+    fn toggle_query_params(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            let open = !tab.params.is_open();
+            tab.params.set_open(open);
+        });
+    }
+
+    fn add_query_param(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, cx| tab.params.add_row(cx));
+    }
+
+    fn remove_query_param(&mut self, id: DatabaseId, at: usize, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| tab.params.remove_row(at));
+    }
+
+    fn set_query_param_kind(
+        &mut self,
+        id: DatabaseId,
+        at: usize,
+        kind: query::ParamKind,
+        cx: &mut Context<Shell>,
+    ) {
+        self.update_query_tab(id, cx, |tab, _| tab.params.set_kind(at, kind));
+    }
+
+    fn show_result_view(&mut self, id: DatabaseId, view: ResultView, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| tab.view = view);
+    }
+
+    fn toggle_query_popover(
+        &mut self,
+        id: DatabaseId,
+        which: ToolbarPopover,
+        cx: &mut Context<Shell>,
+    ) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.popover = (tab.popover != Some(which)).then_some(which);
+            tab.guardrail_error = None;
+        });
+    }
+
+    fn close_query_popover(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.popover = None;
+            tab.guardrail_error = None;
+        });
+    }
+
+    /// Sets database `id`'s statement timeout. The core refuses zero and too
+    /// long; the timeout cannot be removed (ADR-0048).
+    fn set_query_timeout(&mut self, id: DatabaseId, timeout: Duration, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            match tab.guardrails.with_timeout(timeout) {
+                Ok(guardrails) => {
+                    tab.guardrails = guardrails;
+                    tab.guardrail_error = None;
+                    tab.popover = None;
+                }
+                Err(err) => tab.guardrail_error = Some(err.to_string()),
+            }
+        });
+    }
+
+    /// Reads a timeout typed into the timeout popover. One the core refuses,
+    /// such as an empty field, shows why, and the old timeout stays.
+    fn apply_query_timeout_text(&mut self, id: DatabaseId, text: &str, cx: &mut Context<Shell>) {
+        match parse_timeout(text) {
+            Ok(timeout) => self.set_query_timeout(id, timeout, cx),
+            Err(err) => self.update_query_tab(id, cx, |tab, _| {
+                tab.guardrail_error = Some(err.to_string());
+            }),
+        }
+    }
+
+    fn set_query_row_limit(&mut self, id: DatabaseId, limit: usize, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            match tab.guardrails.with_row_limit(limit) {
+                Ok(guardrails) => {
+                    tab.guardrails = guardrails;
+                    tab.guardrail_error = None;
+                    tab.popover = None;
+                }
+                Err(err) => tab.guardrail_error = Some(err.to_string()),
+            }
+        });
+    }
+
+    fn apply_query_row_limit_text(&mut self, id: DatabaseId, text: &str, cx: &mut Context<Shell>) {
+        match parse_row_limit(text) {
+            Ok(limit) => self.set_query_row_limit(id, limit, cx),
+            Err(err) => self.update_query_tab(id, cx, |tab, _| {
+                tab.guardrail_error = Some(err.to_string());
+            }),
+        }
+    }
+
+    fn set_query_namespace(
+        &mut self,
+        id: DatabaseId,
+        namespace: Namespace,
+        cx: &mut Context<Shell>,
+    ) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.guardrails = tab.guardrails.with_namespace(namespace);
+            tab.popover = None;
+        });
+    }
+
+    /// Database `id`'s Query tab guardrails, for the tests.
+    #[cfg(test)]
+    fn query_guardrails(&self, id: DatabaseId) -> Option<query::QueryGuardrails> {
+        self.query.get(id).map(|tab| tab.guardrails)
+    }
+}
+
+#[cfg(test)]
+mod tests;

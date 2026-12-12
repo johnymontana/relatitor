@@ -1,0 +1,807 @@
+//! The Query tab, headless (issue #23): Run, Explain, Stop, the guardrail
+//! pills, the Params rows and the notices. No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The tests that open a store copy `basic.rl` from `fixtures/out` into a
+//! temporary folder first. CI builds the fixtures and sets
+//! `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips the test
+//! with a message.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::query::{
+    QueryFailure, QueryGuardrails, QueryOutput, QueryRequest, QueryResult, ResultSummary, RunKind,
+};
+use relatitor_core::result::{QueryKind, ResultSet, Timings, Value};
+use relatitor_core::session::{Params, SessionError};
+use relatitor_core::settings::ThemeChoice;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
+};
+
+use super::status_line::status_text;
+use super::*;
+use crate::icons::Icon;
+use crate::query_runner::{POLL_INTERVAL, RunState};
+use crate::shell::{SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+/// A statement that runs until it is stopped. The same as the core's tests.
+const ENDLESS: &str = "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n";
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A temporary folder, removed when dropped. (The app crate has no
+/// `tempfile`.)
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("relatitor-query-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("a temporary folder");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
+/// message, when the fixtures are not built.
+fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join("basic.rl");
+    if !fixture.exists() {
+        let reason = "fixture `basic.rl` has not been built; run scripts/build-fixtures.sh";
+        if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+            panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+        }
+        eprintln!("SKIPPED: {reason}");
+        return None;
+    }
+    let dir = TempFolder::new();
+    let path = dir.path().join("basic.rl");
+    std::fs::copy(&fixture, &path).expect("copy the fixture");
+    Some((dir, path))
+}
+
+/// Opens `path` and shows its Query tab, so its QueryTab is made.
+fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(path), cx)
+    });
+    let started = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let state = shell.read_with(cx, |s, _| {
+            s.workspace().get(id).map(|db| db.state().clone())
+        });
+        if state != Some(OpenState::Opening) {
+            assert_eq!(state, Some(OpenState::Open));
+            break;
+        }
+        assert!(started.elapsed() < PATIENCE, "the store did not open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    cx.run_until_parked();
+    assert!(
+        shell.read_with(cx, |s, _| s.query.get(id).is_some()),
+        "showing Query makes the tab"
+    );
+    id
+}
+
+fn runner_state(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> RunState {
+    shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().runner.read(cx).state().clone()
+    })
+}
+
+fn reopen_busy(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().reopen.read(cx).is_busy()
+    })
+}
+
+fn notice(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<QueryNotice> {
+    shell.read_with(cx, |s, _| s.query.get(id).unwrap().notice.clone())
+}
+
+fn notice_text(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> String {
+    notice(shell, id, cx).map(|n| n.text).unwrap_or_default()
+}
+
+fn slot(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> ResultSlot {
+    shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone())
+}
+
+fn set_statement(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        let editor = s.query.get(id).unwrap().editor.clone();
+        editor.update(cx, |e, cx| e.set_text(text, cx));
+    });
+    cx.run_until_parked();
+}
+
+fn run(shell: &Entity<Shell>, id: DatabaseId, kind: RunKind, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.run_query(id, kind, cx));
+    cx.run_until_parked();
+}
+
+/// Advances the test clock and real time until `until` holds.
+fn settle(cx: &mut VisualTestContext, mut until: impl FnMut(&mut VisualTestContext) -> bool) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if until(cx) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "did not settle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn settle_runner(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> RunState {
+    settle(cx, |cx| !runner_state(shell, id, cx).is_busy());
+    runner_state(shell, id, cx)
+}
+
+/// Puts the focus in database `id`'s editor, inside the Query tab.
+fn focus_editor(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    redraw(shell, cx);
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    cx.update(|window, cx| {
+        let handle = editor.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn showing_query_makes_its_tab_with_the_toolbar_and_pills(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    redraw(&shell, cx);
+    for selector in [
+        "query-tab",
+        "query-toolbar",
+        "query-run",
+        "query-explain",
+        "query-profile",
+        "query-params",
+        "guardrail-timeout",
+        "guardrail-safe-mode",
+        "guardrail-row-limit",
+        "query-namespace",
+        "query-editor",
+        "query-status",
+    ] {
+        assert!(drawn(selector, cx), "{selector} is drawn");
+    }
+    let g = shell.read_with(cx, |s, _| s.query_guardrails(id)).unwrap();
+    assert_eq!(g.timeout, Duration::from_secs(30));
+    assert_eq!(g.row_limit, 1000);
+
+    // Closing the database drops its Query tab.
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).is_none()));
+}
+
+#[gpui::test]
+fn a_missing_parameter_is_reported_and_nothing_runs(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, "RETURN $x AS x", cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
+    let text = notice_text(&shell, id, cx);
+    assert!(text.contains("$x"), "{text}");
+    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().params.is_open()));
+    redraw(&shell, cx);
+    assert!(drawn("query-notice", cx));
+    assert!(drawn("query-params-panel", cx));
+
+    // Explain checks too.
+    run(&shell, id, RunKind::Explain, cx);
+    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
+
+    // With a value in the row the editor made, it runs.
+    shell.update(cx, |s, cx| {
+        let tab = s.query.get_mut(id).unwrap();
+        assert_eq!(tab.params.rows().len(), 1);
+        tab.params.set_kind(0, query::ParamKind::Integer);
+        tab.params.set_rows(
+            &[query::ParamRow {
+                name: "x".into(),
+                kind: query::ParamKind::Integer,
+                text: "7".into(),
+            }],
+            cx,
+        );
+    });
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(result.output.rows().unwrap().rows, [[Value::Integer(7)]]);
+    assert_eq!(result.request.params["x"], Value::Integer(7));
+    assert_eq!(notice(&shell, id, cx), None);
+}
+
+#[gpui::test]
+fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, ENDLESS, cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        runner_state(&shell, id, cx),
+        RunState::Running { .. }
+    ));
+    redraw(&shell, cx);
+    assert!(drawn("query-stop", cx));
+    assert!(!drawn("query-run", cx));
+
+    focus_editor(&shell, id, cx);
+    cx.dispatch_action(StopStatement);
+    cx.run_until_parked();
+    let state = runner_state(&shell, id, cx);
+    assert!(
+        matches!(state, RunState::Stopping { .. } | RunState::Cancelled),
+        "{state:?}"
+    );
+    if matches!(state, RunState::Stopping { .. }) {
+        redraw(&shell, cx);
+        assert!(
+            drawn("query-stopping", cx),
+            "Stopping until the engine returns"
+        );
+    }
+    assert_eq!(settle_runner(&shell, id, cx), RunState::Cancelled);
+    let ResultSlot::Failed(failure) = slot(&shell, id, cx) else {
+        panic!("a stopped statement is a failure");
+    };
+    assert_eq!(failure.error, SessionError::Cancelled);
+    assert_eq!(notice_text(&shell, id, cx), "Stopped.");
+    redraw(&shell, cx);
+    assert!(drawn("query-run", cx));
+}
+
+#[gpui::test]
+fn a_second_run_while_one_runs_is_refused(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, ENDLESS, cx);
+    run(&shell, id, RunKind::Run, cx);
+    let RunState::Running { started } = runner_state(&shell, id, cx) else {
+        panic!("running");
+    };
+    set_statement(&shell, id, "RETURN 1 AS one", cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert_eq!(
+        runner_state(&shell, id, cx),
+        RunState::Running { started },
+        "the first keeps running"
+    );
+    assert_eq!(notice(&shell, id, cx), Some(messages::busy_notice()));
+    run(&shell, id, RunKind::Profile, cx);
+    assert_eq!(runner_state(&shell, id, cx), RunState::Running { started });
+
+    shell.update(cx, |s, cx| s.stop_query(id, cx));
+    assert_eq!(settle_runner(&shell, id, cx), RunState::Cancelled);
+}
+
+#[gpui::test]
+fn safe_mode_changes_only_when_idle_and_says_the_snapshot_was_refreshed(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    let safe_mode = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .unwrap()
+                .session()
+                .unwrap()
+                .safe_mode()
+        })
+    };
+    assert!(safe_mode(&shell, cx));
+
+    // Safe mode refuses an unbounded MATCH, with the typed reason.
+    set_statement(&shell, id, "MATCH (n) RETURN n", cx);
+    run(&shell, id, RunKind::Run, cx);
+    settle_runner(&shell, id, cx);
+    assert_eq!(
+        notice_text(&shell, id, cx),
+        "Safe mode refused this statement: add a LIMIT, or turn safe mode off."
+    );
+
+    // Refused while a statement runs.
+    set_statement(&shell, id, ENDLESS, cx);
+    run(&shell, id, RunKind::Run, cx);
+    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&shell, id, cx),
+        Some(messages::safe_mode_busy_notice())
+    );
+    assert!(!reopen_busy(&shell, id, cx));
+    assert!(safe_mode(&shell, cx), "unchanged");
+    shell.update(cx, |s, cx| s.stop_query(id, cx));
+    settle_runner(&shell, id, cx);
+
+    // Idle: the store opens again and the snapshot is refreshed.
+    let before = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .session()
+            .unwrap()
+            .snapshot_time()
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    settle(cx, |cx| !reopen_busy(&shell, id, cx));
+    assert!(!safe_mode(&shell, cx));
+    assert_eq!(
+        notice(&shell, id, cx),
+        Some(messages::refreshed_notice(false))
+    );
+    assert!(notice_text(&shell, id, cx).contains("snapshot refreshed"));
+    let after = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .session()
+            .unwrap()
+            .snapshot_time()
+    });
+    assert!(after > before);
+
+    // Now it runs, trimmed to the row limit, with the timeout still on.
+    shell.update(cx, |s, cx| s.set_query_row_limit(id, 10, cx));
+    set_statement(&shell, id, "MATCH (n) RETURN n", cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(
+        result.request.options.timeout,
+        Some(Duration::from_secs(30))
+    );
+    assert!(!result.request.options.safe_mode);
+    let rows = result.output.rows().unwrap();
+    assert_eq!(rows.rows.len(), 10);
+    assert!(rows.truncated);
+    assert_eq!(rows.total_rows, 50);
+    redraw(&shell, cx);
+    assert!(drawn("query-truncation", cx));
+    let summary = shell.read_with(cx, |s, _| s.query.get(id).unwrap().summary);
+    assert_eq!(
+        relatitor_core::query::truncation_note(&summary.unwrap()).as_deref(),
+        Some("showing the first 10 of 50")
+    );
+}
+
+#[gpui::test]
+fn a_write_is_refused_read_only_and_a_timeout_reports_itself(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, "CREATE (n)", cx);
+    run(&shell, id, RunKind::Run, cx);
+    settle_runner(&shell, id, cx);
+    assert_eq!(
+        notice_text(&shell, id, cx),
+        "This database is open read-only. Writing needs edit mode (M4)."
+    );
+
+    shell.update(cx, |s, cx| {
+        s.set_query_timeout(id, Duration::from_millis(50), cx)
+    });
+    set_statement(&shell, id, ENDLESS, cx);
+    run(&shell, id, RunKind::Run, cx);
+    let state = settle_runner(&shell, id, cx);
+    assert_eq!(
+        state,
+        RunState::TimedOut {
+            limit: Duration::from_millis(50)
+        }
+    );
+    assert_eq!(
+        notice_text(&shell, id, cx),
+        "Stopped after 50 ms: the statement timeout. Change its length in the timeout pill."
+    );
+}
+
+#[gpui::test]
+fn explain_shows_the_plan_view(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, "MATCH (p:Person) RETURN p LIMIT 5", cx);
+    // The action is handled on the Query tab, so it acts while the focus is
+    // inside it, as it is in the editor.
+    focus_editor(&shell, id, cx);
+    cx.dispatch_action(ExplainStatement);
+    cx.run_until_parked();
+    assert_ne!(
+        runner_state(&shell, id, cx),
+        RunState::Idle,
+        "the action ran"
+    );
+    settle_runner(&shell, id, cx);
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a plan");
+    };
+    assert!(matches!(result.output, QueryOutput::Plan(_)));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().view),
+        ResultView::Plan
+    );
+
+    run(&shell, id, RunKind::Profile, cx);
+    settle_runner(&shell, id, cx);
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("rows");
+    };
+    assert_eq!(result.request.kind, RunKind::Profile);
+    assert!(result.output.plan().is_some_and(|p| p.is_profiled()));
+    assert_eq!(result.output.rows().unwrap().rows.len(), 5);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().view),
+        ResultView::Graph
+    );
+}
+
+#[gpui::test]
+fn open_in_query_fills_the_editor_and_runs_nothing(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    cx.run_until_parked();
+
+    let params = Params::from([("n".to_owned(), Value::Integer(3))]);
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, "RETURN $n AS n, $m AS m".into(), params, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query
+    );
+    let (text, rows, open) = shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        (
+            tab.editor.read(cx).text().to_owned(),
+            tab.params.to_rows(cx),
+            tab.params.is_open(),
+        )
+    });
+    assert_eq!(text, "RETURN $n AS n, $m AS m");
+    assert!(open);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].name, "n");
+    assert_eq!(rows[0].kind, query::ParamKind::Integer);
+    assert_eq!(rows[0].text, "3");
+    assert_eq!(rows[1].name, "m");
+    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
+    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
+}
+
+#[gpui::test]
+fn the_timeout_field_refuses_empty_and_keeps_the_old_timeout(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.toggle_query_popover(id, ToolbarPopover::Timeout, cx)
+    });
+    for text in ["", "0", "soon"] {
+        shell.update(cx, |s, cx| s.apply_query_timeout_text(id, text, cx));
+        let (g, error) = shell.read_with(cx, |s, _| {
+            let tab = s.query.get(id).unwrap();
+            (tab.guardrails, tab.guardrail_error.clone())
+        });
+        assert_eq!(g.timeout, Duration::from_secs(30), "{text:?}");
+        assert!(error.is_some(), "{text:?} is refused");
+    }
+    redraw(&shell, cx);
+    assert!(drawn("guardrail-error", cx));
+    shell.update(cx, |s, cx| s.apply_query_timeout_text(id, "45", cx));
+    let g = shell.read_with(cx, |s, _| s.query_guardrails(id)).unwrap();
+    assert_eq!(g.timeout, Duration::from_secs(45));
+
+    // The row limit field refuses zero too, and keeps a display limit.
+    shell.update(cx, |s, cx| s.apply_query_row_limit_text(id, "0", cx));
+    assert_eq!(
+        shell
+            .read_with(cx, |s, _| s.query_guardrails(id))
+            .unwrap()
+            .row_limit,
+        1000
+    );
+    shell.update(cx, |s, cx| s.apply_query_row_limit_text(id, "5,000", cx));
+    assert_eq!(
+        shell
+            .read_with(cx, |s, _| s.query_guardrails(id))
+            .unwrap()
+            .row_limit,
+        5000
+    );
+}
+
+#[gpui::test]
+fn the_params_rows_follow_the_statement(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    let names = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.query
+                .get(id)
+                .unwrap()
+                .params
+                .to_rows(cx)
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+        })
+    };
+    set_statement(&shell, id, "RETURN $a, $b", cx);
+    assert_eq!(names(&shell, cx), ["a", "b"]);
+    set_statement(&shell, id, "RETURN $b // $c is a comment", cx);
+    assert_eq!(names(&shell, cx), ["b"]);
+}
+
+fn request(kind: RunKind) -> QueryRequest {
+    QueryRequest {
+        statement: "MATCH (n) RETURN n".into(),
+        params: Params::new(),
+        kind,
+        options: QueryGuardrails::default().run_options(true),
+    }
+}
+
+fn rows(n: usize, total: u64) -> ResultSet {
+    ResultSet {
+        columns: Vec::new(),
+        rows: vec![vec![Value::Integer(1)]; n],
+        truncated: total > n as u64,
+        kept_rows: n as u64,
+        total_rows: total,
+        query_kind: QueryKind::Read,
+        timings: Timings::default(),
+        plan: None,
+        notifications: Vec::new(),
+    }
+}
+
+#[test]
+fn the_status_line_says_what_came_back() {
+    let now = SystemTime::now();
+    let running = status_text(
+        &RunState::Running {
+            started: Instant::now(),
+        },
+        Some(Duration::from_millis(1500)),
+        &ResultSlot::Empty,
+        None,
+        Some(now),
+        now,
+    );
+    assert_eq!(running.text, "Running · 1.5 s");
+    assert_eq!(running.icon, Icon::Clock);
+
+    let stopping = status_text(
+        &RunState::Stopping {
+            started: Instant::now(),
+        },
+        Some(Duration::from_millis(40)),
+        &ResultSlot::Empty,
+        None,
+        Some(now),
+        now,
+    );
+    assert_eq!(stopping.text, "Stopping… · 40 ms");
+
+    let set = rows(1000, 52_310);
+    let summary = ResultSummary::of(&set);
+    let loaded = now - Duration::from_secs(300);
+    let ready = ResultSlot::Ready(Box::new(QueryResult {
+        request: request(RunKind::Run),
+        output: QueryOutput::Rows(set),
+        took: Duration::from_millis(41),
+        snapshot_at: loaded,
+    }));
+    let finished = RunState::Finished {
+        took: Duration::from_millis(41),
+    };
+    let text = status_text(&finished, None, &ready, Some(&summary), Some(loaded), now);
+    assert_eq!(text.text, "1,000 rows · 0 nodes · 0 relationships · 41 ms");
+    assert_eq!(
+        text.note.as_deref(),
+        Some("showing the first 1,000 of 52,310")
+    );
+    assert_eq!(text.snapshot, None, "the snapshot open now");
+
+    let refreshed = status_text(&finished, None, &ready, Some(&summary), Some(now), now);
+    assert_eq!(
+        refreshed.snapshot.as_deref(),
+        Some("from an earlier snapshot, loaded 5 min 0 s ago")
+    );
+
+    let failed = ResultSlot::Failed(Box::new(QueryFailure {
+        request: request(RunKind::Explain),
+        error: SessionError::Cancelled,
+        took: Duration::from_millis(12),
+    }));
+    let text = status_text(&RunState::Cancelled, None, &failed, None, Some(now), now);
+    assert_eq!(text.text, "Explain did not complete · 12 ms");
+    for text in [running.text, stopping.text, refreshed.text] {
+        let lower = text.to_lowercase();
+        assert!(
+            !lower.contains("protect") && !lower.contains("memory"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn every_notice_carries_an_icon_and_words() {
+    let errors = [
+        SessionError::Rejected {
+            reason: relatitor_core::session::Rejection::ReadOnly,
+            code: None,
+            message: "x".into(),
+            span: None,
+        },
+        SessionError::Rejected {
+            reason: relatitor_core::session::Rejection::SafeMode,
+            code: None,
+            message: "SafeModeViolation: x".into(),
+            span: None,
+        },
+        SessionError::TimedOut {
+            limit: Duration::from_secs(30),
+        },
+        SessionError::Cancelled,
+        SessionError::Closed,
+        SessionError::Engine {
+            message: "boom".into(),
+        },
+    ];
+    let mut notices: Vec<QueryNotice> = errors.iter().map(messages::notice_for_error).collect();
+    notices.extend([
+        messages::busy_notice(),
+        messages::safe_mode_busy_notice(),
+        messages::refreshed_notice(true),
+        messages::refreshed_notice(false),
+        messages::empty_statement_notice(),
+        messages::safe_mode_failed_notice(&SessionError::Unsupported {
+            message: "memory".into(),
+        }),
+    ]);
+    for notice in notices {
+        assert!(!notice.text.is_empty(), "{notice:?}");
+    }
+    assert_eq!(
+        messages::notice_for_error(&errors[2]).text,
+        "Stopped after 30 s: the statement timeout. Change its length in the timeout pill."
+    );
+    // The safe-mode notice keeps the engine's words only as the detail.
+    assert_eq!(
+        messages::notice_for_error(&errors[1]).detail.as_deref(),
+        Some("SafeModeViolation: x")
+    );
+}
+
+#[test]
+fn the_default_view_follows_the_result() {
+    let explained = QueryResult {
+        request: request(RunKind::Explain),
+        output: QueryOutput::Rows(rows(0, 0)),
+        took: Duration::ZERO,
+        snapshot_at: SystemTime::now(),
+    };
+    assert_eq!(views::default_view(&explained), ResultView::Plan);
+    let table = QueryResult {
+        request: request(RunKind::Run),
+        ..explained.clone()
+    };
+    assert_eq!(views::default_view(&table), ResultView::Table);
+    assert_eq!(
+        ResultView::ALL.map(ResultView::title),
+        ["Graph", "Table", "Plan", "Raw"]
+    );
+}
