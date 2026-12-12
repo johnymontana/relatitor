@@ -356,6 +356,11 @@ fn the_palette_lists_every_action_the_registry_enables(cx: &mut TestAppContext) 
         "database.open",
         "app.show_shortcuts",
         "app.quit",
+        // Registered by other issues' providers and listed with no change
+        // here: the graph's Expand neighbours (#33) and the sidebar's Save
+        // (#34).
+        "graph.expand",
+        "saved_query.save",
     ] {
         assert!(listed.contains(id), "{id} is not in the palette");
     }

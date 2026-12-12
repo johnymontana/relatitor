@@ -36,7 +36,6 @@ use gpui::{
     MouseButton, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::query::RunKind;
-use relatitor_core::session::Params;
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::palette::rank;
 use relatitor_core::shell::{DatabaseRef, DatabaseTab, OpenState, Route, Scope, Selected};
@@ -522,34 +521,15 @@ impl Shell {
     }
 
     /// Loads the query saved as `name` for database `id` into its Query tab,
-    /// with its parameters, without running it.
+    /// with its parameters, without running it: the Query sidebar's own seam
+    /// (issue #34).
     fn load_saved_query(
         &mut self,
         id: relatitor_core::shell::DatabaseId,
         name: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self
-            .route
-            .workspace()
-            .get(id)
-            .and_then(|db| match db.preferences() {
-                relatitor_core::shell::PreferencesState::Loaded(prefs) => prefs
-                    .saved_queries
-                    .iter()
-                    .find(|saved| saved.name == name)
-                    .cloned(),
-                _ => None,
-            })
-        else {
-            return;
-        };
-        let params: Params = saved
-            .parameters
-            .iter()
-            .map(|param| (param.name.clone(), param.value.clone()))
-            .collect();
-        self.open_in_query(id, saved.statement, params, cx);
+        self.open_saved_query(id, name, cx);
     }
 
     /// Shows Settings, scrolled to the keyboard shortcuts.
