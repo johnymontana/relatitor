@@ -13,6 +13,11 @@
 //! nothing is lost. Every page message is re-emitted as a GPUI event, so the owner can
 //! react to clicks, drags and errors; a page error never takes the app down.
 //!
+//! Keyboard (ADR-0010, [`keys`]): a click on the graph gives the page the keyboard.
+//! While it has it, no plain key reaches a GPUI binding, and command shortcuts do.
+//! A plain key the page does not use comes to the owner as
+//! [`FromPage::UnhandledKey`].
+//!
 //! Only macOS hosts the web view so far. On Windows and Linux the surface draws a
 //! labelled placeholder (ADR-0008 lists those hosts as not built), and the model and
 //! the bridge still compile and are unit-tested there.
@@ -21,7 +26,9 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 pub mod bridge;
+pub mod keys;
 pub mod page;
+pub mod probe;
 
 #[cfg(target_os = "macos")]
 mod assets;
@@ -45,7 +52,15 @@ pub struct SurfaceOptions {
     pub selftest: bool,
     /// Self-test only: the page drops one acknowledgement, so the watchdog must fire.
     pub sabotage: bool,
+    /// The key probe (`--key-probe`): the page shows a log of the keys it sees.
+    pub key_probe: bool,
 }
+
+/// A plain key the page left while it had the keyboard, which GPUI kept from its
+/// bindings (ADR-0010). Emitted for logs and probes; to act on such a key, use
+/// [`FromPage::UnhandledKey`], which says what the page made of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedKey(pub String);
 
 /// The options of the self-test, `relatitor --selftest` (see [`selftest`] on macOS).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +137,7 @@ fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
     let config = json!({
         "selftest": options.selftest,
         "sabotage": options.sabotage,
+        "keyProbe": options.key_probe,
         "version": BRIDGE_VERSION,
         "theme": theme,
     });
@@ -154,10 +170,13 @@ pub struct GraphSurface {
     /// The appearance the page was last given.
     page_appearance: Appearance,
     _pump: Option<gpui::Task<()>>,
+    /// Keeps plain keys from GPUI's bindings while the page has the keyboard.
+    _key_guard: Option<gpui::Subscription>,
     _theme: gpui::Subscription,
 }
 
 impl EventEmitter<FromPage> for GraphSurface {}
+impl EventEmitter<BlockedKey> for GraphSurface {}
 
 // The surface's whole API is built here; the main window and the self-test use part of
 // it until the query workspace and editing use the rest.
@@ -195,6 +214,7 @@ impl GraphSurface {
             page_size: None,
             page_appearance: theme.appearance,
             _pump: None,
+            _key_guard: None,
             _theme,
         };
         // The first command the page gets is the graph.
@@ -216,7 +236,18 @@ impl GraphSurface {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
         match host::NativeHost::new(script, page::rgba8(theme.deep), tx, window, cx) {
             Ok(host) => {
+                use gpui::Focusable as _;
+
                 host.set_background(theme.deep, cx);
+                let this = cx.entity().downgrade();
+                self._key_guard = Some(keys::guard(
+                    host.view().focus_handle(cx),
+                    move |keystroke, _, cx| {
+                        let key = BlockedKey(keys::name(keystroke));
+                        this.update(cx, |_, cx| cx.emit(key)).ok();
+                    },
+                    cx,
+                ));
                 self.host = Some(host);
                 self._pump = Some(cx.spawn(async move |this, cx| {
                     while let Some(raw) = rx.next().await {
@@ -388,6 +419,40 @@ impl GraphSurface {
         self.host.as_ref().map(|host| host.assets())
     }
 
+    /// The focus handle that gives the page the keyboard, as a click on the graph
+    /// does. None when there is no web view.
+    pub fn page_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        #[cfg(target_os = "macos")]
+        {
+            use gpui::Focusable as _;
+            self.host.as_ref().map(|host| host.view().focus_handle(cx))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = cx;
+            None
+        }
+    }
+
+    /// Gives the page the keyboard.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(focus) = self.page_focus(cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Whether the page has the keyboard, by GPUI's focus. GPUI keeps the window's
+    /// first responder in step with it (see `host` for the AppKit side).
+    pub fn page_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.page_focus(cx).is_some_and(|f| f.is_focused(window))
+    }
+
+    /// The macOS host, for the self-test and the key probe.
+    #[cfg(target_os = "macos")]
+    fn host(&self) -> Option<&host::NativeHost> {
+        self.host.as_ref()
+    }
+
     /// What a reloaded page needs to show what Rust holds.
     fn state(&self) -> Vec<ToPage> {
         vec![
@@ -463,6 +528,7 @@ impl Render for GraphSurface {
         let slot = self.slot.clone();
         div()
             .id("graph-surface")
+            .key_context(keys::PAGE_CONTEXT)
             .size_full()
             .relative()
             .child(host.view())
@@ -545,6 +611,7 @@ mod tests {
             SurfaceOptions {
                 selftest: true,
                 sabotage: false,
+                key_probe: true,
             },
             &theme,
         );
@@ -556,6 +623,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(config["selftest"], true);
         assert_eq!(config["sabotage"], false);
+        assert_eq!(config["keyProbe"], true);
         assert_eq!(config["version"], BRIDGE_VERSION);
         assert_eq!(config["theme"]["canvas"], theme.canvas);
         assert_eq!(config["theme"]["appearance"], "dark");

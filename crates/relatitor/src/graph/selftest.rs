@@ -14,7 +14,12 @@
 //! switched both ways; the surface is hidden and shown; the page reloads and Rust
 //! sends the same graph and selection again; a deliberate error inside a command and
 //! another outside any command each come back as an error message while the app
-//! carries on; the page made no request outside the app.
+//! carries on; the page made no request outside the app; and the keyboard stages
+//! (ADR-0010): with the page focused Backspace fires no GPUI action and Cmd-J does,
+//! with a GPUI element focused both fire, plus findings for the open items
+//! (`preventDefault`, typing and Cmd-Z, Cmd-C, Cmd-V in an in-page text field, a
+//! right click). The keyboard stages post NSEvents to the app's own event queue; the
+//! window must be the key window.
 //!
 //! Exit codes:
 //!
@@ -30,6 +35,7 @@
 //! | 8 | the real drag handler did not fire |
 //! | 9 | a selection did not match between Rust and the page |
 //! | 10 | the reloaded page does not show what Rust holds |
+//! | 11 | a keyboard stage failed, or the window is not the key window |
 //!
 //! The spike's inspector and draw-mode stages are not ported: the app has no inspector
 //! yet, and drawing relationships belongs to editing.
@@ -62,6 +68,7 @@ pub mod exit {
     pub const NO_DRAG: i32 = 8;
     pub const SELECTION: i32 = 9;
     pub const RELOAD: i32 = 10;
+    pub const KEYS: i32 = 11;
 }
 
 /// How far the web view may be from its slot, in logical pixels.
@@ -94,7 +101,31 @@ enum Stage {
     ErrorInCommand,
     ErrorOutside,
     Offline,
+    Keys,
     Done,
+}
+
+/// The key context of the self-test window's root, where the probe binds Backspace:
+/// a plain key bound in a context above the graph, the case ADR-0010 is about.
+const ROOT_CONTEXT: &str = "SelftestRoot";
+
+gpui::actions!(selftest_keys, [ProbeErase, ProbeShortcut]);
+
+/// What the key stages have seen on the GPUI side.
+#[derive(Clone, Debug, Default)]
+struct KeyCounts {
+    /// `ProbeErase` (Backspace, bound in [`ROOT_CONTEXT`]) actions.
+    erase: usize,
+    /// `ProbeShortcut` (Cmd-J, bound with no context) actions.
+    shortcut: usize,
+    /// Plain keys the page left and the guard kept from GPUI's bindings.
+    blocked: Vec<String>,
+    /// `unhandledKey` messages from the page.
+    unhandled: Vec<String>,
+    /// `contextMenu` messages from the page.
+    context_menus: usize,
+    /// Keystrokes GPUI dispatched (those the guard stopped are not among them).
+    gpui: Vec<String>,
 }
 
 fn st(line: impl AsRef<str>) {
@@ -160,7 +191,14 @@ struct SelfTest {
     /// The page reported the drag before acknowledging it.
     moved_seen: bool,
     recheck: Option<Task<()>>,
+    /// A GPUI element that takes the keyboard in the key stages.
+    probe_focus: gpui::FocusHandle,
+    keys: KeyCounts,
+    /// Key stages waiting for the page's answer to `keyProbe` or `keyReport`.
+    waiting: Vec<(&'static str, futures::channel::oneshot::Sender<Value>)>,
     _events: Subscription,
+    _blocked: Subscription,
+    _dispatched: Subscription,
     _appearance: Subscription,
 }
 
@@ -174,12 +212,23 @@ impl SelfTest {
         let surface_options = SurfaceOptions {
             selftest: true,
             sabotage: options.sabotage,
+            key_probe: false,
         };
         let graph = page::large_graph(NODES, RELATIONSHIPS);
         let surface = cx.new(|cx| GraphSurface::new(surface_options, graph, window, cx));
         let events = cx.subscribe_in(&surface, window, |this, _, msg, window, cx| {
             this.on_message(msg, window, cx)
         });
+        let blocked = cx.subscribe(&surface, |this, _, key: &super::BlockedKey, _| {
+            this.keys.blocked.push(key.0.clone());
+        });
+        let dispatched = cx.observe_keystrokes(|this, event, _, _| {
+            this.keys.gpui.push(super::keys::name(&event.keystroke));
+        });
+        cx.bind_keys([
+            gpui::KeyBinding::new("backspace", ProbeErase, Some(ROOT_CONTEXT)),
+            gpui::KeyBinding::new("cmd-j", ProbeShortcut, None),
+        ]);
 
         let timeout = options.timeout;
         cx.spawn(async move |this, cx| {
@@ -203,7 +252,12 @@ impl SelfTest {
             resize_from: (0., 0.),
             moved_seen: false,
             recheck: None,
+            probe_focus: cx.focus_handle(),
+            keys: KeyCounts::default(),
+            waiting: Vec::new(),
             _events: events,
+            _blocked: blocked,
+            _dispatched: dispatched,
             _appearance: crate::theme::observe_system_appearance(window),
         }
     }
@@ -315,8 +369,17 @@ impl SelfTest {
                 self.check_alignment(false, window, cx);
             }
             FromPage::Resources { origin, names } if stage == Stage::Offline => {
-                self.check_offline(origin, names, cx)
+                self.check_offline(origin, names, window, cx)
             }
+            FromPage::UnhandledKey { key, modifiers, .. } => {
+                let name = if modifiers.is_command() {
+                    format!("cmd-{key}")
+                } else {
+                    key.clone()
+                };
+                self.keys.unhandled.push(name);
+            }
+            FromPage::ContextMenu { .. } => self.keys.context_menus += 1,
             _ => {}
         }
     }
@@ -387,6 +450,14 @@ impl SelfTest {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(i) = self.waiting.iter().position(|(name, _)| *name == cmd) {
+            let (_, tx) = self.waiting.remove(i);
+            if !ok {
+                fail(exit::KEYS, format!("{cmd} ack not ok: {detail}"));
+            }
+            tx.send(detail.clone()).ok();
+            return;
+        }
         match (self.stage, cmd) {
             (Stage::SelectFromRust, "setSelection") => {
                 let want = self.node_id(SELECTED_BY_RUST, cx);
@@ -674,7 +745,13 @@ impl SelfTest {
         );
     }
 
-    fn check_offline(&mut self, origin: &str, names: &[String], cx: &mut Context<Self>) {
+    fn check_offline(
+        &mut self,
+        origin: &str,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let prefix = super::assets::origin_prefix();
         let surface = self.surface.read(cx);
         let Some(assets) = surface.assets() else {
@@ -701,6 +778,11 @@ impl SelfTest {
         st(format!(
             "offline ok origin={origin} served={served:?} asset404=0 blockedNav=0 cspViolations=0 perfResources(uninformative in WKWebView)={names:?}"
         ));
+        self.stage = Stage::Keys;
+        self.run_key_stages(window, cx);
+    }
+
+    fn finish(&mut self) {
         self.stage = Stage::Done;
         let rss = std::process::Command::new("ps")
             .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -713,6 +795,359 @@ impl SelfTest {
         ));
         st("PASS");
         std::process::exit(exit::PASS);
+    }
+}
+
+/// The key stages (ADR-0010). Every key and click is an NSEvent posted to the app's
+/// own event queue (in-process input, see `host::NativeHost::post_key`): it takes the
+/// path a real key takes once AppKit has it, but it is not a key from the keyboard,
+/// and input methods are not involved. The lines say so.
+impl SelfTest {
+    fn run_key_stages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::host::{KEY_C, KEY_J, KEY_V, KEY_Z, SyntheticKey as Key};
+
+        let cmd = |code, chars| Key::letter(code, chars).with_command();
+        cx.spawn_in(window, async move |this, cx| {
+            // AppKit sends key events to the key window only.
+            let key_window = this
+                .update_in(cx, |this, window, cx| {
+                    if !this.host_check(cx, |h| h.window_is_key()) {
+                        cx.activate(true);
+                        window.activate_window();
+                    }
+                })
+                .is_ok();
+            pause(cx, 500).await;
+            if !key_window || !read(&this, cx, |this, cx| this.host_check(cx, |h| h.window_is_key()))
+            {
+                fail(
+                    exit::KEYS,
+                    "keys: the self-test window is not the key window, so posted keys cannot reach it; run it with nothing else taking the keyboard",
+                );
+            }
+
+            // The page takes the keyboard, as a click on the graph gives it.
+            this.update_in(cx, |this, window, cx| {
+                this.surface
+                    .update(cx, |surface, cx| surface.focus_page(window, cx))
+            })
+            .ok();
+            pause(cx, 400).await;
+            let (gpui_says, appkit_says) = this
+                .update_in(cx, |this, window, cx| {
+                    (
+                        this.surface.read(cx).page_has_focus(window, cx),
+                        this.host_check(cx, |h| h.page_is_first_responder()),
+                    )
+                })
+                .unwrap_or_default();
+            if !gpui_says || !appkit_says {
+                fail(
+                    exit::KEYS,
+                    format!(
+                        "keys: the page did not take the keyboard (GPUI focus={gpui_says}, AppKit first responder={appkit_says})"
+                    ),
+                );
+            }
+            st("keys page has the keyboard gpuiFocus=true firstResponder=page input=in-process");
+
+            // 1. Backspace in the page fires no GPUI action.
+            call(&this, cx, ToPage::KeyProbe { field: false, prevent_default: false }).await;
+            let before = counts(&this, cx);
+            press(&this, cx, Key::BACKSPACE);
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            let erased = after.erase - before.erase;
+            st(format!(
+                "keys page backspace pageSaw={} unhandledKey={} gpuiGotItBack={} gpuiActions={erased}",
+                page_saw(&report, "Backspace"),
+                after.unhandled.len() > before.unhandled.len(),
+                after.blocked.len() > before.blocked.len(),
+            ));
+            if !page_saw(&report, "Backspace") {
+                fail(exit::KEYS, format!("keys: the page never saw Backspace: {report}"));
+            }
+            if erased != 0 {
+                fail(exit::KEYS, "keys: Backspace in the page fired a GPUI action");
+            }
+
+            // 2. A command shortcut from the page reaches GPUI.
+            let before = counts(&this, cx);
+            press(&this, cx, cmd(KEY_J, "j"));
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            let fired = after.shortcut - before.shortcut;
+            st(format!(
+                "keys page cmd-j gpuiActions={fired} pageSaw={}",
+                page_saw(&report, "j")
+            ));
+            if fired != 1 {
+                fail(exit::KEYS, format!("keys: Cmd-J from the page fired {fired} GPUI actions, not 1"));
+            }
+
+            // 3. Open item: does preventDefault in the page keep a key from GPUI?
+            call(&this, cx, ToPage::KeyProbe { field: false, prevent_default: true }).await;
+            let before = counts(&this, cx);
+            press(&this, cx, Key::X);
+            pause(cx, 700).await;
+            press(&this, cx, cmd(KEY_J, "j"));
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            st(format!(
+                "keys finding preventDefault plain: pagePrevented={} gpuiGotItBack={}",
+                page_prevented(&report, "x"),
+                after.blocked.len() > before.blocked.len(),
+            ));
+            st(format!(
+                "keys finding preventDefault command: pageSaw={} pagePrevented={} gpuiAction={}",
+                page_saw(&report, "j"),
+                page_prevented(&report, "j"),
+                after.shortcut > before.shortcut,
+            ));
+
+            // 4. Open items: typing, Backspace, Cmd-Z, Cmd-C and Cmd-V in an in-page
+            // text field. The caret is collapsed for Cmd-C, so nothing is copied, and
+            // the page cancels the paste, so the clipboard is neither read nor changed.
+            call(&this, cx, ToPage::KeyProbe { field: true, prevent_default: false }).await;
+            pause(cx, 300).await;
+            let before = counts(&this, cx);
+            for key in [Key::A, Key::B, Key::BACKSPACE] {
+                press(&this, cx, key);
+                pause(cx, 300).await;
+            }
+            pause(cx, 400).await;
+            let typed = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            st(format!(
+                "keys field typing value={} gpuiActions={} gpuiGotKeysBack={} unhandledKey={}",
+                typed["field"],
+                after.erase - before.erase,
+                after.blocked.len() - before.blocked.len(),
+                after.unhandled.len() - before.unhandled.len(),
+            ));
+            if after.erase != before.erase {
+                fail(exit::KEYS, "keys: Backspace in an in-page text field fired a GPUI action");
+            }
+            for (key, letter) in [
+                (cmd(KEY_Z, "z"), "z"),
+                (cmd(KEY_C, "c"), "c"),
+                (cmd(KEY_V, "v"), "v"),
+            ] {
+                call(&this, cx, ToPage::KeyProbe { field: true, prevent_default: false }).await;
+                // The field starts empty again: type into it, so undo has something.
+                press(&this, cx, Key::A);
+                pause(cx, 300).await;
+                let typed = call(&this, cx, ToPage::KeyReport).await;
+                let skip = typed["events"].as_array().map_or(0, Vec::len);
+                let before = counts(&this, cx);
+                press(&this, cx, key);
+                pause(cx, 700).await;
+                let report = call(&this, cx, ToPage::KeyReport).await;
+                let after = counts(&this, cx);
+                st(format!(
+                    "keys finding field cmd-{letter}: valueBefore={} valueAfter={} pageSaw={} newEvents={} gpuiSaw={}",
+                    typed["field"],
+                    report["field"],
+                    page_saw(&report, letter),
+                    events_after(&report, skip),
+                    after.gpui[before.gpui.len()..].join(","),
+                ));
+            }
+
+            // A bound command shortcut typed in the field.
+            let before = counts(&this, cx);
+            press(&this, cx, cmd(KEY_J, "j"));
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            let fired = after.shortcut - before.shortcut;
+            st(format!(
+                "keys field cmd-j gpuiActions={fired} pageSaw={} gpuiSaw={}",
+                page_saw(&report, "j"),
+                after.gpui[before.gpui.len()..].join(","),
+            ));
+            if fired != 1 {
+                fail(
+                    exit::KEYS,
+                    format!("keys: Cmd-J in an in-page text field fired {fired} GPUI actions, not 1"),
+                );
+            }
+
+            // 5. Open item: a right click on the graph.
+            call(&this, cx, ToPage::KeyProbe { field: false, prevent_default: false }).await;
+            let before = counts(&this, cx);
+            this.update(cx, |this, cx| {
+                if let Some(host) = this.surface.read(cx).host()
+                    && let Err(err) = host.post_right_click()
+                {
+                    fail(exit::KEYS, format!("keys: could not post a right click: {err}"));
+                }
+            })
+            .ok();
+            pause(cx, 800).await;
+            let after = counts(&this, cx);
+            st(format!(
+                "keys finding right click: contextMenu={} input=in-process",
+                after.context_menus > before.context_menus
+            ));
+
+            // 6. A GPUI element takes the keyboard back: the same binding fires.
+            this.update_in(cx, |this, window, cx| window.focus(&this.probe_focus, cx))
+                .ok();
+            pause(cx, 400).await;
+            let (page_focus, first_responder) = this
+                .update_in(cx, |this, window, cx| {
+                    (
+                        this.surface.read(cx).page_has_focus(window, cx),
+                        this.host_check(cx, |h| h.page_is_first_responder()),
+                    )
+                })
+                .unwrap_or((true, true));
+            if page_focus || first_responder {
+                fail(
+                    exit::KEYS,
+                    format!(
+                        "keys: the GPUI element did not take the keyboard back (page focus={page_focus}, first responder={first_responder})"
+                    ),
+                );
+            }
+            call(&this, cx, ToPage::KeyProbe { field: false, prevent_default: false }).await;
+            let before = counts(&this, cx);
+            press(&this, cx, Key::BACKSPACE);
+            pause(cx, 500).await;
+            press(&this, cx, cmd(KEY_J, "j"));
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            let page_keys = report["keys"].as_array().map_or(0, Vec::len);
+            st(format!(
+                "keys gpui element backspace gpuiActions={} cmd-j gpuiActions={} pageSawKeys={page_keys}",
+                after.erase - before.erase,
+                after.shortcut - before.shortcut,
+            ));
+            if after.erase - before.erase != 1 || after.shortcut - before.shortcut != 1 {
+                fail(
+                    exit::KEYS,
+                    "keys: with a GPUI element focused, Backspace and Cmd-J must each fire their binding once",
+                );
+            }
+            st("keys ok");
+            this.update(cx, |this, _| this.finish()).ok();
+        })
+        .detach();
+    }
+
+    /// Asks the macOS host something; false when there is no web view.
+    fn host_check(&self, cx: &App, f: impl FnOnce(&super::host::NativeHost) -> bool) -> bool {
+        self.surface.read(cx).host().is_some_and(f)
+    }
+
+    /// Sends `body` and returns the page's acknowledgement detail when it comes.
+    fn page_call(
+        &mut self,
+        body: ToPage,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<Value> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.waiting.push((body.name(), tx));
+        self.surface.update(cx, |surface, _| surface.send(body));
+        rx
+    }
+}
+
+async fn pause(cx: &mut gpui::AsyncWindowContext, ms: u64) {
+    cx.background_executor()
+        .timer(Duration::from_millis(ms))
+        .await;
+}
+
+fn read<R: Default>(
+    this: &gpui::WeakEntity<SelfTest>,
+    cx: &mut gpui::AsyncWindowContext,
+    f: impl FnOnce(&SelfTest, &App) -> R,
+) -> R {
+    this.read_with(cx, |this, cx| f(this, cx))
+        .unwrap_or_default()
+}
+
+fn counts(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindowContext) -> KeyCounts {
+    read(this, cx, |this, _| this.keys.clone())
+}
+
+fn press(
+    this: &gpui::WeakEntity<SelfTest>,
+    cx: &mut gpui::AsyncWindowContext,
+    key: super::host::SyntheticKey,
+) {
+    this.update(cx, |this, cx| {
+        if let Some(host) = this.surface.read(cx).host()
+            && let Err(err) = host.post_key(key)
+        {
+            fail(exit::KEYS, format!("keys: could not post {key:?}: {err}"));
+        }
+    })
+    .ok();
+}
+
+async fn call(
+    this: &gpui::WeakEntity<SelfTest>,
+    cx: &mut gpui::AsyncWindowContext,
+    body: ToPage,
+) -> Value {
+    let name = body.name();
+    let Ok(rx) = this.update(cx, |this, cx| this.page_call(body, cx)) else {
+        fail(
+            exit::KEYS,
+            format!("keys: the self-test went away before {name}"),
+        );
+    };
+    rx.await
+        .unwrap_or_else(|_| fail(exit::KEYS, format!("keys: no answer to {name}")))
+}
+
+/// Whether the page's key log has a key down for `key`.
+fn page_saw(report: &Value, key: &str) -> bool {
+    page_key(report, key).is_some()
+}
+
+/// Whether the page's key down for `key` was stopped with `preventDefault`.
+fn page_prevented(report: &Value, key: &str) -> bool {
+    page_key(report, key).is_some_and(|k| k["prevented"] == true)
+}
+
+fn page_key<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
+    report["keys"].as_array()?.iter().find(|k| {
+        k["key"]
+            .as_str()
+            .is_some_and(|k| k.eq_ignore_ascii_case(key))
+    })
+}
+
+/// The page's editing events after the first `skip`, as `type:detail` words.
+fn events_after(report: &Value, skip: usize) -> String {
+    let words: Vec<String> = report["events"]
+        .as_array()
+        .map(|events| {
+            events
+                .iter()
+                .skip(skip)
+                .map(|e| {
+                    let kind = e["type"].as_str().unwrap_or_default();
+                    match e["detail"].as_str().unwrap_or_default() {
+                        "" => kind.to_string(),
+                        detail => format!("{kind}:{detail}"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if words.is_empty() {
+        "none".into()
+    } else {
+        words.join(",")
     }
 }
 
@@ -730,7 +1165,19 @@ impl Render for SelfTest {
             .border_color(theme.line)
             .text_color(theme.text)
             .text_sm()
-            .child(format!("Graph surface self-test: {:?}", self.stage));
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(format!("Graph surface self-test: {:?}", self.stage))
+            .child(
+                // The GPUI element the key stages give the keyboard to.
+                div()
+                    .track_focus(&self.probe_focus)
+                    .p_2()
+                    .border_1()
+                    .border_color(theme.line)
+                    .child("GPUI focus target"),
+            );
         let slot = div().flex_1().min_w_0().h_full();
         let slot = if self.graph_shown {
             slot.child(self.surface.clone())
@@ -741,6 +1188,9 @@ impl Render for SelfTest {
                 .child("Another tab is shown; the graph surface is hidden.")
         };
         div()
+            .key_context(ROOT_CONTEXT)
+            .on_action(cx.listener(|this, _: &ProbeErase, _, _| this.keys.erase += 1))
+            .on_action(cx.listener(|this, _: &ProbeShortcut, _, _| this.keys.shortcut += 1))
             .size_full()
             .flex()
             .bg(theme.deep)
@@ -767,8 +1217,9 @@ mod tests {
                 exit::NO_DRAG,
                 exit::SELECTION,
                 exit::RELOAD,
+                exit::KEYS,
             ],
-            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
     }
 

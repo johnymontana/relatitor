@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 1;
+pub const BRIDGE_VERSION: u32 = 2;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,11 +100,22 @@ pub enum ToPage {
     },
     /// Self-test only: report the page origin and the resources it loaded.
     OfflineReport,
+    /// Self-test and key probe only (ADR-0010): start a fresh log of the keys and
+    /// editing events the page sees. With `field`, the page shows a text field and
+    /// gives it the keyboard; with `prevent_default`, the page calls `preventDefault`
+    /// on every key pressed outside that field.
+    KeyProbe {
+        field: bool,
+        prevent_default: bool,
+    },
+    /// Self-test and key probe only: acknowledged with the page's key log, the text
+    /// field's value and where the page's keyboard focus is.
+    KeyReport,
 }
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 16] = [
+    pub const KINDS: [&'static str; 18] = [
         "setGraph",
         "add",
         "update",
@@ -121,6 +132,8 @@ impl ToPage {
         "selftestReload",
         "selftestThrow",
         "offlineReport",
+        "keyProbe",
+        "keyReport",
     ];
 
     /// The command's name, as its `cmd` field and its acknowledgement carry it.
@@ -142,6 +155,8 @@ impl ToPage {
             Self::SelftestReload => "selftestReload",
             Self::SelftestThrow { .. } => "selftestThrow",
             Self::OfflineReport => "offlineReport",
+            Self::KeyProbe { .. } => "keyProbe",
+            Self::KeyReport => "keyReport",
         }
     }
 }
@@ -288,8 +303,12 @@ pub enum FromPage {
         at: Point,
         target: Option<Target>,
     },
-    /// A key pressed while the page has focus (ADR-0010).
-    KeyDown {
+    /// A key pressed while the page has the keyboard that the page did not use
+    /// (ADR-0010): not typed into a text field, not part of an input method
+    /// composition, and not stopped with `preventDefault`. Rust may act on it, as edit
+    /// mode will on Delete with a selection. GPUI's own bindings for plain keys never
+    /// fire while the page has the keyboard, so this is how Rust hears such a key.
+    UnhandledKey {
         key: String,
         code: String,
         modifiers: Modifiers,
@@ -334,7 +353,7 @@ impl FromPage {
         "nodesMoved",
         "drawEnded",
         "contextMenu",
-        "keyDown",
+        "unhandledKey",
         "error",
         "resized",
         "ack",
@@ -355,7 +374,7 @@ impl FromPage {
             Self::NodesMoved { .. } => "nodesMoved",
             Self::DrawEnded { .. } => "drawEnded",
             Self::ContextMenu { .. } => "contextMenu",
-            Self::KeyDown { .. } => "keyDown",
+            Self::UnhandledKey { .. } => "unhandledKey",
             Self::Error { .. } => "error",
             Self::Resized { .. } => "resized",
             Self::Ack { .. } => "ack",
@@ -371,6 +390,15 @@ pub struct Modifiers {
     pub ctrl: bool,
     pub alt: bool,
     pub meta: bool,
+}
+
+impl Modifiers {
+    /// Whether a key held with these modifiers is a command shortcut: Command or
+    /// Control is held. Command shortcuts stay with GPUI wherever the keyboard is
+    /// (ADR-0010); any other key is a plain key.
+    pub fn is_command(&self) -> bool {
+        self.meta || self.ctrl
+    }
 }
 
 /// The element under a gesture.
@@ -500,6 +528,11 @@ pub mod samples {
             ToPage::SelftestReload,
             ToPage::SelftestThrow { asynchronous: true },
             ToPage::OfflineReport,
+            ToPage::KeyProbe {
+                field: true,
+                prevent_default: false,
+            },
+            ToPage::KeyReport,
         ];
         let last = bodies.len();
         bodies
@@ -570,7 +603,7 @@ pub mod samples {
                 at: Point { x: 320., y: 200. },
                 target: Some(Target::Node { id: "2".into() }),
             },
-            FromPage::KeyDown {
+            FromPage::UnhandledKey {
                 key: "Delete".into(),
                 code: "Delete".into(),
                 modifiers: Modifiers::default(),
@@ -707,10 +740,10 @@ mod tests {
     #[test]
     fn page_messages_parse_from_what_the_page_writes() {
         let ready: FromPage = serde_json::from_str(
-            r#"{"t":"ready","version":1,"width":800,"height":600,"webgl2":true,"href":"relatitor://localhost/index.html"}"#,
+            r#"{"t":"ready","version":2,"width":800,"height":600,"webgl2":true,"href":"relatitor://localhost/index.html"}"#,
         )
         .unwrap();
-        assert!(matches!(ready, FromPage::Ready { version: 1, .. }));
+        assert!(matches!(ready, FromPage::Ready { version: 2, .. }));
 
         // JSON.stringify leaves out undefined fields; an absent optional is none.
         let draw: FromPage = serde_json::from_str(r#"{"t":"drawEnded","from":"1"}"#).unwrap();
@@ -756,6 +789,55 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn command_shortcuts_hold_command_or_control() {
+        let plain = Modifiers::default();
+        assert!(!plain.is_command());
+        let shift = Modifiers {
+            shift: true,
+            ..plain
+        };
+        let alt = Modifiers { alt: true, ..plain };
+        assert!(!shift.is_command());
+        assert!(!alt.is_command());
+        let cmd = Modifiers {
+            meta: true,
+            ..plain
+        };
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..plain
+        };
+        assert!(cmd.is_command());
+        assert!(ctrl_shift.is_command());
+    }
+
+    #[test]
+    fn an_unhandled_key_reads_as_the_page_writes_it() {
+        let msg: FromPage = serde_json::from_str(
+            r#"{"t":"unhandledKey","key":"Backspace","code":"Backspace","modifiers":{"shift":false,"ctrl":false,"alt":false,"meta":false},"repeat":false}"#,
+        )
+        .unwrap();
+        let FromPage::UnhandledKey { key, modifiers, .. } = msg else {
+            panic!("an unhandled key");
+        };
+        assert_eq!(key, "Backspace");
+        assert!(!modifiers.is_command());
+        let probe = serde_json::to_value(Command {
+            req_id: Some(1),
+            body: ToPage::KeyProbe {
+                field: false,
+                prevent_default: true,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            probe,
+            json!({ "cmd": "keyProbe", "reqId": 1, "field": false, "preventDefault": true })
+        );
     }
 
     #[test]

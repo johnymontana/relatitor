@@ -14,7 +14,9 @@
 //! Among its stages: 500 nodes and 1,000 relationships drawn, a selection made in Rust
 //! and read back from the page, a click on a node coming back as a selection event,
 //! a page reload that restores the same graph and selection, and deliberate page
-//! errors that surface in Rust while the app carries on.
+//! errors that surface in Rust while the app carries on, and the keyboard scoping of
+//! ADR-0010 checked with key events posted to the app's own event queue (the window
+//! must be the key window).
 
 #![cfg(target_os = "macos")]
 
@@ -37,7 +39,7 @@ fn the_self_test_passes() {
     assert_eq!(code, 0, "exit code");
     assert!(stdout.lines().any(|l| l == "SELFTEST PASS"), "{stdout}");
     for stage in [
-        "SELFTEST ready version=1 ",
+        "SELFTEST ready version=2 ",
         "SELFTEST rendered nodes=500 rels=1000 ",
         "SELFTEST ack setSelection ok",
         "SELFTEST rx nodeClick ",
@@ -55,6 +57,14 @@ fn the_self_test_passes() {
         "SELFTEST error in command surfaced",
         "SELFTEST error outside command surfaced",
         "SELFTEST offline ok",
+        "SELFTEST keys page has the keyboard ",
+        "SELFTEST keys page backspace pageSaw=true unhandledKey=true gpuiGotItBack=true gpuiActions=0",
+        "SELFTEST keys page cmd-j gpuiActions=1 ",
+        "SELFTEST keys finding preventDefault plain: ",
+        "SELFTEST keys finding field cmd-z: ",
+        "SELFTEST keys finding right click: ",
+        "SELFTEST keys gpui element backspace gpuiActions=1 cmd-j gpuiActions=1 ",
+        "SELFTEST keys ok",
     ] {
         assert!(stdout.contains(stage), "missing {stage:?} in\n{stdout}");
     }
