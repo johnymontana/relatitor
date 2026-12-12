@@ -196,6 +196,8 @@ const showField = (show) => {
     probe.field.focus()
   }
 }
+// The `key` values of a modifier key pressed alone; such a key down is not reported.
+const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS', 'AltGraph'])
 const mods = (e) => Object.entries(modifiers(e)).filter(([, v]) => v).map(([k]) => k).join('+')
 
 window.addEventListener('keydown', (e) => {
@@ -209,6 +211,8 @@ window.addEventListener('keydown', (e) => {
   }
   probeLine(`page keydown ${mods(e) ? mods(e) + '+' : ''}${e.key}${e.defaultPrevented ? ' prevented' : ''}${inField ? ' in-field' : ''}${composing ? ' composing' : ''}`)
   if (e.defaultPrevented || inField || composing) return
+  // A modifier going down by itself is no key the app acts on (issue #123).
+  if (MODIFIER_KEYS.has(e.key)) return
   if (e.key === 'ContextMenu') {
     const r = container.getBoundingClientRect()
     toHost({ t: 'contextMenu', at: { x: r.width / 2, y: r.height / 2 }, target: null })
