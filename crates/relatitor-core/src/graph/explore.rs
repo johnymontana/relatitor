@@ -31,11 +31,11 @@ use crate::result::{self, group_thousands};
 use crate::settings::DatabasePreferences;
 
 /// The most relationships, each with the node at its other end, one expansion
-/// adds. Provisional: enough to see a node's surroundings, few enough to stay
+/// adds. Enough to see a node's surroundings, few enough to stay
 /// readable.
 pub const EXPAND_LIMIT: usize = 100;
 
-/// Above this many nodes in view, an expansion asks first. Provisional: about
+/// Above this many nodes in view, an expansion asks first. About
 /// where NVL's force layout stops being readable at a glance.
 pub const VIEW_NODE_LIMIT: usize = 1_000;
 
