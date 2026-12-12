@@ -121,3 +121,4 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0042](ADR/0042-build-order.md) | Build in five phases, with phase 2 split into two milestones | planning |
 | [ADR-0043](ADR/0043-apache-licence-and-published-brief.md) | Apache 2.0 licence, and the illustrated design brief is published | process |
 | [ADR-0044](ADR/0044-commit-the-brand-files-the-app-needs.md) | Commit only the Relate brand files the app needs, in assets/brand | brand |
+| [ADR-0045](ADR/0045-pin-the-engine-crates.md) | Pin the Relate engine crates exactly, and upgrade them in their own pull request | engine |

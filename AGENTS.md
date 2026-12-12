@@ -8,7 +8,7 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). Implementation has not started. The only code is a validated prototype of the graph surface in `spikes/nvl-gpui-desktop`. The build plan is in GitHub milestones M0 to M6 and their issues.
+The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next. The build plan is in GitHub milestones M0 to M6 and their issues. The graph surface prototype is still in `spikes/nvl-gpui-desktop`.
 
 ## Read before you write
 
@@ -30,8 +30,8 @@ assets/
   fonts/                  Public Sans and Fira Code, embedded in the app; SIL OFL 1.1, see its README
   icons/                  the icon set: stroke SVGs on a 24 px grid, drawn in the text colour
 crates/
-  relatitor/              the GPUI app (binary)
-  relatitor-core/         logic with no UI dependency (library, ADR-0004)
+  relatitor/              the GPUI app (binary): src/shell, src/ui, src/graph, src/theme; web/ is the graph surface page
+  relatitor-core/         logic with no UI dependency (library, ADR-0004): engine, session, result, settings, graph bridge
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
