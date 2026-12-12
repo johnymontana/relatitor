@@ -14,14 +14,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement, div, prelude::*, px};
-use relatitor_core::query::history::{MAX_PINS, clock_text, first_line};
+use relatitor_core::query::history::{clock_text, first_line, pins_to_drop};
 use relatitor_core::query::{QueryOutput, ResultSummary, status_line, truncation_note};
 use relatitor_core::result::ResultSet;
 use relatitor_core::shell::{DatabaseId, ResultSlot};
 
 use super::super::QueryTab;
 use super::super::views::table::ResultTable;
-use super::{nothing_to_pin_notice, too_many_pins_notice};
+use super::{nothing_to_pin_notice, replaced_oldest_pin_notice};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
@@ -74,13 +74,19 @@ pub fn pin_bar(
         shell.route.workspace().get(id).map(|db| db.result()),
         Some(ResultSlot::Ready(result)) if matches!(result.output, QueryOutput::Rows(_))
     );
-    let full = tab.history.pins.len() >= MAX_PINS;
     let tabs = tab.history.pins.iter().map(|pin| {
         let pin_id = pin.id;
         let selected = shown == Some(pin_id);
         let label = div()
             .id(("pin-tab", pin_id.0))
             .debug_selector(move || format!("pin-tab-{}", pin_id.0))
+            // The label can be cut to nothing in a narrow window; the tooltip
+            // still names the pin.
+            .tooltip(crate::ui::tooltip::Tooltip::text(pin_label(pin), None))
+            // A tab gives up width before the Pin button does: with five
+            // pins in a narrow window its label is cut, down to the icon and
+            // the close button, and Pin stays in view (issue #280).
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -90,19 +96,21 @@ pub fn pin_bar(
             .border_1()
             .rounded(px(5.))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(icon(Icon::Pin).size(px(12.)))
-            .child(pin_label(pin))
+            .child(div().flex_none().child(icon(Icon::Pin).size(px(12.))))
+            .child(div().min_w_0().truncate().child(pin_label(pin)))
             .on_click(cx.listener(move |shell, _, _, cx| shell.show_pin(id, pin_id, cx)))
             .child(
-                Button::icon_only(
-                    ("close-pin", pin_id.0),
-                    Icon::Close,
-                    "Close the pinned result",
-                )
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    cx.stop_propagation();
-                    shell.close_pin(id, pin_id, cx)
-                })),
+                div().flex_none().child(
+                    Button::icon_only(
+                        ("close-pin", pin_id.0),
+                        Icon::Close,
+                        "Close the pinned result",
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.close_pin(id, pin_id, cx)
+                    })),
+                ),
             );
         Interactive::Live
             .apply(
@@ -112,11 +120,6 @@ pub fn pin_bar(
             )
             .into_any_element()
     });
-    let tip = if full {
-        "Close a pinned result first"
-    } else {
-        "Pin the result into its own tab"
-    };
     div()
         .debug_selector(|| "query-pins".into())
         .flex()
@@ -130,11 +133,15 @@ pub fn pin_bar(
             div()
                 .id("query-pin")
                 .debug_selector(|| "query-pin".into())
-                .tooltip(crate::ui::tooltip::Tooltip::text(tip, None))
+                .flex_none()
+                .tooltip(crate::ui::tooltip::Tooltip::text(
+                    "Pin the result into its own tab",
+                    None,
+                ))
                 .child(
                     Button::new("query-pin-button", "Pin")
                         .icon(Icon::Pin)
-                        .disabled(!can_pin || full)
+                        .disabled(!can_pin)
                         .on_click(cx.listener(move |shell, _, _, cx| shell.pin_result(id, cx))),
                 ),
         )
@@ -215,14 +222,12 @@ pub fn pin_view(shell: &Shell, id: DatabaseId, pin: &Pin, cx: &mut Context<Shell
 }
 
 impl Shell {
-    /// Moves database `id`'s current rows into a pinned tab, and shows it. Refused
-    /// with a notice at [`MAX_PINS`], or when the result has no rows.
+    /// Moves database `id`'s current rows into a pinned tab, and shows it. With
+    /// [`MAX_PINS`](relatitor_core::query::history::MAX_PINS) pinned already,
+    /// the oldest pin is closed first and the notice says so (issue #280).
+    /// Refused with a notice when the result has no rows; then no pin closes.
     pub(in crate::shell) fn pin_result(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        let Some(tab) = self.query.get(id) else {
-            return;
-        };
-        if tab.history.pins.len() >= MAX_PINS {
-            self.set_query_notice(id, Some(too_many_pins_notice()), cx);
+        if self.query.get(id).is_none() {
             return;
         }
         let has_rows = matches!(
@@ -254,6 +259,17 @@ impl Shell {
         let Some(tab) = self.query.get_mut(id) else {
             return;
         };
+        // Pins are pushed in the order they are made, so the oldest is first.
+        // Dropping a pin drops its result and its table. A pin shown that is
+        // closed here is replaced below by the new one. The notice names the
+        // oldest of those closed.
+        let drop = pins_to_drop(tab.history.pins.len()).min(tab.history.pins.len());
+        let replaced = tab
+            .history
+            .pins
+            .drain(..drop)
+            .next()
+            .map(|oldest| oldest.pinned_at);
         let pin_id = PinId(tab.history.next_pin);
         tab.history.next_pin += 1;
         tab.history.pins.push(Pin {
@@ -267,7 +283,7 @@ impl Shell {
             table,
         });
         tab.history.shown_pin = Some(pin_id);
-        tab.notice = None;
+        tab.notice = replaced.map(replaced_oldest_pin_notice);
         // The main view is empty now: the views let go of what they drew.
         super::super::views::on_result(self, id, cx);
         cx.notify();
