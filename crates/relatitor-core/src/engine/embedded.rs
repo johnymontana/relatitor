@@ -538,7 +538,8 @@ fn snapshot_format(codec: SnapshotCodecKind) -> SnapshotFormat {
 ///
 /// - a store too new for the engine: a storage error
 ///   `unsupported snapshot version N`;
-/// - a missing store: a storage error naming the path;
+/// - a missing store, or a path that holds something that is not a store: a
+///   storage error from [`NO_STORE_MESSAGES`];
 /// - a safe-mode refusal: a syntax error starting `SafeModeViolation:`.
 pub(crate) fn session_error(err: &relate::Error, path: Option<&Path>) -> SessionError {
     use relate::Error as E;
@@ -596,21 +597,37 @@ fn storage_error(detail: &str, message: String, path: Option<&Path>) -> SessionE
             };
         }
     }
-    let missing = [
-        "database not found",
-        "requires an existing database",
-        "is not a database directory",
-        "not a Relate .rl bundle",
-    ];
     if let Some(path) = path
-        && missing.iter().any(|m| detail.contains(m))
+        && NO_STORE_MESSAGES.iter().any(|m| detail.contains(m))
     {
-        return SessionError::NotFound {
-            path: path.to_path_buf(),
+        let path = path.to_path_buf();
+        // The engine gives the same words for a path with nothing at it and
+        // for one that holds something else (an empty folder gives "requires
+        // an existing database", as a missing one does), so whether anything
+        // is there decides between the two.
+        return if path.exists() {
+            SessionError::NotAStore { path }
+        } else {
+            SessionError::NotFound { path }
         };
     }
     SessionError::Io { message }
 }
+
+/// The storage errors by which Relate 1.6.0 says it found no store at a path,
+/// whether nothing is there or something that is not a store: a missing path
+/// (`database not found`, `read-only open requires an existing database`), an
+/// empty folder or a folder of other files (`requires an existing database`),
+/// a file without the `.rl` suffix (`is not a database directory`) and a `.rl`
+/// file of other bytes, or an empty one (`not a Relate .rl bundle (missing
+/// magic …)`). They are matched by text, so `tests/sessions.rs` checks each
+/// case against the engine and is re-run on an engine upgrade (ADR-0045).
+const NO_STORE_MESSAGES: [&str; 4] = [
+    "database not found",
+    "requires an existing database",
+    "is not a database directory",
+    "not a Relate .rl bundle",
+];
 
 #[cfg(test)]
 mod tests {
@@ -632,6 +649,31 @@ mod tests {
             text.contains("9999") && text.contains(ENGINE_VERSION),
             "{text}"
         );
+    }
+
+    #[test]
+    fn no_store_is_missing_or_not_a_store_by_whether_the_path_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("there.rl");
+        std::fs::write(&there, b"other bytes").unwrap();
+        let gone = dir.path().join("gone.rl");
+        for detail in NO_STORE_MESSAGES {
+            let err = relate::Error::Storage(detail.into());
+            assert_eq!(
+                session_error(&err, Some(&there)),
+                SessionError::NotAStore {
+                    path: there.clone()
+                },
+                "{detail}"
+            );
+            assert_eq!(
+                session_error(&err, Some(&gone)),
+                SessionError::NotFound { path: gone.clone() },
+                "{detail}"
+            );
+            // With no path to name, it stays a storage failure.
+            assert!(matches!(session_error(&err, None), SessionError::Io { .. }));
+        }
     }
 
     #[test]

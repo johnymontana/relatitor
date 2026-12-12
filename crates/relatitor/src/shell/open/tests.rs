@@ -584,3 +584,64 @@ fn stores_dropped_over_the_graph_open_and_an_open_one_is_shown(cx: &mut TestAppC
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Issue #282: a recent whose path exists but is not a store stays in the
+/// recents, as one whose path is gone does not. Opening it shows that it is
+/// not a store, with Close and no Retry, and keeps it in the list.
+#[gpui::test]
+fn a_recent_that_is_not_a_store_is_kept_and_says_so(cx: &mut TestAppContext) {
+    let dir = scratch("not-a-store");
+    let junk = dir.join("damaged.rl");
+    std::fs::write(&junk, vec![0x5a_u8; 4096]).expect("a junk file");
+    let gone = dir.join("gone.rl");
+    let settings = dir.join("settings");
+    {
+        let store = SettingsStore::at(&settings);
+        store.update_app(|app| {
+            app.push_recent(gone.clone());
+            app.push_recent(junk.clone());
+        });
+        store.flush().expect("the recents are saved");
+    }
+
+    let store = SettingsStore::at(&settings);
+    let (shell, cx) = open_shell(ThemeChoice::Dark, Some(store.clone()), cx);
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.recents(), std::slice::from_ref(&junk));
+    });
+    assert!(drawn("recent-0", cx));
+
+    click("recent-0", cx);
+    wait_until(&shell, cx, "the recent failed to open", |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| db.state().is_failed())
+    });
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().active().unwrap();
+        let err = SessionError::NotAStore { path: junk.clone() };
+        assert_eq!(db.state(), &OpenState::Failed(err.clone()));
+        assert_eq!(
+            failure_view(&db.database().name, &err).title,
+            "damaged.rl is not a Relate store"
+        );
+        assert_eq!(
+            s.recents(),
+            std::slice::from_ref(&junk),
+            "a failed open keeps it"
+        );
+    });
+    redraw(&shell, cx);
+    assert!(drawn("database-failed", cx));
+    assert!(drawn("close-failed-database", cx));
+    assert!(!drawn("retry-open", cx));
+
+    store.flush().expect("the recents are saved");
+    assert_eq!(
+        SettingsStore::at(&settings).load_app().recents,
+        std::slice::from_ref(&junk)
+    );
+    assert_eq!(std::fs::read(&junk).unwrap(), vec![0x5a_u8; 4096]);
+    drop(store);
+    std::fs::remove_dir_all(&dir).ok();
+}

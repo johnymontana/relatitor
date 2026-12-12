@@ -467,6 +467,81 @@ fn start_words_that_cannot_run_are_skipped_and_the_rest_run(cx: &mut TestAppCont
     shell.read_with(cx, |s, _| assert!(s.workspace().active().is_none()));
 }
 
+/// Issue #282: nothing at the path, and something there that is not a store,
+/// are worded apart, and neither offers Retry.
+#[test]
+fn missing_and_not_a_store_are_worded_apart() {
+    use relatitor_core::session::SessionError;
+    let path = Path::new("data").join("damaged.rl");
+    let not_a_store = failure_view(
+        "damaged.rl",
+        &SessionError::NotAStore { path: path.clone() },
+    );
+    assert_eq!(
+        not_a_store,
+        FailureView {
+            title: "damaged.rl is not a Relate store".into(),
+            message: format!(
+                "Relate could not read {} as a store. Open a folder that holds a store, \
+                 or a .rl file.",
+                path.display()
+            ),
+            retry: false,
+        }
+    );
+    let gone = Path::new("data").join("gone.rl");
+    let missing = failure_view("gone.rl", &SessionError::NotFound { path: gone.clone() });
+    assert_eq!(
+        missing,
+        FailureView {
+            title: "Could not open gone.rl".into(),
+            message: format!("No Relate store was found at {}.", gone.display()),
+            retry: false,
+        }
+    );
+}
+
+/// Issue #282: a junk `.rl` file opened in the shell fails as not a store, in
+/// both themes, with Close and no Retry, and writes nothing.
+#[gpui::test]
+fn a_file_that_is_not_a_store_fails_with_close_only(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-not-a-store-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let junk = dir.join("damaged.rl");
+    std::fs::write(&junk, vec![0x5a_u8; 4096]).expect("a junk file");
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let id = open_db(&shell, &junk, cx);
+        assert_eq!(
+            state(&shell, id, cx),
+            Some(OpenState::Failed(
+                relatitor_core::session::SessionError::NotAStore { path: junk.clone() }
+            )),
+            "{choice:?}"
+        );
+        redraw(&shell, cx);
+        assert!(drawn("database-failed", cx), "{choice:?}");
+        assert!(!drawn("database-locked", cx), "{choice:?}");
+        assert!(!drawn("retry-open", cx), "{choice:?}");
+        let close = cx
+            .debug_bounds("close-failed-database")
+            .expect("Close is drawn")
+            .center();
+        cx.simulate_click(close, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(state(&shell, id, cx), None, "{choice:?}");
+    }
+    assert_eq!(std::fs::read(&junk).unwrap(), vec![0x5a_u8; 4096]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn the_state_titles_name_the_database() {
     assert_eq!(opening_title("basic.rl"), "Opening basic.rl…");
