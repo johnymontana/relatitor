@@ -2,7 +2,7 @@
 type: ADR
 id: ADR-0050
 number: 50
-title: "M1 is verified on macOS, the action registry comes first, and the input pass comes before popup work"
+title: "M1 is verified on macOS, the action registry and settings store come first, and the input pass comes before popup work"
 status: accepted
 date:
   __type: date
@@ -17,8 +17,9 @@ DEPENDS_ON:
   - "[[ADR/0007-actions-map-to-relate-commands]]"
   - "[[ADR/0008-nvl-in-a-web-view]]"
   - "[[ADR/0011-popups-over-the-graph]]"
+  - "[[ADR/0051-settings-in-a-relate-store]]"
 ---
-# ADR-0050: M1 is verified on macOS, the action registry comes first, and the input pass comes before popup work
+# ADR-0050: M1 is verified on macOS, the action registry and settings store come first, and the input pass comes before popup work
 
 ## Context
 
@@ -32,6 +33,7 @@ The owner decided on 2026-12-11, after M0.
 
 - **Platforms.** M1 is verified on macOS only. Windows and Linux keep building the labelled placeholder in CI. The Windows graph host (issue #37) and the Windows half of packaging (issue #38) move to M2, which is phase 2.
 - **Action registry.** The action registry lands at the start of M1 as a skeleton (issue #127). Each M1 issue registers its actions, and adds its rows to `docs/design/cli-map.md`, as it ships (ADR-0007). The command palette UI (issue #36) comes later in M1.
+- **Settings store first.** The settings store (ADR-0051) is built at the start of M1, before the issues that add query history, saved queries and graph styles, so that they are written once against it.
 - **Input pass first.** The hands-on input pass (issue #119) runs before work that builds on popups over the graph or on editing inside the page.
 
 ## Consequences

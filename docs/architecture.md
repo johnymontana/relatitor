@@ -11,7 +11,7 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists after M
 | Engine | `relatitor-core/src/engine.rs`, `engine/` | The `Engine` and `EngineSession` traits, `RelateEngine` embedding Relate 1.6.0, and `engine::convert` from engine results to the app's |
 | Sessions | `relatitor-core/src/session.rs`, `session/` | Open a store read-only (snapshot or live), run and explain parameterized statements on a session thread, with timeout, row limit, safe mode, namespace and cancel. Writer sessions are refused until edit mode |
 | Results | `relatitor-core/src/result.rs`, `result/` | Typed values, result sets, plans and notifications, with no engine types |
-| Settings | `relatitor-core/src/settings/` | `settings.json` and per-database files in the platform config folder, versioned and written atomically. Secrets through the `Secrets` trait to the keychain. See "Settings from a newer app version" below |
+| Settings | `relatitor-core/src/settings/` | `settings.json` and per-database files in the platform config folder, versioned and written atomically. Secrets through the `Secrets` trait to the keychain. Moves to a Relate store in M1 (ADR-0051, below) |
 | Graph model and bridge | `relatitor-core/src/graph/` | The graph Rust owns, and the bridge messages (version 2) |
 | Shell state | `relatitor-core/src/shell.rs`, `shell/` | The route (scope, database, tab, selection, panels) and the layout (window placement, panel widths), with no UI |
 | Theme, fonts, icons | `relatitor/src/theme/`, `typography.rs`, `icons.rs`, `assets.rs` | Dark and light role tokens, following the system or pinned. Fonts and icons embedded in the binary |
@@ -22,9 +22,11 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists after M
 
 Nothing else in the "Layers" tables is built yet.
 
-### Settings from a newer app version
+### Settings move to a Relate store (ADR-0051)
 
-Decided by the owner on 2026-12-11. A settings file written by a newer version of the app is left untouched. The app runs that session on defaults, does not save, and shows a notice. Today the code moves such a file aside as it does a corrupt one (`relatitor-core/src/settings/file.rs`). Issue #128 changes that. No ADR covers settings files, so the rule is recorded here.
+Today the core writes `settings.json` and per-database JSON files. At the start of M1 they are replaced by one single-file `.rl` store in the same config folder, reached through the embedded engine with values as parameters. It holds app settings, recents and watched folders, and all per-database data (label colours, graph styles, saved queries, history). API keys stay in the keychain. The app is the store's only writer and takes the writer lease only briefly for each save. The model is a small graph with a schema version, changed by migrations in the core. An existing `settings.json` is ignored, and the JSON settings code is removed when the store lands. A `--settings-dir` override and an environment variable (issue #126) point tests, manual checks and agents at a temporary folder.
+
+A settings store written by a newer app or engine version is left untouched: the app runs that session on defaults, does not save, and shows a notice (ADR-0051). Today's JSON code moves a newer file aside as it does a corrupt one (`relatitor-core/src/settings/file.rs`); issue #128 was opened to change that.
 
 ## Scopes
 
@@ -59,7 +61,7 @@ Decided by the owner on 2026-12-11. A settings file written by a newer version o
 | Type profiler | Finds points, dates, vectors, image links, text that reads as a date, and the document shape |
 | Filter compiler | Area, time and text filters to one parameterized statement |
 | Projection | Principal components over a label's vectors, cached per property |
-| Settings | App settings and per-database preferences in the platform config folder. API keys go to the system keychain through `Secrets` (ADR-0034) |
+| Settings | App settings and per-database data in a single-file Relate store in the platform config folder (ADR-0051). API keys go to the system keychain through `Secrets` (ADR-0034) |
 
 ### Engine
 
@@ -273,7 +275,7 @@ Record each result here, as works, does not work, or not checked with the reason
 
 Settled in M0, so no longer open here: consuming the engine from Rust (issue #3, ADR-0045), sessions and their guardrails (#5), the typed result model (#6), the macOS graph host (#12), the typed bridge (#13), keyboard scoping with events made in the app (#14), and GPUI popups drawing above the page (#15, ADR-0011).
 
-Settled by the owner on 2026-12-11: features with no engine crate run the `relate` CLI as a subprocess (ADR-0046), one graph surface per open database (ADR-0047), the guardrails (ADR-0048), the status bar (ADR-0049), M1 scope and order (ADR-0050), a menu-closing click only closes the menu (ADR-0011), and Control-letter keys on macOS (ADR-0010).
+Settled by the owner on 2026-12-11: features with no engine crate run the `relate` CLI as a subprocess (ADR-0046), one graph surface per open database (ADR-0047), the guardrails (ADR-0048), the status bar (ADR-0049), M1 scope and order (ADR-0050), settings in a Relate store (ADR-0051), a menu-closing click only closes the menu (ADR-0011), and Control-letter keys on macOS (ADR-0010).
 
 Still open:
 

@@ -129,4 +129,5 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0047](ADR/0047-one-graph-surface-per-open-database.md) | One graph surface per open database | graph-surface |
 | [ADR-0048](ADR/0048-guardrails-after-m0.md) | The row limit is a display limit, and a statement timeout is always on | query |
 | [ADR-0049](ADR/0049-status-bar.md) | The shell has a status bar | engine |
-| [ADR-0050](ADR/0050-m1-scope-and-order.md) | M1 is verified on macOS, the action registry comes first, and the input pass comes before popup work | planning |
+| [ADR-0050](ADR/0050-m1-scope-and-order.md) | M1 is verified on macOS, the action registry and settings store come first, and the input pass comes before popup work | planning |
+| [ADR-0051](ADR/0051-settings-in-a-relate-store.md) | User settings live in a Relate store, not in settings.json | engine |

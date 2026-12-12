@@ -14,7 +14,7 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. No screen beyond the shell exists yet. Each tab and panel shows what it will hold and the milestone that builds it. M1 is next.
 
-Settled: the 50 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
+Settled: the 51 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
 
 Settled by the owner on 11 Dec 2026, after M0:
 
@@ -22,7 +22,8 @@ Settled by the owner on 11 Dec 2026, after M0:
 - One graph surface per open database (ADR-0047).
 - The row limit is a display limit, default 1,000; a statement timeout is always on, default 30 s; safe mode is on by default (ADR-0048).
 - The shell has a status bar, and the engine version pill moves there (ADR-0049, [screens.md](screens.md), "Shell").
-- M1 is verified on macOS only; the action registry skeleton comes first; the hands-on input pass comes before popup and in-page editing work (ADR-0050).
+- M1 is verified on macOS only; the action registry skeleton and the settings store come first; the hands-on input pass comes before popup and in-page editing work (ADR-0050).
+- The app's settings, recents and per-database data move from `settings.json` to a single-file Relate store at the start of M1 (ADR-0051).
 - Mode pill tones, and the global Ask panel in the inspector's place ([screens.md](screens.md), "Shell"; ADR-0006, ADR-0032).
 - A click that closes a context menu over the graph only closes the menu (ADR-0011).
 - On macOS, Control-letter keys count as plain keys while the graph page has focus (ADR-0010).

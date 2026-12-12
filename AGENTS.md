@@ -106,6 +106,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
 - **Engine crates.** `relate`, `relate-storage` and `relate-model` are pinned to `=1.6.0` and move together. An engine upgrade is its own pull request: it updates `ENGINE_VERSION` by hand and re-runs the tests that match engine message text (ADR-0045).
 - **Features with no engine crate.** Serve, import, Neo4j pull and push, extensions, and the upgrade and skill checks run the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). Check `relate --version` against the engine version and report a mismatch. Read only machine output (`--json`, `--mode envelope`), never screen text. Pass values as arguments, never interpolated. Serve binds to loopback only.
+- **Settings.** Settings move to a Relate store in M1 (ADR-0051). Today's code still writes `settings.json`.
 - **Guardrails.** The row limit is a display limit ("Show first N rows"); never present it as protection. A statement timeout is always on; the user can change its length, not remove it (ADR-0048).
 
 ## Toolchain
