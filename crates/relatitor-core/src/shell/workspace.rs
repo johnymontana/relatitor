@@ -165,6 +165,12 @@ impl OpenDatabase {
         self.result = result;
     }
 
+    /// Takes the last result out, leaving the slot empty: a pinned result
+    /// (issue #29) moves out of the main view without a copy.
+    pub fn take_result(&mut self) -> ResultSlot {
+        std::mem::take(&mut self.result)
+    }
+
     /// The graph `tab` draws, for the tabs that draw one
     /// ([`DatabaseTab::shows_graph`]).
     pub fn graph(&self, tab: DatabaseTab) -> Option<&GraphModel> {
@@ -679,6 +685,10 @@ mod tests {
             workspace.get(b).unwrap().graph(DatabaseTab::Query),
             Some(&GraphModel::new())
         );
+        // Taking the result (a pin, issue #29) leaves the slot empty.
+        let db = workspace.get_mut(a).unwrap();
+        assert!(matches!(db.take_result(), ResultSlot::Failed(_)));
+        assert_eq!(db.result(), &ResultSlot::Empty);
     }
 
     #[test]

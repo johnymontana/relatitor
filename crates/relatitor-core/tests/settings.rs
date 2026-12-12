@@ -376,6 +376,55 @@ fn history_is_capped_and_values_need_the_switch() {
 }
 
 #[test]
+fn clearing_history_removes_one_databases_entries_and_later_ones_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let other = StoreIdentity::new(dir.path().join("b.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    let prefs = sample_preferences();
+    store.save_database(&id, &prefs);
+    store.record_history(&id, entry("RETURN 1", 1));
+    store.record_history(&other, entry("RETURN 'other'", 2));
+    store.flush().unwrap();
+
+    // One saved and one queued entry go; the other database keeps its own.
+    store.record_history(&id, entry("RETURN 2", 3));
+    store.clear_history(&id);
+    assert!(
+        store.history(&id).unwrap().is_empty(),
+        "read before written"
+    );
+    store.record_history(&id, entry("RETURN 3", 4));
+    let queued = store.history(&id).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].statement, "RETURN 3");
+    store.flush().unwrap();
+
+    let reopened = SettingsStore::at(dir.path());
+    let history = reopened.history(&id).unwrap();
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0].statement, "RETURN 3");
+    assert_eq!(reopened.history(&other).unwrap().len(), 1);
+    assert_eq!(reopened.load_database(&id).unwrap(), prefs, "prefs kept");
+
+    // Cleared and written, then recorded again: numbering goes on.
+    store.clear_history(&id);
+    store.flush().unwrap();
+    assert!(
+        SettingsStore::at(dir.path())
+            .history(&id)
+            .unwrap()
+            .is_empty()
+    );
+    store.record_history(&id, entry("RETURN 4", 5));
+    store.record_history(&id, entry("RETURN 5", 6));
+    store.flush().unwrap();
+    let history = SettingsStore::at(dir.path()).history(&id).unwrap();
+    let statements: Vec<_> = history.iter().map(|e| e.statement.as_str()).collect();
+    assert_eq!(statements, ["RETURN 5", "RETURN 4"]);
+}
+
+#[test]
 fn quotes_in_names_and_statements_are_values_not_cypher() {
     let dir = tempfile::tempdir().unwrap();
     let id = StoreIdentity::new(dir.path().join("it's \"here\".rl"), Some("a'b".into()));

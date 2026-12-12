@@ -1,8 +1,10 @@
 //! The settings store's writer thread.
 //!
 //! Saves are queued as a [`Batch`]: the latest app settings, the latest
-//! preferences per database, and history entries in the order they were
-//! recorded. The thread takes everything queued, opens the store with its
+//! preferences per database, the databases whose history was cleared, and
+//! history entries in the order they were recorded. A clear drops the entries
+//! queued for that database before it, and is written before the entries
+//! queued after it. The thread takes everything queued, opens the store with its
 //! writer lease, writes it in one transaction, and closes the store, which
 //! releases the lease. While it writes, new saves gather into the next batch.
 
@@ -23,11 +25,24 @@ pub(super) struct Batch {
     /// By [`StoreIdentity::key`].
     pub databases: BTreeMap<String, (StoreIdentity, DatabasePreferences)>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
+    /// Databases whose saved history is to be removed, by
+    /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
+    pub cleared: BTreeMap<String, StoreIdentity>,
 }
 
 impl Batch {
     pub fn is_empty(&self) -> bool {
-        self.app.is_none() && self.databases.is_empty() && self.history.is_empty()
+        self.app.is_none()
+            && self.databases.is_empty()
+            && self.history.is_empty()
+            && self.cleared.is_empty()
+    }
+
+    /// Queues the removal of `id`'s history, and drops its entries queued so
+    /// far: entries recorded later are kept.
+    pub fn clear_history(&mut self, id: &StoreIdentity) {
+        self.history.retain(|(queued, _)| queued != id);
+        self.cleared.insert(id.key(), id.clone());
     }
 }
 
@@ -88,6 +103,10 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
     }
     for (id, prefs) in batch.databases.values() {
         statements.extend(model::database_statements(id, prefs));
+    }
+    // Clears first: the entries still queued were recorded after them.
+    for id in batch.cleared.values() {
+        statements.push(model::clear_history(id));
     }
     let mut history: BTreeMap<String, (StoreIdentity, Vec<HistoryEntry>)> = BTreeMap::new();
     for (id, entry) in batch.history {

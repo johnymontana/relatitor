@@ -52,6 +52,7 @@ pub struct QueryTab {
     pub last_request: Option<QueryRequest>,
     /// The last result's counts, worked out once when it arrived.
     pub summary: Option<ResultSummary>,
+    pub history: super::history::HistoryState,
     /// The timeout popover's field for a length not in the presets.
     pub timeout_input: Entity<TextInput>,
     /// The row limit popover's field for a number not in the presets.
@@ -143,6 +144,7 @@ impl QueryTab {
             views: ResultViews::default(),
             last_request: None,
             summary: None,
+            history: super::history::HistoryState::new(db, cx),
             timeout_input,
             row_limit_input,
             guardrail_error: None,

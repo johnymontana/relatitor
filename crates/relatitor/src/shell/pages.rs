@@ -16,6 +16,7 @@ use crate::ui::key_value::KeyValueRow;
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
 use crate::ui::segmented::{Segment, SegmentedControl};
+use crate::ui::switch::Switch;
 use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
 use crate::ui::tooltip::Tooltip;
 
@@ -225,9 +226,49 @@ pub const THEME_CHOICES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::Light, "Light"),
 ];
 
-/// The settings page: for now, the theme switch.
-pub fn settings(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// The words under the history switch in Settings.
+pub const HISTORY_VALUES_NOTE: &str = "Values can hold secrets; names are always kept.";
+
+/// The Query history section of Settings (issue #29): whether parameter values
+/// are kept with each statement. Off by default (#156).
+fn history_settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
+    let on = shell.history_stores_values();
+    let shell_entity = cx.entity().downgrade();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .pt(px(16.))
+        .child(HEADING.text("Query history"))
+        .child(
+            div()
+                .debug_selector(|| "history-values-switch".into())
+                .self_start()
+                .child(
+                    Switch::new("history-values", on)
+                        .label("Keep parameter values in history")
+                        .disabled(!shell.has_settings_store())
+                        .on_change(move |on: &bool, _, cx| {
+                            let on = *on;
+                            shell_entity
+                                .update(cx, |shell, cx| shell.set_history_stores_values(on, cx))
+                                .ok();
+                        }),
+                ),
+        )
+        .child(
+            SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .child(HISTORY_VALUES_NOTE),
+        )
+}
+
+/// The settings page: the theme switch, the query history switch and About.
+pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let theme = cx.theme().clone();
+    let history = history_settings(shell, cx);
     let choice = cx.global::<ThemeState>().choice();
     let selected = THEME_CHOICES
         .iter()
@@ -281,13 +322,15 @@ pub fn settings(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
                         .text_color(theme.muted)
                         .child("Auto follows the system's light or dark appearance."),
                 )
+                .child(history)
                 .child(super::about::section()),
         )
 }
 
-/// The sidebar inside Query, until M1 fills it.
-pub fn sidebar(theme: &Theme) -> impl IntoElement + use<> {
-    let muted = theme.muted;
+/// The sidebar inside Query: the history of the database showing (issue #29),
+/// and the sections M1 fills next.
+pub fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted;
     let section = |title: &'static str, what: &'static str| {
         div()
             .flex()
@@ -308,7 +351,7 @@ pub fn sidebar(theme: &Theme) -> impl IntoElement + use<> {
         .child(section("Labels", "Labels with counts"))
         .child(section("Relationship types", "Types with counts"))
         .child(section("Saved queries", "Saved queries"))
-        .child(section("History", "Query history"))
+        .child(super::tabs::query::history::sidebar_section(shell, cx))
 }
 
 /// The inspector: the selected element, or what selecting one will show.

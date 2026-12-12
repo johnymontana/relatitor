@@ -1,0 +1,471 @@
+//! The query history and pins, headless (issue #29). No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! Each test keeps its settings in a temporary folder (`SettingsStore::at`),
+//! never the real settings folder. The database the statements run on is a
+//! small store the embedded engine writes in another temporary folder: the
+//! settings store's own file, made by saving once. The statements need no
+//! data, so no fixture is needed.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AppContext as _, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size,
+};
+use relatitor_core::query::history::MAX_PINS;
+use relatitor_core::query::{QueryOutput, RunKind};
+use relatitor_core::result::Value;
+use relatitor_core::session::Params;
+use relatitor_core::settings::{HistoryOutcome, SettingsStore, ThemeChoice};
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
+};
+
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A temporary folder, removed when dropped. (The app crate has no
+/// `tempfile`.)
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new(what: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "relatitor-history-test-{what}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("a temporary folder");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A single-file Relate store in a temporary folder, written by the embedded
+/// engine: a settings store saved once.
+fn small_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new("db");
+    let maker = SettingsStore::at(dir.path());
+    // A change from the defaults, so that there is something to write.
+    maker.update_app(|app| app.theme = ThemeChoice::Light);
+    maker.flush().expect("the store is written");
+    drop(maker);
+    let path = dir.path().join(relatitor_core::settings::STORE_FILE);
+    assert!(path.is_file());
+    (dir, path)
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+}
+
+/// A shell in a window, keeping its settings in `settings`.
+fn open_shell<'a>(
+    settings: &SettingsStore,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    init(cx);
+    let store = settings.clone();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            Some(store),
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// Advances the test clock and real time until `until` holds.
+fn settle(cx: &mut VisualTestContext, mut until: impl FnMut(&mut VisualTestContext) -> bool) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if until(cx) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "did not settle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens `path` in `shell` and makes its Query tab, then waits for the saved
+/// history to be read.
+fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(path), cx)
+    });
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, _| {
+            s.workspace().get(id).map(|db| db.state().clone()) != Some(OpenState::Opening)
+        })
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .map(|db| db.state().clone())),
+        Some(OpenState::Open)
+    );
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Query, cx);
+        assert!(s.ensure_query_tab(id, cx));
+    });
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().history.loaded)
+    });
+    id
+}
+
+/// Loads `statement` and `params` into the editor and runs it to the end.
+fn run(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    statement: &str,
+    params: Params,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, statement.to_owned(), params, cx);
+        s.run_query(id, RunKind::Run, cx);
+    });
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
+    });
+}
+
+fn entries(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, _| {
+        s.query
+            .get(id)
+            .unwrap()
+            .history
+            .entries
+            .iter()
+            .map(|e| e.statement.clone())
+            .collect()
+    })
+}
+
+fn secret() -> Params {
+    Params::from([("token".to_owned(), Value::String("hunter2-secret".into()))])
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn history_survives_a_restart_and_keeps_values_only_with_the_switch(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+    assert!(entries(&shell, id, cx).is_empty());
+
+    run(&shell, id, "RETURN $token AS t", secret(), cx);
+    run(&shell, id, "RETURN 2 AS two", Params::new(), cx);
+    assert_eq!(
+        entries(&shell, id, cx),
+        ["RETURN 2 AS two", "RETURN $token AS t"]
+    );
+    let first = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().history.entries[1].clone()
+    });
+    assert_eq!(first.outcome, HistoryOutcome::Succeeded);
+    assert_eq!(first.rows, Some(1));
+    assert_eq!(first.parameter_names, ["token"]);
+    assert_eq!(first.parameter_values, None, "values are off by default");
+    settings.flush().unwrap();
+
+    // The next launch: a new store over the same folder, and a new shell.
+    let reopened = SettingsStore::at(settings_dir.path());
+    let restarted = cx.update(|window, cx| {
+        let store = reopened.clone();
+        cx.new(|cx| {
+            Shell::new(
+                ShellLayout::default(),
+                Some(store),
+                SurfacePolicy::Never,
+                window,
+                cx,
+            )
+        })
+    });
+    let again = open_query(&restarted, &path, cx);
+    assert_eq!(
+        entries(&restarted, again, cx),
+        ["RETURN 2 AS two", "RETURN $token AS t"]
+    );
+    let kept = restarted.read_with(cx, |s, _| {
+        s.query.get(again).unwrap().history.entries[1].clone()
+    });
+    assert_eq!(kept.parameter_names, ["token"]);
+    assert_eq!(kept.parameter_values, None);
+
+    // With the switch on, the value is kept.
+    restarted.update(cx, |s, cx| s.set_history_stores_values(true, cx));
+    assert!(restarted.read_with(cx, |s, _| s.history_stores_values()));
+    run(&restarted, again, "RETURN $token AS t", secret(), cx);
+    reopened.flush().unwrap();
+    let read = SettingsStore::at(settings_dir.path())
+        .history(&relatitor_core::query::history::store_identity(
+            &DatabaseRef::from_path(&path),
+        ))
+        .unwrap();
+    assert_eq!(read.len(), 3);
+    assert_eq!(
+        relatitor_core::query::history::params_of(&read[0]),
+        secret(),
+        "kept with the switch on"
+    );
+    assert_eq!(read[2].parameter_values, None, "still absent from before");
+    assert!(
+        SettingsStore::at(settings_dir.path())
+            .load_app()
+            .history_stores_values,
+        "the switch is saved"
+    );
+}
+
+#[gpui::test]
+fn clicking_an_entry_fills_the_editor_and_runs_nothing(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, "RETURN 'first' AS a", Params::new(), cx);
+    run(&shell, id, "RETURN 'second' AS b", Params::new(), cx);
+    let before = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
+    shell.update(cx, |s, cx| {
+        let editor = s.query.get(id).unwrap().editor.clone();
+        editor.update(cx, |e, cx| e.set_text("RETURN 3", cx));
+    });
+    redraw(&shell, cx);
+
+    // The older entry is the second row.
+    let row = cx
+        .debug_bounds("history-row-1")
+        .expect("the history row is drawn in the sidebar");
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let text = shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().editor.read(cx).text().to_owned()
+    });
+    assert_eq!(text, "RETURN 'first' AS a");
+    // Nothing ran: no new entry, the runner is idle, the result is the same.
+    assert_eq!(entries(&shell, id, cx).len(), 2);
+    assert!(shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx)));
+    let after = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
+    assert_eq!(after, before);
+}
+
+#[gpui::test]
+fn search_and_clear(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, "RETURN 'apple' AS fruit", Params::new(), cx);
+    run(&shell, id, "RETURN 'pear' AS fruit", Params::new(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("history-section").is_some());
+
+    // Typing in the search keeps the rows that match.
+    let search = shell.read_with(cx, |s, _| s.query.get(id).unwrap().history.search.clone());
+    cx.update(|window, cx| {
+        let handle = search.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_input("APPLE");
+    cx.run_until_parked();
+    let rows = shell.read_with(cx, |s, _| s.query.get(id).unwrap().history.rows.len());
+    assert_eq!(rows, 1);
+
+    // Clear asks first, then empties the list and the saved history.
+    shell.update(cx, |s, cx| s.ask_to_clear_history(id, cx));
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("history-confirm-clear").is_some());
+    assert_eq!(entries(&shell, id, cx).len(), 2, "nothing cleared yet");
+    shell.update(cx, |s, cx| s.clear_history(id, cx));
+    cx.run_until_parked();
+    assert!(entries(&shell, id, cx).is_empty());
+    settings.flush().unwrap();
+    let read = SettingsStore::at(settings_dir.path())
+        .history(&relatitor_core::query::history::store_identity(
+            &DatabaseRef::from_path(&path),
+        ))
+        .unwrap();
+    assert!(read.is_empty());
+}
+
+fn pin(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.pin_result(id, cx));
+    cx.run_until_parked();
+}
+
+fn pin_count(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |s, _| s.query.get(id).unwrap().history.pins.len())
+}
+
+#[gpui::test]
+fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+    run(
+        &shell,
+        id,
+        "UNWIND range(1, 3) AS n RETURN n",
+        Params::new(),
+        cx,
+    );
+    let rows = shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
+        ResultSlot::Ready(result) => match &result.output {
+            QueryOutput::Rows(rows) => rows.clone(),
+            QueryOutput::Plan(_) => panic!("rows"),
+        },
+        other => panic!("a result: {other:?}"),
+    });
+
+    pin(&shell, id, cx);
+    assert_eq!(pin_count(&shell, id, cx), 1);
+    let (pin_id, held, table) = shell.read_with(cx, |s, _| {
+        let history = &s.query.get(id).unwrap().history;
+        let pin = &history.pins[0];
+        assert_eq!(history.shown_pin, Some(pin.id), "the pin shows");
+        (pin.id, Arc::downgrade(&pin.result), pin.table.downgrade())
+    });
+    // Moved, not copied: the main view is empty.
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
+        ResultSlot::Empty
+    );
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("pin-view").is_some());
+    assert!(cx.debug_bounds("pin-tab-0").is_some());
+
+    // A new statement leaves the pin as it was and shows its own result.
+    run(
+        &shell,
+        id,
+        "UNWIND range(1, 7) AS m RETURN m",
+        Params::new(),
+        cx,
+    );
+    shell.read_with(cx, |s, _| {
+        let history = &s.query.get(id).unwrap().history;
+        let pin = &history.pins[0];
+        assert_eq!(*pin.result, rows);
+        assert!(Arc::ptr_eq(&pin.result, &held.upgrade().unwrap()));
+        assert_eq!(pin.statement, "UNWIND range(1, 3) AS n RETURN n");
+        assert_eq!(history.shown_pin, None, "the new result shows");
+    });
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("pin-view").is_none());
+
+    // Closing the pin frees the result and its table.
+    shell.update(cx, |s, cx| s.close_pin(id, pin_id, cx));
+    cx.run_until_parked();
+    assert_eq!(pin_count(&shell, id, cx), 0);
+    assert!(held.upgrade().is_none(), "the result is freed");
+    assert!(table.upgrade().is_none(), "the table is released");
+}
+
+#[gpui::test]
+fn the_sixth_pin_is_refused_and_a_plan_cannot_be_pinned(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let id = open_query(&shell, &path, cx);
+
+    // Explain gives a plan, which is not pinned.
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, "RETURN 1 AS one".into(), Params::new(), cx);
+        s.run_query(id, RunKind::Explain, cx);
+    });
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
+    });
+    pin(&shell, id, cx);
+    assert_eq!(pin_count(&shell, id, cx), 0);
+    let notice = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().notice.clone().unwrap().text
+    });
+    assert!(notice.contains("Only a result with rows"), "{notice}");
+
+    for n in 0..MAX_PINS {
+        run(&shell, id, &format!("RETURN {n} AS n"), Params::new(), cx);
+        pin(&shell, id, cx);
+    }
+    assert_eq!(pin_count(&shell, id, cx), MAX_PINS);
+    run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
+    pin(&shell, id, cx);
+    assert_eq!(pin_count(&shell, id, cx), MAX_PINS, "the sixth is refused");
+    let notice = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().notice.clone().unwrap().text
+    });
+    assert!(notice.contains("Close a pinned result first"), "{notice}");
+    assert!(
+        matches!(
+            shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
+            ResultSlot::Ready(_)
+        ),
+        "the result stays in the main view"
+    );
+}
+
+#[gpui::test]
+fn settings_offer_the_history_values_switch_off_by_default(cx: &mut TestAppContext) {
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    shell.update(cx, |s, cx| {
+        s.navigate(cx, relatitor_core::shell::Route::show_settings)
+    });
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("history-values-switch").is_some());
+    assert!(!shell.read_with(cx, |s, _| s.history_stores_values()));
+    let at = cx.debug_bounds("history-values-switch").unwrap();
+    cx.simulate_click(at.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.history_stores_values()));
+    assert_eq!(
+        crate::shell::pages::HISTORY_VALUES_NOTE,
+        "Values can hold secrets; names are always kept."
+    );
+}
