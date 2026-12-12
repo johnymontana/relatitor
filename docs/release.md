@@ -1,6 +1,6 @@
 # Releasing Relatitor
 
-How the macOS app bundle is built, signed and released (issue #38). Windows packaging is issue #135 (M2). There are no Linux packages yet.
+How the macOS app bundle is built, signed and released (issues #38, #272). Windows packaging is issue #135 (M2). There are no Linux packages yet.
 
 ## What a build is
 
@@ -13,7 +13,7 @@ The binary embeds everything it needs: the Relate engine (ADR-0005), the graph s
 
 The icon is rendered at build time from `assets/brand/relate-app-icon.svg` by `crates/relatitor/examples/app_icon.rs`, at 16 to 1024 px, and `iconutil` turns the set into `AppIcon.icns`. The artwork is only scaled (ADR-0044). Nothing the script writes is committed: `dist/` is ignored.
 
-The bundle identifier is set once, at the top of the script. It is provisional until the owner confirms it, and must not change after the first signed release.
+The bundle identifier is `io.github.johnymontana.relatitor`, the owner's choice (issue #156). It is set once, at the top of the script, and the script reads it back from the built `Info.plist` and fails if it differs. It must not change after the first signed release: macOS keys the saved window state, the app's preferences domain, Gatekeeper and notarisation records, and keychain access prompts to it. The settings folder (`Relatitor` in the platform config folder) and the keychain service name (`Relatitor`) do not depend on it.
 
 ## Building one locally
 
@@ -27,13 +27,18 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## The release workflow
 
-`.github/workflows/release.yml` runs the script on a macOS runner and uploads the zip as an artifact of the run, named `relatitor-macos`. It runs:
+`.github/workflows/release.yml` has two jobs.
 
-- on a pushed tag `v*`: the release build;
-- by hand, from the Actions tab (workflow_dispatch);
-- on a pull request that changes the packaging (the script, `packaging/`, the workflow, the icon example or `crates/relatitor/build.rs`). Pull requests always build unsigned.
+- **macOS app bundle** runs the script on a macOS runner and uploads the zip as an artifact of the run, named `relatitor-macos`. It runs on every trigger and can only read the repository.
+- **Draft release** runs only on a pushed tag `v*`, after the first job succeeds. It downloads the `relatitor-macos` artifact and creates a draft GitHub Release for the tag, with the zip attached and `.github/release-notes-template.md` as its text. It is the only job that can write to the repository's contents; the workflow's default is read-only. A draft is seen only by people with write access to the repository, and nothing is published until the owner presses Publish.
 
-It publishes nothing: there is no GitHub release. To publish one, download the artifact from the run and attach it to a release by hand, with notes from `.github/release-notes-template.md`.
+The workflow runs:
+
+- on a pushed tag `v*`: the release build, then the draft release;
+- by hand, from the Actions tab (workflow_dispatch): the artifact only;
+- on a pull request that changes the packaging (the script, `packaging/`, the workflow, the icon example or `crates/relatitor/build.rs`): the artifact only. Pull requests always build unsigned.
+
+The workflow never creates a tag, and never publishes a release.
 
 ## Secrets
 
@@ -58,9 +63,9 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 ## Cutting a release
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml` (it is `0.0.0` now). Run `cargo build --workspace` so `Cargo.lock` follows, and merge that through a pull request.
-2. Tag the merge commit `v<version>`, for example `v0.1.0`, and push the tag. The workflow fails if the tag does not match the workspace version.
-3. When the run is green, download the `relatitor-macos` artifact. Check the summary at the end of the Package step: it says whether the build was signed and notarised.
-4. Write the notes from `.github/release-notes-template.md`.
+2. The owner tags the merge commit `v<version>`, for example `v0.1.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
+3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text.
+4. The owner opens the draft under Releases, checks the summary at the end of the Package step (it says whether the build was signed and notarised), fills in the template, and presses Publish.
 
 ## Not covered
 
