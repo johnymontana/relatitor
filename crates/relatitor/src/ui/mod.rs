@@ -36,6 +36,7 @@
 //! | Split panel with a draggable divider | [`split_panel`] | `layout` |
 //! | Empty state | [`empty_state`] | `layout` |
 //! | Inline progress | [`progress`] | `layout` |
+//! | Typed value, compact and expanded | [`value_view`] | `values` |
 
 pub mod button;
 pub mod context_menu;
@@ -54,6 +55,7 @@ pub mod switch;
 pub mod tab_bar;
 pub mod text_input;
 pub mod tooltip;
+pub mod value_view;
 
 use gpui::{App, InteractiveElement, KeyBinding, actions};
 

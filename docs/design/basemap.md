@@ -8,6 +8,8 @@ Everything on this page was measured on 11 Dec 2026 from the Natural Earth 1:10m
 
 Decided by the owner on 11 Dec 2026. In M1 a point value shows a locator dot on a tiny built-in world outline, in a table cell or the inspector. The outline is a small simplified file derived from Natural Earth (public domain). The typed-values issue (#26) adds it once the owner approves the source download. The full basemap described below still arrives in M2.
 
+The M1 locator uses a 2-degree land mask (180 by 90 cells, about 4.4 KB) derived from `ne_10m_admin_0_countries` version 5.1.1 by `scripts/derive-land-mask.py`, committed as `assets/geo/land-mask.txt` (see `assets/geo/README.md`).
+
 ## Source
 
 Natural Earth, 1:10m, cultural and physical vectors. The data is in the public domain. No permission or attribution is required. The app credits it with "Made with Natural Earth".

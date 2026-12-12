@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod engine;
+pub mod geo;
 pub mod graph;
 pub mod result;
 pub mod session;

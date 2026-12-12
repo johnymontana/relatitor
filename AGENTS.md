@@ -39,6 +39,7 @@ rustfmt.toml, clippy.toml formatting and lint settings
 assets/
   brand/                  the Relate logo and app icon; not Apache-licensed (ADR-0044)
   fonts/                  Public Sans and Fira Code, embedded in the app; SIL OFL 1.1, see its README
+  geo/                    a 2-degree land mask derived from Natural Earth, for point locators; see its README
   icons/                  the icon set: stroke SVGs on a 24 px grid, drawn in the text colour
 crates/
   relatitor/              the GPUI app (binary)
@@ -78,6 +79,7 @@ fixtures/
   out/                    built fixtures (ignored by git)
 scripts/
   build-fixtures.sh       builds fixtures/out with the relate CLI
+  derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
 spikes/
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
 LICENSE                   Apache 2.0

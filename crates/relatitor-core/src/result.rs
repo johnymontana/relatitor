@@ -9,6 +9,7 @@
 //! results are converted in [`crate::engine::convert`]; the web engine
 //! (ADR-0013) will produce the same types.
 
+mod display;
 mod graph;
 mod notification;
 mod plan;
@@ -16,6 +17,12 @@ mod set;
 mod temporal;
 mod value;
 
+pub use display::{
+    Align, CAPTION_KEYS, Folded, HIDDEN_COUNT_LIMIT, Link, LinkKind, MAX_LINK_LEN, align, as_link,
+    bytes_summary, collection_summary, duration_in_words, fold_text, format_float, format_integer,
+    group_thousands, node_caption, path_caption, point_text, readable_date, readable_datetime,
+    readable_local_datetime, readable_local_time, readable_time, relationship_caption,
+};
 pub use graph::Graph;
 pub use notification::{Category, Notification, Severity};
 pub use plan::{Operator, Plan};
