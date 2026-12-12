@@ -13,11 +13,16 @@ gpui.workspace = true
 gpui_platform.workspace = true
 relatitor-core.workspace = true
 log = "0.4"
+# Cursor movement by grapheme in the text input. Already in the tree through gpui.
+unicode-segmentation = "1"
 
 [dev-dependencies]
 # Part of the gpui 0.3.0 release (ADR-0003). Its text system can be built with no
 # system fonts, which the font tests use to prove the bundled fonts suffice.
 gpui_renderer_wgpu = "=0.3.0"
+# The same pinned gpui with its headless test platform, for the keyboard tests of
+# the shared components.
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

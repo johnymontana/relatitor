@@ -7,6 +7,7 @@ mod gallery;
 mod icons;
 mod theme;
 mod typography;
+mod ui;
 mod window;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
@@ -14,9 +15,10 @@ use relatitor_core::settings::ThemeChoice;
 
 actions!(relatitor, [Quit]);
 
-const USAGE: &str = "usage: relatitor [--gallery] [--theme auto|dark|light]
+const USAGE: &str = "usage: relatitor [--gallery [section]] [--theme auto|dark|light]
 
-  --gallery               open the theme gallery (a debug view) instead of the main window
+  --gallery [section]     open the theme gallery (a debug view) instead of the main window,
+                          showing one section if named (see the gallery's switcher)
   --theme auto|dark|light use this theme for this run only; the saved choice is unchanged";
 
 /// What the command line asks for.
@@ -24,6 +26,8 @@ const USAGE: &str = "usage: relatitor [--gallery] [--theme auto|dark|light]
 struct Args {
     /// Open the theme gallery instead of the main window.
     gallery: bool,
+    /// The one gallery section to show, by index into `gallery::SECTIONS`.
+    gallery_section: Option<usize>,
     /// A theme for this run only.
     theme: Option<ThemeChoice>,
 }
@@ -31,10 +35,21 @@ struct Args {
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut parsed = Self::default();
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--gallery" => parsed.gallery = true,
+                "--gallery" => {
+                    parsed.gallery = true;
+                    if let Some(slug) = args.next_if(|next| !next.starts_with('-')) {
+                        let index = gallery::section_index(&slug).ok_or_else(|| {
+                            format!(
+                                "unknown gallery section {slug:?}; one of {}",
+                                gallery::section_slugs().join(", ")
+                            )
+                        })?;
+                        parsed.gallery_section = Some(index);
+                    }
+                }
                 "--theme" => {
                     let value = args.next().ok_or("--theme needs a value")?;
                     parsed.theme = Some(match value.as_str() {
@@ -68,6 +83,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         typography::register_fonts(cx);
         theme::init(args.theme, cx);
+        ui::init(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu {
@@ -77,7 +93,7 @@ fn main() {
         }]);
 
         if args.gallery {
-            gallery::open_gallery_window(cx);
+            gallery::open_gallery_window(args.gallery_section, cx);
         } else {
             window::open_main_window(cx);
         }
@@ -105,6 +121,7 @@ mod tests {
             parse(&["--gallery", "--theme", "light"]),
             Ok(Args {
                 gallery: true,
+                gallery_section: None,
                 theme: Some(ThemeChoice::Light),
             })
         );
@@ -116,6 +133,16 @@ mod tests {
             parse(&["--theme", "auto"]).unwrap().theme,
             Some(ThemeChoice::Auto)
         );
+    }
+
+    #[test]
+    fn the_gallery_can_open_on_one_section() {
+        let args = parse(&["--gallery", "buttons", "--theme", "dark"]).unwrap();
+        assert!(args.gallery);
+        assert_eq!(args.gallery_section, gallery::section_index("buttons"));
+        assert!(args.gallery_section.is_some());
+        assert_eq!(args.theme, Some(ThemeChoice::Dark));
+        assert!(parse(&["--gallery", "nonsense"]).is_err());
     }
 
     #[test]

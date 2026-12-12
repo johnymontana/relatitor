@@ -1,49 +1,131 @@
 //! The theme gallery: a debug view that shows every token as a swatch with its name,
-//! in the current theme. Open it with `cargo run -p relatitor -- --gallery`.
+//! every text style and icon, and every shared component in each of its states,
+//! in the current theme. Open it with `cargo run -p relatitor -- --gallery`, or
+//! one section with `--gallery <section>` (for example `--gallery buttons`), so a
+//! section fits in the window for a screenshot. The switcher at the top changes
+//! the section too.
 //!
-//! The gallery is a list of [`Section`]s. To show something new, such as
-//! components, write a function that draws it from the theme and add it to
-//! [`SECTIONS`].
+//! The gallery is a list of [`Section`]s. To show something new, write a function
+//! that draws it and add it to [`SECTIONS`]. A section that only needs the theme
+//! is [`Draw::Theme`]; one with live controls, which keep state in the gallery, is
+//! [`Draw::Live`].
+//!
+//! Tab and Shift-Tab move the focus through the live controls in the order they
+//! are drawn (the gallery's root is a [`ui::focus_scope`]); Enter or Space
+//! activates the focused control, and the line at the top says which one did.
+
+mod components;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, FontFeatures, FontWeight, IntoElement, Render, Rgba,
-    SharedString, Subscription, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, FocusHandle, FontFeatures, FontWeight, IntoElement, Render,
+    Rgba, SharedString, Subscription, TaskExt as _, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
 };
 use relatitor_core::settings::ThemeChoice;
 
 use crate::icons::{Icon, icon};
 use crate::theme::{self, ActiveTheme, Appearance, LABEL_SLOTS, Theme, TokenGroup};
 use crate::typography::{self, CAPTION, FONT_FILES, Face, MONO, SMALL, STYLES};
+use crate::ui::{
+    self,
+    segmented::{Segment, SegmentedControl},
+    tab_bar::{Tab, TabBar, TabBarKind},
+};
+
+pub use components::Demo;
 
 /// The window's initial size, in logical pixels.
 const INITIAL_SIZE: (f32, f32) = (1440., 900.);
 
-/// One part of the gallery: a title and a function that draws it.
+/// How a section is drawn.
+pub enum Draw {
+    /// From the theme alone.
+    Theme(fn(&Theme) -> AnyElement),
+    /// With live controls whose state the gallery keeps.
+    Live(fn(&mut Gallery, &mut Window, &mut Context<Gallery>) -> AnyElement),
+}
+
+/// One part of the gallery: a short name for the command line and the switcher, a
+/// title, and how to draw it.
 pub struct Section {
+    pub slug: &'static str,
     pub title: &'static str,
-    pub render: fn(&Theme) -> AnyElement,
+    pub render: Draw,
 }
 
 /// What the gallery shows, top to bottom.
 pub const SECTIONS: &[Section] = &[
     Section {
+        slug: "tokens",
         title: "Colour tokens",
-        render: tokens_section,
+        render: Draw::Theme(tokens_section),
     },
     Section {
+        slug: "labels",
         title: "Label slots, ink on fill",
-        render: labels_section,
+        render: Draw::Theme(labels_section),
     },
     Section {
+        slug: "type",
         title: "Text styles",
-        render: type_section,
+        render: Draw::Theme(type_section),
     },
     Section {
+        slug: "icons",
         title: "Icons",
-        render: icons_section,
+        render: Draw::Theme(icons_section),
+    },
+    Section {
+        slug: "buttons",
+        title: "Buttons",
+        render: Draw::Live(components::buttons),
+    },
+    Section {
+        slug: "pills",
+        title: "Pills",
+        render: Draw::Live(components::pills),
+    },
+    Section {
+        slug: "tabs",
+        title: "Tab bars",
+        render: Draw::Live(components::tabs),
+    },
+    Section {
+        slug: "inputs",
+        title: "Text input and search field",
+        render: Draw::Live(components::inputs),
+    },
+    Section {
+        slug: "toggles",
+        title: "Switch and segmented control",
+        render: Draw::Live(components::toggles),
+    },
+    Section {
+        slug: "rows",
+        title: "Key and value rows, section captions, list rows",
+        render: Draw::Live(components::rows),
+    },
+    Section {
+        slug: "overlays",
+        title: "Tooltip, popover, context menu",
+        render: Draw::Live(components::overlays),
+    },
+    Section {
+        slug: "layout",
+        title: "Split panel, empty state, inline progress",
+        render: Draw::Live(components::layout),
     },
 ];
+
+/// The index of the section named `slug`.
+pub fn section_index(slug: &str) -> Option<usize> {
+    SECTIONS.iter().position(|section| section.slug == slug)
+}
+
+/// Every section's short name, for the command line's help.
+pub fn section_slugs() -> Vec<&'static str> {
+    SECTIONS.iter().map(|section| section.slug).collect()
+}
 
 /// The names of the label slots in order, then the neutral (ADR-0017).
 const SLOT_NAMES: [&str; LABEL_SLOTS + 1] = [
@@ -52,82 +134,142 @@ const SLOT_NAMES: [&str; LABEL_SLOTS + 1] = [
 
 /// The root view of the gallery window.
 pub struct Gallery {
-    _appearance: Subscription,
+    focus_handle: FocusHandle,
+    /// The section shown, or every section.
+    section: Option<usize>,
+    /// The live components' state.
+    pub demo: Demo,
+    _appearance: Option<Subscription>,
+}
+
+impl Gallery {
+    /// A gallery showing `section`, or every section.
+    pub fn new(section: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        Self {
+            focus_handle,
+            section,
+            demo: Demo::new(cx),
+            _appearance: None,
+        }
+    }
+
+    /// The section shown, or `None` for all of them.
+    #[cfg(test)]
+    pub fn section(&self) -> Option<usize> {
+        self.section
+    }
+
+    fn sections(&self) -> Vec<usize> {
+        match self.section {
+            Some(index) => vec![index],
+            None => (0..SECTIONS.len()).collect(),
+        }
+    }
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let choice = cx.global::<theme::ThemeState>().choice();
-        typography::BODY
-            .apply(div())
-            .id("gallery")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.deep)
-            .text_color(theme.text)
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(header(&theme, choice))
-            .children(SECTIONS.iter().map(|section| {
+        let header = header(self, &theme, choice, cx);
+        let sections: Vec<AnyElement> = self
+            .sections()
+            .into_iter()
+            .map(|index| {
+                let section = &SECTIONS[index];
+                let body = match section.render {
+                    Draw::Theme(draw) => draw(&theme),
+                    Draw::Live(draw) => draw(self, window, cx),
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(typography::HEADING.text(section.title))
-                    .child((section.render)(&theme))
-            }))
+                    .child(body)
+                    .into_any_element()
+            })
+            .collect();
+        ui::focus_scope(
+            typography::BODY
+                .apply(div())
+                .id("gallery")
+                .track_focus(&self.focus_handle),
+        )
+        .size_full()
+        .overflow_y_scroll()
+        .bg(theme.deep)
+        .text_color(theme.text)
+        .p_5()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(header)
+        .children(sections)
     }
 }
 
-/// The title, the theme in use and the Auto / Dark / Light switch.
-fn header(theme: &Theme, choice: ThemeChoice) -> impl IntoElement {
+/// The title, the theme in use, the Auto / Dark / Light switch, the section
+/// switcher and the last control activated.
+fn header(
+    gallery: &Gallery,
+    theme: &Theme,
+    choice: ThemeChoice,
+    cx: &mut Context<Gallery>,
+) -> AnyElement {
     let appearance = match theme.appearance {
         Appearance::Dark => "dark",
         Appearance::Light => "light",
     };
-    let choices = [
-        (ThemeChoice::Auto, "Auto"),
-        (ThemeChoice::Dark, "Dark"),
-        (ThemeChoice::Light, "Light"),
-    ];
+    let choices = [ThemeChoice::Auto, ThemeChoice::Dark, ThemeChoice::Light];
+    let selected_choice = choices.iter().position(|c| *c == choice).unwrap_or(0);
+    let theme_switch = SegmentedControl::new("theme-choice")
+        .option(Segment::new("Auto"))
+        .option(Segment::new("Dark"))
+        .option(Segment::new("Light"))
+        .selected(selected_choice)
+        .on_select(cx.listener(move |this, index: &usize, _, cx| {
+            let option = choices[*index];
+            this.demo.activated(format!("theme {option:?}"));
+            theme::set_choice(option, cx);
+        }));
+    let switcher = std::iter::once("all")
+        .chain(SECTIONS.iter().map(|s| s.slug))
+        .fold(
+            TabBar::new("sections", TabBarKind::Secondary),
+            |bar, name| bar.tab(Tab::new(name)),
+        )
+        .selected(gallery.section.map_or(0, |index| index + 1))
+        .on_select(cx.listener(|this, index: &usize, _, cx| {
+            this.section = index.checked_sub(1);
+            cx.notify();
+        }));
     div()
         .flex()
-        .items_center()
-        .gap_4()
-        .child(div().text_xl().child("Theme gallery"))
-        .child(
-            div()
-                .text_color(theme.muted)
-                .child(format!("Showing the {appearance} theme")),
-        )
+        .flex_col()
+        .gap_2()
         .child(
             div()
                 .flex()
-                .gap_1()
-                .p_1()
-                .rounded_md()
-                .bg(theme.ground)
-                .border_1()
-                .border_color(theme.line)
-                .children(choices.into_iter().map(|(option, label)| {
-                    let selected = option == choice;
+                .items_center()
+                .gap_4()
+                .child(div().text_xl().child("Theme gallery"))
+                .child(
                     div()
-                        .id(label)
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .when(selected, |this| {
-                            this.bg(theme.accent).text_color(theme.on_accent)
-                        })
-                        .when(!selected, |this| this.hover(|this| this.bg(theme.raised_2)))
-                        .child(label)
-                        .on_click(move |_, _, cx| theme::set_choice(option, cx))
-                })),
+                        .text_color(theme.muted)
+                        .child(format!("Showing the {appearance} theme")),
+                )
+                .child(theme_switch)
+                .child(
+                    MONO.apply(div())
+                        .text_color(theme.muted)
+                        .child(format!("last activated: {}", gallery.demo.last_activated())),
+                ),
         )
+        .child(switcher)
+        .into_any_element()
 }
 
 /// Every token, by group. Small groups sit side by side.
@@ -379,8 +521,8 @@ fn hex_label(colour: Rgba) -> SharedString {
     }
 }
 
-/// Opens the gallery as its own window.
-pub fn open_gallery_window(cx: &mut App) {
+/// Opens the gallery as its own window, showing `section` or every section.
+pub fn open_gallery_window(section: Option<usize>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(INITIAL_SIZE.0), px(INITIAL_SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -390,10 +532,12 @@ pub fn open_gallery_window(cx: &mut App) {
         }),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         let appearance = theme::observe_system_appearance(window);
-        cx.new(|_| Gallery {
-            _appearance: appearance,
+        cx.new(|cx| {
+            let mut gallery = Gallery::new(section, window, cx);
+            gallery._appearance = Some(appearance);
+            gallery
         })
     })
     .detach_and_log_err(cx);
@@ -414,6 +558,132 @@ mod tests {
         assert!(translucent.starts_with(opaque.as_ref()), "{translucent}");
         assert_eq!(translucent.len(), 9);
         assert!(hex_label(theme.select_halo).ends_with("00"));
+    }
+
+    mod keyboard {
+        use super::*;
+        use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
+        /// Opens the gallery on one section, headless, in `choice`.
+        fn open<'a>(
+            slug: &str,
+            choice: ThemeChoice,
+            cx: &'a mut TestAppContext,
+        ) -> (Entity<Gallery>, &'a mut VisualTestContext) {
+            cx.update(|cx| {
+                theme::init_for_tests(choice, cx);
+                ui::init(cx);
+            });
+            let section = section_index(slug);
+            assert!(section.is_some(), "no section {slug}");
+            let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(section, window, cx));
+            cx.run_until_parked();
+            (gallery, cx)
+        }
+
+        /// Presses and releases `key`: GPUI clicks a focused element on key-up.
+        fn press(key: &'static str, cx: &mut VisualTestContext) {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("a keystroke"),
+            });
+            cx.run_until_parked();
+        }
+
+        fn tab(times: usize, cx: &mut VisualTestContext) {
+            for _ in 0..times {
+                press("tab", cx);
+            }
+        }
+
+        fn last(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) -> String {
+            gallery.read_with(cx, |gallery, _| gallery.demo.last_activated().to_string())
+        }
+
+        /// The header's tab stops: three theme segments, then "all" and a tab
+        /// per section.
+        fn header_stops() -> usize {
+            3 + 1 + SECTIONS.len()
+        }
+
+        #[gpui::test]
+        fn tab_walks_the_live_buttons_in_order_and_enter_or_space_clicks(cx: &mut TestAppContext) {
+            let (gallery, cx) = open("buttons", ThemeChoice::Dark, cx);
+            assert_eq!(last(&gallery, cx), "nothing yet");
+            tab(header_stops() + 1, cx);
+            press("enter", cx);
+            assert_eq!(last(&gallery, cx), "button Explain");
+            tab(1, cx);
+            press("space", cx);
+            assert_eq!(last(&gallery, cx), "button Run");
+            tab(1, cx);
+            press("enter", cx);
+            assert_eq!(last(&gallery, cx), "button Delete");
+            tab(1, cx);
+            press("space", cx);
+            assert_eq!(last(&gallery, cx), "button Zoom in");
+            press("shift-tab", cx);
+            press("enter", cx);
+            assert_eq!(last(&gallery, cx), "button Delete");
+        }
+
+        #[gpui::test]
+        fn the_header_comes_first_and_answers_the_keyboard(cx: &mut TestAppContext) {
+            let (gallery, cx) = open("buttons", ThemeChoice::Dark, cx);
+            // The third stop is the Light segment of the theme switch.
+            tab(3, cx);
+            press("space", cx);
+            assert_eq!(last(&gallery, cx), "theme Light");
+            assert_eq!(cx.update(|_, cx| cx.theme().appearance), Appearance::Light);
+            // Then the section switcher: "all", then a tab per section.
+            tab(2, cx);
+            press("enter", cx);
+            assert_eq!(gallery.read_with(cx, |g, _| g.section()), Some(0));
+            press("shift-tab", cx);
+            press("enter", cx);
+            assert_eq!(gallery.read_with(cx, |g, _| g.section()), None);
+        }
+
+        #[gpui::test]
+        fn the_context_menu_follows_the_arrows(cx: &mut TestAppContext) {
+            let (gallery, cx) = open("overlays", ThemeChoice::Light, cx);
+            gallery.update_in(cx, |gallery, window, cx| {
+                gallery.open_menu(gpui::point(px(40.), px(40.)), window, cx)
+            });
+            cx.run_until_parked();
+            let menu = gallery
+                .read_with(cx, |g, _| g.demo.open_menu())
+                .expect("the menu is open");
+            let highlighted =
+                |cx: &mut VisualTestContext| menu.read_with(cx, |m, _| m.highlighted());
+            assert_eq!(highlighted(cx), None);
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                press("down", cx);
+                seen.push(highlighted(cx).expect("an item is highlighted"));
+            }
+            // Expand, Find, Copy, then past the disabled Pin and the separator to
+            // Delete, then round to the top.
+            assert_eq!(seen, [0, 1, 2, 5, 0]);
+            press("up", cx);
+            assert_eq!(highlighted(cx), Some(5));
+            press("enter", cx);
+            assert_eq!(last(&gallery, cx), "menu Delete node");
+            assert!(gallery.read_with(cx, |g, _| g.demo.open_menu()).is_none());
+        }
+
+        #[gpui::test]
+        fn escape_closes_the_context_menu(cx: &mut TestAppContext) {
+            let (gallery, cx) = open("overlays", ThemeChoice::Dark, cx);
+            gallery.update_in(cx, |gallery, window, cx| {
+                gallery.open_menu(gpui::point(px(40.), px(40.)), window, cx)
+            });
+            cx.run_until_parked();
+            assert!(gallery.read_with(cx, |g, _| g.demo.open_menu()).is_some());
+            press("escape", cx);
+            assert!(gallery.read_with(cx, |g, _| g.demo.open_menu()).is_none());
+            assert_eq!(last(&gallery, cx), "nothing yet");
+        }
     }
 
     #[test]
