@@ -286,6 +286,41 @@ fn copying_a_cell_and_rows_puts_tsv_on_the_clipboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copying_a_zoned_datetime_cell_copies_the_stored_value(cx: &mut TestAppContext) {
+    use relatitor_core::result::{Date, DateTime, LocalTime, Tz};
+    let stored = DateTime {
+        date: Date {
+            year: 2026,
+            month: 12,
+            day: 31,
+        },
+        time: LocalTime {
+            hour: 23,
+            minute: 30,
+            second: 0,
+            nanosecond: 0,
+        },
+        offset_seconds: -5 * 3600,
+        zone: Some("America/New_York".into()),
+    };
+    let result = result_of(
+        &[("at", ColumnType::DateTime)],
+        vec![vec![Value::DateTime(stored)]],
+    );
+    // The cell shows Tokyo's clock (1 Jan 2027, 13:30 +09:00); a copy keeps
+    // the stored value (issue #278, provisional).
+    cx.update(|cx| cx.set_global(crate::device_zone::DeviceZone(Some(Tz::Asia__Tokyo))));
+    let (_harness, _table, _id, cx) = show(cx, result);
+    click("cell-0-0", Modifiers::none(), cx);
+    cx.dispatch_action(CopySelection);
+    cx.run_until_parked();
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("2026-12-31T23:30:00-05:00[America/New_York]")
+    );
+}
+
+#[gpui::test]
 fn the_copy_shortcut_is_bound_in_the_table_context(cx: &mut TestAppContext) {
     let result = result_of(&[("n", ColumnType::Integer)], vec![vec![Value::Integer(7)]]);
     let (_harness, _table, _id, cx) = show(cx, result);

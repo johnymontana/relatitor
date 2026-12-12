@@ -4,9 +4,11 @@
 //! The app draws; this module decides the words. Everything here is plain text
 //! work with no UI type, so it is tested on every platform.
 //!
-//! - Dates and times read as `11 Dec 2026, 14:03 +01:00 Europe/Lisbon`. A value
-//!   is shown on its own clock and offset, never converted to the device's time
-//!   zone. The exact value, for a hover, is the type's `Display` (ISO 8601).
+//! - Dates and times read as `11 Dec 2026, 14:03 +01:00 Europe/Lisbon`. Here a
+//!   value is shown on its own clock and offset; a zoned date-time can be put
+//!   on another zone's clock first with [`super::readable_datetime_in`]
+//!   (issue #278). The exact value, for a hover, is the type's `Display` (ISO
+//!   8601).
 //! - Durations read in words: `1 year 2 months 3 days 4 hours 5 minutes 6.5
 //!   seconds`.
 //! - Numbers keep every digit a copy would need: integers without grouping,
@@ -80,20 +82,27 @@ pub fn readable_local_datetime(dt: &LocalDateTime) -> String {
 pub fn readable_datetime(dt: &DateTime) -> String {
     let zone = dt.zone.as_deref().filter(|z| !is_offset_spelling(z));
     // With a zone name, a zero offset reads as an offset, not as `UTC`.
-    let offset = match zone {
-        Some(_) if dt.offset_seconds == 0 => "+00:00".to_owned(),
-        _ => readable_offset(dt.offset_seconds),
-    };
-    let mut text = format!(
-        "{}, {} {offset}",
-        readable_date(&dt.date),
-        readable_local_time(&dt.time),
-    );
+    let mut text = readable_on_clock(dt, zone.is_some());
     if let Some(zone) = zone {
         text.push(' ');
         text.push_str(zone);
     }
     text
+}
+
+/// A date and time with its offset and no zone name: `11 Dec 2026, 14:03
+/// +01:00`. A zero offset reads as `UTC`, or as `+00:00` when `numeric_zero`.
+pub(super) fn readable_on_clock(dt: &DateTime, numeric_zero: bool) -> String {
+    let offset = if numeric_zero && dt.offset_seconds == 0 {
+        "+00:00".to_owned()
+    } else {
+        readable_offset(dt.offset_seconds)
+    };
+    format!(
+        "{}, {} {offset}",
+        readable_date(&dt.date),
+        readable_local_time(&dt.time),
+    )
 }
 
 /// `UTC` for a zero offset, otherwise `+01:00`, with seconds when it has them.

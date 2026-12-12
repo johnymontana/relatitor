@@ -21,6 +21,9 @@ relate-model = "=1.6.0"
 # The date and time types inside `relate::Value`. The engine already depends on it.
 # `clock` reads the local time zone, for the clock times of the query history.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The IANA time zone rules, to show a zoned date-time on the device's clock
+# (issue #278). The engine already depends on it, so it adds no crate.
+chrono-tz = "0.10"
 directories = "6"
 keyring = "4.2"
 log.workspace = true

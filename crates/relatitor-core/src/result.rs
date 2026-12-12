@@ -17,6 +17,7 @@ mod set;
 pub mod table;
 mod temporal;
 mod value;
+mod zoned;
 
 pub use display::{
     Align, CAPTION_KEYS, Folded, HIDDEN_COUNT_LIMIT, Link, LinkKind, MAX_LINK_LEN, align, as_link,
@@ -33,3 +34,4 @@ pub use value::{
     Map, Node, Path, Point, Relationship, Uuid, Value, Vector, VectorCoordinateType,
     VectorCoordinates,
 };
+pub use zoned::{Tz, parse_zone, readable_datetime_in, to_zone};

@@ -195,3 +195,68 @@ fn text_that_is_not_a_web_address_is_never_opened(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
     assert!(opened.borrow().is_empty());
 }
+
+fn sample(name: &str) -> Value {
+    samples()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| panic!("a {name} sample"))
+}
+
+#[gpui::test]
+fn without_a_device_zone_dates_and_times_read_as_stored(cx: &mut TestAppContext) {
+    let zone = cx.update(|cx| crate::device_zone::zone(cx));
+    assert_eq!(zone, None, "tests never read the device's zone");
+    assert_eq!(
+        temporal_texts(&sample("DATETIME"), zone),
+        Some((
+            "11 Dec 2026, 14:03 +00:00 Europe/Lisbon".to_owned(),
+            "2026-12-11T14:03:00Z[Europe/Lisbon]".to_owned(),
+        ))
+    );
+    assert_eq!(
+        temporal_texts(&sample("LOCAL_DATETIME"), zone).map(|t| t.0),
+        Some("11 Dec 2026, 14:03".to_owned())
+    );
+    assert_eq!(temporal_texts(&sample("DURATION"), zone), None);
+    assert_eq!(temporal_texts(&sample("STRING"), zone), None);
+}
+
+#[gpui::test]
+fn a_zoned_datetime_reads_on_the_device_clock_with_the_stored_value_on_hover(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::result::Tz;
+    let zone = cx.update(|cx| {
+        cx.set_global(crate::device_zone::DeviceZone(Some(Tz::Asia__Tokyo)));
+        crate::device_zone::zone(cx)
+    });
+    assert_eq!(zone, Some(Tz::Asia__Tokyo));
+    // 14:03 in Lisbon in December is 23:03 in Tokyo; the hover text and the
+    // muted line keep the stored value.
+    assert_eq!(
+        temporal_texts(&sample("DATETIME"), zone),
+        Some((
+            "11 Dec 2026, 23:03 +09:00".to_owned(),
+            "2026-12-11T14:03:00Z[Europe/Lisbon]".to_owned(),
+        ))
+    );
+    // Values without a zone are not moved.
+    for name in ["LOCAL_DATETIME", "DATE", "TIME", "LOCAL_TIME"] {
+        assert_eq!(
+            temporal_texts(&sample(name), zone),
+            temporal_texts(&sample(name), None),
+            "{name} reads as stored"
+        );
+    }
+    // Every sample still draws, in both themes, with a device zone.
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|cx| {
+            theme::init_for_tests(choice, cx);
+            crate::ui::init(cx);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| AllSamples);
+        cx.run_until_parked();
+    }
+}
