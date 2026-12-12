@@ -41,3 +41,4 @@ The owner decided on 2026-12-11, after M0.
 - ADR-0042's phase 1 no longer holds a first Windows build. It is in phase 2 with M2.
 - M1 issues are checked on macOS. CI still builds and tests every platform.
 - No M1 action ships without its registry entry and its `cli-map.md` row.
+- 2026-12-11, issue #127 built the registry skeleton in `crates/relatitor/src/shell/registry.rs`. The shell's fifteen tab, scope and panel actions are registered there, and the shell's key bindings are built from it. Registration rejects a plain-key shortcut with no key context and a duplicate shortcut in one context, and a test fails when a registered action has no row in `docs/design/cli-map.md`. The shell's actions change only the view, so they are listed in a new app-only table at the end of that file. Quit is not registered yet.
