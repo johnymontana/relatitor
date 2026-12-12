@@ -17,6 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
+import { captionZoomFloor } from './caption_zoom.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -283,6 +284,17 @@ setMode('pan')
 
 new ResizeObserver(() => toHost({ t: 'resized', width: container.clientWidth, height: container.clientHeight })).observe(container)
 
+// ---- fit -----------------------------------------------------------------------
+// Fits these nodes in view, but for a graph small enough to read (up to
+// CAPTION_FLOOR_MAX_NODES nodes) never below the zoom at which NVL draws node captions
+// (./caption_zoom.js). Such a fit stays centred on the graph and may clip its edges.
+function fitNodes(ids) {
+  const floor = style.nodeCaptions
+    ? captionZoomFloor(ids.map((id) => nodes.get(id)?.size), { maxZoom: nvl.getZoomLimits().maxZoom })
+    : null
+  nvl.fit(ids, floor === null ? undefined : { minZoom: floor })
+}
+
 // ---- render check --------------------------------------------------------------
 // After each setGraph, samples NVL's live on-screen canvases (not getImageDataUrl,
 // which redraws off screen) and checks they are visible: CSS visibility, inside the
@@ -322,7 +334,7 @@ function checkRendered(why) {
   if (!renderPending) return
   renderPending = false
   clearTimeout(renderTimer)
-  nvl.fit(nvl.getNodes().map((n) => n.id))
+  fitNodes(nvl.getNodes().map((n) => n.id))
   // Retry for up to ~2 s of frames: NVL paints on requestAnimationFrame after layout and fit.
   let tries = 0
   const attempt = () => {
@@ -450,7 +462,7 @@ const handlers = {
   setStyle: (m) => { style = m.style; restyle(); return style },
   setLayout: (m) => { nvl.setLayout(m.layout); return { layout: m.layout } },
   fit: (m) => {
-    nvl.fit(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))
+    fitNodes(m.nodes.length > 0 ? m.nodes : nvl.getNodes().map((n) => n.id))
     // The page's own report of its size and visibility, after one animation frame
     // when one comes within 200 ms. WebKit throttles animation frames in a window
     // that is hidden or covered, so `frame` says whether one came (issue #122).

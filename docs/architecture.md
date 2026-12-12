@@ -204,6 +204,8 @@ Rules:
 
 The app's surface is `GraphSurface` in `crates/relatitor/src/graph/`, with the page in `crates/relatitor/web/`. The first prototype is in `spikes/nvl-gpui-desktop`, kept as a record; its README lists what was checked then.
 
+Captions at the fitted zoom (issue #215). NVL 2.1.2 draws a node's caption only when the node's radius times the zoom is at least about 15.6 screen pixels, so a fit of twenty nodes of the default size landed below it and showed no captions. Every fit the page makes (the `fit` command and the fit after each new graph is laid out) therefore asks NVL not to zoom out below that floor, worked out from the median node size in `web/src/caption_zoom.js`, for up to 100 fitted nodes and only while node captions are shown. Such a fit stays centred on the graph and may leave its edges outside the view; a larger graph is fitted whole as before.
+
 ### Keyboard scoping (ADR-0010, issue #14)
 
 How a key travels on macOS. The web view is a GPUI `NativeView` with its own focus handle; GPUI keeps AppKit's first responder in step with GPUI focus. A click on the graph focuses that handle and the page has the keyboard. The page sees each key first. A key it does not use goes back up AppKit's responder chain and GPUI dispatches it from the web view's element, so any binding whose key context is above the graph would fire. That is how Backspace in the page fired a delete binding in the spike.
