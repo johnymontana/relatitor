@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use gpui::{
     Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
 };
-use relatitor_core::catalog::Count;
+use relatitor_core::catalog::{CatalogState, Count};
 use relatitor_core::query::history::store_identity;
 use relatitor_core::query::sample::{SAMPLE_LIMIT, label_sample, relationship_type_sample};
 use relatitor_core::query::{ParamKind, ParamRow, QueryOutput};
 use relatitor_core::result::Value;
-use relatitor_core::session::{Params, RunOptions};
+use relatitor_core::session::{Params, RunOptions, SessionError};
 use relatitor_core::settings::{SavedParameter, SavedQuery, SettingsStore, ThemeChoice};
 use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, ShellLayout,
@@ -94,8 +94,16 @@ fn open_shell<'a>(
     settings: Option<&SettingsStore>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    open_shell_in(ThemeChoice::Dark, settings, cx)
+}
+
+fn open_shell_in<'a>(
+    choice: ThemeChoice,
+    settings: Option<&SettingsStore>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     cx.update(|cx| {
-        theme::init_for_tests(ThemeChoice::Dark, cx);
+        theme::init_for_tests(choice, cx);
         ui::init(cx);
         cx.bind_keys(key_bindings());
     });
@@ -776,4 +784,79 @@ fn saving_is_registered_as_an_app_only_sidebar_action_with_no_shortcut() {
     assert!(!entry.title.to_lowercase().contains("query"));
     let map = include_str!("../../../../../../../docs/design/cli-map.md");
     assert!(map.contains("| `saved_query.save` |"));
+}
+
+/// A load that failed offers Retry in place of the rows; Retry reads the
+/// catalog again and the labels and types come back with their counts
+/// (issue #257).
+fn retry_after_a_failed_load(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell_in(choice, None, cx);
+    let id = open_query(&shell, &path, cx);
+
+    // The load fails, with nothing kept from the cold read.
+    shell.update(cx, |s, cx| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .set_catalog(CatalogState::Failed {
+                cold: None,
+                error: SessionError::Cancelled,
+            });
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    assert!(bounds("sidebar-catalog-failed", cx).is_some());
+    assert!(bounds("sidebar-catalog-retry", cx).is_some());
+    assert!(bounds("sidebar-show-overview", cx).is_none());
+    assert!(bounds("sidebar-label-0", cx).is_none(), "no rows to show");
+    // Drawing again starts no load by itself: only Retry does.
+    for _ in 0..3 {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        redraw(&shell, cx);
+    }
+    assert!(shell.read_with(cx, |s, _| matches!(
+        s.workspace().get(id).unwrap().catalog(),
+        CatalogState::Failed { .. }
+    )));
+
+    click("sidebar-catalog-retry", Modifiers::none(), cx);
+    assert!(
+        shell.read_with(cx, |s, _| !matches!(
+            s.workspace().get(id).unwrap().catalog(),
+            CatalogState::Failed { .. }
+        )),
+        "Retry started a new load"
+    );
+    settle(&shell, cx, "the catalog loaded again", |s, _| {
+        s.workspace().get(id).unwrap().catalog().is_loaded()
+    });
+    redraw(&shell, cx);
+    assert!(bounds("sidebar-catalog-failed", cx).is_none());
+    assert!(bounds("sidebar-catalog-retry", cx).is_none());
+    assert!(bounds("sidebar-counting", cx).is_none());
+
+    let (labels, types) = rows(&shell, id, cx);
+    assert!(!labels.is_empty() && !types.is_empty());
+    for ix in 0..labels.len() {
+        assert!(bounds(&format!("sidebar-label-{ix}"), cx).is_some());
+    }
+    for ix in 0..types.len() {
+        assert!(bounds(&format!("sidebar-type-{ix}"), cx).is_some());
+    }
+    let person = &labels[label_index(&shell, id, "Person", cx)];
+    assert_eq!(person.count, Some(PEOPLE as u64));
+    let knows = &types[type_index(&shell, id, "KNOWS", cx)];
+    assert_eq!(knows.count, Some(PEOPLE as u64 - 1));
+}
+
+#[gpui::test]
+fn a_failed_catalog_load_offers_retry_and_retry_loads_it(cx: &mut TestAppContext) {
+    retry_after_a_failed_load(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_failed_catalog_load_offers_retry_and_retry_loads_it_in_light(cx: &mut TestAppContext) {
+    retry_after_a_failed_load(ThemeChoice::Light, cx);
 }
