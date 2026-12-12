@@ -13,3 +13,4 @@ pub mod result;
 pub mod session;
 pub mod settings;
 pub mod shell;
+pub mod vectors;

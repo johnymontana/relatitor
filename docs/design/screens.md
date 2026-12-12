@@ -177,3 +177,13 @@ Used in the inspector, tables and the Vectors lens. ADR-0019.
 - **Profile.** Dimensions grouped into 96 buckets, drawn as bars above and below zero. Two vectors overlay for comparison, with the number of shared dimensions and the similarity.
 - Hover reads out the dimension index and value. Copy gives the raw array.
 - Badges: sparse, all zero, not normalized, wrong dimension for the index.
+
+Built in M1 (issue #32), in `crates/relatitor/src/ui/value_view/vector/` with the numbers in `crates/relatitor-core/src/vectors.rs`. The gallery's `vectors` section shows every part.
+
+- A `LIST` counts as a vector when it holds at least 8 items and all are floats. A shorter list stays a list.
+- Colour is symmetric around zero and ends at the 99th percentile of the non-zero magnitudes (the largest, with fewer than 100), so one outlier does not wash out the rest. Zero is the canvas colour; the stripe has a hairline frame so an all-zero vector still shows.
+- Sparse: at most a quarter of the values non-zero. Not normalized: length more than 0.01 from 1. All zero replaces both. Wrong dimension needs the index's dimension, which the caller passes; the inspector and catalog issues supply it.
+- Sparse and not normalized are neutral badges with an info icon; all zero and wrong dimension are warnings with a warning icon.
+- Quilts other than 384 and 1,536 use the nearest 3:2 grid. Hover counts dimensions from 0.
+- Values that are not finite count as 0 in the pictures and badges; Copy writes them as `null`.
+- Similarity is `None` (shown as "no similarity") when either vector is all zero.
