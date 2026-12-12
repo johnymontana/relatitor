@@ -15,6 +15,14 @@ relatitor-core.workspace = true
 log = "0.4"
 # Cursor movement by grapheme in the text input. Already in the tree through gpui.
 unicode-segmentation = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The graph surface host: NVL in a WKWebView inside a GPUI NativeView (ADR-0008).
+[target.'cfg(target_os = "macos")'.dependencies]
+wry.workspace = true
+objc2 = "0.6"
+futures = "0.3"
 
 [dev-dependencies]
 # Part of the gpui 0.3.0 release (ADR-0003). Its text system can be built with no

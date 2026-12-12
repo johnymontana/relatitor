@@ -4,6 +4,7 @@
 
 mod assets;
 mod gallery;
+mod graph;
 mod icons;
 mod theme;
 mod typography;
@@ -15,7 +16,8 @@ use relatitor_core::settings::ThemeChoice;
 
 actions!(relatitor, [Quit]);
 
-const USAGE: &str = "usage: relatitor [--gallery [section]] [--theme auto|dark|light]
+const USAGE: &str =
+    "usage: relatitor [--gallery [section]] [--theme auto|dark|light] [--selftest ...]
 
   --gallery [section]     open the theme gallery (a debug view) instead of the main window,
                           showing one section if named (see the gallery's switcher)
@@ -30,6 +32,8 @@ struct Args {
     gallery_section: Option<usize>,
     /// A theme for this run only.
     theme: Option<ThemeChoice>,
+    /// Run the graph surface self-test instead of opening the main window.
+    selftest: Option<graph::SelfTestOptions>,
 }
 
 impl Args {
@@ -59,6 +63,10 @@ impl Args {
                         other => return Err(format!("unknown theme {other:?}")),
                     });
                 }
+                flag if flag.starts_with("--selftest") => parsed
+                    .selftest
+                    .get_or_insert_default()
+                    .parse_flag(flag, &mut args)?,
                 // Older macOS passes a process serial number to apps opened from Finder.
                 other if other.starts_with("-psn_") => {}
                 other => return Err(format!("unknown argument {other:?}")),
@@ -72,7 +80,10 @@ fn main() {
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("relatitor: {err}\n\n{USAGE}");
+            eprintln!(
+                "relatitor: {err}\n\n{USAGE}\n{}",
+                graph::SelfTestOptions::USAGE
+            );
             std::process::exit(2);
         }
     };
@@ -92,7 +103,9 @@ fn main() {
             disabled: false,
         }]);
 
-        if args.gallery {
+        if let Some(options) = args.selftest.clone() {
+            graph::run_selftest(options, cx);
+        } else if args.gallery {
             gallery::open_gallery_window(args.gallery_section, cx);
         } else {
             window::open_main_window(cx);
@@ -123,6 +136,7 @@ mod tests {
                 gallery: true,
                 gallery_section: None,
                 theme: Some(ThemeChoice::Light),
+                selftest: None,
             })
         );
         assert_eq!(
@@ -143,6 +157,20 @@ mod tests {
         assert!(args.gallery_section.is_some());
         assert_eq!(args.theme, Some(ThemeChoice::Dark));
         assert!(parse(&["--gallery", "nonsense"]).is_err());
+    }
+
+    #[test]
+    fn selftest_flags() {
+        assert_eq!(
+            parse(&["--selftest"]).unwrap().selftest,
+            Some(graph::SelfTestOptions::default())
+        );
+        let args = parse(&["--selftest", "--selftest-timeout", "8"]).unwrap();
+        assert_eq!(
+            args.selftest.unwrap().timeout,
+            std::time::Duration::from_secs(8)
+        );
+        assert!(parse(&["--selftest-timeout"]).is_err());
     }
 
     #[test]
