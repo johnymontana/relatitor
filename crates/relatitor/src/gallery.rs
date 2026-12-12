@@ -16,6 +16,7 @@
 
 mod components;
 mod values;
+mod lists;
 
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, FontFeatures, FontWeight, IntoElement, Render,
@@ -107,6 +108,11 @@ pub const SECTIONS: &[Section] = &[
         render: Draw::Live(components::rows),
     },
     Section {
+        slug: "lists",
+        title: "Virtualized list and table",
+        render: Draw::Live(lists::lists),
+    },
+    Section {
         slug: "overlays",
         title: "Tooltip, popover, context menu",
         render: Draw::Live(components::overlays),
@@ -147,6 +153,8 @@ pub struct Gallery {
     pub values: values::ValuesDemo,
     /// The live components' state.
     pub demo: Demo,
+    /// The virtualized list's and table's state.
+    pub lists: lists::ListsDemo,
     _appearance: Option<Subscription>,
 }
 
@@ -160,6 +168,7 @@ impl Gallery {
             values: values::ValuesDemo::default(),
             section,
             demo: Demo::new(cx),
+            lists: lists::ListsDemo::new(cx),
             _appearance: None,
         }
     }
