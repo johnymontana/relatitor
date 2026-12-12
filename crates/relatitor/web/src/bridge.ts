@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 1
+export const BRIDGE_VERSION = 2
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -82,6 +82,8 @@ export type ToPage =
   | { cmd: 'selftestReload' }
   | { cmd: 'selftestThrow'; asynchronous: boolean }
   | { cmd: 'offlineReport' }
+  | { cmd: 'keyProbe'; field: boolean; preventDefault: boolean }
+  | { cmd: 'keyReport' }
 
 /** A command as sent: the body and the request id an acknowledgement carries back. */
 export type Command = ToPage & { reqId: number | null }
@@ -100,7 +102,7 @@ export type FromPage =
   | { t: 'nodesMoved'; positions: NodePosition[]; trusted: boolean }
   | { t: 'drawEnded'; from: string; to: string | null; at: Point | null }
   | { t: 'contextMenu'; at: Point; target: Target | null }
-  | { t: 'keyDown'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
+  | { t: 'unhandledKey'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
   | { t: 'error'; message: string }
   | { t: 'resized'; width: number; height: number }
   | { t: 'ack'; cmd: string; reqId: number | null; ok: boolean; detail: unknown }
@@ -173,6 +175,8 @@ export const TO_PAGE = {
   selftestReload: {} satisfies Fields<CommandBody<'selftestReload'>>,
   selftestThrow: { asynchronous: 'boolean' } satisfies Fields<CommandBody<'selftestThrow'>>,
   offlineReport: {} satisfies Fields<CommandBody<'offlineReport'>>,
+  keyProbe: { field: 'boolean', preventDefault: 'boolean' } satisfies Fields<CommandBody<'keyProbe'>>,
+  keyReport: {} satisfies Fields<CommandBody<'keyReport'>>,
 } satisfies { [K in ToPage['cmd']]: object }
 
 /** The fields of each page message, besides `t`. */
@@ -190,7 +194,7 @@ export const FROM_PAGE = {
   nodesMoved: { positions: 'NodePosition[]', trusted: 'boolean' } satisfies Fields<MessageBody<'nodesMoved'>>,
   drawEnded: { from: 'string', to: '?string', at: '?Point' } satisfies Fields<MessageBody<'drawEnded'>>,
   contextMenu: { at: 'Point', target: '?Target' } satisfies Fields<MessageBody<'contextMenu'>>,
-  keyDown: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'keyDown'>>,
+  unhandledKey: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'unhandledKey'>>,
   error: { message: 'string' } satisfies Fields<MessageBody<'error'>>,
   resized: { width: 'number', height: 'number' } satisfies Fields<MessageBody<'resized'>>,
   ack: { cmd: 'string', reqId: '?number', ok: 'boolean', detail: 'any' } satisfies Fields<MessageBody<'ack'>>,

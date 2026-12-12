@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 
-const cfg = window.__RELATITOR ?? { selftest: false, sabotage: false, theme: null }
+const cfg = window.__RELATITOR ?? { selftest: false, sabotage: false, keyProbe: false, theme: null }
 
 const post = (msg) => {
   const s = JSON.stringify(msg)
@@ -157,13 +157,75 @@ click.updateCallback('onNodeRightClick', (n, _hits, e) => contextMenu(n, e))
 click.updateCallback('onRelationshipRightClick', (r, _hits, e) => contextMenu(r, e))
 click.updateCallback('onCanvasRightClick', (e) => contextMenu(null, e))
 
-document.addEventListener('keydown', (e) => {
+// The app's context menus are its own (ADR-0011): WebKit's menu (Reload, Inspect
+// Element) never shows. NVL's click handler already does this over the graph.
+document.addEventListener('contextmenu', (e) => e.preventDefault())
+
+// ---- keyboard (ADR-0010) ---------------------------------------------------------
+// The page sees a key first while it has the keyboard. A key it does not use goes
+// back to the app, where GPUI drops plain keys and keeps command shortcuts. The page
+// tells Rust of each plain key it did not use with `unhandledKey`, so Rust can act.
+const editable = (el) => !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+
+// The key probe (self-test and `--key-probe`): a log of every key and editing event
+// the page sees, an optional text field, and an optional preventDefault on every key.
+const probe = { on: false, preventDefault: false, keys: [], events: [], field: null, panel: null }
+const probeLine = (s) => {
+  if (!cfg.keyProbe) return
+  if (!probe.panel) {
+    probe.panel = document.createElement('pre')
+    probe.panel.id = 'probe-log'
+    document.body.appendChild(probe.panel)
+  }
+  probe.panel.textContent = [s, ...probe.panel.textContent.split('\n')].slice(0, 14).join('\n')
+}
+const showField = (show) => {
+  if (show && !probe.field) {
+    probe.field = document.createElement('input')
+    probe.field.id = 'probe-field'
+    probe.field.placeholder = 'In-page text field'
+    probe.field.autocomplete = 'off'
+    document.body.appendChild(probe.field)
+  }
+  if (!show && probe.field) {
+    probe.field.remove()
+    probe.field = null
+  }
+  if (probe.field) {
+    probe.field.value = ''
+    probe.field.focus()
+  }
+}
+const mods = (e) => Object.entries(modifiers(e)).filter(([, v]) => v).map(([k]) => k).join('+')
+
+window.addEventListener('keydown', (e) => {
+  if (probe.preventDefault && !editable(e.target)) e.preventDefault()
+}, true)
+window.addEventListener('keydown', (e) => {
+  const inField = editable(e.target)
+  const composing = e.isComposing || e.keyCode === 229
+  if (probe.on) {
+    probe.keys.push({ key: e.key, code: e.code, modifiers: modifiers(e), prevented: e.defaultPrevented, editable: inField, composing })
+  }
+  probeLine(`page keydown ${mods(e) ? mods(e) + '+' : ''}${e.key}${e.defaultPrevented ? ' prevented' : ''}${inField ? ' in-field' : ''}${composing ? ' composing' : ''}`)
+  if (e.defaultPrevented || inField || composing) return
   if (e.key === 'ContextMenu') {
     const r = container.getBoundingClientRect()
     toHost({ t: 'contextMenu', at: { x: r.width / 2, y: r.height / 2 }, target: null })
+    return
   }
-  toHost({ t: 'keyDown', key: e.key, code: e.code, modifiers: modifiers(e), repeat: e.repeat })
+  toHost({ t: 'unhandledKey', key: e.key, code: e.code, modifiers: modifiers(e), repeat: e.repeat })
 })
+for (const type of ['beforecopy', 'copy', 'paste', 'beforeinput', 'input', 'compositionstart', 'compositionend']) {
+  document.addEventListener(type, (e) => {
+    // The self-test never inserts what the clipboard holds, and never reads it.
+    if (type === 'paste' && cfg.selftest) e.preventDefault()
+    if (!probe.on && !cfg.keyProbe) return
+    const detail = e.inputType ?? (typeof e.data === 'string' && type.startsWith('composition') ? e.data : '')
+    if (probe.on) probe.events.push({ type, detail })
+    probeLine(`page ${type}${detail ? ' ' + detail : ''}`)
+  }, true)
+}
 
 // What a drag on the canvas does depends on the mode. Each mode owns its handlers.
 let modeHandlers = []
@@ -400,6 +462,22 @@ const handlers = {
     toHost({ t: 'resources', origin: location.href, names: performance.getEntriesByType('resource').map((e) => e.name) })
     return {}
   },
+  keyProbe: (m) => {
+    probe.on = true
+    probe.preventDefault = m.preventDefault
+    probe.keys = []
+    probe.events = []
+    showField(m.field)
+    probeLine(`page probe field=${m.field} preventDefault=${m.preventDefault}`)
+    return { field: !!probe.field, hasFocus: document.hasFocus() }
+  },
+  keyReport: () => ({
+    keys: probe.keys,
+    events: probe.events,
+    field: probe.field ? probe.field.value : null,
+    hasFocus: document.hasFocus(),
+    active: document.activeElement ? document.activeElement.tagName.toLowerCase() : null,
+  }),
 }
 
 const ack = (m, ok, detail) => {

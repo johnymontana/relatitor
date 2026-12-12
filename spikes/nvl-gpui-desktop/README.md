@@ -58,6 +58,8 @@ Driven with the real pointer and keyboard, window frontmost, and checked against
 | Plain keys while the page has focus | The page gets the key first, then GPUI key bindings also fire. Backspace in the page triggered the GPUI `DeleteSelection` binding. |
 | Command shortcuts while the page has focus | GPUI bindings fire (`cmd-z`, `cmd-q`). The page's `keydown` listener saw only the Meta key, not `z` or `q`. Cmd-Q quit the app cleanly. |
 
+The keyboard items below were followed up in the app (issue #14); results and a hands-on checklist are in `docs/architecture.md`, "Keyboard scoping".
+
 Not checked: growing the window by its edge, whether `preventDefault` in the page stops GPUI bindings, `reserve_action`, Cmd-C/V and IME in an in-page text field, right-click, trackpad pinch, a GPUI popover over the graph, and the child host.
 
 The page now posts every `keydown` to Rust (`rx page key ...`), and Rust prints every keystroke and action GPUI resolves (`gpui keystroke ...`, `gpui action ...`).

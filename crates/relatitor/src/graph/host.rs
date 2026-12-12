@@ -118,34 +118,301 @@ impl NativeHost {
         use wry::WebViewExtMacOS as _;
         macos_frame(&*self.web.webview())
     }
+
+    /// Whether AppKit's first responder is the web view or a view inside it: whether
+    /// the page has the keyboard as AppKit sees it.
+    pub fn page_is_first_responder(&self) -> bool {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Bool};
+        use wry::WebViewExtMacOS as _;
+
+        let wk = self.web.webview();
+        // SAFETY: `wk` is live; every selector exists on NSView, NSWindow or
+        // NSObject and returns the declared type. Null results are checked.
+        unsafe {
+            let window: *mut AnyObject = msg_send![&*wk, window];
+            if window.is_null() {
+                return false;
+            }
+            let responder: *mut AnyObject = msg_send![window, firstResponder];
+            if responder.is_null() {
+                return false;
+            }
+            let is_view: Bool = msg_send![responder, isKindOfClass: objc2::class!(NSView)];
+            if !is_view.as_bool() {
+                return false;
+            }
+            let inside: Bool = msg_send![responder, isDescendantOf: &*wk];
+            inside.as_bool()
+        }
+    }
+
+    /// Whether the window holding the web view is the key window, which AppKit sends
+    /// key events to.
+    pub fn window_is_key(&self) -> bool {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Bool};
+        use wry::WebViewExtMacOS as _;
+
+        let wk = self.web.webview();
+        // SAFETY: as above.
+        unsafe {
+            let window: *mut AnyObject = msg_send![&*wk, window];
+            if window.is_null() {
+                return false;
+            }
+            let key: Bool = msg_send![window, isKeyWindow];
+            key.as_bool()
+        }
+    }
+
+    /// Posts a key press and its release to the app's own event queue, for the
+    /// self-test (ADR-0010). AppKit routes them as it routes a key from the keyboard
+    /// once it reaches the app: key equivalents first, then the key window's first
+    /// responder. Nothing is posted outside this process.
+    pub fn post_key(&self, key: SyntheticKey) -> Result<(), String> {
+        let (_, number) = self.window()?;
+        for down in [true, false] {
+            let event = key_event(key, down, number)?;
+            post_event(event);
+        }
+        Ok(())
+    }
+
+    /// Posts a right mouse press and release at the centre of the web view to the
+    /// app's own event queue, for the self-test.
+    pub fn post_right_click(&self) -> Result<(), String> {
+        let (_, number) = self.window()?;
+        let frame = self
+            .window_base_rect()
+            .ok_or("the web view has no window")?;
+        let at = Pt(frame.0.0 + frame.1.0 / 2., frame.0.1 + frame.1.1 / 2.);
+        for down in [true, false] {
+            let event = right_mouse_event(at, down, number)?;
+            post_event(event);
+        }
+        Ok(())
+    }
+
+    fn window(&self) -> Result<(*mut objc2::runtime::AnyObject, isize), String> {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use wry::WebViewExtMacOS as _;
+
+        let wk = self.web.webview();
+        // SAFETY: `wk` is live; `window` and `windowNumber` exist on NSView and
+        // NSWindow.
+        unsafe {
+            let window: *mut AnyObject = msg_send![&*wk, window];
+            if window.is_null() {
+                return Err("the web view has no window".into());
+            }
+            let number: isize = msg_send![window, windowNumber];
+            Ok((window, number))
+        }
+    }
+
+    /// The web view's bounds in window base coordinates (origin bottom left).
+    fn window_base_rect(&self) -> Option<Rect> {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use wry::WebViewExtMacOS as _;
+
+        let wk = self.web.webview();
+        // SAFETY: `wk` is live; the selectors exist on NSView.
+        unsafe {
+            let window: *mut AnyObject = msg_send![&*wk, window];
+            if window.is_null() {
+                return None;
+            }
+            let bounds: Rect = msg_send![&*wk, bounds];
+            Some(msg_send![&*wk, convertRect: bounds, toView: std::ptr::null_mut::<AnyObject>()])
+        }
+    }
+}
+
+/// A key the self-test posts: its macOS virtual key code, the characters it types,
+/// and whether Command is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntheticKey {
+    pub key_code: u16,
+    pub chars: &'static str,
+    pub command: bool,
+}
+
+impl SyntheticKey {
+    /// A letter key, by its virtual key code on the ANSI layout.
+    pub const fn letter(key_code: u16, chars: &'static str) -> Self {
+        Self {
+            key_code,
+            chars,
+            command: false,
+        }
+    }
+
+    pub const BACKSPACE: Self = Self::letter(51, "\u{7f}");
+    pub const A: Self = Self::letter(0, "a");
+    pub const B: Self = Self::letter(11, "b");
+    pub const X: Self = Self::letter(7, "x");
+
+    /// The same key with Command held.
+    pub const fn with_command(self) -> Self {
+        Self {
+            command: true,
+            ..self
+        }
+    }
+}
+
+/// The virtual key codes of the letters the self-test presses with Command.
+pub const KEY_C: u16 = 8;
+pub const KEY_J: u16 = 38;
+pub const KEY_V: u16 = 9;
+pub const KEY_Z: u16 = 6;
+
+/// NSEventType values.
+const KEY_DOWN: usize = 10;
+const KEY_UP: usize = 11;
+const RIGHT_MOUSE_DOWN: usize = 3;
+const RIGHT_MOUSE_UP: usize = 4;
+/// NSEventModifierFlagCommand.
+const COMMAND_FLAG: usize = 1 << 20;
+
+fn ns_string(text: &str) -> Result<*mut objc2::runtime::AnyObject, String> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    let text = std::ffi::CString::new(text).map_err(|err| err.to_string())?;
+    // SAFETY: `stringWithUTF8String:` copies the NUL-terminated UTF-8 it is given
+    // and returns an autoreleased NSString, or nil.
+    let string: *mut AnyObject =
+        unsafe { msg_send![objc2::class!(NSString), stringWithUTF8String: text.as_ptr()] };
+    if string.is_null() {
+        Err("could not make an NSString".into())
+    } else {
+        Ok(string)
+    }
+}
+
+fn uptime() -> f64 {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    // SAFETY: NSProcessInfo's shared instance and its `systemUptime` always exist.
+    unsafe {
+        let info: *mut AnyObject = msg_send![objc2::class!(NSProcessInfo), processInfo];
+        msg_send![info, systemUptime]
+    }
+}
+
+fn key_event(
+    key: SyntheticKey,
+    down: bool,
+    window_number: isize,
+) -> Result<*mut objc2::runtime::AnyObject, String> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+
+    let chars = ns_string(key.chars)?;
+    let flags = if key.command { COMMAND_FLAG } else { 0 };
+    let kind = if down { KEY_DOWN } else { KEY_UP };
+    // SAFETY: the arguments have the types NSEvent's factory method declares.
+    let event: *mut AnyObject = unsafe {
+        msg_send![
+            objc2::class!(NSEvent),
+            keyEventWithType: kind,
+            location: Pt(0., 0.),
+            modifierFlags: flags,
+            timestamp: uptime(),
+            windowNumber: window_number,
+            context: std::ptr::null_mut::<AnyObject>(),
+            characters: chars,
+            charactersIgnoringModifiers: chars,
+            isARepeat: Bool::NO,
+            keyCode: key.key_code
+        ]
+    };
+    if event.is_null() {
+        Err("NSEvent refused the key event".into())
+    } else {
+        Ok(event)
+    }
+}
+
+fn right_mouse_event(
+    at: Pt,
+    down: bool,
+    window_number: isize,
+) -> Result<*mut objc2::runtime::AnyObject, String> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    let kind = if down {
+        RIGHT_MOUSE_DOWN
+    } else {
+        RIGHT_MOUSE_UP
+    };
+    // SAFETY: the arguments have the types NSEvent's factory method declares.
+    let event: *mut AnyObject = unsafe {
+        msg_send![
+            objc2::class!(NSEvent),
+            mouseEventWithType: kind,
+            location: at,
+            modifierFlags: 0usize,
+            timestamp: uptime(),
+            windowNumber: window_number,
+            context: std::ptr::null_mut::<AnyObject>(),
+            eventNumber: 0isize,
+            clickCount: 1isize,
+            pressure: if down { 1.0f32 } else { 0.0f32 }
+        ]
+    };
+    if event.is_null() {
+        Err("NSEvent refused the mouse event".into())
+    } else {
+        Ok(event)
+    }
+}
+
+/// Puts `event` at the end of the app's own event queue.
+fn post_event(event: *mut objc2::runtime::AnyObject) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+    // SAFETY: `event` is a live NSEvent; NSApplication's shared instance exists once
+    // the app runs.
+    unsafe {
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, postEvent: event, atStart: Bool::NO];
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Pt(f64, f64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sz(f64, f64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rect(Pt, Sz);
+// SAFETY: the layouts match CoreGraphics' CGPoint, CGSize and CGRect on 64-bit.
+unsafe impl objc2::encode::Encode for Pt {
+    const ENCODING: objc2::encode::Encoding =
+        objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+unsafe impl objc2::encode::Encode for Sz {
+    const ENCODING: objc2::encode::Encoding =
+        objc2::encode::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+unsafe impl objc2::encode::Encode for Rect {
+    const ENCODING: objc2::encode::Encoding =
+        objc2::encode::Encoding::Struct("CGRect", &[Pt::ENCODING, Sz::ENCODING]);
 }
 
 /// Reads an NSView's frame in window coordinates and flips it to GPUI's top-left
 /// logical pixels.
 fn macos_frame<T: objc2::Message>(view: &T) -> Option<ViewFrame> {
-    use objc2::encode::{Encode, Encoding};
     use objc2::msg_send;
     use objc2::runtime::{AnyObject, Bool};
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Pt(f64, f64);
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Sz(f64, f64);
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Rect(Pt, Sz);
-    // SAFETY: the layouts match CoreGraphics' CGPoint, CGSize and CGRect on 64-bit.
-    unsafe impl Encode for Pt {
-        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
-    }
-    unsafe impl Encode for Sz {
-        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
-    }
-    unsafe impl Encode for Rect {
-        const ENCODING: Encoding = Encoding::Struct("CGRect", &[Pt::ENCODING, Sz::ENCODING]);
-    }
 
     // SAFETY: `view` is a live NSView; every selector below exists on NSView or
     // NSWindow and returns the declared type. Null results are checked.

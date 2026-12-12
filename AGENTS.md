@@ -101,6 +101,7 @@ cargo run -p relatitor -- --gallery                    # the theme gallery: ever
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
 cargo run -p relatitor -- --selftest                   # graph surface self-test, macOS GUI session only: prints SELFTEST PASS, exits 0
 cargo test -p relatitor --test graph_selftest -- --ignored --test-threads=1  # the same, as a test
+cargo run -p relatitor -- --key-probe                  # keyboard probe: what GPUI and the graph page each receive (ADR-0010)
 ```
 
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.

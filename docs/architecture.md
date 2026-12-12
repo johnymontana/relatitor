@@ -152,10 +152,72 @@ Rules:
 - **Rust owns the graph** (ADR-0009). The page is a view. Rust sends snapshots and commands over a typed bridge. A gesture that would change data is a proposal that Rust validates and stages.
 - **Commands queue until the page is ready.** Every script is wrapped, so a failure in the page comes back to Rust as an error.
 - **One message set, typed on both sides.** The graph model and the messages live in `relatitor-core` (`graph`); the page mirrors them in `web/src/bridge.ts` and reports a version at ready. Ids travel as text, because JavaScript numbers cannot hold every 64-bit id. When the page reloads, Rust sends the theme, the style and a full snapshot of the graph and its selection.
-- **Keyboard** (ADR-0010). While the page has focus it sees plain keys first and GPUI bindings also fire. Plain-key bindings are scoped to GPUI focus. Command shortcuts stay with GPUI.
+- **Keyboard** (ADR-0010). See "Keyboard scoping" below. While the page has the keyboard, no plain key reaches a GPUI binding, command shortcuts do, and the page tells Rust of the plain keys it did not use.
 - **Popups** (ADR-0011). Native GPUI popups on macOS. In-page popups on Windows and Linux, where the child view draws above everything GPUI draws.
 
 The prototype and its self-test are in `spikes/nvl-gpui-desktop`. Its README lists what was checked and what was not.
+
+### Keyboard scoping (ADR-0010, issue #14)
+
+How a key travels on macOS. The web view is a GPUI `NativeView` with its own focus handle; GPUI keeps AppKit's first responder in step with GPUI focus. A click on the graph focuses that handle and the page has the keyboard. The page sees each key first. A key it does not use goes back up AppKit's responder chain and GPUI dispatches it from the web view's element, so any binding whose key context is above the graph would fire. That is how Backspace in the page fired a delete binding in the spike.
+
+What the app does:
+
+| Part | Where |
+|---|---|
+| A keystroke interceptor stops every plain key while the page's focus handle is focused, before GPUI matches it to a binding. A plain key is one without Command or Control. Command shortcuts go on to GPUI's bindings | `crates/relatitor/src/graph/keys.rs`, installed by `GraphSurface` |
+| Plain keys are bound only inside a component's key context; a binding with no context must be a command shortcut. Tests check both | `crates/relatitor/src/ui/tests.rs`, `graph/keys.rs` |
+| The graph surface has its own key context, `GraphPage`, for bindings that belong to the graph | `graph/mod.rs` |
+| The page sends `unhandledKey` for a key it did not use: not typed in a text field, not part of an input method composition, not stopped with `preventDefault`. Rust can act on it (for example Delete on a selection, later, in edit mode). Bridge version 2 | `relatitor-core/src/graph/bridge.rs`, `web/src/main.js` |
+| WebKit's own context menu never shows; right clicks come to Rust as `contextMenu` (ADR-0011) | `web/src/main.js` |
+
+Leaving the page by keyboard (Tab or Escape back to GPUI) is not built: those keys are plain, so they reach Rust only as `unhandledKey`.
+
+#### Results
+
+How each was checked: **unit**: GPUI's headless test platform with a real `NativeView` (`cargo test`, every platform). **in-process**: `relatitor --selftest` posts NSEvents to the app's own event queue, so AppKit routes them as it routes a key from the keyboard once it reaches the app, but they are not keyboard input and no input method is involved. **DOM**: a key event made inside the page, which proves nothing about AppKit. Nothing here was checked with a real keyboard, pointer or trackpad; the hands-on checklist below is for that.
+
+| Check | Result | How |
+|---|---|---|
+| Page has the keyboard: Backspace fires no GPUI action, even one bound in a key context above the graph | Works. The page sees it, sends `unhandledKey`, GPUI gets it back and drops it | unit, in-process |
+| GPUI element focused: the same Backspace binding fires; the page sees no key | Works | unit, in-process |
+| Command shortcut (Cmd-J, bound with no context) from the page, from an in-page text field and from a GPUI element | Works: fires once from each. A bound shortcut reaches GPUI before the page; the page never sees it | unit, in-process |
+| Does `preventDefault` in the page stop GPUI bindings? | Plain key: yes, a key the page cancels never comes back to GPUI. Command shortcut bound in GPUI: no, the page never sees it, so it cannot cancel it | in-process |
+| Typing and Backspace in an in-page text field | Works. The text changes, no GPUI action fires, GPUI never gets the keys, no `unhandledKey` | in-process |
+| Cmd-Z in an in-page text field | Does not work. The page sees the key down, nothing is undone (no `historyUndo` input event), and the key comes back to GPUI unused, which dispatches it twice (no binding, so nothing fires) | in-process |
+| Cmd-C in an in-page text field | Does not work: no `beforecopy` or `copy` event. Same path as Cmd-Z. Checked with a collapsed caret so the clipboard was not touched | in-process |
+| Cmd-V in an in-page text field | Does not work: no `paste` event. The self-test cancels any paste, so the clipboard is never read | in-process |
+| Right click on the graph | Works: the page reports `contextMenu`; no WebKit menu | in-process |
+| Input methods (dead keys, Pinyin, Japanese) in an in-page text field | Not checked: an input method cannot be driven without changing the system's input source. Hands-on | |
+| Trackpad pinch on the graph | Not checked: AppKit has no public way to make a magnify gesture event. Hands-on | |
+| Cmd-C, Cmd-V, Cmd-Z with real keys | Not checked by a person yet. Hands-on | |
+
+The likely cause of the Cmd-Z, Cmd-C and Cmd-V result is that WKWebView turns these keys into editing commands through the app's Edit menu, and the app has no Edit menu yet; GPUI only offers the key to the view. ADR-0010 already says text entry in the page needs its own copy, paste and undo before the inline editor ships. GPUI dispatching an unused Command key twice is harmless while nothing is bound to it, and is noted for the gpui upgrade review.
+
+#### Hands-on checklist
+
+Needs a person at a Mac, with the window frontmost. Build the web bundle first (see AGENTS.md), then run:
+
+```sh
+cargo run -p relatitor -- --key-probe
+```
+
+The left panel says which side has the keyboard and logs what GPUI received (`KEYPROBE` lines on stdout too). The page logs every key and editing event it sees at its top left. Backspace is bound to `ProbeErase` in a key context above the graph; Cmd-J to `ProbeShortcut` everywhere.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | Click an empty part of the graph, press Backspace | Panel says "Keyboard: the page". Page log: `page keydown Backspace`. GPUI log: `page unhandledKey Backspace` and `gpui kept from bindings (page left it): backspace`. No `gpui action ProbeErase` |
+| 2 | Press Cmd-J | `gpui action ProbeShortcut (Cmd-J)` once |
+| 3 | Click "GPUI focus target", press Backspace, then Cmd-J | `gpui action ProbeErase (Backspace)` and `gpui action ProbeShortcut (Cmd-J)`, once each. The page log shows nothing new |
+| 4 | Click "Page preventDefault: off" to turn it on, click the graph, press x | Page log: `page keydown x prevented`. No `gpui kept from bindings` line and no `unhandledKey`. Turn it off again |
+| 5 | Click the in-page text field, type `abc`, press Backspace | Field shows `ab`. Page log shows `beforeinput`/`input` lines. No GPUI line at all |
+| 6 | In the field, press Cmd-Z | Today: nothing is undone, no `historyUndo` in the page log. Record whether a real key does the same |
+| 7 | In the field, select the text with the mouse, press Cmd-C, then click at the end and press Cmd-V | Today: no `copy` or `paste` in the page log, the field does not change. Record. This uses your clipboard |
+| 8 | In the field, use an input method: hold e for the accent menu, press Option-E then e for é, and if installed type with Pinyin or Japanese | Record whether the text arrives, whether the page log shows `compositionstart`/`compositionend`, and whether any GPUI line appears (none should) |
+| 9 | Right click a node, then empty canvas | GPUI log: `page contextMenu ... target Some(Node ...)`, then `target None`. No WebKit menu |
+| 10 | Pinch on the trackpad over the graph | Record whether the graph zooms. NVL zooms on scroll; a pinch may do nothing |
+
+Record each result here, as works, does not work, or not checked with the reason.
 
 ## From question to valid Cypher (ADR-0032)
 

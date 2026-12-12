@@ -21,7 +21,8 @@ const USAGE: &str =
 
   --gallery [section]     open the theme gallery (a debug view) instead of the main window,
                           showing one section if named (see the gallery's switcher)
-  --theme auto|dark|light use this theme for this run only; the saved choice is unchanged";
+  --theme auto|dark|light use this theme for this run only; the saved choice is unchanged
+  --key-probe             open the keyboard probe: what GPUI and the graph page each receive";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -34,6 +35,8 @@ struct Args {
     theme: Option<ThemeChoice>,
     /// Run the graph surface self-test instead of opening the main window.
     selftest: Option<graph::SelfTestOptions>,
+    /// Open the keyboard probe (ADR-0010) instead of the main window.
+    key_probe: bool,
 }
 
 impl Args {
@@ -67,6 +70,7 @@ impl Args {
                     .selftest
                     .get_or_insert_default()
                     .parse_flag(flag, &mut args)?,
+                "--key-probe" => parsed.key_probe = true,
                 // Older macOS passes a process serial number to apps opened from Finder.
                 other if other.starts_with("-psn_") => {}
                 other => return Err(format!("unknown argument {other:?}")),
@@ -105,6 +109,8 @@ fn main() {
 
         if let Some(options) = args.selftest.clone() {
             graph::run_selftest(options, cx);
+        } else if args.key_probe {
+            graph::probe::open_window(cx);
         } else if args.gallery {
             gallery::open_gallery_window(args.gallery_section, cx);
         } else {
@@ -137,6 +143,7 @@ mod tests {
                 gallery_section: None,
                 theme: Some(ThemeChoice::Light),
                 selftest: None,
+                key_probe: false,
             })
         );
         assert_eq!(
