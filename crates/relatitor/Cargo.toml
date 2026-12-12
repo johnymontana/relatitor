@@ -17,6 +17,10 @@ log.workspace = true
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Reads the device's time zone name once at start, to show zoned date-times on
+# the device's clock (issue #278). Already in the tree through chrono's `clock`
+# feature, on every platform.
+iana-time-zone = "0.1"
 
 # The graph surface host: NVL in a WKWebView inside a GPUI NativeView (ADR-0008).
 [target.'cfg(target_os = "macos")'.dependencies]

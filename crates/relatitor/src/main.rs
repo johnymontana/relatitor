@@ -3,6 +3,7 @@
 //! This crate draws the interface. Logic lives in `relatitor-core` (ADR-0004).
 
 mod assets;
+mod device_zone;
 mod gallery;
 mod graph;
 mod icons;
@@ -150,6 +151,10 @@ fn main() {
         settings_dir::init(args.settings_dir.clone(), cx);
         theme::init(args.theme, cx);
         ui::init(cx);
+        // The gallery keeps showing values as stored, the same on every machine.
+        if !args.gallery {
+            device_zone::init(cx);
+        }
         // Quit's keys come from the action registry (`app.quit`), for every mode.
         cx.bind_keys(shell::registry().bindings_for("app.quit"));
         cx.on_action(|_: &Quit, cx| cx.quit());

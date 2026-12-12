@@ -19,7 +19,9 @@
 //! properties, and a geographic point draws a locator on a world outline.
 //!
 //! The words come from the core (`relatitor_core::result::display`): dates on
-//! their own clock with the exact ISO 8601 value on hover, durations in words,
+//! their own clock, except a zoned date-time, which reads on the device's clock
+//! when the app knows it ([`crate::device_zone`], issue #278), all with the
+//! exact stored ISO 8601 value on hover, durations in words,
 //! numbers that copy back exactly. Numbers, durations, ids and bytes are set in
 //! Fira Code and line up at the end of a column.
 //!
@@ -47,10 +49,11 @@ use gpui::{
     prelude::*, px,
 };
 use relatitor_core::result::{
-    self as result, Align, Folded, LinkKind, Map, Node, Path, Point, Relationship, Value,
+    self as result, Align, Folded, LinkKind, Map, Node, Path, Point, Relationship, Tz, Value,
 };
 use relatitor_core::vectors::VectorData;
 
+use crate::device_zone;
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, MONO, SMALL};
@@ -144,7 +147,7 @@ impl RenderOnce for ValueView {
             Variant::Compact => compact_root(root, &self.value),
             Variant::Expanded => root.flex().flex_col().gap(px(2.)),
         };
-        draw(root, &self, &theme)
+        draw(root, &self, &theme, device_zone::zone(cx))
     }
 }
 
@@ -184,7 +187,7 @@ fn body(theme: &Theme, text: impl Into<SharedString>) -> Div {
     BODY.apply(div()).text_color(theme.text).child(text.into())
 }
 
-fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme) -> AnyElement {
+fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme, zone: Option<Tz>) -> AnyElement {
     let compact = view.variant == Variant::Compact;
     match view.value.as_ref() {
         Value::Null => root
@@ -211,41 +214,14 @@ fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme) -> AnyElement {
         Value::Uuid(uuid) => root
             .child(cut(mono(theme, uuid.to_string())))
             .into_any_element(),
-        Value::Date(d) => temporal(
-            root,
-            result::readable_date(d),
-            d.to_string(),
-            compact,
-            theme,
-        ),
-        Value::Time(t) => temporal(
-            root,
-            result::readable_time(t),
-            t.to_string(),
-            compact,
-            theme,
-        ),
-        Value::LocalTime(t) => temporal(
-            root,
-            result::readable_local_time(t),
-            t.to_string(),
-            compact,
-            theme,
-        ),
-        Value::LocalDateTime(dt) => temporal(
-            root,
-            result::readable_local_datetime(dt),
-            dt.to_string(),
-            compact,
-            theme,
-        ),
-        Value::DateTime(dt) => temporal(
-            root,
-            result::readable_datetime(dt),
-            dt.to_string(),
-            compact,
-            theme,
-        ),
+        Value::Date(_)
+        | Value::Time(_)
+        | Value::LocalTime(_)
+        | Value::LocalDateTime(_)
+        | Value::DateTime(_) => match temporal_texts(&view.value, zone) {
+            Some((readable, exact)) => temporal(root, readable, exact, compact, theme),
+            None => root.into_any_element(),
+        },
         Value::Duration(d) => {
             let exact = d.to_string();
             let words = cut(mono(theme, result::duration_in_words(d)));
@@ -288,6 +264,21 @@ fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme) -> AnyElement {
         ),
         Value::Path(path) => path_view(root, path, view, theme),
     }
+}
+
+/// The readable text and the exact ISO 8601 text of a date or time, or `None`
+/// for any other value. A zoned date-time reads on `zone`'s clock when there
+/// is one (issue #278); its exact text is always the stored value. Local
+/// date-times, dates and times read as stored.
+pub(crate) fn temporal_texts(value: &Value, zone: Option<Tz>) -> Option<(String, String)> {
+    Some(match value {
+        Value::Date(d) => (result::readable_date(d), d.to_string()),
+        Value::Time(t) => (result::readable_time(t), t.to_string()),
+        Value::LocalTime(t) => (result::readable_local_time(t), t.to_string()),
+        Value::LocalDateTime(dt) => (result::readable_local_datetime(dt), dt.to_string()),
+        Value::DateTime(dt) => (result::readable_datetime_in(dt, zone), dt.to_string()),
+        _ => return None,
+    })
 }
 
 /// A date or time: the readable form, and the exact ISO 8601 value on hover

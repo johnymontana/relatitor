@@ -111,6 +111,8 @@ Confirmed by the engine spike (issue #3). `crates/relatitor-core/tests/engine_sp
 
 Results reach the rest of the app through `relatitor_core::result` (issue #6): `Value`, `ResultSet`, `Notification` and `Plan`, which do not depend on the engine crate, so the web engine can produce them too. `relatitor_core::engine::convert` is the one module that reads the engine's result types. A plain run, `EXPLAIN` and `PROFILE` all convert through `convert::result_set`, which also applies the app's row limit. Column types come from the engine, which names them from the first row, so an empty result keeps its columns with every type `ANY`.
 
+A zoned date-time is shown on the device's clock (issue #278). The conversion is in the core, `relatitor_core::result::readable_datetime_in` and `to_zone`, which take the zone as an argument and trust the stored offset; the rules come from `chrono-tz`, which the engine already depends on. The core never reads the device's zone: the app reads it once at start (`crates/relatitor/src/device_zone.rs`, through `iana-time-zone`, already in the tree through chrono) into a GPUI global, and the typed value renderer reads that global. Without it, as in tests and the gallery, values show as stored. Copy, export, sorting and the Raw view use the stored value.
+
 Pinning to an exact version means an engine upgrade is its own pull request, as for gpui (ADR-0003). The engine version decides which store formats the app can read.
 
 API entry points:
