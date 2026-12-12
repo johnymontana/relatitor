@@ -26,7 +26,6 @@ use relatitor_core::catalog::{
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{RunOptions, Session, SessionError};
-use relatitor_core::settings::Guardrails;
 use relatitor_core::shell::DatabaseId;
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
@@ -113,18 +112,6 @@ impl OverviewTab {
     }
 }
 
-/// The options the Overview's statements run with: the default guardrails'
-/// timeout, never the Query tab's, and the session's own safe mode
-/// ([`Session::safe_mode`]), which the Query tab's pill can change. Loading
-/// with the session's own setting never reopens the store, which would
-/// refresh a snapshot (ADR-0048).
-pub fn catalog_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
-    RunOptions {
-        safe_mode: session.safe_mode(),
-        ..RunOptions::from(defaults)
-    }
-}
-
 /// Makes the Overview of database `id` if it has none, or a new one if the
 /// database's session changed since it loaded, and starts loading it.
 pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
@@ -152,7 +139,11 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     };
     let loaded_for = Some(session.snapshot_time());
     let location = session.store().location.clone();
-    let options = catalog_run_options(session, &Guardrails::default());
+    // A background read: the default timeout, never the Query tab's, and the
+    // session's own safe mode, which the Query tab's pill can change. Loading
+    // with the session's own setting never reopens the store, which would
+    // refresh a snapshot (ADR-0048).
+    let options = RunOptions::background(session.safe_mode());
 
     let runner = cx.new(|_| QueryRunner::<Catalog>::new());
     let vectors = cx.new(|_| QueryRunner::<Vec<VectorDimensions>>::new());
@@ -307,7 +298,7 @@ fn start_schema(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(tab) = shell.overview.get(id) else {
         return;
     };
-    let options = catalog_run_options(session, &Guardrails::default());
+    let options = RunOptions::background(session.safe_mode());
     let refused = tab.schema.update(cx, |runner, cx| {
         runner.start(cx, || load_schema_patterns(session, options))
     });
@@ -340,7 +331,7 @@ fn start_vectors(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(tab) = shell.overview.get(id) else {
         return;
     };
-    let options = catalog_run_options(session, &Guardrails::default());
+    let options = RunOptions::background(session.safe_mode());
     let refused = tab.vectors.update(cx, |runner, cx| {
         runner.start(cx, || vector_dimensions(session, catalog, options))
     });

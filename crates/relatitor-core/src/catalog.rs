@@ -62,8 +62,8 @@ pub use model::{
 pub use profile::{
     DISTINCT_CAP, Mark, Owner, PROFILE_SAMPLE, PROFILE_VECTOR_SAMPLE, Profile, PropertyRow,
     TEXT_SAMPLE, VectorProfile, base_type, base_types, filter_rows, marks_with, owners, profile,
-    profile_details, profile_options, profile_statements, property_rows, range_text, reads_as_date,
-    share_text, vector_profile,
+    profile_details, profile_statements, property_rows, range_text, reads_as_date, share_text,
+    vector_profile,
 };
 pub use schema_graph::{
     SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,

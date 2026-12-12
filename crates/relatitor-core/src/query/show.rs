@@ -21,9 +21,7 @@
 //! takes a value, so none has a parameter.
 
 use crate::result::{ResultSet, Value};
-use crate::session::{
-    DEFAULT_TIMEOUT, Namespace, Params, Pending, RunOptions, Session, SessionError,
-};
+use crate::session::{Namespace, Params, Pending, RunOptions, Session, SessionError};
 
 /// One of Relate's `SHOW` commands. Each is an action in the app (ADR-0007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -246,26 +244,17 @@ pub fn namespace_choices(
         .collect()
 }
 
-/// The options the namespace load runs with: the caller's timeout (always
-/// one, ADR-0048) and safe mode, no row limit, the data namespace.
-pub fn load_options(options: RunOptions) -> RunOptions {
-    RunOptions {
-        timeout: options.timeout.or(Some(DEFAULT_TIMEOUT)),
-        row_limit: None,
-        safe_mode: options.safe_mode,
-        namespace: Namespace::Data,
-    }
-}
-
 /// The namespaces the store reports and the engine's settings, in one job on
 /// the session's thread: `SHOW DATABASES`, then `SHOW SETTINGS`. Returns at
 /// once. The caller passes the session's own safe mode
-/// ([`Session::safe_mode`]), so the store is not opened again.
+/// ([`Session::safe_mode`]), so the store is not opened again. It runs as a
+/// background read ([`RunOptions::as_background`]): the caller's timeout
+/// (always one, ADR-0048) and safe mode, no row limit, the data namespace.
 pub fn load(
     session: &Session,
     options: RunOptions,
 ) -> Pending<(Vec<NamespaceEntry>, Vec<EngineSetting>)> {
-    let options = load_options(options);
+    let options = options.as_background();
     session.submit(move |engine, cancel| {
         let databases = engine.run(
             ShowCommand::Databases.statement(),
@@ -292,6 +281,7 @@ mod tests {
 
     use super::*;
     use crate::result::{Column, ColumnType, QueryKind, Timings};
+    use crate::session::DEFAULT_TIMEOUT;
 
     fn result(columns: &[&str], rows: Vec<Vec<Value>>) -> ResultSet {
         ResultSet {
@@ -518,17 +508,18 @@ mod tests {
 
     #[test]
     fn the_load_keeps_a_timeout_and_safe_mode_and_drops_the_row_limit() {
-        let options = load_options(RunOptions {
+        let options = RunOptions {
             timeout: Some(Duration::from_secs(5)),
             row_limit: Some(10),
             safe_mode: true,
             namespace: Namespace::System,
-        });
+        }
+        .as_background();
         assert_eq!(options.timeout, Some(Duration::from_secs(5)));
         assert_eq!(options.row_limit, None);
         assert!(options.safe_mode);
         assert_eq!(options.namespace, Namespace::Data);
-        let options = load_options(RunOptions::unguarded());
+        let options = RunOptions::unguarded().as_background();
         assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
         assert!(!options.safe_mode);
     }

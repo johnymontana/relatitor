@@ -31,7 +31,6 @@
 
 use std::collections::BTreeMap;
 
-use super::load::catalog_options;
 use super::{Catalog, Count, EntityKind};
 use crate::cypher::quote_name;
 use crate::result::{
@@ -504,21 +503,16 @@ pub fn profile_statements(row: &PropertyRow) -> Vec<(String, Params)> {
         .collect()
 }
 
-/// The options a profile's statements run with: the caller's safe mode, no
-/// row limit (each statement bounds its own rows), a timeout always (the
-/// catalog's 30 s when `options` has none, ADR-0048), the data namespace.
-pub fn profile_options(options: RunOptions) -> RunOptions {
-    catalog_options(options)
-}
-
 /// Profiles `row` in one job on the session's thread. Returns at once.
 ///
-/// Each statement runs under [`profile_options`], so it carries a timeout.
+/// Each statement runs under [`RunOptions::as_background`]: the caller's safe
+/// mode, no row limit (each statement bounds its own rows), a timeout always
+/// (30 s when `options` has none, ADR-0048), the data namespace.
 /// The job checks the cancel token before each statement; cancelling the
 /// [`Pending`] also stops the running one where the engine next checks. A
 /// failed, timed-out or cancelled profile gives no profile.
 pub fn profile(session: &Session, row: &PropertyRow, options: RunOptions) -> Pending<Profile> {
-    let options = profile_options(options);
+    let options = options.as_background();
     let steps = steps(row);
     session.submit(move |engine, cancel| {
         let mut profile = Profile::default();

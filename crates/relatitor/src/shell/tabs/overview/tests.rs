@@ -15,7 +15,7 @@ use relatitor_core::catalog::{
 };
 use relatitor_core::query::ParamKind;
 use relatitor_core::session::{Params, RunOptions, SessionError, SnapshotFormat, StoreForm};
-use relatitor_core::settings::{Guardrails, ThemeChoice};
+use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
 };
@@ -23,7 +23,6 @@ use relatitor_core::shell::{
 use super::catalog_list::{kind_heading, target};
 use super::findings::{describe, how_many};
 use super::headline::{UNKNOWN_TOOLTIP, count_text, form_text, load_notice};
-use super::state::catalog_run_options;
 use crate::query_runner::{POLL_INTERVAL, QueryRunner, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
@@ -724,14 +723,10 @@ fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
         &relatitor_core::session::Location::Memory,
     )
     .unwrap();
-    let options = catalog_run_options(
-        &session,
-        &Guardrails {
-            safe_mode: false,
-            ..Guardrails::default()
-        },
-    );
+    // What the Overview's loads run with (`overview::state`).
+    let options = RunOptions::background(session.safe_mode());
     assert!(options.safe_mode, "a snapshot opens with safe mode on");
+    assert_eq!(options.row_limit, None);
     assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 
     // A session open with safe mode off (the Query tab's pill) is loaded with
@@ -743,7 +738,7 @@ fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
             .with_safe_mode(false),
     )
     .unwrap();
-    let options = catalog_run_options(&off, &Guardrails::default());
+    let options = RunOptions::background(off.safe_mode());
     assert!(!options.safe_mode, "the session's own safe mode");
     assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 }

@@ -19,7 +19,6 @@
 //! go into it quoted by [`quote_name`]; values go in as parameters. Every
 //! evidence statement is a `count` or has a `LIMIT`, so it passes safe mode.
 
-use super::load::catalog_options;
 use super::{Catalog, CatalogSource, Count, EntityKind, IndexKind};
 use crate::cypher::quote_name;
 use crate::result::{ResultSet, Value};
@@ -305,7 +304,7 @@ pub fn vector_dimensions(
     catalog: &Catalog,
     options: RunOptions,
 ) -> Pending<Vec<VectorDimensions>> {
-    let options = catalog_options(options);
+    let options = options.as_background();
     let indexes: Vec<(String, EntityKind, String, String)> = catalog
         .indexes
         .iter()

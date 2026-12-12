@@ -124,14 +124,14 @@ pub fn fingerprint(catalog: &Catalog, session: Option<&Session>) -> u64 {
     hasher.finish()
 }
 
-/// The options a profile runs with: the default guardrails' timeout, the
-/// session's own safe mode, and no row limit, since each profile statement
-/// bounds its own rows (#156 item 32).
+/// The options a profile runs with: a background read
+/// ([`RunOptions::background`]) with the session's own safe mode and no row
+/// limit, since each profile statement bounds its own rows (#156 item 32),
+/// but the timeout of the default guardrails in Settings.
 pub fn profile_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
     RunOptions {
-        safe_mode: session.safe_mode(),
-        row_limit: None,
-        ..RunOptions::from(defaults)
+        timeout: Some(defaults.timeout()),
+        ..RunOptions::background(session.safe_mode())
     }
 }
 

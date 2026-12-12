@@ -27,9 +27,7 @@ use super::quote::quote_name;
 use super::tokenize::{KEYWORDS, Token, TokenKind, is_keyword, tokenize};
 use crate::catalog::Catalog;
 use crate::result::{ResultSet, Value};
-use crate::session::{
-    DEFAULT_TIMEOUT, Namespace, Params, Pending, RunOptions, Session, SessionError,
-};
+use crate::session::{Params, Pending, RunOptions, Session, SessionError};
 
 /// The statement that lists the engine's functions: columns `name`,
 /// `category` and `description` in Relate 1.6.0.
@@ -498,22 +496,14 @@ pub fn complete(source: &CompletionSource, text: &str, cursor: usize) -> Complet
     Completions { items, replace }
 }
 
-/// The options the routine lists load with: the caller's safe mode and
-/// timeout (the default when it has none; ADR-0048), no row limit, the data
-/// namespace.
-fn routine_options(options: RunOptions) -> RunOptions {
-    RunOptions {
-        timeout: options.timeout.or(Some(DEFAULT_TIMEOUT)),
-        row_limit: None,
-        safe_mode: options.safe_mode,
-        namespace: Namespace::Data,
-    }
-}
-
 /// The engine's functions and procedures, in one job on the session's
 /// thread: [`SHOW_FUNCTIONS`], then [`SHOW_PROCEDURES`]. Returns at once.
+///
+/// They load as a background read ([`RunOptions::as_background`]): the
+/// caller's safe mode and timeout (the default when it has none; ADR-0048),
+/// no row limit, the data namespace.
 pub fn load_routines(session: &Session, options: RunOptions) -> Pending<Routines> {
-    let options = routine_options(options);
+    let options = options.as_background();
     session.submit(move |engine, cancel| {
         let functions = engine.run(SHOW_FUNCTIONS, &Params::new(), &options, cancel)?;
         if cancel.is_cancelled() {
