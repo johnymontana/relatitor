@@ -309,6 +309,13 @@ enum RowData {
         text: String,
         loading: bool,
     },
+    /// Why the last page of group `g` could not be read (issue #248).
+    MoreError { g: usize, why: String },
+}
+
+/// The words of the line under Show more when a page could not be read.
+pub fn more_error_text(why: &str) -> String {
+    format!("Could not read more: {why}")
 }
 
 fn relationships(
@@ -340,7 +347,8 @@ fn relationships(
             .child(heading.count(0))
             .child(note("No relationships.", theme));
     }
-    let rows: Vec<RowData> = relationship_rows(groups)
+    let failed = state.page_error.as_ref().map(|(g, _)| *g);
+    let rows: Vec<RowData> = relationship_rows(groups, failed)
         .into_iter()
         .map(|row| match row {
             RelRow::Header(g) => RowData::Header {
@@ -375,6 +383,14 @@ fn relationships(
                     loading,
                 }
             }
+            RelRow::MoreError(g) => RowData::MoreError {
+                g,
+                why: state
+                    .page_error
+                    .as_ref()
+                    .map(|(_, why)| why.clone())
+                    .unwrap_or_default(),
+            },
         })
         .collect();
     let height = ROW_HEIGHT * rows.len().min(VISIBLE_ROWS) as f32;
@@ -507,6 +523,34 @@ fn relationships(
                                 .ok();
                         })
                     })
+                    .into_any_element()
+            }
+            RowData::MoreError { g, why } => {
+                let g = *g;
+                let text = more_error_text(why);
+                // A status colour carries an icon and words (ADR-0016). A
+                // long message is cut on the row and shown whole on hover.
+                SMALL
+                    .apply(div().id(("inspector-more-error", g)))
+                    .debug_selector(move || format!("inspector-more-error-{g}"))
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(28.))
+                    .pr(px(12.))
+                    .text_color(theme.warn)
+                    .tooltip(Tooltip::text(text.clone(), None))
+                    .child(div().flex_none().child(icon(Icon::Warning).size(px(13.))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(text),
+                    )
                     .into_any_element()
             }
         }
