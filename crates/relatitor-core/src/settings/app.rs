@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::shell::ShellLayout;
+
 /// How many recently opened databases are remembered.
 pub const MAX_RECENTS: usize = 20;
 
@@ -11,7 +13,7 @@ pub const MAX_RECENTS: usize = 20;
 ///
 /// Nothing here can hold a secret. The model provider and model name are kept, but the
 /// API key lives in the system keychain behind [`Secrets`](super::Secrets) (ADR-0034).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     /// Follow the system, or force dark or light (ADR-0016).
@@ -24,6 +26,9 @@ pub struct AppSettings {
     pub default_guardrails: Guardrails,
     /// The chosen model provider and model, if any. Never the key (ADR-0034).
     pub model: Option<ModelChoice>,
+    /// Where the main window was and how wide its panels are (issue #11). A file
+    /// written before this field existed loads with the default layout.
+    pub shell: ShellLayout,
 }
 
 impl AppSettings {
@@ -134,6 +139,7 @@ mod tests {
         assert!(s.default_guardrails.safe_mode);
         assert!(s.default_guardrails.row_limit > 0);
         assert!(s.model.is_none());
+        assert_eq!(s.shell, ShellLayout::default());
     }
 
     #[test]
@@ -197,5 +203,20 @@ mod tests {
         let s: AppSettings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
         assert_eq!(s.theme, ThemeChoice::Light);
         assert_eq!(s.default_guardrails, Guardrails::default());
+        assert_eq!(s.shell, ShellLayout::default());
+    }
+
+    #[test]
+    fn the_shell_layout_is_kept_beside_the_other_settings() {
+        let s: AppSettings = serde_json::from_str(
+            r#"{"theme": "dark", "shell": {"inspector": {"width": 333, "collapsed": true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.theme, ThemeChoice::Dark);
+        assert_eq!(s.shell.inspector.width, 333.);
+        assert!(s.shell.inspector.collapsed);
+        assert_eq!(s.shell.sidebar, ShellLayout::default().sidebar);
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["shell"]["inspector"]["width"], 333.0);
     }
 }

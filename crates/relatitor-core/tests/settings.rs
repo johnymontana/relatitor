@@ -9,6 +9,7 @@ use relatitor_core::settings::{
     ModelChoice, ModelProvider, PropertyRef, SavedQuery, SecretKey, SecretValue, Secrets,
     SettingsStore, StoreIdentity, ThemeChoice,
 };
+use relatitor_core::shell::{Rect, ShellLayout, WindowPlacement};
 
 /// Collects warnings so a test can check that one was logged.
 struct CaptureLogger {
@@ -136,6 +137,41 @@ fn settings_survive_a_restart() {
         store.load_database(&other).unwrap().value,
         DatabasePreferences::default()
     );
+}
+
+#[test]
+fn window_and_panel_sizes_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppSettings::default();
+    app.shell.window = Some(WindowPlacement {
+        bounds: Rect::new(120., 64., 1400., 900.),
+        maximized: false,
+    });
+    app.shell.sidebar.width = 260.;
+    app.shell.inspector.collapsed = true;
+    SettingsStore::at(dir.path()).save_app(&app).unwrap();
+
+    let loaded = SettingsStore::at(dir.path()).load_app().unwrap();
+    assert!(loaded.recovered.is_none());
+    assert_eq!(loaded.value.shell, app.shell);
+}
+
+#[test]
+fn a_settings_file_from_before_the_shell_layout_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    // Written by a build that had no `shell` field, at the same schema version.
+    fs::write(
+        store.app_path(),
+        r#"{"schema_version": 1, "theme": "light", "recents": ["/data/a.rl"]}"#,
+    )
+    .unwrap();
+
+    let loaded = store.load_app().unwrap();
+    assert!(loaded.recovered.is_none(), "the file is not moved aside");
+    assert_eq!(loaded.value.theme, ThemeChoice::Light);
+    assert_eq!(loaded.value.recents.len(), 1);
+    assert_eq!(loaded.value.shell, ShellLayout::default());
 }
 
 #[test]

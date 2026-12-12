@@ -1,61 +1,130 @@
-//! The main window. For now it shows only the graph surface, with a few hard-coded
-//! nodes; the app shell (rail, tabs, panels) fills it in later and moves the surface
-//! into the Query tab.
+//! The main window: the app shell ([`crate::shell`]) with the graph surface in its
+//! Query tab.
+//!
+//! The window reopens where it was, at the size it was, if that is still on a
+//! screen; otherwise it opens centred at a size that fits. It cannot be made
+//! smaller than the shell's minimum, so the layout stays intact.
 
 use gpui::{
-    App, Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, TaskExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AppContext as _, Bounds, SharedString, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use relatitor_core::about::APP_NAME;
+use relatitor_core::settings::SettingsStore;
+use relatitor_core::shell::{
+    MIN_WINDOW, Rect, ShellLayout, WindowPlacement, default_size, initial_placement,
+};
 
 use crate::graph::{GraphSurface, SurfaceOptions, page};
-use crate::theme::{self, ActiveTheme};
-use crate::typography;
+use crate::shell::{self, Shell};
+use crate::theme;
 
-/// The window's initial size, in logical pixels.
-const INITIAL_SIZE: (f32, f32) = (1280., 800.);
-
-/// The title shown in the window's title bar.
+/// The title shown in the window's title bar and the window list.
 pub fn window_title() -> SharedString {
     SharedString::new_static(APP_NAME)
 }
 
-/// The root view of the main window.
-pub struct MainWindow {
-    graph: Entity<GraphSurface>,
-    _appearance: Subscription,
+/// Debug builds only: where the shell starts, for checking screens by eye without
+/// a pointer, such as `RELATITOR_SHELL_START=query,ask`. See [`Shell::start_at`].
+#[cfg(debug_assertions)]
+const START_VAR: &str = "RELATITOR_SHELL_START";
+
+/// The settings store and the layout saved in it, or defaults if there is none.
+fn saved_layout() -> (Option<SettingsStore>, ShellLayout) {
+    let store = match SettingsStore::open_default() {
+        Ok(store) => store,
+        Err(err) => {
+            log::warn!("shell: settings unavailable, sizes will not be saved: {err}");
+            return (None, ShellLayout::default());
+        }
+    };
+    let layout = match store.load_app() {
+        Ok(loaded) => loaded.value.shell.sanitized(),
+        Err(err) => {
+            log::warn!("shell: could not read settings, using the default layout: {err}");
+            ShellLayout::default()
+        }
+    };
+    (Some(store), layout)
 }
 
-impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        typography::BODY
-            .apply(div())
-            .size_full()
-            .bg(theme.deep)
-            .text_color(theme.text)
-            .child(self.graph.clone())
+fn to_rect(bounds: Bounds<gpui::Pixels>) -> Rect {
+    Rect::new(
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    )
+}
+
+fn to_bounds(rect: Rect) -> Bounds<gpui::Pixels> {
+    Bounds::new(
+        point(px(rect.x), px(rect.y)),
+        size(px(rect.width), px(rect.height)),
+    )
+}
+
+/// Where the window opens: where it was if that is still on a screen, otherwise
+/// centred on the main screen.
+fn opening_bounds(saved: Option<&WindowPlacement>, cx: &App) -> WindowBounds {
+    let displays: Vec<Rect> = cx
+        .displays()
+        .iter()
+        .map(|display| to_rect(display.bounds()))
+        .collect();
+    match initial_placement(saved, &displays) {
+        Some(WindowPlacement {
+            bounds,
+            maximized: true,
+        }) => WindowBounds::Maximized(to_bounds(bounds)),
+        Some(WindowPlacement { bounds, .. }) => WindowBounds::Windowed(to_bounds(bounds)),
+        None => {
+            let screen = cx.primary_display().map(|display| {
+                let bounds = display.bounds();
+                (f32::from(bounds.size.width), f32::from(bounds.size.height))
+            });
+            let (width, height) = default_size(screen);
+            WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))
+        }
     }
 }
 
-/// Opens the main window, centred on the primary display.
-pub fn open_main_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(INITIAL_SIZE.0), px(INITIAL_SIZE.1)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+/// The window's options. On macOS the shell draws the title bar itself, under the
+/// system's window buttons, and moves the window when it is dragged.
+fn window_options(bounds: WindowBounds) -> WindowOptions {
+    let mac = cfg!(target_os = "macos");
+    let (light_x, light_y) = shell::TRAFFIC_LIGHTS_POSITION;
+    WindowOptions {
+        window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title()),
-            ..Default::default()
+            appears_transparent: mac,
+            traffic_light_position: mac.then(|| point(px(light_x), px(light_y))),
         }),
+        app_owns_titlebar_drag: mac,
+        window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
         ..Default::default()
-    };
-    cx.open_window(options, |window, cx| {
+    }
+}
+
+/// Opens the main window.
+pub fn open_main_window(cx: &mut App) {
+    cx.bind_keys(shell::key_bindings());
+    let (store, layout) = saved_layout();
+    let options = window_options(opening_bounds(layout.window.as_ref(), cx));
+    cx.open_window(options, move |window, cx| {
         let appearance = theme::observe_system_appearance(window);
-        cx.new(|cx| MainWindow {
-            graph: cx.new(|cx| {
+        cx.new(|cx| {
+            let graph = cx.new(|cx| {
                 GraphSurface::new(SurfaceOptions::default(), page::sample_graph(), window, cx)
-            }),
-            _appearance: appearance,
+            });
+            let mut shell = Shell::new(layout, store, Some(graph), window, cx);
+            shell.hold(appearance);
+            #[cfg(debug_assertions)]
+            if let Ok(start) = std::env::var(START_VAR) {
+                shell.start_at(&start);
+            }
+            shell
         })
     })
     .detach_and_log_err(cx);
@@ -68,5 +137,25 @@ mod tests {
     #[test]
     fn window_is_titled_relatitor() {
         assert_eq!(window_title().as_ref(), "Relatitor");
+    }
+
+    #[test]
+    fn the_window_has_the_shell_minimum_size() {
+        let options = window_options(WindowBounds::Windowed(to_bounds(Rect::new(
+            0., 0., 1280., 800.,
+        ))));
+        assert_eq!(
+            options.window_min_size,
+            Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)))
+        );
+        let titlebar = options.titlebar.expect("a title bar");
+        assert_eq!(titlebar.title.as_deref(), Some("Relatitor"));
+        assert_eq!(titlebar.appears_transparent, cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn rects_and_bounds_convert_both_ways() {
+        let rect = Rect::new(12.5, 40., 1300., 820.);
+        assert_eq!(to_rect(to_bounds(rect)), rect);
     }
 }
