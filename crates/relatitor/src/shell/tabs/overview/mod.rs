@@ -93,7 +93,7 @@ fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 
 /// Reads the catalog and counts again.
-fn reload(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(in crate::shell) fn reload(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if shell.route().workspace().get(id).map(|db| db.state()) == Some(&OpenState::Open) {
         state::start(shell, id, cx);
         cx.notify();

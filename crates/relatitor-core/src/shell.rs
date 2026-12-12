@@ -1,6 +1,7 @@
 //! The app shell's state, with no UI: what is showing ([`Route`]), the databases
 //! open in it ([`Workspace`]), and how big the window and its panels are
-//! ([`ShellLayout`]).
+//! ([`ShellLayout`]), and how the command palette ranks what it lists
+//! ([`palette`]).
 //!
 //! The interface crate draws the shell from these. Keeping them here means the
 //! routing rules and the layout maths are tested without a window (ADR-0004).
@@ -8,6 +9,7 @@
 
 mod layout;
 mod opening;
+pub mod palette;
 mod route;
 mod selection;
 mod workspace;

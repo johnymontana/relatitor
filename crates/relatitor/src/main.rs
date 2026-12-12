@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{App, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
 
 actions!(relatitor, [Quit]);
@@ -150,7 +150,8 @@ fn main() {
         settings_dir::init(args.settings_dir.clone(), cx);
         theme::init(args.theme, cx);
         ui::init(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        // Quit's keys come from the action registry (`app.quit`), for every mode.
+        cx.bind_keys(shell::registry().bindings_for("app.quit"));
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu {
             name: relatitor_core::about::APP_NAME.into(),

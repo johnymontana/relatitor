@@ -30,7 +30,9 @@
 //! panel, dismisses it. When the popover opens without the focus in either, as
 //! after a click on a control that takes no focus, the panel takes the focus
 //! after the frame it opens in, so Escape still closes it; an owner that puts
-//! the focus into the panel itself keeps it there. Closing does not move the
+//! the focus into the panel itself keeps it there, and an owner that keeps it in
+//! the trigger, as the command palette keeps it in its search field, turns this
+//! off with [`Popover::focus_on_open`]. Closing does not move the
 //! focus back. The click outside is taken by the dismissal and does not
 //! also reach what is under it, so clicking the trigger again closes the popover
 //! rather than reopening it, and a click on the graph page only closes it.
@@ -163,6 +165,7 @@ pub struct Popover {
     trigger: Option<AnyElement>,
     content: Option<AnyElement>,
     on_dismiss: Option<DismissHandler>,
+    focus_on_open: bool,
 }
 
 impl Popover {
@@ -173,7 +176,17 @@ impl Popover {
             trigger: None,
             content: None,
             on_dismiss: None,
+            focus_on_open: true,
         }
+    }
+
+    /// Whether the panel takes the focus on the frame it opens (the default),
+    /// when the owner has not put it in the panel. An owner that keeps the focus
+    /// in the trigger, as the command palette keeps it in its search field,
+    /// turns this off.
+    pub fn focus_on_open(mut self, focus: bool) -> Self {
+        self.focus_on_open = focus;
+        self
     }
 
     /// What opens the popover, usually a button whose click toggles it.
@@ -243,7 +256,7 @@ impl RenderOnce for Popover {
         let dismiss = self.on_dismiss;
         let open = self.open;
         let trigger_bounds = TriggerBounds::default();
-        let panel_focus = take_focus_on_open(&self.id, open, window, cx);
+        let panel_focus = take_focus_on_open(&self.id, open && self.focus_on_open, window, cx);
         div()
             .id(self.id)
             .relative()

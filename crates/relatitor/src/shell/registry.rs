@@ -14,20 +14,17 @@
 //!
 //! The registry is plain data: it is built, listed and searched without a window.
 
-// The query API is for the palette and the shortcut reference (issue #36), which
-// are not built yet; until then only the tests read it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::fmt;
 use std::sync::OnceLock;
 
 use gpui::{Action, KeyBinding, Keystroke};
 use relatitor_core::shell::{Route, Scope};
 
+use super::palette::OpenPalette;
 use super::{
     NextTab, PreviousTab, ShowAsk, ShowDatabase, ShowExplore, ShowFleet, ShowOntology, ShowOperate,
-    ShowOverview, ShowQuery, ShowSchema, ShowSettings, ToggleAsk, ToggleInspector, ToggleSidebar,
-    keys,
+    ShowOverview, ShowQuery, ShowSchema, ShowSettings, ShowShortcuts, ToggleAsk, ToggleInspector,
+    ToggleSidebar, UseAutoTheme, UseDarkTheme, UseLightTheme, keys,
 };
 use crate::graph::keys as key_scoping;
 
@@ -304,9 +301,28 @@ impl ActionRegistry {
             .filter(move |entry| entry.scope.applies(route))
     }
 
+    /// The keys shown for action `id` in tooltips, hints and the palette: its
+    /// first shortcut's label, if it has one. Hints read their keys from here, so
+    /// a shortcut is written in one place.
+    pub fn shortcut_label(&self, id: &str) -> Option<&'static str> {
+        self.get(id)?
+            .primary_shortcut()
+            .map(|shortcut| shortcut.label)
+    }
+
+    /// A GPUI key binding for every shortcut of action `id`; none for an unknown
+    /// id. `main.rs` binds Quit's this way, for every run mode.
+    pub fn bindings_for(&self, id: &str) -> Vec<KeyBinding> {
+        self.get(id)
+            .map(|entry| entry.key_bindings().collect())
+            .unwrap_or_default()
+    }
+
     /// The actions whose title contains `query`, ignoring case: titles that start
     /// with it first, then the rest, each in registration order. An empty query
-    /// finds every action.
+    /// finds every action. The palette ranks with
+    /// [`relatitor_core::shell::palette::rank`], which also lists databases.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn search(&self, query: &str) -> Vec<&ActionEntry> {
         let query = query.trim().to_lowercase();
         let (mut prefix, rest): (Vec<_>, Vec<_>) = self
@@ -366,6 +382,7 @@ pub type Provider = fn(&mut ActionRegistry) -> Result<(), RegistryError>;
 /// Every provider, in the order its actions are registered.
 pub const PROVIDERS: &[Provider] = &[
     shell_actions,
+    app_actions,
     super::about::register_actions,
     crate::ui::code_editor::register_actions,
     super::tabs::query::views::table::register_actions,
@@ -520,6 +537,62 @@ fn shell_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         )
         .shortcut(command!("alt-b"), None, keys("⌥⌘B", "Ctrl+Alt+B")),
     )?;
+    Ok(())
+}
+
+/// The actions `main.rs` binds for every run mode, not only the main window.
+/// [`super::key_bindings`] leaves them out, so they are bound once.
+pub const APP_WIDE: &[&str] = &["app.quit"];
+
+/// The app's own actions: the command palette, the theme, the shortcut
+/// reference and Quit. None runs anything in Relate.
+///
+/// Quit has ⌘Q on macOS. On Windows and Linux it has no shortcut: closing the
+/// window quits there, and a Ctrl+Q beside Ctrl+W is easy to press by mistake
+/// (issue #149).
+fn app_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Always;
+    use MapsTo::AppOnly;
+
+    // A command shortcut with no key context, so it opens the palette while the
+    // graph page has the keyboard too (ADR-0010).
+    r.register(
+        ActionEntry::new::<OpenPalette>(
+            "palette.open",
+            "Open the command palette",
+            Always,
+            AppOnly,
+        )
+        .shortcut(command!("k"), None, keys("⌘K", "Ctrl+K")),
+    )?;
+    r.register(ActionEntry::new::<UseAutoTheme>(
+        "app.theme_auto",
+        "Follow the system theme",
+        Always,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<UseDarkTheme>(
+        "app.theme_dark",
+        "Use the dark theme",
+        Always,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<UseLightTheme>(
+        "app.theme_light",
+        "Use the light theme",
+        Always,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ShowShortcuts>(
+        "app.show_shortcuts",
+        "Show the keyboard shortcuts",
+        Always,
+        AppOnly,
+    ))?;
+    let quit = ActionEntry::new::<crate::Quit>("app.quit", "Quit Relatitor", Always, AppOnly);
+    #[cfg(target_os = "macos")]
+    let quit = quit.shortcut("cmd-q", None, "⌘Q");
+    r.register(quit)?;
     Ok(())
 }
 
@@ -721,13 +794,90 @@ mod tests {
 
     #[test]
     fn search_finds_by_title_ignoring_case() {
-        let registry = registry();
+        // A registry of its own, so actions added later cannot change the answer.
+        let registry = build(&[shell_actions]).unwrap();
         let ids = |query| -> Vec<_> { registry.search(query).iter().map(|e| e.id).collect() };
         assert_eq!(ids("query"), ["shell.show_query"]);
         assert_eq!(ids("QUERY"), ["shell.show_query"]);
         assert_eq!(ids("  Query Tab "), ["shell.show_query"]);
         assert_eq!(ids("").len(), registry.all().len());
         assert!(ids("no such action").is_empty());
+        // The app's registry finds it too, among whatever else says "query".
+        let app: Vec<_> = super::registry()
+            .search("query tab")
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert!(app.contains(&"shell.show_query"), "{app:?}");
+    }
+
+    #[test]
+    fn shortcut_labels_and_bindings_come_from_the_entry() {
+        let registry = registry();
+        assert_eq!(
+            registry.shortcut_label("shell.show_settings"),
+            Some(keys("⌘,", "Ctrl+,"))
+        );
+        assert_eq!(
+            registry.shortcut_label("palette.open"),
+            Some(keys("⌘K", "Ctrl+K"))
+        );
+        assert_eq!(registry.shortcut_label("shell.show_fleet"), None);
+        assert_eq!(registry.shortcut_label("no.such_action"), None);
+        let previous = registry.bindings_for("shell.previous_tab");
+        assert_eq!(previous.len(), 2);
+        assert!(registry.bindings_for("no.such_action").is_empty());
+    }
+
+    /// Issue #149: Quit is registered, with ⌘Q on macOS and no shortcut
+    /// elsewhere, and is bound from here.
+    #[test]
+    fn quit_is_registered_with_the_platform_shortcut() {
+        let quit = registry().get("app.quit").expect("app.quit");
+        assert_eq!(quit.action().name(), crate::Quit.name());
+        assert_eq!(quit.maps_to, MapsTo::AppOnly);
+        let bindings = described(&registry().bindings_for("app.quit"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(bindings, [("cmd-q".to_string(), false, "relatitor::Quit")]);
+        } else {
+            assert!(bindings.is_empty(), "{bindings:?}");
+        }
+        // Bound once, by main.rs, not again by the main window.
+        let window = described(&super::super::key_bindings());
+        assert!(
+            window
+                .iter()
+                .all(|(_, _, action)| *action != "relatitor::Quit")
+        );
+    }
+
+    /// ADR-0010: the palette opens while the graph page has the keyboard, which
+    /// lets only command shortcuts with no key context through.
+    #[test]
+    fn the_palette_shortcut_is_a_global_command_shortcut() {
+        let entry = registry().get("palette.open").expect("palette.open");
+        let shortcut = entry.primary_shortcut().expect("a shortcut");
+        assert_eq!(shortcut.context, None);
+        assert_eq!(shortcut.keys, command!("k"));
+        for keys in shortcut.keys.split_whitespace() {
+            assert!(key_scoping::is_command(&Keystroke::parse(keys).unwrap()));
+        }
+    }
+
+    #[test]
+    fn the_app_actions_are_registered_and_change_only_the_app() {
+        for id in [
+            "palette.open",
+            "app.theme_auto",
+            "app.theme_dark",
+            "app.theme_light",
+            "app.show_shortcuts",
+            "app.quit",
+        ] {
+            let entry = registry().get(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(entry.maps_to, MapsTo::AppOnly, "{id}");
+            assert_eq!(entry.scope, ActionScope::Always, "{id}");
+        }
     }
 
     #[test]

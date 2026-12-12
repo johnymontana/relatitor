@@ -219,7 +219,6 @@ impl Shell {
     /// Loads the saved statement named `name` (case ignored) of database
     /// `id`, with its parameter values, into the editor. Nothing runs. For
     /// the palette (issue #36), its first caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::shell) fn open_saved_query(
         &mut self,
         id: DatabaseId,

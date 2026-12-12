@@ -299,6 +299,7 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
         .child(
             div()
                 .id("settings-body")
+                .track_scroll(shell.palette.settings_scroll())
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -322,9 +323,16 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
                         .child("Auto follows the system's light or dark appearance."),
                 )
                 .child(history)
-                .child(super::about::section()),
+                .child(super::about::section())
+                // Child SHORTCUTS_ITEM of the body, for Show the keyboard shortcuts.
+                .child(super::shortcuts::section(cx)),
         )
 }
+
+/// The place of the keyboard shortcuts among the children of the Settings body:
+/// after the Appearance heading, the theme row, its note, the history section
+/// and About. The palette's Show the keyboard shortcuts scrolls to it.
+pub const SHORTCUTS_ITEM: usize = 5;
 
 /// The sidebar inside Query: the labels, relationship types and saved
 /// statements of the database showing (issue #34), then its history (issue

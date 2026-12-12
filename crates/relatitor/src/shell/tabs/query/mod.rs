@@ -180,7 +180,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         (None, ResultSlot::Empty) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(Icon::Code, "Run a statement to see its result")
-                    .message("Run with ⌘↵ in the editor, or the Run button. Explain plans it without running it."),
+                    .message(run_hint()),
             )
         }),
     };
@@ -228,6 +228,15 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .child(div().flex_1().min_h_0().child(result))
         .child(status_line::render(shell, id, tab, cx))
         .into_any_element()
+}
+
+/// The words under the empty result, with Run's keys from the action registry.
+fn run_hint() -> String {
+    let keys = crate::shell::registry()
+        .shortcut_label("query.run")
+        .map(|keys| format!(" with {keys}"))
+        .unwrap_or_default();
+    format!("Run{keys} in the editor, or the Run button. Explain plans it without running it.")
 }
 
 /// The parameter rows for `params`, in name order.

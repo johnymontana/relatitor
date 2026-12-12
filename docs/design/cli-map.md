@@ -68,6 +68,12 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_settings` | Show the settings page | ⌘, |
 | `table.copy` | Copy the selected cells (in a result table) | ⌘C |
 | `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
+| `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
+| `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
+| `app.theme_dark` | Use the dark theme | none |
+| `app.theme_light` | Use the light theme | none |
+| `app.show_shortcuts` | Show the keyboard shortcuts: the settings page, scrolled to its list of every registered shortcut | none |
+| `app.quit` | Quit Relatitor | ⌘Q on macOS; none on Windows and Linux |
 | `query.pin_result` | Pin the result: move the current rows into a pinned tab beside the result tabs, at most five; nothing runs again | none |
 | `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
 | `saved_query.save` | Save the statement in the editor, with its parameter values and their types, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |

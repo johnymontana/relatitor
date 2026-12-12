@@ -24,7 +24,10 @@
 //!
 //! Actions. Every action the app can run is registered in [`registry`], with its
 //! id, title, shortcuts and what it maps to in Relate; [`key_bindings`] is built
-//! from it.
+//! from it. The command palette (⌘K, [`palette`]) lists the registry's actions
+//! with the open databases, the recents, the labels and the saved queries, and
+//! Settings ends with the keyboard shortcuts, drawn from the registry too
+//! ([`shortcuts`]).
 
 mod about;
 mod chrome;
@@ -32,8 +35,10 @@ mod home;
 mod inspector;
 mod open;
 mod pages;
+mod palette;
 mod panel;
 mod registry;
+mod shortcuts;
 mod status_bar;
 mod style;
 mod surfaces;
@@ -107,6 +112,20 @@ actions!(
     ]
 );
 
+actions!(
+    app,
+    [
+        /// Follow the system's light or dark appearance.
+        UseAutoTheme,
+        /// Use the dark theme.
+        UseDarkTheme,
+        /// Use the light theme.
+        UseLightTheme,
+        /// Show the keyboard shortcuts, at the end of Settings.
+        ShowShortcuts,
+    ]
+);
+
 /// How long the layout waits after the last change before it is written, so a
 /// live resize or a drag writes the file once.
 pub(crate) const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -123,10 +142,23 @@ pub(crate) const fn keys(mac: &'static str, other: &'static str) -> &'static str
     }
 }
 
-/// The shell's shortcuts, built from the action registry ([`registry()`]). Each
-/// has a modifier, so each is global (ADR-0010).
+/// The main window's key bindings: every shortcut in the action registry
+/// ([`registry()`]) but the app-wide ones `main.rs` binds
+/// ([`registry::APP_WIDE`]), then the command palette's own keys, which are bound
+/// only in its key context (ADR-0010). A shortcut with no key context has a
+/// command modifier, so it is global.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    registry().key_bindings()
+    let registry = registry();
+    let mut bindings: Vec<KeyBinding> = registry
+        .all()
+        .iter()
+        .filter(|entry| !registry::APP_WIDE.contains(&entry.id))
+        .flat_map(|entry| registry.bindings_for(entry.id))
+        .collect();
+    // After the components' keys (`ui::init`), so the palette's Enter and
+    // Escape win over the search field's own at the same depth.
+    bindings.extend(palette::key_bindings());
+    bindings
 }
 
 /// Queues the layout for saving in the app settings, a moment after the last change.
@@ -156,6 +188,8 @@ pub struct Shell {
     query: tabs::QueryTabs,
     /// The inspector of each open database (issue #31).
     inspector: inspector::InspectorStates,
+    /// The command palette, under the title-bar search field (issue #36).
+    palette: palette::PaletteState,
 }
 
 impl Shell {
@@ -171,9 +205,15 @@ impl Shell {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let search = SearchField::build("Search this database", Some(keys("⌘K", "Ctrl+K")), cx);
+        // The field is the command palette's input; its hint is the palette's keys.
+        let search = SearchField::build(
+            "Search this database",
+            registry().shortcut_label("palette.open"),
+            cx,
+        );
 
         let subscriptions = vec![
+            cx.subscribe_in(&search, window, palette::on_search_event),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.layout.window = Some(placement_of(window));
                 this.schedule_save(cx);
@@ -209,6 +249,7 @@ impl Shell {
             recents: Vec::new(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
+            palette: palette::PaletteState::new(),
         };
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
@@ -669,6 +710,8 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &ShowAbout, _, cx| this.navigate(cx, Route::show_settings)),
         )
+        .map(|this| palette::on_actions(this, cx))
+        .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).
         .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
             this.open_paths(paths.paths().to_vec(), cx);
@@ -681,7 +724,6 @@ impl Render for Shell {
         .flex_col()
         .bg(theme.deep)
         .text_color(theme.text)
-        .child(chrome::title_bar(&self.search, &theme))
         .child(body)
         .child(self.status.render(cx))
     }
