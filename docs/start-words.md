@@ -1,0 +1,75 @@
+# Start words
+
+`RELATITOR_SHELL_START` holds start words. Debug builds only. Words that put the main window into a state, for checking screens by eye without a pointer or keyboard (issues #17, #39, #244).
+
+They are separated by `,` and run in order, each after the last has finished; keywords are matched in any case, values are kept as written. Each step waits at most 30 s.
+
+Standard error gets `relatitor: start: window number <N>` first on macOS (for `screencapture -l`), `relatitor: start: not run: …` for each word that cannot be read, `relatitor: start: <n>/<total> <word>: done` (or `timed out`, or `skipped, <why>`) for each step, and `relatitor: start: all done`.
+
+For example `open:fixtures/out/basic,query,run:MATCH (p:Person) RETURN p, p.name LIMIT 5;view:table,select:node:0`.
+
+The core reads the words (`relatitor_core::shell::parse_start`); the app runs them (`crates/relatitor/src/shell/start.rs`). Nothing else is saved but what `save:` and `colour-by:` save, as the app's own controls do, and the layout as usual: use `--settings-dir`.
+
+Each word has a line below, under its area; words the text describes together share one. A new start word adds its own line.
+
+## Route
+
+- Any tab title
+- `fleet`
+- `settings`
+- `ask-panel`
+
+## Databases
+
+- `open:<path>` opens that store read-only, shows it and waits until it has opened or failed (the rest of the word is the path, so a path with a comma cannot be given)
+- `live` makes a directory store follow its writer
+- `database-menu` opens the menu of open databases
+- `sample` puts the sample graph into the Query tab of the database showing
+
+## Statements
+
+`run:<statement>;`, `explain:<statement>;` and `profile:<statement>;` load the statement into the Query editor of the database showing and run it as Run, Explain or Profile does, under the same guardrails, timeout and safe mode, then wait for it to end; the statement runs up to the first `;` outside quotes (`'…'`, `"…"`, `` `…` ``), or to the end, so it may hold commas, and a `,` right after the `;` is skipped. The statement is used as written and joined with nothing.
+
+- `run:<statement>;`
+- `explain:<statement>;`
+- `profile:<statement>;`
+
+## Query tab
+
+- `view:graph`
+- `view:table`
+- `view:plan`
+- `view:raw`
+- `select:node:<n>` and `select:rel:<n>` (the n-th node or relationship of the Query graph, from 0)
+- `select:label:<Label>`
+- `select:type:<TYPE>`
+- `style` opens the style panel
+- `colour-by:<Label>:<property>` colours that label of the database showing by the property, as the style panel does, once its preferences are read
+- `schema-profile:<Label>:<property>` shows the Schema tab, filters it to the label and profiles that property, waits, and prints what the row found as `relatitor: start: schema profile found: …`
+- `expand` expands the selected node and waits
+- `hide:<Label>` hides a label
+- `layout:force` and `layout:hierarchy` lay the graph out as the Force and Hierarchy buttons do, and `layout:rerun` as Re-run layout does (the graph is fitted again once the layout settles)
+- `pin` pins the result
+- `save:<name>` saves the editor's statement
+- `save-field` opens the Save name field, with its Keep parameter values switch, and saves nothing
+- `popover:namespace`
+- `popover:timeout`
+- `popover:safe-mode`
+- `popover:rows`
+- `safe-mode:on` and `safe-mode:off` set safe mode as its popover does, opening the store again, and wait
+
+## Explore
+
+None yet.
+
+## Operate
+
+None yet.
+
+## Elsewhere
+
+- `open-palette`
+- `shortcuts` (Settings, at the shortcuts)
+- `theme:dark`, `theme:light`, `theme:auto` (this run only)
+- `wait:<seconds>` (decimals allowed, up to 60)
+- `palette` checks the command palette over the graph (issue #36): five seconds after it runs it gives the graph page the keyboard, sends ⌘K in-process and prints `relatitor: palette check: page had the keyboard: …; … opened the palette: …`

@@ -52,6 +52,8 @@ The app reaches all five through the installed `relate` CLI, run as a subprocess
 
 These actions change what the window shows and run nothing in Relate, so they map to no Relate command (ADR-0007). Every action, these included, is registered in `crates/relatitor/src/shell/registry.rs`, and a test checks that each registered action has its row in this file. Shortcuts are written for macOS; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
 
+### Shell and palette
+
 | Action id | Title | Shortcut |
 |---|---|---|
 | `shell.show_overview` | Show the Overview tab | ⌘1 |
@@ -66,8 +68,6 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_fleet` | Show fleet home | none |
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |
-| `table.copy` | Copy the selected cells (in a result table) | ⌘C |
-| `editor.show_completions` | Show completions: open the completion list at the cursor (in the Cypher editor) | Ctrl-Space; ⌥⎋ on macOS |
 | `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
 | `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
 | `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
@@ -75,21 +75,31 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.theme_light` | Use the light theme | none |
 | `app.show_shortcuts` | Show the keyboard shortcuts: the settings page, scrolled to its list of every registered shortcut | none |
 | `app.quit` | Quit Relatitor | ⌘Q on macOS; none on Windows and Linux |
-| `query.pin_result` | Pin the result: move the current rows into a pinned tab, in a row under the result tabs, at most five; nothing runs again | none |
-| `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
-| `saved_query.save` | Save the statement in the editor, with its parameter values and their types, or only their names when Keep parameter values is off, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
-| `inspector.copy_json` | Copy the selected element as JSON: a node or relationship in the typed form the Raw tab shows, or a label or type with its count, properties, indexes and constraints | none |
-| `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by its id, written into the statement so it runs as pasted | none |
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
+| `database.next` | Show the next open database | none |
+| `database.previous` | Show the previous open database | none |
+
+### Query
+
+| Action id | Title | Shortcut |
+|---|---|---|
+| `table.copy` | Copy the selected cells (in a result table) | ⌘C |
+| `editor.show_completions` | Show completions: open the completion list at the cursor (in the Cypher editor) | Ctrl-Space; ⌥⎋ on macOS |
+| `query.pin_result` | Pin the result: move the current rows into a pinned tab, in a row under the result tabs, at most five; nothing runs again | none |
+| `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
+| `saved_query.save` | Save the statement in the editor, with its parameter values and their types, or only their names when Keep parameter values is off, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |
+
+### Query result graph
+
+| Action id | Title | Shortcut |
+|---|---|---|
 | `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result and schema graph) | none |
 | `graph.zoom_out` | Zoom the graph out one step (Query result and schema graph) | none |
 | `graph.fit` | Fit the whole graph into view (Query result and schema graph) | none |
 | `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result and schema graph) | none |
-| `database.next` | Show the next open database | none |
-| `database.previous` | Show the previous open database | none |
 | `graph.style` | Open the graph style panel: per label its colour slot, caption, size and colour by a property; per relationship type its caption and width. Saved in the app's settings store, not in Relate (Query result) | none |
 | `graph.remove_from_view` | Remove the selected nodes and relationships from the Query graph's view; nothing is read or written in the store (Query result, issue #33) | none |
 | `graph.reset_view` | Show the last result again as it came: what was added leaves, what was removed or hidden comes back (Query result, issue #33) | none |
@@ -97,3 +107,22 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `graph.layout_hierarchy` | Lay the Query graph out as a hierarchy (issue #33) | none |
 | `graph.relayout` | Unpin every node of the Query graph and lay it out again (issue #33) | none |
 | Legend eye | Hide a label's nodes from the Query graph's view, or show them again; the chip stays and says "hidden" (issue #33) | none |
+
+### Inspector
+
+| Action id | Title | Shortcut |
+|---|---|---|
+| `inspector.copy_json` | Copy the selected element as JSON: a node or relationship in the typed form the Raw tab shows, or a label or type with its count, properties, indexes and constraints | none |
+| `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by its id, written into the statement so it runs as pasted | none |
+
+### Overview
+
+None yet. The Overview's Reload, `overview.reload`, runs Relate statements, so its row is in the first table.
+
+### Explore
+
+None yet.
+
+### Operate
+
+None yet.

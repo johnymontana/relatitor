@@ -2,7 +2,7 @@
 
 A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
 
-**Status: M0 Foundations is built; M1 is in progress.** Of M1, the Overview and Schema tabs and the Query tab, with its Cypher editor, completion, guardrails, parameters and the Graph, Table, Plan and Raw result views, are built. In M0, the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
+**Status: M0 Foundations and M1 are built; M2 is in progress.** M1, verified on macOS only, built the Overview and Schema tabs, the inspector and the Query tab, with its Cypher editor, completion, guardrails, parameters and the Graph, Table, Plan and Raw result views. In M0, the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
 
 ## What works today
 
