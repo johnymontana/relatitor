@@ -17,6 +17,16 @@
 //! columns are wider than the table, the header and the rows scroll sideways
 //! together; up and down scroll the rows only. Column widths are given by the
 //! owner. The keys are the list's: see [`super::virtual_list`].
+//!
+//! Nested scrolling (issue #172): GPUI 0.3.0 gives a scroll event to every scroll
+//! container under the pointer, and a container that scrolls only up and down
+//! turns a sideways delta into vertical scrolling. So the table stops a mainly
+//! sideways scroll event once its own sideways scroller has taken it, and a panel
+//! around the table does not move. It stops it always: also at the table's left
+//! or right end, and also when the columns fit and nothing scrolls sideways. A
+//! mainly vertical event is stopped by the rows (see [`super::virtual_list`]).
+//! Over the header, where there are no rows, a mainly vertical event goes on to
+//! the panel.
 
 use std::rc::Rc;
 
@@ -27,7 +37,7 @@ use gpui::{
 use crate::theme::ActiveTheme;
 use crate::typography::CAPTION;
 
-use super::virtual_list::{RenderRow, RowHeight, VirtualList, VirtualListState};
+use super::virtual_list::{RenderRow, RowHeight, VirtualList, VirtualListState, mainly_vertical};
 
 /// The space inside each cell, left and right, in logical pixels.
 pub const CELL_PADDING: f32 = 8.;
@@ -183,6 +193,15 @@ impl RenderOnce for VirtualTable {
             .size_full()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
+            // Runs after this div has scrolled sideways: GPUI registers an
+            // element's own scroll listener after its `on_scroll` listeners, and
+            // the bubble phase runs them in reverse order (see the module
+            // documentation).
+            .on_scroll(|event, window, cx| {
+                if !mainly_vertical(event.delta.pixel_delta(window.line_height())) {
+                    cx.stop_propagation();
+                }
+            })
             .child(
                 div()
                     .w(px(width))
