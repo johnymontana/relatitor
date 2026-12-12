@@ -497,6 +497,9 @@ mod macos {
         menu_slot: Slot,
         menu_picked: Rc<Cell<Option<usize>>>,
         menu_dismissed: usize,
+        /// Whether GPUI has the pointer over the open menu, as its items' hover
+        /// highlight needs.
+        menu_hovered: Rc<Cell<bool>>,
 
         popover_at: Option<Point<Pixels>>,
         popover_open: bool,
@@ -504,6 +507,7 @@ mod macos {
         input: Entity<TextInput>,
         input_slot: Slot,
         panel_slot: Slot,
+        trigger_slot: Slot,
 
         tooltip: Option<(AnyView, Point<Pixels>)>,
         tooltip_slot: Slot,
@@ -588,12 +592,14 @@ mod macos {
                 menu_slot: Slot::default(),
                 menu_picked: Rc::default(),
                 menu_dismissed: 0,
+                menu_hovered: Rc::default(),
                 popover_at: None,
                 popover_open: false,
                 popover_dismissed: 0,
                 input,
                 input_slot: Slot::default(),
                 panel_slot: Slot::default(),
+                trigger_slot: Slot::default(),
                 tooltip: None,
                 tooltip_slot: Slot::default(),
                 hover_at: None,
@@ -734,6 +740,7 @@ mod macos {
                 },
             ));
             self.menu_slot.set(None);
+            self.menu_hovered.set(false);
             self.menu = Some((menu, at));
             say(format!(
                 "gpui menu opened at {at:?} occlude={}",
@@ -903,15 +910,20 @@ mod macos {
                     .top(at.y - graph_origin.y)
                     .child(
                         Popover::new("probe-popover", self.popover_open)
-                            .trigger(Button::new("probe-edit", "Edit").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    say("gpui popover trigger clicked");
-                                    if !this.popover_open {
-                                        let at = this.popover_at.unwrap_or_default();
-                                        this.open_popover(at, window, cx);
-                                    }
-                                },
-                            )))
+                            .trigger(
+                                div()
+                                    .relative()
+                                    .child(Button::new("probe-edit", "Edit").on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            say("gpui popover trigger clicked");
+                                            if !this.popover_open {
+                                                let at = this.popover_at.unwrap_or_default();
+                                                this.open_popover(at, window, cx);
+                                            }
+                                        },
+                                    )))
+                                    .child(recorder(&self.trigger_slot)),
+                            )
                             .content(content)
                             .on_dismiss({
                                 let this = cx.entity().downgrade();
@@ -948,11 +960,14 @@ mod macos {
                     })
             });
 
+            let hovered = self.menu_hovered.clone();
             let menu = self.menu.clone().map(|(menu, at)| {
                 deferred(
                     anchored().position(at).child(
                         div()
+                            .id("probe-menu")
                             .relative()
+                            .on_hover(move |over, _, _| hovered.set(*over))
                             .when(occlude, |this| this.occlude())
                             .child(menu)
                             .child(recorder(&self.menu_slot)),
@@ -1396,8 +1411,13 @@ mod macos {
         wait(cx, 300).await;
 
         // Open, as a right click over a node would, with the page holding the keyboard.
+        // That first click on the bare page is also this round's control: if it does
+        // not reach the page, a closing click that does not reach it proves nothing.
         let empty = step!(this, cx, |this: &mut Probe, _, _| this.at(0.9, 0.9));
+        let before = step!(this, cx, |this: &mut Probe, _, _| this.snapshot());
         click(env, empty, cx).await;
+        let page_hears = step!(this, cx, |this: &mut Probe, _, _| this
+            .page_pressed_since(&before));
         let open = |this: &mut Probe, window: &mut Window, cx: &mut Context<Probe>| {
             this.menu_picked.set(None);
             let at = this.at(0.25, 0.3);
@@ -1448,6 +1468,17 @@ mod macos {
             return Some(1);
         };
         let item = point(slot.origin.x + px(60.), slot.origin.y + px(4. + 13.));
+        // The pointer over an item: GPUI must see it there to highlight the item.
+        hover(env, item, cx).await;
+        wait(cx, 300).await;
+        let hovered = step!(this, cx, |this: &mut Probe, _, _| this.menu_hovered.get());
+        step!(this, cx, |this: &mut Probe, _, _| {
+            this.find(
+            name("hover-reaches-items"),
+            hovered,
+            format!("mouse moves made in process over a menu item over the page reached GPUI, so the item can show its hover highlight: {hovered}")
+        )
+        });
         let before = step!(this, cx, |this: &mut Probe, _, _| this.snapshot());
         click(env, item, cx).await;
         let (picked, open_now, through, focus) = step!(
@@ -1491,6 +1522,14 @@ mod macos {
             format!("a click on the page outside the menu closed it: {closed}; the page also received that click: {through}")
         )
         });
+        // Decided (ADR-0011): that click only closes the menu.
+        step!(this, cx, |this: &mut Probe, _, _| {
+            this.record(
+            name("outside-click-not-on-page"),
+            page_hears.then_some(closed && !through),
+            format!("the click that closed the menu reached the page (a mousedown, canvasClick or nodeClick): {through}; control: a click on the bare page in this round reached it: {page_hears}")
+        )
+        });
 
         // Escape.
         step!(this, cx, open);
@@ -1522,8 +1561,12 @@ mod macos {
         step!(this, cx, |_, window: &mut Window, _| window
             .activate_window());
         wait(cx, 300).await;
+        // The first click on the bare page is this round's control, as in the menu's.
         let empty = step!(this, cx, |this: &mut Probe, _, _| this.at(0.9, 0.9));
+        let before = step!(this, cx, |this: &mut Probe, _, _| this.snapshot());
         click(env, empty, cx).await;
+        let page_hears = step!(this, cx, |this: &mut Probe, _, _| this
+            .page_pressed_since(&before));
         let open = |this: &mut Probe, window: &mut Window, cx: &mut Context<Probe>| {
             let at = this.at(0.55, 0.2);
             this.input.update(cx, |input, cx| {
@@ -1552,6 +1595,15 @@ mod macos {
             format!("panel laid out at {panel:?}, inside the page's slot: {over_page}; GPUI focus on {focus}. Drawing order: see the capture")
         )
         });
+        let trigger = step!(this, cx, |this: &mut Probe, _, _| this.trigger_slot.get());
+        let visible = panel.zip(trigger).is_some_and(|(p, t)| !p.intersects(&t));
+        step!(this, cx, |this: &mut Probe, _, _| this.find(
+            name("trigger-visible"),
+            visible,
+            format!(
+                "the panel at {panel:?} leaves its trigger at {trigger:?} uncovered: {visible}"
+            )
+        ));
 
         // Typing.
         let before = step!(this, cx, |this: &mut Probe, _, _| this.snapshot());
@@ -1621,6 +1673,13 @@ mod macos {
             name("outside-click-on-page-dismisses"),
             closed,
             format!("a click on the page outside the popover closed it: {closed}; the page also received that click: {through}")
+        )
+        });
+        step!(this, cx, |this: &mut Probe, _, _| {
+            this.record(
+            name("outside-click-not-on-page"),
+            page_hears.then_some(closed && !through),
+            format!("the click that closed the popover reached the page (a mousedown, canvasClick or nodeClick): {through}; control: a click on the bare page in this round reached it: {page_hears}")
         )
         });
 
