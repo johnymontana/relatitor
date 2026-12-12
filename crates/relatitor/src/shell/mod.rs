@@ -305,8 +305,8 @@ impl Shell {
         let default_safe_mode = self.default_guardrails().safe_mode;
         let settings = self.persist.store.clone();
         let opening = cx.background_spawn(async move {
-            // The pills last chosen for this database (issue #276), safe mode
-            // included; with none saved it starts from the defaults.
+            // The pills chosen for this database (issues #276, #321), safe
+            // mode included; one not changed there follows the defaults.
             let remembered = settings.and_then(|store| {
                 let identity = relatitor_core::query::history::store_identity(&database);
                 store
@@ -315,7 +315,9 @@ impl Shell {
                     .ok()
                     .flatten()
             });
-            let safe_mode = remembered.map_or(default_safe_mode, |g| g.safe_mode);
+            let safe_mode = remembered
+                .and_then(|g| g.safe_mode)
+                .unwrap_or(default_safe_mode);
             let session =
                 open_session_with(&RelateEngine, &database, Mode::ReadOnlySnapshot, safe_mode);
             (session, remembered)

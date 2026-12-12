@@ -1,16 +1,18 @@
-//! The guardrail pills remembered per database (issue #276, ADR-0048).
+//! The guardrail pills remembered per database (issues #276, #321, ADR-0048).
 //!
-//! When a database opens, the timeout, safe mode and row limit last chosen for
-//! it are read from the settings store off the UI thread; safe mode is used to
-//! open the session, and the rest is kept here until its Query tab is made. A
-//! database with none saved starts from the defaults. A change of any of the
-//! three pills is saved for that database as its own small write
+//! When a database opens, the timeout, safe mode and row limit chosen for it
+//! are read from the settings store off the UI thread; safe mode is used to
+//! open the session, and the rest is kept here until its Query tab is made.
+//! Only a pill changed for that database is remembered: a change of one pill
+//! saves that pill, and the others keep following the defaults (issue #321).
+//! A database with none saved starts from the defaults. The save is its own
+//! small write
 //! ([`SettingsStore::save_guardrails`](relatitor_core::settings::SettingsStore::save_guardrails)),
-//! never by rewriting the rest of its settings (issue #245). The namespace is
+//! never a rewrite of the rest of its settings (issue #245). The namespace is
 //! not remembered.
 
-use relatitor_core::query::QueryGuardrails;
 use relatitor_core::query::history::store_identity;
+use relatitor_core::query::{GuardrailPill, QueryGuardrails};
 use relatitor_core::settings::{DatabaseGuardrails, Guardrails};
 use relatitor_core::shell::DatabaseId;
 
@@ -35,14 +37,15 @@ pub(super) fn initial(shell: &Shell, id: DatabaseId, defaults: &Guardrails) -> Q
     }
 }
 
-/// Saves database `id`'s pills as they are now: its Query tab's timeout and
-/// row limit, and its session's safe mode. Nothing is saved without a
-/// settings store, a Query tab or a session.
-pub(super) fn save(shell: &Shell, id: DatabaseId) {
+/// Records database `id`'s `pill` as it is now, from its Query tab or, for
+/// safe mode, its session, and saves the pills changed for it. The others are
+/// not saved and keep following the defaults (issue #321). Nothing is saved
+/// without a settings store, a Query tab or a session.
+pub(super) fn save(shell: &mut Shell, id: DatabaseId, pill: GuardrailPill) {
     let Some(store) = shell.persist.store.as_ref() else {
         return;
     };
-    let Some(tab) = shell.query.get(id) else {
+    let Some(guardrails) = shell.query.get(id).map(|tab| tab.guardrails) else {
         return;
     };
     let Some(db) = shell.route.workspace().get(id) else {
@@ -51,10 +54,11 @@ pub(super) fn save(shell: &Shell, id: DatabaseId) {
     let Some(session) = db.session() else {
         return;
     };
-    store.save_guardrails(
-        &store_identity(db.database()),
-        tab.guardrails.remembered(session.safe_mode()),
-    );
+    let safe_mode = session.safe_mode();
+    let identity = store_identity(db.database());
+    let saved = shell.query.remembered.entry(id).or_default();
+    guardrails.remember(pill, safe_mode, saved);
+    store.save_guardrails(&identity, *saved);
 }
 
 #[cfg(test)]

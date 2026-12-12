@@ -1,4 +1,5 @@
-//! The guardrail pills remembered per database, headless (issue #276). No
+//! The guardrail pills remembered per database, headless (issues #276,
+//! #321). No
 //! graph surface is made (`SurfacePolicy::Never`), so these run on every
 //! platform in CI.
 //!
@@ -183,9 +184,9 @@ fn the_pills_come_back_when_a_database_opens_again(cx: &mut TestAppContext) {
     assert!(!safe_mode(&shell, a, cx));
     settings.flush().unwrap();
     let saved = DatabaseGuardrails {
-        timeout: Duration::from_secs(45),
-        safe_mode: false,
-        row_limit: RememberedRowLimit::All,
+        timeout: Some(Duration::from_secs(45)),
+        safe_mode: Some(false),
+        row_limit: Some(RememberedRowLimit::All),
     };
     let identity = store_identity(&DatabaseRef::from_path(&a_path));
     assert_eq!(settings.load_guardrails(&identity).unwrap(), Some(saved));
@@ -243,6 +244,90 @@ fn a_refused_value_saves_nothing(cx: &mut TestAppContext) {
             .load_guardrails(&identity)
             .unwrap()
             .map(|g| g.row_limit),
-        Some(RememberedRowLimit::First(2_500))
+        Some(Some(RememberedRowLimit::First(2_500)))
     );
+}
+
+#[gpui::test]
+fn a_changed_timeout_does_not_fix_the_row_limit(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store("timeout-only");
+    let settings_dir = TempFolder::new("settings-timeout-only");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let identity = store_identity(&DatabaseRef::from_path(&path));
+
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.set_query_timeout(id, Duration::from_secs(45), cx)
+    });
+    cx.run_until_parked();
+    settings.flush().unwrap();
+    // Only the pill that was changed is saved (issue #321).
+    assert_eq!(
+        settings.load_guardrails(&identity).unwrap(),
+        Some(DatabaseGuardrails {
+            timeout: Some(Duration::from_secs(45)),
+            safe_mode: None,
+            row_limit: None,
+        })
+    );
+    close(&shell, id, cx);
+
+    // The defaults change afterwards.
+    settings.update_app(|app| {
+        app.default_guardrails.row_limit = 250;
+        app.default_guardrails.safe_mode = false;
+    });
+
+    // Opened again: the timeout chosen for it, the rest from the new defaults.
+    let id = open_query(&shell, &path, cx);
+    let back = guardrails(&shell, id, cx);
+    assert_eq!(back.timeout, Duration::from_secs(45));
+    assert_eq!(back.row_limit, RowLimit::First(250));
+    assert!(!safe_mode(&shell, id, cx), "safe mode follows the default");
+}
+
+#[gpui::test]
+fn a_changed_safe_mode_saves_only_safe_mode(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store("safe-only");
+    let settings_dir = TempFolder::new("settings-safe-only");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let identity = store_identity(&DatabaseRef::from_path(&path));
+
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
+    });
+    assert!(!safe_mode(&shell, id, cx));
+    settings.flush().unwrap();
+    assert_eq!(
+        settings.load_guardrails(&identity).unwrap(),
+        Some(DatabaseGuardrails {
+            safe_mode: Some(false),
+            ..DatabaseGuardrails::default()
+        })
+    );
+}
+
+#[gpui::test]
+fn choosing_the_value_already_showing_saves_nothing(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store("same");
+    let settings_dir = TempFolder::new("settings-same");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(&settings, cx);
+    let identity = store_identity(&DatabaseRef::from_path(&path));
+
+    let id = open_query(&shell, &path, cx);
+    let showing = guardrails(&shell, id, cx);
+    shell.update(cx, |s, cx| {
+        s.set_query_timeout(id, showing.timeout, cx);
+        s.set_query_row_limit(id, showing.row_limit, cx);
+        s.set_query_safe_mode(id, true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(guardrails(&shell, id, cx), showing);
+    settings.flush().unwrap();
+    assert_eq!(settings.load_guardrails(&identity).unwrap(), None);
 }

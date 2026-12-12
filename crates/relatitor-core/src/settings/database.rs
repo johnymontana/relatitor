@@ -437,19 +437,30 @@ pub struct DocumentMapping {
     pub chunk_to_entity: String,
 }
 
-/// The guardrail pills last chosen for one database (issue #276): saved on
-/// their own, apart from [`DatabasePreferences`], and given back when the
-/// database opens again. The timeout is always on (ADR-0048): a zero one is
-/// never written, and one read as zero is replaced by the default
-/// (`QueryGuardrails::with_remembered`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The guardrail pills chosen for one database (issue #276): saved on their
+/// own, apart from [`DatabasePreferences`], and given back when the database
+/// opens again. Only the pills changed for this database are kept; one that is
+/// `None` was never changed there and follows the defaults (issue #321). The
+/// timeout is always on (ADR-0048): a zero one is never written, and one read
+/// as zero follows the default (`QueryGuardrails::with_remembered`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DatabaseGuardrails {
-    /// The statement timeout.
-    pub timeout: Duration,
-    /// Whether the session opens in safe mode.
-    pub safe_mode: bool,
+    /// The statement timeout, or `None` to follow the default.
+    pub timeout: Option<Duration>,
+    /// Whether the session opens in safe mode, or `None` to follow the
+    /// default.
+    pub safe_mode: Option<bool>,
     /// How many rows a result keeps and shows: a display limit (ADR-0048).
-    pub row_limit: RememberedRowLimit,
+    /// `None` follows the default.
+    pub row_limit: Option<RememberedRowLimit>,
+}
+
+impl DatabaseGuardrails {
+    /// Whether no pill was changed for the database: it follows the defaults
+    /// in all three.
+    pub fn is_empty(&self) -> bool {
+        self.timeout.is_none() && self.safe_mode.is_none() && self.row_limit.is_none()
+    }
 }
 
 /// The row limit pill as saved for a database.
