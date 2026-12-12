@@ -1,17 +1,27 @@
-# Build the macOS app bundle as a workflow artifact (issue #38). See docs/release.md.
+# Build the macOS app bundle, and on a version tag a draft GitHub Release
+# (issues #38, #272). See docs/release.md.
 #
-# One job on macOS. It runs scripts/package-macos.sh, which builds the web bundle
-# and the release binary, renders the app icon from assets/brand, assembles
-# dist/Relatitor.app, signs it, notarises it when it can, and zips it. The zip is
-# uploaded as an artifact of the run. Nothing is published: there is no GitHub
-# release, and this workflow creates no tag.
+# Two jobs.
+#   macos    on macOS, runs scripts/package-macos.sh, which builds the web bundle
+#            and the release binary, renders the app icon from assets/brand,
+#            assembles dist/Relatitor.app, signs it, notarises it when it can, and
+#            zips it. The zip is uploaded as the artifact relatitor-macos. It runs
+#            on every trigger, with read-only access to the repository.
+#   release  only on a tag v*, after macos. It downloads that artifact and makes a
+#            draft GitHub Release for the tag, with the zip attached and
+#            .github/release-notes-template.md as its text. It is the only job
+#            that can write to the repository's contents. A draft is visible only
+#            to people with write access; nothing is published until the owner
+#            presses Publish. This workflow never creates a tag.
 #
 # When it runs:
-#   - on a pushed tag v*, the release build. The tag must be v<workspace version>
-#     (Cargo.toml, [workspace.package]); bump the version before tagging.
-#   - by hand (workflow_dispatch), from any branch.
+#   - on a pushed tag v*, the release build and the draft release. The tag must
+#     be v<workspace version> (Cargo.toml, [workspace.package]); bump the version
+#     before tagging.
+#   - by hand (workflow_dispatch), from any branch: the artifact only.
 #   - on a pull request that changes the packaging, so the unsigned path is
-#     checked without a tag. ci.yml is unchanged and does not package.
+#     checked without a tag: the artifact only. ci.yml is unchanged and does not
+#     package.
 #
 # Signing. The owner adds these repository secrets; nobody else handles them:
 #   MACOS_CERTIFICATE_P12_BASE64  the Developer ID Application certificate and key, .p12, base64
@@ -165,3 +175,52 @@ jobs:
       - name: Delete the signing keychain
         if: always() && env.KEYCHAIN_PATH != ''
         run: security delete-keychain "$KEYCHAIN_PATH"
+
+  # Only on a version tag. A manual run or a pull request skips this job, so they
+  # upload the artifact and nothing more. The artifact is fetched with the gh CLI,
+  # which is on the runner, so no further action has to be pinned. Values reach
+  # the shell through env only.
+  release:
+    name: Draft release
+    needs: macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # Only for the notes template. The token is not left in .git/config.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" -n relatitor-macos -D dist
+
+      # --verify-tag stops it if the tag is not on the remote; the release is a
+      # draft, so nothing is public until the owner presses Publish.
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          zips=(dist/*.zip)
+          if [ "${#zips[@]}" -eq 0 ]; then
+            echo "::error::the relatitor-macos artifact has no zip"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${zips[@]}" \
+            --draft \
+            --verify-tag \
+            --title "Relatitor ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/release-notes-template.md

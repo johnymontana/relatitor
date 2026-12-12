@@ -23,9 +23,10 @@
 
 set -euo pipefail
 
-# The bundle identifier. Provisional until the owner confirms it (issue #38); it
-# must not change after the first signed release.
-BUNDLE_ID="ai.relatedb.relatitor"
+# The bundle identifier, chosen by the owner on 2026-12-12 (issue #156, #272). It
+# must not change after the first signed release: macOS keys saved window state,
+# preferences, Gatekeeper records and keychain access to it.
+BUNDLE_ID="io.github.johnymontana.relatitor"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "package-macos.sh: this builds the macOS app bundle and runs only on macOS." >&2
@@ -92,6 +93,12 @@ sed -e "s/@VERSION@/$VERSION/g" \
 plutil -lint "$APP/Contents/Info.plist"
 if grep -q '@[A-Z_]*@' "$APP/Contents/Info.plist"; then
     echo "package-macos.sh: Info.plist still has a placeholder" >&2
+    exit 1
+fi
+# Read the identifier back from the built bundle, so a broken template fails here.
+GOT_ID="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")"
+if [[ "$GOT_ID" != "$BUNDLE_ID" ]]; then
+    echo "package-macos.sh: the bundle's CFBundleIdentifier is '$GOT_ID', expected '$BUNDLE_ID'" >&2
     exit 1
 fi
 

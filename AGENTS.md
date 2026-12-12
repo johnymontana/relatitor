@@ -35,7 +35,7 @@ rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
 .github/
   workflows/ci.yml        CI on macOS, Windows and Linux
-  workflows/release.yml   the macOS app bundle as an artifact: on a tag, by hand, and on packaging pull requests
+  workflows/release.yml   the macOS app bundle as an artifact: on a tag, by hand, and on packaging pull requests; on a tag also a draft release
   release-notes-template.md
   ISSUE_TEMPLATE/task.md  the issue template
 assets/
