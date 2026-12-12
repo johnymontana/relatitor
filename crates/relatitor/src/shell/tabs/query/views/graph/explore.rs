@@ -34,7 +34,7 @@ use relatitor_core::result;
 use relatitor_core::result::group_thousands;
 use relatitor_core::shell::{DatabaseId, DatabaseTab};
 
-use super::{loaded, query_surface, restyle_in_place};
+use super::{loaded, match_count, query_surface, restyle_in_place};
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -85,8 +85,8 @@ fn target_graph(shell: &Shell, id: DatabaseId) -> Option<ResultGraph> {
 }
 
 /// Brings database `id`'s Query graph, and its surface when it shows it, to
-/// what the last result and the exploration say, with the legend and the
-/// captions for the search. Returns false, and changes nothing, before the
+/// what the last result and the exploration say, with the legend, the
+/// captions for the search and the search's match count. Returns false, and changes nothing, before the
 /// Query tab has a result.
 pub(in crate::shell) fn refresh(
     shell: &mut Shell,
@@ -100,12 +100,24 @@ pub(in crate::shell) fn refresh(
         return false;
     };
     let target = visible(&full.model, &tab.views.graph.exploration);
+    // The search text stays, so its count is worked out again against what
+    // is in view and the new captions (issue #250). The selection is left as
+    // it is.
+    let text = tab
+        .views
+        .graph
+        .search
+        .as_ref()
+        .map(|search| search.read(cx).text().to_owned())
+        .unwrap_or_default();
+    let matches = match_count(&target, &full.captions, &text);
     apply_view(shell, id, &target, cx);
     if let Some(tab) = shell.query.get_mut(id) {
         let view = &mut tab.views.graph;
         view.full_counts = (full.model.nodes().len(), full.model.relationships().len());
         view.legend = full.legend;
         view.captions = full.captions;
+        view.matches = matches;
     }
     cx.notify();
     true
