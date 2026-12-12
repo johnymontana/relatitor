@@ -295,7 +295,7 @@ The shell (`cargo run -p relatitor`, with the settings file backed up and put ba
 |---|---|
 | Clicking tabs | Works |
 | Dragging the inspector's edge | Works; the width is saved |
-| Dragging the sidebar's edge | Works; the width is saved. The grab strip lies inside the panel only: a press one or two points to the right of the line lands on the graph and does nothing (issue #123) |
+| Dragging the sidebar's edge | Works; the width is saved. The grab strip lies inside the panel only: a press one or two points to the right of the line lands on the graph and does nothing (issue #123). Since #123 the strip straddles the line, half over the content and painted above it; a unit test drags it from the line, and it has not been checked by hand |
 | Dragging the window by its title bar | Works; the position is saved |
 | Double click on the title bar | Zooms the window, and a second one restores it. The graph is laid out again each time |
 | A new launch restores position, size and both panel widths | Works. Checked by starting a second copy of the app from the saved file, not by quitting and starting again |
