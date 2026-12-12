@@ -1,0 +1,19 @@
+# The basemap format spike (issue #46). Not a workspace member: the empty
+# [workspace] table keeps cargo from treating it as part of the root workspace.
+# Build it from this folder.
+[package]
+name = "basemap-format-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+# The reader of the custom format (src/rbt.rs, src/varint.rs, src/model.rs) is
+# std only. These are for the other candidates, the converter and the drawing
+# proxy, pinned to the versions already in the app's Cargo.lock.
+[dependencies]
+flate2 = "=1.1.11"
+serde_json = "=1.0.157"
+tiny-skia = "=0.12.0"

@@ -134,3 +134,4 @@ This README is loaded as a `Vault` node. Match on the `ADR` label to leave it ou
 | [ADR-0052](ADR/0052-neo4j-connections-in-settings-passwords-in-keychain.md) | Neo4j and Aura connections live in the settings store, and their passwords only in the system keychain | operate |
 | [ADR-0053](ADR/0053-credentials-reach-the-cli-in-the-child-environment.md) | Credentials reach the relate CLI only in the child process's environment | operate, engine |
 | [ADR-0054](ADR/0054-read-write-serving-lets-the-serve-child-hold-the-lease.md) | Read-write serving lets the serve process hold the writer lease, while the app stays a reader | operate, engine |
+| [ADR-0055](ADR/0055-basemap-tier-format.md) | Basemap tiers ship as a topological binary format with shared arcs, read by a small Rust reader | map |

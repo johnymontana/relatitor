@@ -66,10 +66,42 @@ A measuring exercise with `ogr2ogr -simplify`, stored as gzipped GeoJSON. It is 
 
 Total 24.2 MB. Admin 1 polygons at full detail are 7.3 MB of tier C. They are needed only to shade states at high zoom. The lines alone are much smaller.
 
+## Tier format (spike #46)
+
+Measured on 12 Dec 2026 from the Natural Earth 1:10m files of v5.1.2, with mapshaper 0.8.22, on the owner's Mac (Apple silicon). Decided in ADR-0055, accepted by the owner on 12 Dec 2026; not yet built. Method, per-layer tables and what was not measured: `spikes/basemap-format/README.md`.
+
+Every layer of a tier is imported into one mapshaper dataset, so the layers share one set of arcs and a border is simplified once, the same way for both neighbours. Tier A is simplified at 0.044 degrees and tier B at 0.0055 degrees (Douglas-Peucker in degrees, as in the trial); tier C is not simplified. Coordinates are rounded to 0.001 degrees in tier A and 0.0001 degrees (about 11 m) in tiers B and C.
+
+| Format | Tier A | Tier B | Tier C | Total | Tier C load |
+|---|---|---|---|---|---|
+| GeoJSON, gzipped (the trial's format) | 0.55 MB | 4.91 MB | 20.61 MB | 26.06 MB | 485 ms |
+| TopoJSON, gzipped | 0.30 MB | 2.50 MB | 8.47 MB | 11.26 MB | 284 ms |
+| Custom binary with shared arcs | 0.26 MB | 2.37 MB | 8.44 MB | **11.08 MB** | 40 ms |
+| The same, gzipped | 0.21 MB | 1.81 MB | 6.10 MB | 8.11 MB | 62 ms |
+| FlatGeobuf | 1.68 MB | 14.94 MB | 65.40 MB | 82.02 MB | not built |
+| GeoParquet | 1.20 MB | 9.84 MB | 45.22 MB | 56.26 MB | not built |
+
+Load is reading, decompressing and decoding into plain features, the median of 11 runs. The custom format's reader uses only the Rust standard library; the JSON readers need serde_json and flate2.
+
+Drawing was measured on a stand-in, since the renderer does not exist: projecting, culling to the view and building paths takes 1.6 ms for the world at zoom 2.5 (tier A, 145,527 vertices) and 3.5 ms for New York at zoom 8 (tier C, 298,448 vertices), at 1440 by 900 pixels. Filling and stroking them on the CPU with tiny-skia takes 22 ms and 15 ms.
+
+Decided (ADR-0055):
+
+| Tier | Zooms | Features | Simplified at | Grid | Size |
+|---|---|---|---|---|---|
+| A | below 3 | `min_zoom` below 3; no roads, no counties | 0.044 degrees | 0.001 degrees | 0.26 MB |
+| B | 3 to below 6 | `min_zoom` below 6; no counties | 0.0055 degrees | 0.0001 degrees | 2.37 MB |
+| C | 6 and above | all | full detail | 0.0001 degrees | 8.44 MB |
+
+Total 11.08 MB, under the trial's 24.2 MB.
+
+**Topology.** At tier A, simplifying each country on its own opened 853 slivers narrower than 20 km and 10,195 km² of overlap between neighbours. Simplifying shared borders once opened none between neighbours; 11.8 km² more of narrow water than at full detail, where simplification narrowed inlets and straits.
+
+**Admin 1.** Countries and admin 1 polygons share almost every edge. With shared arcs, admin 1 polygons at full detail add 0.29 MB to tier C, so they ship now, ready for region shading. Natural Earth's admin 1 lines ship as well, because each line carries its own `min_zoom`; deriving lines from the polygons would save only 0.06 MB.
+
 ## Not yet done
 
-- A compact binary tier format. Nothing has been built or measured.
-- Topology-aware simplification. The trial simplified each feature on its own, which can open slivers between neighbours at the coarse tier.
+- The tier build pipeline and the committed tiers (#47), and the renderer (#48). The format is decided in ADR-0055.
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
 
