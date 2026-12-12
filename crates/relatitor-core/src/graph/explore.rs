@@ -7,7 +7,8 @@
 //! applied ([`explored_graph`]), and then without the nodes of hidden labels
 //! ([`visible`]). A restyle, a reload of the page or the same result again
 //! therefore never loses an added node or brings back a removed one by
-//! accident. [`changes`] gives the smallest set of additions and removals that
+//! accident. A different result starts a new exploration that keeps only the
+//! hidden labels ([`Exploration::for_new_result`], issue #281). [`changes`] gives the smallest set of additions and removals that
 //! takes the graph showing to the graph wanted, so the nodes in both keep
 //! their places and their selection.
 //!
@@ -21,8 +22,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::bridge::Target;
-use super::model::{GraphModel, GraphNode, GraphRelationship, NodePosition, Point, Selection};
-use super::result_view::{ResultGraph, graph_of};
+use super::model::{
+    GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, NodePosition, Point, Selection,
+};
+use super::result_view::{LegendChip, ResultGraph, graph_of};
+use super::style::Legend;
 use crate::result::{self, group_thousands};
 use crate::settings::DatabasePreferences;
 
@@ -60,7 +64,8 @@ impl Direction {
 }
 
 /// What the user changed in the Query graph since the last result. See the
-/// module documentation. Empty for a new result.
+/// module documentation. A different result keeps only the hidden labels
+/// ([`Exploration::for_new_result`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Exploration {
     /// Nodes and relationships added by expansions and from the inspector,
@@ -165,6 +170,48 @@ impl Exploration {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// The exploration a different result starts with (issue #281): the
+    /// hidden labels stay hidden, while what was added, removed and pinned
+    /// belonged to the graph before and is dropped.
+    pub fn for_new_result(&self) -> Exploration {
+        Exploration {
+            hidden_labels: self.hidden_labels.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Gives every label in `hidden` that has no chip in `legend` a chip with no
+/// nodes, so that a hidden label can be shown again when the graph holds none
+/// of it (issue #281). Those chips come after the graph's own, by name, in
+/// the label's saved slot or else the neutral. In a legend coloured by a
+/// property they go with the other labels; the coloured label keeps its own
+/// chip at the head.
+pub fn keep_hidden_chips(
+    legend: &mut Legend,
+    hidden: &BTreeSet<String>,
+    prefs: Option<&DatabasePreferences>,
+) {
+    let (chips, coloured) = match legend {
+        Legend::Labels(chips) => (chips, None),
+        Legend::Groups { label, labels, .. } | Legend::Amounts { label, labels, .. } => {
+            (labels, Some(label.as_str()))
+        }
+    };
+    for label in hidden {
+        if Some(label.as_str()) == coloured || chips.iter().any(|c| c.label == *label) {
+            continue;
+        }
+        let slot = prefs
+            .and_then(|p| p.label_colours.slot(label))
+            .map_or(LABEL_SLOTS, |s| s.graph_slot());
+        chips.push(LegendChip {
+            label: label.clone(),
+            slot,
+            count: 0,
+        });
+    }
 }
 
 /// `base`, the result's graph, merged with what `exploration` added, without
@@ -204,7 +251,8 @@ pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph 
 /// merged graph ([`merged`]) drawn as the result view draws a result
 /// ([`graph_of`]: saved colour slots, captions, sizes), with the pins
 /// applied. The legend counts every label, hidden ones too, so a hidden
-/// label keeps its chip.
+/// label keeps its chip; a hidden label the graph holds none of has a chip
+/// with no nodes ([`keep_hidden_chips`]).
 pub fn explored_graph(
     base: &result::Graph,
     exploration: &Exploration,
@@ -231,6 +279,7 @@ pub fn explored_graph(
                 .expect("every pinned node is in the model");
         }
     }
+    keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
     graph
 }
 

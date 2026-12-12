@@ -219,6 +219,134 @@ fn pins_and_clearing() {
 }
 
 #[test]
+fn a_new_result_keeps_only_the_hidden_labels() {
+    let mut exploration = Exploration::new();
+    exploration.add(&[node(9, &["X"])], &[rel(19, 3, 9)]);
+    exploration.remove(&Selection::of_nodes(["1".to_owned()]));
+    exploration.record_pins(&[NodePosition {
+        id: "2".into(),
+        x: 1.,
+        y: 2.,
+    }]);
+    exploration.hide_label("Company");
+    exploration.hide_label("City");
+
+    let next = exploration.for_new_result();
+    assert!(next.added().nodes.is_empty());
+    assert!(next.added().relationships.is_empty());
+    assert!(!next.is_removed("1"));
+    assert_eq!(next.pin("2"), None);
+    assert_eq!(
+        next.hidden_labels().iter().collect::<Vec<_>>(),
+        ["City", "Company"]
+    );
+    let mut only_hidden = Exploration::new();
+    only_hidden.hide_label("City");
+    only_hidden.hide_label("Company");
+    assert_eq!(next, only_hidden);
+    // The old exploration is left as it was.
+    assert!(exploration.is_removed("1"));
+}
+
+fn chips_of(legend: &Legend) -> Vec<(String, u32, usize)> {
+    let chips = match legend {
+        Legend::Labels(chips) => chips,
+        Legend::Groups { labels, .. } | Legend::Amounts { labels, .. } => labels,
+    };
+    chips
+        .iter()
+        .map(|c| (c.label.clone(), c.slot, c.count))
+        .collect()
+}
+
+#[test]
+fn a_hidden_label_with_no_nodes_keeps_a_chip_in_its_slot() {
+    let prefs = DatabasePreferences {
+        label_colours: [
+            (
+                "Person".to_owned(),
+                crate::settings::ColourSlot::new(0).unwrap(),
+            ),
+            (
+                "Company".to_owned(),
+                crate::settings::ColourSlot::new(5).unwrap(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..DatabasePreferences::default()
+    };
+    let mut exploration = Exploration::new();
+    exploration.hide_label("Company");
+    exploration.hide_label("Ghost");
+    exploration.hide_label("Person");
+    let graph = explored_graph(&base(), &exploration, Some(&prefs));
+    assert_eq!(
+        chips_of(&graph.legend),
+        [
+            ("Person".to_owned(), 0, 3),
+            ("Company".to_owned(), 5, 0),
+            ("Ghost".to_owned(), LABEL_SLOTS, 0),
+        ],
+        "the result's chips first, then the absent hidden labels by name, \
+         in the saved slot or the neutral"
+    );
+
+    // Nothing hidden: nothing added.
+    let plain = explored_graph(&base(), &Exploration::new(), Some(&prefs));
+    assert_eq!(chips_of(&plain.legend), [("Person".to_owned(), 0, 3)]);
+
+    // Twice is the same as once.
+    let mut legend = graph.legend.clone();
+    keep_hidden_chips(&mut legend, exploration.hidden_labels(), Some(&prefs));
+    assert_eq!(legend, graph.legend);
+}
+
+#[test]
+fn a_legend_coloured_by_a_property_keeps_hidden_chips_with_the_other_labels() {
+    let mut legend = Legend::Groups {
+        label: "City".into(),
+        property: "country".into(),
+        groups: Vec::new(),
+        other: 0,
+        labels: vec![LegendChip {
+            label: "Person".into(),
+            slot: 0,
+            count: 2,
+        }],
+    };
+    let hidden: BTreeSet<String> = ["City", "Company", "Person"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    keep_hidden_chips(&mut legend, &hidden, None);
+    assert_eq!(
+        chips_of(&legend),
+        [
+            ("Person".to_owned(), 0, 2),
+            ("Company".to_owned(), LABEL_SLOTS, 0),
+        ],
+        "the coloured label keeps its chip at the head, not among the others"
+    );
+
+    let mut legend = Legend::Amounts {
+        label: "Person".into(),
+        property: "age".into(),
+        steps: Vec::new(),
+        other: 0,
+        labels: Vec::new(),
+    };
+    keep_hidden_chips(&mut legend, &hidden, None);
+    assert_eq!(
+        chips_of(&legend),
+        [
+            ("City".to_owned(), LABEL_SLOTS, 0),
+            ("Company".to_owned(), LABEL_SLOTS, 0),
+        ]
+    );
+}
+
+#[test]
 fn an_expansion_warns_only_past_the_limit() {
     assert_eq!(expand_warning(900, 100), None);
     let warning = expand_warning(950, 100).expect("1,050 is above 1,000");
