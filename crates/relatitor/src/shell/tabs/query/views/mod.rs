@@ -9,7 +9,7 @@
 //! [`ResultViews`], and makes its entities there, not while drawing. Then
 //! [`render`] draws the view that is selected.
 
-mod graph;
+pub(in crate::shell) mod graph;
 mod plan;
 mod raw;
 pub(in crate::shell) mod table;

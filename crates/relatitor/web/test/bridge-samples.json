@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "toPage": [
     {
       "reqId": 1,
@@ -166,11 +166,16 @@
     },
     {
       "reqId": 10,
+      "cmd": "zoomBy",
+      "factor": 1.25
+    },
+    {
+      "reqId": 11,
       "cmd": "setMode",
       "mode": "draw"
     },
     {
-      "reqId": 11,
+      "reqId": 12,
       "cmd": "setTheme",
       "theme": {
         "appearance": "dark",
@@ -186,29 +191,29 @@
       }
     },
     {
-      "reqId": 12,
+      "reqId": 13,
       "cmd": "selftestClick",
       "node": "2"
     },
     {
-      "reqId": 13,
+      "reqId": 14,
       "cmd": "selftestDrag"
     },
     {
-      "reqId": 14,
+      "reqId": 15,
       "cmd": "selftestReload"
     },
     {
-      "reqId": 15,
+      "reqId": 16,
       "cmd": "selftestThrow",
       "asynchronous": true
     },
     {
-      "reqId": 16,
+      "reqId": 17,
       "cmd": "offlineReport"
     },
     {
-      "reqId": 17,
+      "reqId": 18,
       "cmd": "keyProbe",
       "field": true,
       "preventDefault": false
@@ -221,7 +226,7 @@
   "fromPage": [
     {
       "t": "ready",
-      "version": 2,
+      "version": 3,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,

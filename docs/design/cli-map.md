@@ -66,5 +66,9 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
+| `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result) | none |
+| `graph.zoom_out` | Zoom the graph out one step (Query result) | none |
+| `graph.fit` | Fit the whole graph into view (Query result) | none |
+| `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result) | none |
 | `database.next` | Show the next open database | none |
 | `database.previous` | Show the previous open database | none |

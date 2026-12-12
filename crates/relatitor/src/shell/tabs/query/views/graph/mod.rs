@@ -1,0 +1,485 @@
+//! The Graph view of a result (issue #24): the result drawn by NVL on the
+//! database's one graph surface (ADR-0008, ADR-0047), with a tools row (zoom
+//! in and out, fit, select or pan, search by caption) and a legend of the
+//! labels with their counts.
+//!
+//! Rust owns the graph (ADR-0009). When a statement ends, [`on_result`] turns
+//! the rows into the Query tab's graph model in the core workspace
+//! (`relatitor_core::graph::result_view`). A result with the same nodes and
+//! relationships as the graph showing keeps the model, so the viewport and
+//! the moved nodes stay; only captions are refreshed. Any other result
+//! replaces the model, and the page fits the new graph once its layout is
+//! done, as it does after every full snapshot.
+//!
+//! One selection source: what the inspector shows, `db.selection()`. A click
+//! on the page comes back through `Shell::on_page_event`; the legend, the
+//! search and other views (the Table) set `db.selection()`, and [`prepare`]
+//! brings the graph in step with it before every frame
+//! (`result_view::mirror`). Hover is not used: hover over the web view is not
+//! confirmed with real input (issue #119).
+//!
+//! Tools act only while the surface holds the Query graph, since the surface
+//! is shared with the Overview (ADR-0047).
+
+mod legend;
+mod tools;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+
+use gpui::{AnyElement, Context, Entity, Subscription, Window, actions, div, prelude::*};
+use relatitor_core::graph::bridge::Mode;
+use relatitor_core::graph::result_view::{
+    self, LegendChip, ResultGraph, legend as legend_of, mirror, same_elements,
+};
+use relatitor_core::graph::{GraphNode, Selection};
+use relatitor_core::query::{QueryResult, RunKind};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, ResultSlot, Selected};
+
+use crate::icons::Icon;
+use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
+use crate::ui::empty_state::EmptyState;
+use crate::ui::search_field::SearchField;
+use crate::ui::text_input::{InputEvent, TextInput};
+
+pub(in crate::shell) use tools::graph_tools;
+
+actions!(
+    result_graph,
+    [
+        /// Zoom the graph in one step.
+        ZoomIn,
+        /// Zoom the graph out one step.
+        ZoomOut,
+        /// Fit the whole graph into view.
+        FitGraph,
+        /// Switch a drag on the graph between drawing a selection box and
+        /// panning.
+        ToggleSelectMode,
+    ]
+);
+
+/// How much one zoom step changes the scale.
+pub const ZOOM_STEP: f64 = 1.25;
+
+/// What the Graph view keeps between frames. Its entities are made in
+/// [`prepare`], never while drawing.
+#[derive(Default)]
+pub struct GraphView {
+    /// The legend of the graph showing.
+    legend: Vec<LegendChip>,
+    /// Each node's full caption, by id, for the search.
+    captions: HashMap<String, String>,
+    /// The search field, made once.
+    search: Option<Entity<TextInput>>,
+    /// How many nodes the search text finds, while there is search text.
+    matches: Option<usize>,
+    /// Whether a drag on the canvas draws a selection box instead of panning.
+    select_mode: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GraphView {
+    pub fn legend(&self) -> &[LegendChip] {
+        &self.legend
+    }
+}
+
+/// The graph of a finished statement: the rows of a Run or a Profile; an
+/// Explain runs nothing and has none.
+fn graph_of_result(result: &QueryResult) -> ResultGraph {
+    match result.output.rows() {
+        Some(rows) if result.request.kind != RunKind::Explain => result_view::result_graph(rows),
+        _ => ResultGraph::default(),
+    }
+}
+
+/// Database `id` has a new result in `db.result()`. A result replaces the
+/// Query graph, unless it holds the same elements; a failed statement leaves
+/// the graph as it is.
+pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route.workspace().get(id) else {
+        return;
+    };
+    let ResultSlot::Ready(result) = db.result() else {
+        return;
+    };
+    let ResultGraph { model, captions } = graph_of_result(result);
+    let legend = legend_of(&model);
+    let same = !model.nodes().is_empty()
+        && db
+            .graph(DatabaseTab::Query)
+            .is_some_and(|current| same_elements(current, &model));
+    if same {
+        refresh_captions(shell, id, model.nodes(), cx);
+    } else {
+        shell.set_graph(id, DatabaseTab::Query, model, cx);
+    }
+    if let Some(tab) = shell.query.get_mut(id) {
+        let view = &mut tab.views.graph;
+        view.legend = legend;
+        view.captions = captions;
+        view.matches = None;
+    }
+}
+
+/// Gives the nodes of database `id`'s Query graph the captions of `nodes`,
+/// for a result with the same elements, so the viewport and positions stay.
+fn refresh_captions(
+    shell: &mut Shell,
+    id: DatabaseId,
+    nodes: &[GraphNode],
+    cx: &mut Context<Shell>,
+) {
+    let shows_query = shell.surfaces.tab_of(id) == Some(DatabaseTab::Query);
+    let Some(model) = shell
+        .route
+        .workspace_mut()
+        .get_mut(id)
+        .and_then(|db| db.graph_mut(DatabaseTab::Query))
+    else {
+        return;
+    };
+    let changed: Vec<GraphNode> = nodes
+        .iter()
+        .filter_map(|new| {
+            let old = model.node(&new.id)?;
+            (old.caption != new.caption).then(|| GraphNode {
+                caption: new.caption.clone(),
+                ..old.clone()
+            })
+        })
+        .collect();
+    if changed.is_empty() || model.update(changed.clone(), Vec::new()).is_err() {
+        return;
+    }
+    if shows_query && let Some(surface) = shell.surfaces.get(id).cloned() {
+        surface.update(cx, |surface, _| {
+            if let Err(err) = surface.update(changed, Vec::new()) {
+                log::warn!("graph view: could not refresh captions: {err}");
+            }
+        });
+    }
+}
+
+/// Before the Query tab of database `id` is drawn: makes the search field
+/// once, brings the graph in step with what the inspector shows, and gives
+/// the surface the Query view's drag mode.
+pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.query.get_mut(id) else {
+        return;
+    };
+    let view = &mut tab.views.graph;
+    if view.search.is_none() {
+        let search = SearchField::build("Search captions", None, cx);
+        let changed = cx.subscribe(&search, move |shell, input, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                let text = input.read(cx).text().to_owned();
+                shell.search_graph(id, &text, cx);
+            }
+        });
+        view.search = Some(search);
+        view._subscriptions.push(changed);
+    }
+    let mode = if view.select_mode {
+        Mode::Select
+    } else {
+        Mode::Pan
+    };
+    sync_selection(shell, id, cx);
+    if let Some(surface) = query_surface(shell, id)
+        && surface.read(cx).mode() != mode
+    {
+        surface.update(cx, |surface, _| surface.set_mode(mode));
+    }
+}
+
+/// The surface of database `id`, while it holds the Query graph.
+fn query_surface(shell: &Shell, id: DatabaseId) -> Option<Entity<crate::graph::GraphSurface>> {
+    (shell.surfaces.tab_of(id) == Some(DatabaseTab::Query))
+        .then(|| shell.surfaces.get(id).cloned())
+        .flatten()
+}
+
+/// Brings database `id`'s Query graph, and the page when it shows it, in step
+/// with what the inspector shows.
+fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let surface = query_surface(shell, id);
+    let Some(db) = shell.route.workspace_mut().get_mut(id) else {
+        return;
+    };
+    let selected = db.selection().cloned();
+    let Some(model) = db.graph_mut(DatabaseTab::Query) else {
+        return;
+    };
+    let Some(selection) = mirror(selected.as_ref(), model) else {
+        return;
+    };
+    model.select(selection.clone());
+    if let Some(surface) = surface {
+        surface.update(cx, |surface, _| surface.select(selection));
+    }
+}
+
+/// Sets what the inspector shows for database `id` and brings the graph in
+/// step with it. For the legend, and for the inspector (issue #30).
+pub(in crate::shell) fn show_selection(
+    shell: &mut Shell,
+    id: DatabaseId,
+    selected: Option<Selected>,
+    cx: &mut Context<Shell>,
+) {
+    let Some(db) = shell.route.workspace_mut().get_mut(id) else {
+        return;
+    };
+    db.select(selected);
+    sync_selection(shell, id, cx);
+    cx.notify();
+}
+
+/// Selects exactly `selection` on database `id`'s Query graph, and shows its
+/// first element in the inspector.
+fn select_on_graph(
+    shell: &mut Shell,
+    id: DatabaseId,
+    selection: Selection,
+    cx: &mut Context<Shell>,
+) {
+    let surface = query_surface(shell, id);
+    let Some(db) = shell.route.workspace_mut().get_mut(id) else {
+        return;
+    };
+    db.select(Selected::from_graph(&selection));
+    if let Some(model) = db.graph_mut(DatabaseTab::Query) {
+        model.select(selection.clone());
+    }
+    if let Some(surface) = surface {
+        surface.update(cx, |surface, _| surface.select(selection));
+    }
+    cx.notify();
+}
+
+impl Shell {
+    /// Zooms database `id`'s graph by `factor`, while its surface shows `tab`.
+    pub(in crate::shell) fn zoom_graph(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        factor: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(surface) = self.surface_showing(id, tab) {
+            surface.update(cx, |surface, _| surface.zoom_by(factor));
+        }
+    }
+
+    /// Fits database `id`'s graph into view, while its surface shows `tab`.
+    pub(in crate::shell) fn fit_graph(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(surface) = self.surface_showing(id, tab) {
+            surface.update(cx, |surface, _| surface.fit());
+        }
+    }
+
+    /// Whether a drag on `tab`'s graph draws a selection box.
+    pub(in crate::shell) fn graph_select_mode(
+        &self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        cx: &gpui::App,
+    ) -> bool {
+        match tab {
+            DatabaseTab::Query => self
+                .query
+                .get(id)
+                .is_some_and(|t| t.views.graph.select_mode),
+            _ => self
+                .surface_showing(id, tab)
+                .is_some_and(|s| s.read(cx).mode() == Mode::Select),
+        }
+    }
+
+    /// Sets whether a drag on `tab`'s graph draws a selection box or pans.
+    pub(in crate::shell) fn set_graph_select_mode(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if tab == DatabaseTab::Query
+            && let Some(t) = self.query.get_mut(id)
+        {
+            t.views.graph.select_mode = select;
+        }
+        if let Some(surface) = self.surface_showing(id, tab) {
+            let mode = if select { Mode::Select } else { Mode::Pan };
+            surface.update(cx, |surface, _| surface.set_mode(mode));
+        }
+        cx.notify();
+    }
+
+    fn toggle_graph_select_mode(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        cx: &mut Context<Self>,
+    ) {
+        let select = !self.graph_select_mode(id, tab, cx);
+        self.set_graph_select_mode(id, tab, select, cx);
+    }
+
+    /// The surface of database `id`, while it holds `tab`'s graph.
+    fn surface_showing(
+        &self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+    ) -> Option<Entity<crate::graph::GraphSurface>> {
+        (self.surfaces.tab_of(id) == Some(tab))
+            .then(|| self.surfaces.get(id).cloned())
+            .flatten()
+    }
+
+    /// Selects the nodes of database `id`'s Query graph whose caption holds
+    /// `text`. Empty text finds nothing and leaves the selection alone.
+    fn search_graph(&mut self, id: DatabaseId, text: &str, cx: &mut Context<Self>) {
+        let Some(found) = self.query.get(id).and_then(|tab| {
+            let model = self.route.workspace().get(id)?.graph(DatabaseTab::Query)?;
+            Some(result_view::search(model, &tab.views.graph.captions, text))
+        }) else {
+            return;
+        };
+        let empty = text.trim().is_empty();
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.views.graph.matches = (!empty).then_some(found.nodes.len());
+        }
+        if empty {
+            cx.notify();
+            return;
+        }
+        select_on_graph(self, id, found, cx);
+    }
+
+    /// A legend chip was clicked: shows that label's nodes, or clears the
+    /// selection when the label is already showing.
+    fn toggle_graph_label(&mut self, id: DatabaseId, label: &str, cx: &mut Context<Self>) {
+        let selected = Selected::Label(label.to_owned());
+        let showing = self
+            .route
+            .workspace()
+            .get(id)
+            .is_some_and(|db| db.selection() == Some(&selected));
+        show_selection(self, id, (!showing).then_some(selected), cx);
+    }
+}
+
+/// What the Graph view shows when the surface does not: a result with no
+/// nodes says so; one with nodes says the surface is not available here.
+fn empty_state(shell: &Shell, id: DatabaseId) -> AnyElement {
+    let (nodes, relationships) = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .map_or((0, 0), |m| (m.nodes().len(), m.relationships().len()));
+    let state = if nodes == 0 {
+        EmptyState::new(Icon::Graph, "This result has no nodes or relationships")
+            .message("The Table view shows its rows.")
+    } else {
+        EmptyState::new(Icon::Graph, "The graph cannot be drawn here").message(format!(
+            "{} and {}. The graph surface is not available in this window.",
+            count(nodes, "node", "nodes"),
+            count(relationships, "relationship", "relationships"),
+        ))
+    };
+    crate::shell::pages::placeholder(state)
+}
+
+/// `1 node`, `2,048 nodes`.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!(
+        "{} {}",
+        relatitor_core::result::group_thousands(n),
+        if n == 1 { one } else { many }
+    )
+}
+
+pub fn render(
+    shell: &Shell,
+    id: DatabaseId,
+    _result: &QueryResult,
+    _window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let has_nodes = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .is_some_and(|m| !m.nodes().is_empty());
+    let graph = crate::shell::tabs::graph_or(shell, DatabaseTab::Query, || empty_state(shell, id));
+    div()
+        .id("graph-view")
+        .debug_selector(|| "graph-view".into())
+        .size_full()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .on_action(cx.listener(move |shell, _: &ZoomIn, _, cx| {
+            shell.zoom_graph(id, DatabaseTab::Query, ZOOM_STEP, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &ZoomOut, _, cx| {
+            shell.zoom_graph(id, DatabaseTab::Query, 1. / ZOOM_STEP, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &FitGraph, _, cx| {
+            shell.fit_graph(id, DatabaseTab::Query, cx)
+        }))
+        .on_action(cx.listener(move |shell, _: &ToggleSelectMode, _, cx| {
+            shell.toggle_graph_select_mode(id, DatabaseTab::Query, cx)
+        }))
+        .when(has_nodes, |this| {
+            this.child(graph_tools(shell, id, DatabaseTab::Query, cx))
+                .child(legend::legend_row(shell, id, cx))
+        })
+        .child(div().flex_1().min_h_0().child(graph))
+        .into_any_element()
+}
+
+/// Registers the Graph view's actions. Listed in `shell::registry::PROVIDERS`.
+/// Each changes only what the graph surface shows, so none maps to a Relate
+/// command; none has a shortcut yet (the shortcut map is issue #36).
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Database;
+    use MapsTo::AppOnly;
+
+    r.register(ActionEntry::new::<ZoomIn>(
+        "graph.zoom_in",
+        "Zoom the graph in",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ZoomOut>(
+        "graph.zoom_out",
+        "Zoom the graph out",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<FitGraph>(
+        "graph.fit",
+        "Fit the graph into view",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ToggleSelectMode>(
+        "graph.toggle_select",
+        "Switch between box select and pan on the graph",
+        Database,
+        AppOnly,
+    ))
+}

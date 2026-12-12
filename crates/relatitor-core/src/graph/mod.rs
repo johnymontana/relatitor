@@ -19,6 +19,7 @@
 
 pub mod bridge;
 mod model;
+pub mod result_view;
 
 pub use model::{
     DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, LabelSlots,

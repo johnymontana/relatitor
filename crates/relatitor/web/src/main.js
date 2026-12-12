@@ -473,6 +473,7 @@ const handlers = {
     })
   },
   zoom: (m) => { nvl.setZoom(m.scale); return { scale: nvl.getScale() } },
+  zoomBy: (m) => { nvl.setZoom(nvl.getScale() * m.factor); return { scale: nvl.getScale() } },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
   setTheme: (m) => setTheme(m.theme),
   selftestClick: (m) => selftestClick(m.node),

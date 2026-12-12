@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 2;
+pub const BRIDGE_VERSION: u32 = 3;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +77,11 @@ pub enum ToPage {
     Zoom {
         scale: f64,
     },
+    /// Multiply the page's current zoom level by `factor`: zoom in and out from
+    /// wherever the user's own wheel or pinch zoom left it, which Rust does not track.
+    ZoomBy {
+        factor: f64,
+    },
     /// What a drag on the canvas does.
     SetMode {
         mode: Mode,
@@ -119,7 +124,7 @@ pub enum ToPage {
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 18] = [
+    pub const KINDS: [&'static str; 19] = [
         "setGraph",
         "add",
         "update",
@@ -129,6 +134,7 @@ impl ToPage {
         "setLayout",
         "fit",
         "zoom",
+        "zoomBy",
         "setMode",
         "setTheme",
         "selftestClick",
@@ -160,6 +166,7 @@ impl ToPage {
             | Self::SetLayout { .. }
             | Self::Fit { .. }
             | Self::Zoom { .. }
+            | Self::ZoomBy { .. }
             | Self::SetMode { .. }
             | Self::SetTheme { .. } => false,
         }
@@ -177,6 +184,7 @@ impl ToPage {
             Self::SetLayout { .. } => "setLayout",
             Self::Fit { .. } => "fit",
             Self::Zoom { .. } => "zoom",
+            Self::ZoomBy { .. } => "zoomBy",
             Self::SetMode { .. } => "setMode",
             Self::SetTheme { .. } => "setTheme",
             Self::SelftestClick { .. } => "selftestClick",
@@ -539,6 +547,7 @@ pub mod samples {
             },
             ToPage::Fit { nodes: vec![] },
             ToPage::Zoom { scale: 1.5 },
+            ToPage::ZoomBy { factor: 1.25 },
             ToPage::SetMode { mode: Mode::Draw },
             ToPage::SetTheme {
                 // Placeholders: the app fills these from its theme tokens.
@@ -781,7 +790,7 @@ mod tests {
         assert_eq!(cmd["nodes"][1]["pinned"], json!({ "x": 12.5, "y": -3.0 }));
         assert_eq!(cmd["relationships"][0]["type"], "LIVES_IN");
         assert_eq!(cmd["selection"]["relationships"], json!(["10"]));
-        let theme = serde_json::to_value(&samples::to_page()[10]).unwrap();
+        let theme = serde_json::to_value(&samples::to_page()[11]).unwrap();
         assert!(theme["theme"]["selectHalo"].is_string());
         assert!(theme["theme"]["labelFills"].is_array());
         assert_eq!(theme["theme"]["appearance"], "dark");
@@ -790,10 +799,10 @@ mod tests {
     #[test]
     fn page_messages_parse_from_what_the_page_writes() {
         let ready: FromPage = serde_json::from_str(
-            r#"{"t":"ready","version":2,"width":800,"height":600,"webgl2":true,"href":"relatitor://localhost/index.html"}"#,
+            r#"{"t":"ready","version":3,"width":800,"height":600,"webgl2":true,"href":"relatitor://localhost/index.html"}"#,
         )
         .unwrap();
-        assert!(matches!(ready, FromPage::Ready { version: 2, .. }));
+        assert!(matches!(ready, FromPage::Ready { version: 3, .. }));
 
         // JSON.stringify leaves out undefined fields; an absent optional is none.
         let draw: FromPage = serde_json::from_str(r#"{"t":"drawEnded","from":"1"}"#).unwrap();
