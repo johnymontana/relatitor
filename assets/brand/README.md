@@ -2,7 +2,7 @@
 
 The files in this folder are the Relate brand: the Relate logo and the Relate app icon. They are **not** covered by the Apache License 2.0 that covers the rest of this repository. The licence does not grant rights to the Relate name, logo or mascot (section 6 of the licence excludes trademarks). See ADR-0044.
 
-Only the files the app needs are here. The rest of the Relate brand kit, including the mascot, is not in the repository.
+Only the files the app needs are here. The rest of the Relate brand kit is not in the repository. The mascot appears only as inline SVG inside the published design brief, which is frozen at Draft 6; the app never uses it (ADR-0044).
 
 ## Files
 

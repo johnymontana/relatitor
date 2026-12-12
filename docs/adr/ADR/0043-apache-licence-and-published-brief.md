@@ -33,4 +33,5 @@ The repository is public and had no licence. The illustrated design brief, an HT
 - NVL is not part of the repository and keeps its own terms (ADR-0008). The Apache licence covers Relatitor's code, not NVL.
 - Natural Earth data embedded in the brief is in the public domain.
 - How the build obtains the logo and icon is still open and is tracked as an issue.
-- 11 Dec 2026: ADR-0044 narrows the third point of the decision. The Relate brand files the app needs are committed in `assets/brand/`. Every other brand kit file stays out.
+- 2026-12-11, ADR-0044 narrows the third point of the decision. The Relate brand files the app needs are committed in `assets/brand/`. Every other brand kit file stays out.
+- 2026-12-11, the published brief embeds the Relate mascot as inline SVG. It is there by the owner's approval of publishing the brief. The brief is frozen at Draft 6; `docs/design/` is the source of truth for changes since. No brand kit file is committed beyond those ADR-0044 lists.

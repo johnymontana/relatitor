@@ -8,7 +8,7 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next. The build plan is in GitHub milestones M0 to M6 and their issues.
+The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next, and is verified on macOS only; the Windows graph host and Windows packaging are in M2 (ADR-0050). The build plan is in GitHub milestones M0 to M6 and their issues.
 
 What the app does today: it opens the shell with empty states that name the milestone each screen arrives in, and the Query tab shows a small sample graph. It does not open a database yet; the core can, and its tests do. The graph surface is hosted on macOS only. Windows and Linux build and pass the tests in CI and draw a labelled placeholder where the graph goes; the app has not been run on them.
 
@@ -99,13 +99,14 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **Crate boundary.** `relatitor-core` has no dependency on GPUI or any windowing crate (ADR-0004). UI code never builds Cypher strings. It asks the core.
 - **Cypher.** Values always go in as parameters, never by string interpolation.
 - **Read-only by default.** A database opens as a read-only snapshot. Only edit mode takes the writer lease (ADR-0006). Listing databases never opens them.
-- **The graph surface.** Rust owns the graph and the page is a view (ADR-0009). Bindings for plain keys are scoped to GPUI focus (ADR-0010).
+- **The graph surface.** Rust owns the graph and the page is a view (ADR-0009). Bindings for plain keys are scoped to GPUI focus (ADR-0010). One graph surface per open database, shared by its tabs; closing the database drops it (ADR-0047).
 - **Colour.** Components use role tokens, never a brand colour or a hex value (ADR-0016). Label colours come from the eight slots in order (ADR-0017). Status colours carry an icon or a word.
 - **Serve.** Bind to loopback. Never expose unauthenticated Bolt beyond loopback (ADR-0040).
 - **AI features.** Only schema and ontology go to a model by default (ADR-0033). API keys live in the system keychain and never in a file or a log (ADR-0034).
 - **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
 - **Engine crates.** `relate`, `relate-storage` and `relate-model` are pinned to `=1.6.0` and move together. An engine upgrade is its own pull request: it updates `ENGINE_VERSION` by hand and re-runs the tests that match engine message text (ADR-0045).
-- **Features with no engine crate.** Serve, import, Neo4j pull and push, and extensions exist only in the `relate` CLI. How the app reaches them is not decided. Do not start an issue for them until it is (ADR-0045).
+- **Features with no engine crate.** Serve, import, Neo4j pull and push, extensions, and the upgrade and skill checks run the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). Check `relate --version` against the engine version and report a mismatch. Read only machine output (`--json`, `--mode envelope`), never screen text. Pass values as arguments, never interpolated. Serve binds to loopback only.
+- **Guardrails.** The row limit is a display limit ("Show first N rows"); never present it as protection. A statement timeout is always on; the user can change its length, not remove it (ADR-0048).
 
 ## Toolchain
 
@@ -198,6 +199,6 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 ## What is not in the repository
 
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
-- The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit, including the mascot, is not. The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
+- The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit is not. The mascot appears only inside the published design brief, which is frozen at Draft 6, as inline SVG; the app never uses it (ADR-0044). The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
 - Natural Earth source downloads. A build script will fetch them; it is not written yet (see the basemap issues in M2).
 - Built fixtures (`fixtures/out/`), the web bundle (`web/dist/`) and `node_modules/`. Each is built locally.
