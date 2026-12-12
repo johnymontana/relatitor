@@ -103,6 +103,14 @@ pub struct ListsDemo {
     count: usize,
     measuring: Option<Measuring>,
     frame_stats: Option<FrameStats>,
+    /// Start measuring at the first draw: debug builds with
+    /// `RELATITOR_GALLERY_MEASURE` set, so a run can be timed without a click.
+    measure_on_open: bool,
+}
+
+/// Whether the environment asks for a measured scroll when the section opens.
+fn measure_on_open() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("RELATITOR_GALLERY_MEASURE").is_some()
 }
 
 impl ListsDemo {
@@ -117,6 +125,7 @@ impl ListsDemo {
             count: 0,
             measuring: None,
             frame_stats: None,
+            measure_on_open: measure_on_open(),
         }
     }
 
@@ -242,7 +251,12 @@ fn thousands(n: usize) -> String {
 pub fn lists(gallery: &mut Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let theme = cx.theme().clone();
     let demo = &mut gallery.lists;
-    demo.measure_frame(window);
+    if std::mem::take(&mut demo.measure_on_open) {
+        demo.start_measuring();
+        window.request_animation_frame();
+    } else {
+        demo.measure_frame(window);
+    }
 
     let muted = theme.muted;
     let line = theme.line;
