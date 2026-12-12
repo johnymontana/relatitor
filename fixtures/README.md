@@ -82,7 +82,7 @@ fn reads_basic() {
 
 `support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`. `support::relate_cli()` does the same when the `relate` CLI is not on `PATH`.
 
-Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture or a missing CLI fail the test instead of skipping it. CI should build the fixtures before the tests when `relate` is available, and set the variable in that case, so a broken build cannot pass as a skip:
+Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture or a missing CLI fail the test instead of skipping it. CI does not do this yet: the `relate` CLI is not installed on the runners, so fixture tests skip there. Issue #107 is to build the fixtures with the embedded engine so that they run in CI. On a machine that has the CLI, this builds the fixtures and makes the tests require them, so a broken build cannot pass as a skip:
 
 ```sh
 if command -v relate >/dev/null; then

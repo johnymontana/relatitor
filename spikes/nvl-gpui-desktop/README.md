@@ -1,5 +1,7 @@
 # NVL in a GPUI desktop window (spike)
 
+> **Where this lives now.** This spike is kept as the record of what was checked before M0. The app's graph surface replaced it: the host, bridge, keyboard scoping and self-test are in `crates/relatitor/src/graph/`, the page is in `crates/relatitor/web/`, and the popup checks are `relatitor --popup-probe` in `crates/relatitor/src/popup_probe.rs`. Current results and what is still unchecked are in `docs/architecture.md`, "The graph surface" and "Not yet confirmed". How to run them is in `AGENTS.md`, "Commands".
+
 NVL 2.1.2 runs in a wry 0.58.2 web view inside a GPUI 0.3.0 window, next to a GPUI sidebar. Messaging goes both ways.
 
 - `--host native` (macOS default): the WKWebView is handed to `gpui::NativeView`.

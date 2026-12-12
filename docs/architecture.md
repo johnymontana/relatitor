@@ -2,6 +2,26 @@
 
 A Rust workspace with the interface in GPUI and everything else in a core crate that has no UI dependency. The core talks to Relate in process. Decisions are in `docs/adr/`. This page shows how they fit together.
 
+The "Scopes" and "Layers" tables describe the whole design. "What exists after M0" below says which parts are built.
+
+## What exists after M0
+
+| Part | Where | State |
+|---|---|---|
+| Engine | `relatitor-core/src/engine.rs`, `engine/` | The `Engine` and `EngineSession` traits, `RelateEngine` embedding Relate 1.6.0, and `engine::convert` from engine results to the app's |
+| Sessions | `relatitor-core/src/session.rs`, `session/` | Open a store read-only (snapshot or live), run and explain parameterized statements on a session thread, with timeout, row limit, safe mode, namespace and cancel. Writer sessions are refused until edit mode |
+| Results | `relatitor-core/src/result.rs`, `result/` | Typed values, result sets, plans and notifications, with no engine types |
+| Settings | `relatitor-core/src/settings/` | `settings.json` and per-database files in the platform config folder, versioned and written atomically. Secrets through the `Secrets` trait to the keychain |
+| Graph model and bridge | `relatitor-core/src/graph/` | The graph Rust owns, and the bridge messages (version 2) |
+| Shell state | `relatitor-core/src/shell.rs`, `shell/` | The route (scope, database, tab, selection, panels) and the layout (window placement, panel widths), with no UI |
+| Theme, fonts, icons | `relatitor/src/theme/`, `typography.rs`, `icons.rs`, `assets.rs` | Dark and light role tokens, following the system or pinned. Fonts and icons embedded in the binary |
+| Components | `relatitor/src/ui/` | Buttons, pills, tab bars, text input, search field, switch, segmented control, rows, popover, context menu, tooltip, split panel, progress, empty state |
+| Shell | `relatitor/src/shell/`, `window.rs` | The main window: title bar, rail, database header, tabs and panels. Every tab is an empty state naming its milestone; Query also shows a sample graph. No database is opened yet, and there is no command palette |
+| Graph surface | `relatitor/src/graph/`, `relatitor/web/` | NVL in a WKWebView on macOS, with the typed bridge and keyboard scoping. A labelled placeholder on Windows and Linux |
+| Debug modes | `relatitor/src/gallery.rs`, `graph/selftest.rs`, `graph/probe.rs`, `popup_probe.rs` | The gallery, the graph self-test, the key probe and the popup probe. Commands are in `AGENTS.md` |
+
+Nothing else in the "Layers" tables is built yet.
+
 ## Scopes
 
 | Scope | What | Where |
@@ -109,7 +129,7 @@ What the engine offers for each guardrail, as of Relate 1.6.0:
 | Namespace | `Connection::set_namespace` between statements | Sets it per statement |
 | Read-only | A read-only open refuses writes | Also sets `AccessMode::Read`, so a write is refused before any work |
 
-Errors are `SessionError`: locked by a writer, store format newer than the engine (naming both versions), not found, timed out, cancelled, rejected statement (read-only, safe mode or invalid, with the engine's status code), I/O, unsupported and engine failures. Locked, timed out, cancelled and I/O are typed in the engine. A store too new, a missing store and a safe-mode refusal are known only from the engine's message, so `engine::embedded` matches the text and its tests pin the wording.
+Errors are `SessionError`: locked by a writer, store format newer than the engine (naming both versions), not found, timed out, cancelled, rejected statement (read-only, safe mode or invalid, with the engine's status code), I/O, unsupported, engine failures, and closed (the session was dropped before a queued statement ran). Locked, timed out, cancelled and I/O are typed in the engine. A store too new, a missing store and a safe-mode refusal are known only from the engine's message, so `engine::embedded` matches the text and its tests pin the wording.
 
 #### Gaps between the Rust API and the CLI
 
@@ -142,10 +162,10 @@ The graph is drawn by NVL in a web view. Everything else is drawn by GPUI.
 
 | Platform | Host | State |
 |---|---|---|
-| macOS | WKWebView created with wry, hosted in GPUI's `NativeView` | Validated by the spike |
-| Windows | Child WebView2 positioned from GPUI layout | Designed, not yet run |
-| Linux | Child WebKitGTK view, X11 or XWayland only | Not built |
-| Web | NVL as a DOM element over GPUI's canvas | Not tested |
+| macOS | WKWebView created with wry, hosted in GPUI's `NativeView` | Built in the app (issue #12). Checked by the self-test with events made in the app |
+| Windows | Child WebView2 positioned from GPUI layout | Not built. The app draws a labelled placeholder. Built and tested in CI, never run |
+| Linux | Child WebKitGTK view, X11 or XWayland only | Not built. The app draws a labelled placeholder. Built and tested in CI, never run |
+| Web | NVL as a DOM element over GPUI's canvas | Not built |
 
 Rules:
 
@@ -155,7 +175,7 @@ Rules:
 - **Keyboard** (ADR-0010). See "Keyboard scoping" below. While the page has the keyboard, no plain key reaches a GPUI binding, command shortcuts do, and the page tells Rust of the plain keys it did not use.
 - **Popups** (ADR-0011). Native GPUI popups on macOS. In-page popups on Windows and Linux, where the child view draws above everything GPUI draws.
 
-The prototype and its self-test are in `spikes/nvl-gpui-desktop`. Its README lists what was checked and what was not.
+The app's surface is `GraphSurface` in `crates/relatitor/src/graph/`, with the page in `crates/relatitor/web/`. The first prototype is in `spikes/nvl-gpui-desktop`, kept as a record; its README lists what was checked then.
 
 ### Keyboard scoping (ADR-0010, issue #14)
 
@@ -167,11 +187,13 @@ What the app does:
 |---|---|
 | A keystroke interceptor stops every plain key while the page's focus handle is focused, before GPUI matches it to a binding. A plain key is one without Command or Control. Command shortcuts go on to GPUI's bindings | `crates/relatitor/src/graph/keys.rs`, installed by `GraphSurface` |
 | Plain keys are bound only inside a component's key context; a binding with no context must be a command shortcut. Tests check both | `crates/relatitor/src/ui/tests.rs`, `graph/keys.rs` |
-| The graph surface has its own key context, `GraphPage`, for bindings that belong to the graph | `graph/mod.rs` |
+| The graph surface has its own key context, `GraphPage`, for bindings that belong to the graph | `graph/keys.rs` (`PAGE_CONTEXT`), set in `graph/mod.rs` |
 | The page sends `unhandledKey` for a key it did not use: not typed in a text field, not part of an input method composition, not stopped with `preventDefault`. Rust can act on it (for example Delete on a selection, later, in edit mode). Bridge version 2 | `relatitor-core/src/graph/bridge.rs`, `web/src/main.js` |
 | WebKit's own context menu never shows; right clicks come to Rust as `contextMenu` (ADR-0011) | `web/src/main.js` |
 
 Leaving the page by keyboard (Tab or Escape back to GPUI) is not built: those keys are plain, so they reach Rust only as `unhandledKey`.
+
+Control counts as a command key on every platform, so a Ctrl key bound in GPUI fires while the page has the keyboard, as a Cmd key does (noted in issue #123).
 
 #### Results
 
@@ -192,11 +214,11 @@ How each was checked: **unit**: GPUI's headless test platform with a real `Nativ
 | Trackpad pinch on the graph | Not checked: AppKit has no public way to make a magnify gesture event. Hands-on | |
 | Cmd-C, Cmd-V, Cmd-Z with real keys | Not checked by a person yet. Hands-on | |
 
-The likely cause of the Cmd-Z, Cmd-C and Cmd-V result is that WKWebView turns these keys into editing commands through the app's Edit menu, and the app has no Edit menu yet; GPUI only offers the key to the view. ADR-0010 already says text entry in the page needs its own copy, paste and undo before the inline editor ships. GPUI dispatching an unused Command key twice is harmless while nothing is bound to it, and is noted for the gpui upgrade review.
+The likely cause of the Cmd-Z, Cmd-C and Cmd-V result is that WKWebView turns these keys into editing commands through the app's Edit menu, and the app has no Edit menu yet; GPUI only offers the key to the view. ADR-0010 already says text entry in the page needs its own copy, paste and undo before the inline editor ships. That work is issue #120. GPUI dispatching an unused Command key twice is harmless while nothing is bound to it, and is noted for the gpui upgrade review.
 
 #### Hands-on checklist
 
-Needs a person at a Mac, with the window frontmost. Build the web bundle first (see AGENTS.md), then run:
+Needs a person at a Mac, with the window frontmost. This pass is issue #119, which also covers the popup probe and the shell. Build the web bundle first (see AGENTS.md), then run:
 
 ```sh
 cargo run -p relatitor -- --key-probe
@@ -242,6 +264,22 @@ Record each result here, as works, does not work, or not checked with the reason
 
 ## Not yet confirmed
 
-- GPUI popups over the web view on macOS with real input. Drawing order and in-app input routing are confirmed (spike #15, ADR-0011); a real pointer and keyboard, a dragged live resize, hover tooltips over the page and mixed-scale displays are not.
-- The Windows, Linux and web graph surface hosts.
-- The binary format for basemap tiers.
+Settled in M0, so no longer open here: consuming the engine from Rust (issue #3, ADR-0045), sessions and their guardrails (#5), the typed result model (#6), the macOS graph host (#12), the typed bridge (#13), keyboard scoping with events made in the app (#14), and GPUI popups drawing above the page (#15, ADR-0011).
+
+Still open:
+
+- **Real input on macOS.** Every keyboard and popup check so far used events made inside the app. A real keyboard, pointer and trackpad, input methods, a pinch, a live resize by dragging the window edge, hover tooltips over the page and displays of different scale factors are not checked. Issue #119.
+- **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app. Needed before the inline editor. Issue #120.
+- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page. Issue #121.
+- **Self-test robustness.** With another app in front the self-test can fail (exit 5 or 11); with the screen locked it times out. Issue #122.
+- **Fixture tests in CI.** They need the `relate` CLI, which CI does not have, so they skip there. Issue #107.
+- **Features with no engine crate.** Serve, import, Neo4j pull and push, and extensions are CLI only in Relate 1.6.0. How the app reaches them is the owner's decision, due before the M2 serve work (ADR-0045). See "Gaps between the Rust API and the CLI".
+- **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them.
+- **The binary format for basemap tiers.**
+
+Facts found in M0 that later work must allow for (details in "Sessions" above):
+
+- The engine has no row limit. It produces every row and the app cuts the result afterwards, so the limit does not bound memory.
+- Safe mode can only be set when a store is opened. A statement that needs the other setting makes a read-only session on disk open the store again; a snapshot session then sees a newer snapshot. A store in memory and a writer refuse the change.
+- Cancellation is cooperative. The engine checks the token while it produces rows and in long loops.
+- A store too new for the engine, a missing store and a safe-mode refusal are recognised by the engine's message text. An engine upgrade must re-run the tests that pin that text (ADR-0045).
