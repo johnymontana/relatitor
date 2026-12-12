@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Context, Div, ElementId, SharedString, Window, div, prelude::*, px};
 use relatitor_core::inspect::Neighbour;
+use relatitor_core::inspect::expand::ExpandRequest;
 use relatitor_core::result::{self, Map, Value, group_thousands};
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 use relatitor_core::vectors::identical_pairs;
@@ -25,7 +26,6 @@ use crate::ui::virtual_list::VirtualList;
 
 /// What the actions not built yet say, and the issue or milestone that builds
 /// each.
-pub const EXPAND_LATER: &str = "Arrives with graph interactions, issue #33";
 pub const FIND_SIMILAR_LATER: &str = "Arrives in M2 · Lenses and operate";
 pub const EDIT_LATER: &str = "Arrives in M4 · Editing";
 
@@ -82,7 +82,7 @@ pub fn render(
         .gap(px(6.))
         .child(header(db, &node, &theme))
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
-        .child(actions(&theme, cx))
+        .child(actions(id, node.id, &theme, cx))
         .child(properties(
             id,
             &node.properties,
@@ -137,18 +137,21 @@ fn later(
         .child(Button::new(id, label).icon(glyph).disabled(true))
 }
 
-fn actions(_theme: &Theme, cx: &mut Context<Shell>) -> Div {
+fn actions(id: DatabaseId, node: i64, _theme: &Theme, cx: &mut Context<Shell>) -> Div {
     div()
         .flex()
         .flex_wrap()
         .gap(px(6.))
         .px(px(12.))
-        .child(later(
-            "inspector-expand",
-            "Expand neighbours",
-            Icon::Expand,
-            EXPAND_LATER,
-        ))
+        .child(
+            div().debug_selector(|| "inspector-expand".into()).child(
+                Button::new("inspector-expand", "Expand neighbours")
+                    .icon(Icon::Expand)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.expand_node(id, ExpandRequest::all(node), cx)
+                    })),
+            ),
+        )
         .child(later(
             "inspector-find-similar",
             "Find similar",
@@ -293,6 +296,8 @@ enum RowData {
         title: String,
         count: u64,
         open: bool,
+        /// What the group's Expand button reads (issue #33).
+        expand: ExpandRequest,
     },
     Neighbour {
         neighbour: Neighbour,
@@ -343,6 +348,11 @@ fn relationships(
                 title: group_title(&groups[g]),
                 count: groups[g].group.count,
                 open: groups[g].open,
+                expand: ExpandRequest::group(
+                    node.id,
+                    &groups[g].group.rel_type,
+                    groups[g].group.outgoing,
+                ),
             },
             RelRow::Neighbour(g, n) => {
                 let neighbour = groups[g].loaded[n].clone();
@@ -394,8 +404,11 @@ fn relationships(
                 title,
                 count,
                 open,
+                expand,
             } => {
                 let g = *g;
+                let request = expand.clone();
+                let expand_shell = shell.clone();
                 base(div().id(("inspector-group", g)))
                     .debug_selector(move || format!("inspector-group-{g}"))
                     .text_color(theme.text)
@@ -412,6 +425,27 @@ fn relationships(
                         MONO.apply(div())
                             .text_color(theme.muted)
                             .child(group_thousands(*count as usize)),
+                    )
+                    .child(
+                        div()
+                            .id(("inspector-group-expand", g))
+                            .debug_selector(move || format!("inspector-group-expand-{g}"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .text_color(theme.muted)
+                            .hover(|s| s.bg(theme.raised).text_color(theme.text))
+                            .tooltip(Tooltip::text(format!("Expand {title} in the graph"), None))
+                            .child(icon(Icon::Expand).size(px(13.)))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let request = request.clone();
+                                expand_shell
+                                    .update(cx, |shell, cx| shell.expand_node(id, request, cx))
+                                    .ok();
+                            }),
                     )
                     .on_click(move |_, _, cx| {
                         shell

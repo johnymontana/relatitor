@@ -68,5 +68,7 @@ test('the checker refuses what does not match', () => {
   )
   assert.deepEqual(bridge.checkCommand({ cmd: 'fit', reqId: null, nodes: [] }), [])
   assert.notDeepEqual(bridge.checkMessage({ t: 'hover' }), [])
-  assert.deepEqual(bridge.checkMessage({ t: 'hover', target: null }), [])
+  assert.notDeepEqual(bridge.checkMessage({ t: 'hover', target: null }), [], 'a missing position')
+  assert.deepEqual(bridge.checkMessage({ t: 'hover', target: null, at: null }), [])
+  assert.deepEqual(bridge.checkCommand({ cmd: 'relayout', reqId: null }), [])
 })

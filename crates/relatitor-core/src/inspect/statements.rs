@@ -25,6 +25,25 @@ pub const NEIGHBOURS: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
      WITH DISTINCT r, m \
      RETURN r, m ORDER BY id(r) SKIP $skip LIMIT $limit";
 
+/// An expansion (issue #33): a node's relationships of every type, either
+/// way, with the node at the other end, in id order, at most `$limit`.
+pub const EXPAND_ALL: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
+     WITH DISTINCT r, m \
+     RETURN r, m ORDER BY id(r) LIMIT $limit";
+
+/// An expansion in one direction: `outgoing` is true for the relationships
+/// the node starts. A self-loop is outgoing.
+pub const EXPAND_DIRECTION: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
+     AND (startNode(r) = n) = $outgoing \
+     WITH DISTINCT r, m \
+     RETURN r, m ORDER BY id(r) LIMIT $limit";
+
+/// An expansion of one relationship type, either way.
+pub const EXPAND_TYPE: &str = "MATCH (n)-[r]-(m) WHERE id(n) = $id \
+     AND type(r) = $type \
+     WITH DISTINCT r, m \
+     RETURN r, m ORDER BY id(r) LIMIT $limit";
+
 /// The statement Copy Cypher gives for a node: it matches the node by id.
 pub const MATCH_NODE: &str = "MATCH (n) WHERE id(n) = $id RETURN n";
 

@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, Subscription, px};
+use relatitor_core::graph::explore::Direction;
 use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship};
+use relatitor_core::inspect::expand::ExpandRequest;
 use relatitor_core::inspect::{
     self, Neighbour, NeighbourGroup, NodeDetails, RelationshipDetails, parse_element_id,
 };
@@ -56,6 +58,32 @@ impl InspectorStates {
     /// were reading.
     pub fn drop_for(&mut self, id: DatabaseId) {
         self.by_database.remove(&id);
+    }
+
+    /// How many relationships of `node` an expansion of `request` can read,
+    /// when database `id`'s inspector has read that node's groups (issue
+    /// #33): the sum of the groups it follows. None when it has not.
+    pub fn expansion_size(&self, id: DatabaseId, request: &ExpandRequest) -> Option<u64> {
+        let state = self.by_database.get(&id)?;
+        let Details::Node(details) = &state.details else {
+            return None;
+        };
+        if details.node.id != request.node {
+            return None;
+        }
+        Some(
+            details
+                .groups
+                .iter()
+                .filter(|g| request.rel_type.as_ref().is_none_or(|t| *t == g.rel_type))
+                .filter(|g| match request.direction {
+                    Direction::Both => true,
+                    Direction::Outgoing => g.outgoing,
+                    Direction::Incoming => !g.outgoing,
+                })
+                .map(|g| g.count)
+                .sum(),
+        )
     }
 }
 
@@ -484,13 +512,20 @@ impl Shell {
 
     /// Adds the nodes and relationships database `id`'s Query graph does not
     /// hold, and shows them on its surface when it shows the Query graph.
-    fn add_to_query_graph(
+    /// Once the Query tab has a result they are recorded in its exploration
+    /// (issue #33), so a restyle or hiding a label keeps them; before that
+    /// they are added to the graph as it is.
+    pub(in crate::shell) fn add_to_query_graph(
         &mut self,
         id: DatabaseId,
         nodes: &[result::Node],
         relationships: &[result::Relationship],
         cx: &mut Context<Self>,
     ) {
+        if crate::shell::tabs::query::views::graph::add_to_view(self, id, nodes, relationships, cx)
+        {
+            return;
+        }
         let shows_query = self.surfaces.tab_of(id) == Some(DatabaseTab::Query);
         let Some(model) = self
             .route

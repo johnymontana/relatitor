@@ -1,0 +1,284 @@
+use super::*;
+use crate::graph::bridge::Target;
+use crate::result::{Map, Node, Relationship, Value};
+
+fn node(id: i64, labels: &[&str]) -> Node {
+    Node {
+        id,
+        labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        properties: Map::from([("name".to_owned(), Value::String(format!("n{id}")))]),
+    }
+}
+
+fn rel(id: i64, start: i64, end: i64) -> Relationship {
+    Relationship {
+        id,
+        start,
+        end,
+        rel_type: "LINKS".into(),
+        properties: Map::new(),
+    }
+}
+
+/// A result of three people in a line: 1 -> 2 -> 3.
+fn base() -> result::Graph {
+    result::Graph {
+        nodes: vec![
+            node(1, &["Person"]),
+            node(2, &["Person"]),
+            node(3, &["Person"]),
+        ],
+        relationships: vec![rel(10, 1, 2), rel(11, 2, 3)],
+    }
+}
+
+fn ids<T>(items: &[T], id: impl Fn(&T) -> &str) -> Vec<String> {
+    items.iter().map(|x| id(x).to_owned()).collect()
+}
+
+fn full(exploration: &Exploration) -> GraphModel {
+    explored_graph(&base(), exploration, None).model
+}
+
+#[test]
+fn an_expansion_adds_only_what_is_not_in_view() {
+    let mut exploration = Exploration::new();
+    // Node 2's neighbours: 1 and 3, already in view, and a new city.
+    exploration.add(
+        &[
+            node(2, &["Person"]),
+            node(1, &["Person"]),
+            node(4, &["City"]),
+        ],
+        &[rel(10, 1, 2), rel(12, 2, 4)],
+    );
+    let model = full(&exploration);
+    assert_eq!(ids(model.nodes(), |n| &n.id), ["1", "2", "3", "4"]);
+    assert_eq!(ids(model.relationships(), |r| &r.id), ["10", "11", "12"]);
+
+    // The same expansion again adds nothing.
+    let before = exploration.clone();
+    exploration.add(
+        &[node(4, &["City"]), node(2, &["Person"])],
+        &[rel(12, 2, 4)],
+    );
+    assert_eq!(exploration.added(), before.added());
+    let current = full(&before);
+    let target = full(&exploration);
+    assert!(changes(&current, &target).is_empty());
+
+    // An expansion of nodes and relationships all in view adds nothing.
+    let plain = full(&Exploration::new());
+    let mut only_known = Exploration::new();
+    only_known.add(
+        &[node(1, &["Person"]), node(2, &["Person"])],
+        &[rel(10, 1, 2)],
+    );
+    assert!(changes(&plain, &full(&only_known)).is_empty());
+}
+
+#[test]
+fn removing_from_view_keeps_the_data_and_an_expansion_brings_it_back() {
+    let mut exploration = Exploration::new();
+    exploration.remove(&Selection::of_nodes(["3"]));
+    let model = full(&exploration);
+    assert_eq!(ids(model.nodes(), |n| &n.id), ["1", "2"]);
+    // The relationship to the removed node goes with it.
+    assert_eq!(ids(model.relationships(), |r| &r.id), ["10"]);
+    assert!(exploration.is_removed("3"));
+
+    // A relationship alone.
+    exploration.remove(&Selection {
+        nodes: vec![],
+        relationships: vec!["10".into()],
+    });
+    assert!(full(&exploration).relationships().is_empty());
+
+    // Expanding to node 3 again shows it again.
+    exploration.add(&[node(3, &["Person"])], &[rel(11, 2, 3)]);
+    let model = full(&exploration);
+    assert!(model.node("3").is_some());
+    assert!(model.relationship("11").is_some());
+    assert!(model.relationship("10").is_none(), "still removed");
+}
+
+#[test]
+fn a_hidden_label_keeps_its_chip_and_a_round_trip_keeps_pins() {
+    let mut b = base();
+    b.nodes.push(node(4, &["City"]));
+    b.relationships.push(rel(12, 3, 4));
+    let mut exploration = Exploration::new();
+    exploration.record_pins(&[NodePosition {
+        id: "4".into(),
+        x: 7.,
+        y: -2.,
+    }]);
+    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    assert_eq!(
+        shown.node("4").unwrap().pinned,
+        Some(Point { x: 7., y: -2. })
+    );
+
+    assert!(exploration.hide_label("City"));
+    assert!(!exploration.hide_label("City"));
+    let graph = explored_graph(&b, &exploration, None);
+    let hidden = visible(&graph.model, &exploration);
+    assert!(hidden.node("4").is_none());
+    assert!(hidden.relationship("12").is_none());
+    assert_eq!(hidden.nodes().len(), 3);
+    // The legend still has the chip.
+    match &graph.legend {
+        crate::graph::style::Legend::Labels(chips) => {
+            assert!(chips.iter().any(|c| c.label == "City" && c.count == 1));
+        }
+        other => panic!("a legend of labels, not {other:?}"),
+    }
+    let change = changes(&shown, &hidden);
+    assert_eq!(change.remove_nodes, ["4"]);
+    assert!(change.add_nodes.is_empty());
+
+    assert!(exploration.show_label("City"));
+    let back = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    assert_eq!(back, shown, "showing it again restores it, pin and all");
+    let change = changes(&hidden, &back);
+    assert_eq!(ids(&change.add_nodes, |n| &n.id), ["4"]);
+    assert_eq!(ids(&change.add_relationships, |r| &r.id), ["12"]);
+    assert!(change.remove_nodes.is_empty());
+}
+
+#[test]
+fn a_node_with_two_labels_hides_only_when_both_are_hidden() {
+    let b = result::Graph {
+        nodes: vec![node(1, &["Person", "Author"]), node(2, &["Person"])],
+        relationships: vec![rel(10, 1, 2)],
+    };
+    let mut exploration = Exploration::new();
+    exploration.hide_label("Person");
+    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    assert_eq!(ids(shown.nodes(), |n| &n.id), ["1"]);
+    exploration.hide_label("Author");
+    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    assert!(shown.nodes().is_empty());
+    // A node with no label is never hidden.
+    assert!(!is_hidden_node(&[], &exploration));
+}
+
+#[test]
+fn changes_touch_only_what_differs() {
+    let current = full(&Exploration::new());
+    let mut exploration = Exploration::new();
+    exploration.remove(&Selection::of_nodes(["1"]));
+    exploration.add(&[node(5, &["Person"])], &[rel(13, 3, 5)]);
+    let target = full(&exploration);
+    let change = changes(&current, &target);
+    assert_eq!(change.remove_nodes, ["1"]);
+    assert_eq!(change.remove_relationships, ["10"]);
+    assert_eq!(ids(&change.add_nodes, |n| &n.id), ["5"]);
+    assert_eq!(ids(&change.add_relationships, |r| &r.id), ["13"]);
+
+    // Applied in order, removals then additions, it gives the target.
+    let mut model = current.clone();
+    model.remove(&change.remove_nodes, &change.remove_relationships);
+    model
+        .add(change.add_nodes.clone(), change.add_relationships.clone())
+        .unwrap();
+    let mut a = ids(model.nodes(), |n| &n.id);
+    let mut b = ids(target.nodes(), |n| &n.id);
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+    assert!(changes(&model, &target).is_empty());
+}
+
+#[test]
+fn pins_and_clearing() {
+    let mut exploration = Exploration::new();
+    assert!(exploration.is_empty());
+    exploration.record_pins(&[NodePosition {
+        id: "2".into(),
+        x: 1.,
+        y: 2.,
+    }]);
+    assert!(!exploration.is_empty());
+    assert_eq!(
+        full(&exploration).node("2").unwrap().pinned,
+        Some(Point { x: 1., y: 2. })
+    );
+    exploration.unpin_all();
+    assert!(
+        full(&exploration)
+            .nodes()
+            .iter()
+            .all(|n| n.pinned.is_none())
+    );
+    exploration.hide_label("Person");
+    exploration.add(&[node(9, &["X"])], &[]);
+    exploration.clear();
+    assert!(exploration.is_empty());
+    assert_eq!(exploration, Exploration::default());
+}
+
+#[test]
+fn an_expansion_warns_only_past_the_limit() {
+    assert_eq!(expand_warning(900, 100), None);
+    let warning = expand_warning(950, 100).expect("1,050 is above 1,000");
+    assert_eq!(
+        warning,
+        ExpandWarning {
+            in_view: 950,
+            at_most: 100,
+            limit: VIEW_NODE_LIMIT,
+        }
+    );
+    assert_eq!(
+        warning.text(),
+        "This can add up to 100 nodes; the view would hold 1,050, above 1,000."
+    );
+    assert_eq!(
+        expand_warning_above(3, 1, 3).unwrap().text(),
+        "This can add up to 1 node; the view would hold 4, above 3."
+    );
+    assert_eq!(expand_warning_above(2, 1, 3), None);
+    assert_eq!(expand_warning(usize::MAX, 1).map(|w| w.limit), Some(1_000));
+}
+
+#[test]
+fn counts_and_tips_read_as_words() {
+    assert_eq!(
+        view_counts_text(120, 340),
+        "120 nodes · 340 relationships in view"
+    );
+    assert_eq!(view_counts_text(1, 1), "1 node · 1 relationship in view");
+    assert_eq!(
+        view_counts_text(12_000, 0),
+        "12,000 nodes · 0 relationships in view"
+    );
+    let graph = explored_graph(&base(), &Exploration::new(), None);
+    assert_eq!(view_counts(&graph.model), (3, 2));
+    assert_eq!(
+        hover_tip(
+            &graph.model,
+            &graph.captions,
+            &Target::Node { id: "1".into() }
+        ),
+        Some(("n1".to_owned(), "Person".to_owned()))
+    );
+    assert_eq!(
+        hover_tip(
+            &graph.model,
+            &graph.captions,
+            &Target::Relationship { id: "11".into() }
+        ),
+        Some(("LINKS".to_owned(), "n2 → n3".to_owned()))
+    );
+    assert_eq!(
+        hover_tip(
+            &graph.model,
+            &graph.captions,
+            &Target::Node { id: "99".into() }
+        ),
+        None
+    );
+    assert_eq!(Direction::of(true), Direction::Outgoing);
+    assert_eq!(Direction::of(false), Direction::Incoming);
+}

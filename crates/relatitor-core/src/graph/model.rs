@@ -426,6 +426,18 @@ impl GraphModel {
         }
     }
 
+    /// Lets every pinned node go, so the layout places it again (issue #33).
+    /// Returns the ids of the nodes that were pinned.
+    pub fn unpin_all(&mut self) -> Vec<String> {
+        let mut freed = Vec::new();
+        for node in &mut self.nodes {
+            if node.pinned.take().is_some() {
+                freed.push(node.id.clone());
+            }
+        }
+        freed
+    }
+
     fn check(
         &self,
         nodes: &[GraphNode],
@@ -714,6 +726,10 @@ mod tests {
         assert_eq!(nodes, model.nodes());
         assert_eq!(relationships, model.relationships());
         assert_eq!(selection, Selection::of_nodes(["a"]));
+        // Unpinning frees exactly the pinned nodes.
+        assert_eq!(model.unpin_all(), ["a"]);
+        assert!(model.nodes().iter().all(|n| n.pinned.is_none()));
+        assert!(model.unpin_all().is_empty());
     }
 
     #[test]

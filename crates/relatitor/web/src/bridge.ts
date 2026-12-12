@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 4
+export const BRIDGE_VERSION = 5
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -79,6 +79,7 @@ export type ToPage =
   | { cmd: 'setSelection'; selection: Selection }
   | { cmd: 'setStyle'; style: GraphStyle }
   | { cmd: 'setLayout'; layout: Layout }
+  | { cmd: 'relayout' }
   | { cmd: 'fit'; nodes: string[] }
   | { cmd: 'zoom'; scale: number }
   | { cmd: 'zoomBy'; factor: number }
@@ -104,7 +105,7 @@ export type FromPage =
   | { t: 'nodeDoubleClick'; id: string; modifiers: Modifiers }
   | { t: 'relationshipClick'; id: string; modifiers: Modifiers }
   | { t: 'canvasClick'; modifiers: Modifiers }
-  | { t: 'hover'; target: Target | null }
+  | { t: 'hover'; target: Target | null; at: Point | null }
   | { t: 'selectionChanged'; selection: Selection; source: SelectionSource }
   | { t: 'nodesMoved'; positions: NodePosition[]; trusted: boolean }
   | { t: 'drawEnded'; from: string; to: string | null; at: Point | null }
@@ -174,6 +175,7 @@ export const TO_PAGE = {
   setSelection: { selection: 'Selection' } satisfies Fields<CommandBody<'setSelection'>>,
   setStyle: { style: 'GraphStyle' } satisfies Fields<CommandBody<'setStyle'>>,
   setLayout: { layout: 'Layout' } satisfies Fields<CommandBody<'setLayout'>>,
+  relayout: {} satisfies Fields<CommandBody<'relayout'>>,
   fit: { nodes: 'string[]' } satisfies Fields<CommandBody<'fit'>>,
   zoom: { scale: 'number' } satisfies Fields<CommandBody<'zoom'>>,
   zoomBy: { factor: 'number' } satisfies Fields<CommandBody<'zoomBy'>>,
@@ -198,7 +200,7 @@ export const FROM_PAGE = {
   nodeDoubleClick: { id: 'string', modifiers: 'Modifiers' } satisfies Fields<MessageBody<'nodeDoubleClick'>>,
   relationshipClick: { id: 'string', modifiers: 'Modifiers' } satisfies Fields<MessageBody<'relationshipClick'>>,
   canvasClick: { modifiers: 'Modifiers' } satisfies Fields<MessageBody<'canvasClick'>>,
-  hover: { target: '?Target' } satisfies Fields<MessageBody<'hover'>>,
+  hover: { target: '?Target', at: '?Point' } satisfies Fields<MessageBody<'hover'>>,
   selectionChanged: { selection: 'Selection', source: 'SelectionSource' } satisfies Fields<MessageBody<'selectionChanged'>>,
   nodesMoved: { positions: 'NodePosition[]', trusted: 'boolean' } satisfies Fields<MessageBody<'nodesMoved'>>,
   drawEnded: { from: 'string', to: '?string', at: '?Point' } satisfies Fields<MessageBody<'drawEnded'>>,

@@ -404,6 +404,17 @@ impl GraphSurface {
         self.send(ToPage::SetLayout { layout })
     }
 
+    /// The layout the page was last given.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Lets every pinned node go and runs the layout again (issue #33).
+    pub fn relayout(&mut self) -> u64 {
+        self.model.unpin_all();
+        self.send(ToPage::Relayout)
+    }
+
     /// What a drag on the canvas does: select, pan or draw.
     pub fn set_mode(&mut self, mode: Mode) -> u64 {
         self.mode = mode;
