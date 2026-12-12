@@ -124,6 +124,17 @@ pub fn failure_view(name: &str, err: &SessionError) -> FailureView {
             message: format!("No Relate store was found at {}.", path.display()),
             retry: false,
         },
+        // Something is there, but not a store (issue #282): trying again
+        // cannot help, and the recent is kept, since the path still exists.
+        SessionError::NotAStore { path } => FailureView {
+            title: format!("{name} is not a Relate store"),
+            message: format!(
+                "Relate could not read {} as a store. Open a folder that holds a store, \
+                 or a .rl file.",
+                path.display()
+            ),
+            retry: false,
+        },
         other => FailureView {
             title: failed_title(name),
             message: other.to_string(),
@@ -161,8 +172,11 @@ fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> 
                     ))
                 })
                 .child(
-                    Button::new("close-failed-database", "Close")
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.close_database(id, cx))),
+                    div()
+                        .debug_selector(|| "close-failed-database".into())
+                        .child(Button::new("close-failed-database", "Close").on_click(
+                            cx.listener(move |shell, _, _, cx| shell.close_database(id, cx)),
+                        )),
                 );
             let state = EmptyState::new(icon, view.title)
                 .message(view.message)

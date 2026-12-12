@@ -643,11 +643,50 @@ fn a_missing_store_is_not_found_and_not_created() {
         assert_eq!(err, SessionError::NotFound { path: path.clone() });
         assert!(!path.exists());
     }
-    // An empty folder is not a store either.
+}
+
+/// Issue #282: something at the path that is not a store is told apart from
+/// nothing at all. The engine reports these by message only, so this test
+/// matches Relate 1.6.0's text through `NO_STORE_MESSAGES` in
+/// `engine/embedded.rs`, and is re-run on an engine upgrade (ADR-0045).
+#[test]
+fn a_path_that_is_not_a_store_says_so() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let junk = dir.path().join("damaged.rl");
+    // 4 KiB with no `.rl` magic: "not a Relate .rl bundle (missing magic …)".
+    std::fs::write(&junk, vec![0x5a_u8; 4096]).expect("write a junk file");
+    let blank = dir.path().join("blank.rl");
+    std::fs::write(&blank, b"").expect("write an empty file");
+    let text = dir.path().join("notes.txt");
+    std::fs::write(&text, b"hello").expect("write a text file");
+    // "read-only open requires an existing database", as for a missing path.
     let empty = dir.path().join("empty");
     std::fs::create_dir(&empty).expect("create a folder");
-    let err = Session::open_snapshot(&RelateEngine, &Location::path(&empty)).unwrap_err();
-    assert_eq!(err, SessionError::NotFound { path: empty });
+    let papers = dir.path().join("papers");
+    std::fs::create_dir(&papers).expect("create a folder");
+    std::fs::write(papers.join("readme.txt"), b"not a store").expect("write a text file");
+
+    for path in [&junk, &blank, &text, &empty, &papers] {
+        let err = Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap_err();
+        assert_eq!(
+            err,
+            SessionError::NotAStore {
+                path: path.to_path_buf()
+            }
+        );
+        assert!(err.to_string().ends_with("is not a Relate store"), "{err}");
+    }
+    // Nothing was written into the folders that are not stores.
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&papers).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&junk).unwrap(), vec![0x5a_u8; 4096]);
+
+    // Nothing at the path is still not found.
+    for name in ["missing", "missing.rl"] {
+        let path = dir.path().join(name);
+        let err = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap_err();
+        assert_eq!(err, SessionError::NotFound { path });
+    }
 }
 
 #[test]

@@ -46,6 +46,7 @@ Facts found in M0 that shape later work (`docs/architecture.md`, "The desktop de
 - Cancellation is cooperative. The engine checks the token while it produces rows and in long loops.
 - A store that is too new, a missing store and a safe-mode refusal reach the app only as message text, so the app matches the wording and its tests pin it. This is why an upgrade must re-run those tests.
 - 2026-12-11, "Not decided here" below is now decided by ADR-0046: these features run through the installed `relate` CLI as a subprocess, behind a small trait in the core. Issues for them may start.
+- 2026-12-12, the embedded engine gives the same messages for a path with nothing at it and for one that exists but is not a store (Relate 1.6.0: 'database not found', 'requires an existing database' for a missing path and for an empty folder, 'is not a database directory' for a file without the `.rl` suffix, 'not a Relate .rl bundle (missing magic …)' for a `.rl` file of other bytes). They are listed in one place, `engine/embedded.rs`, and map to `SessionError::NotFound` when nothing is at the path and to `SessionError::NotAStore` when something is; the test in `tests/sessions.rs` that matches this text is re-run on an engine upgrade (issue #282).
 
 ## Not decided here
 

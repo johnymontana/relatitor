@@ -18,8 +18,12 @@ pub enum SessionError {
         /// The engine compiled into this build.
         engine_version: String,
     },
-    /// Nothing is at the path, or it is not a store.
+    /// Nothing is at the path.
     NotFound { path: PathBuf },
+    /// Something is at the path, a file or a folder, but Relate cannot read it
+    /// as a store: a file of other bytes, an empty `.rl` file, or a folder
+    /// with no store in it (issue #282).
+    NotAStore { path: PathBuf },
     /// The statement ran past its timeout and was stopped.
     TimedOut { limit: Duration },
     /// The statement was cancelled before it finished.
@@ -83,6 +87,7 @@ impl fmt::Display for SessionError {
                  Relate {engine_version} in this app can read"
             ),
             Self::NotFound { path } => write!(f, "no store was found at {}", path.display()),
+            Self::NotAStore { path } => write!(f, "{} is not a Relate store", path.display()),
             Self::TimedOut { limit } => {
                 write!(
                     f,
