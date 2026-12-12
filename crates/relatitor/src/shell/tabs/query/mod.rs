@@ -177,6 +177,13 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .message("The notice above the result says why."),
             )
         }),
+        (None, ResultSlot::Empty) if tab.runner.read(cx).is_busy() => {
+            super::graph_or(shell, DatabaseTab::Query, || {
+                crate::shell::pages::placeholder(
+                    EmptyState::new(Icon::Clock, RUNNING_TITLE).message(running_hint()),
+                )
+            })
+        }
         (None, ResultSlot::Empty) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(Icon::Code, "Run a statement to see its result")
@@ -237,6 +244,20 @@ fn run_hint() -> String {
         .map(|keys| format!(" with {keys}"))
         .unwrap_or_default();
     format!("Run{keys} in the editor, or the Run button. Explain plans it without running it.")
+}
+
+/// What the result area says while the first statement runs, in place of
+/// the hint to run one (issue #39).
+const RUNNING_TITLE: &str = "Running the statement";
+
+/// The words under [`RUNNING_TITLE`], with Stop's keys from the action
+/// registry when it has some.
+fn running_hint() -> String {
+    let keys = crate::shell::registry()
+        .shortcut_label("query.stop")
+        .map(|keys| format!(" ({keys})"))
+        .unwrap_or_default();
+    format!("Its result shows here when it ends. Stop{keys} ends it.")
 }
 
 /// The parameter rows for `params`, in name order.

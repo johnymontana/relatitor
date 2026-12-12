@@ -62,7 +62,7 @@ pub fn status_text(
         _ => {}
     }
     match slot {
-        ResultSlot::Empty => plain(Icon::Play, "Nothing has run yet.".to_owned()),
+        ResultSlot::Empty => plain(Icon::Play, empty_text(false).to_owned()),
         ResultSlot::Failed(failure) => plain(
             Icon::Warning,
             format!(
@@ -107,6 +107,17 @@ pub fn status_text(
     }
 }
 
+/// What the status line says when there is no result: nothing has run yet,
+/// or the last result was moved into a pinned tab (issue #29), which is the
+/// only way a statement that ran leaves no result (issue #39).
+pub fn empty_text(pinned: bool) -> &'static str {
+    if pinned {
+        "The last result was pinned. Run a statement for a new one."
+    } else {
+        "Nothing has run yet."
+    }
+}
+
 /// The status line of database `id`'s Query tab.
 pub fn render(
     shell: &Shell,
@@ -117,14 +128,18 @@ pub fn render(
     let theme = cx.theme().clone();
     let db = shell.route().workspace().get(id);
     let runner = tab.runner.read(cx);
-    let status = status_text(
+    let slot = db.map_or(&ResultSlot::Empty, |db| db.result());
+    let mut status = status_text(
         runner.state(),
         runner.elapsed(),
-        db.map_or(&ResultSlot::Empty, |db| db.result()),
+        slot,
         tab.summary.as_ref(),
         db.and_then(|db| db.session()).map(|s| s.snapshot_time()),
         SystemTime::now(),
     );
+    if !runner.is_busy() && matches!(slot, ResultSlot::Empty) && tab.last_request.is_some() {
+        status.text = empty_text(true).to_owned();
+    }
     SMALL
         .apply(div())
         .debug_selector(|| "query-status".into())

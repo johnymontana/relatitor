@@ -24,7 +24,7 @@ pub const COLUMNS: [(&str, f32); 6] = [
     ("Label or type", 140.),
     ("Property", 150.),
     ("Types", 190.),
-    ("Mandatory", 84.),
+    ("Mandatory", 100.),
     ("Marks", 200.),
     ("Profile", 460.),
 ];

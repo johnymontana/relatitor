@@ -158,6 +158,7 @@ async fn run_word(
             | StartWord::Pin
             | StartWord::SaveQuery(_)
             | StartWord::Popover(_)
+            | StartWord::SafeMode(_)
     );
     if needs_query_tab {
         let ready = until(this, cx, |shell, _, _| {
@@ -305,6 +306,32 @@ async fn run_word(
             }
             Ok(())
         }),
+        StartWord::SafeMode(on) => {
+            let on = *on;
+            let started = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.set_query_safe_mode(id, on, cx);
+                Ok(())
+            });
+            if !matches!(started, Outcome::Done) {
+                return started;
+            }
+            // The store opens again with the new setting, off the UI thread.
+            until(this, cx, |shell, _, cx| {
+                shell.open_showing().is_none_or(|id| {
+                    let idle = shell.query.get(id).is_none_or(|tab| !tab.is_busy(cx));
+                    let set = shell
+                        .route
+                        .workspace()
+                        .get(id)
+                        .and_then(|db| db.session())
+                        .is_none_or(|session| session.safe_mode() == on);
+                    idle && set
+                })
+            })
+            .await
+            .into()
+        }
         StartWord::OpenPalette => update(this, cx, |shell, window, cx| {
             shell.open_palette(window, cx);
             Ok(())

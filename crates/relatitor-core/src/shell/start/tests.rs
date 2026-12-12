@@ -78,7 +78,7 @@ fn every_word_with_a_value_reads() {
             "view:graph,VIEW:Table,view:plan,view:raw,select:node:0,select:rel:3,\
              select:relationship:1,select:label:Person,SELECT:TYPE:WORKS_AT,hide:City,\
              save:People sample,popover:namespace,popover:timeout,popover:safe-mode,\
-             popover:rows,theme:dark,theme:LIGHT,theme:auto,wait:2.5,wait:0"
+             popover:rows,theme:dark,theme:LIGHT,theme:auto,wait:2.5,wait:0,safe-mode:off,Safe-Mode:ON"
         ),
         vec![
             StartWord::View(StartView::Graph),
@@ -101,6 +101,8 @@ fn every_word_with_a_value_reads() {
             StartWord::Theme(ThemeChoice::Auto),
             StartWord::Wait(Duration::from_millis(2500)),
             StartWord::Wait(Duration::ZERO),
+            StartWord::SafeMode(false),
+            StartWord::SafeMode(true),
         ]
     );
 }
@@ -199,7 +201,7 @@ fn an_empty_statement_is_an_error() {
 fn unknown_words_and_bad_values_are_errors_and_the_rest_still_read() {
     let (words, errors) = parse_start(
         "query,nonsense,view:tree,select:node:x,select:node:-1,select:thing:1,select:label:,\
-         popover:colour,theme:blue,wait:abc,wait:61,wait:-1,open:,hide:,save:,fleet",
+         popover:colour,theme:blue,safe-mode:maybe,wait:abc,wait:61,wait:-1,open:,hide:,save:,fleet",
     );
     assert_eq!(
         words,
@@ -217,6 +219,7 @@ fn unknown_words_and_bad_values_are_errors_and_the_rest_still_read() {
             "select:label:",
             "popover:colour",
             "theme:blue",
+            "safe-mode:maybe",
             "wait:abc",
             "wait:61",
             "wait:-1",
@@ -299,7 +302,7 @@ fn the_capture_scripts_read() {
 #[test]
 fn each_word_prints_as_it_reads() {
     let text = "query,open:/x,run:RETURN 1, 2;explain:RETURN 3;view:plan,select:rel:2,\
-                popover:safe-mode,theme:light,wait:1.5,hide:City,save:A name";
+                popover:safe-mode,safe-mode:off,theme:light,wait:1.5,hide:City,save:A name";
     for word in words(text) {
         let printed = word.to_string();
         assert_eq!(words(&printed), vec![word], "{printed}");

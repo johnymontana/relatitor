@@ -566,3 +566,22 @@ fn words() {
     assert!(mark_is_warning(Mark::MixedTypes) && mark_is_warning(Mark::DateAsText));
     assert!(!mark_is_warning(Mark::Indexed) && !mark_is_warning(Mark::Constrained));
 }
+
+/// Every header title fits its column. The headers are set in CAPTION, upper
+/// case and tracked; at 84 px "MANDATORY" was clipped (issue #39). Fira Code
+/// advances 0.6 em, and the tracking adds 0.1 em a letter. The estimate fell
+/// short of the drawn text, so 12 px more is kept as a margin: with it, the
+/// old 84 px column fails this test.
+#[test]
+fn every_header_title_fits_its_column() {
+    use crate::typography::CAPTION;
+    use crate::ui::virtual_table::CELL_PADDING;
+    const SLACK: f32 = 12.;
+    for (title, width) in super::table::COLUMNS {
+        let text = title.chars().count() as f32 * CAPTION.size * (0.6 + CAPTION.tracking);
+        assert!(
+            text + 2. * CELL_PADDING + SLACK <= width,
+            "{title}: {text} px of text in a {width} px column"
+        );
+    }
+}

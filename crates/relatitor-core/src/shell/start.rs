@@ -71,6 +71,9 @@ pub enum StartWord {
     /// `popover:namespace`, `popover:timeout`, `popover:safe-mode` or
     /// `popover:rows`: opens a Query toolbar popover.
     Popover(StartPopover),
+    /// `safe-mode:on` or `safe-mode:off`: safe mode for the Query tab of the
+    /// database showing, as its Safe mode popover sets it.
+    SafeMode(bool),
     /// `shortcuts`: Settings, at the keyboard shortcuts.
     Shortcuts,
     /// `live`: follows the writer, for a directory store.
@@ -268,6 +271,11 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             _ => Err("the theme is not dark, light or auto".to_owned()),
         },
         "wait" => parse_wait(value).map(StartWord::Wait),
+        "safe-mode" => match value.to_ascii_lowercase().as_str() {
+            "on" => Ok(StartWord::SafeMode(true)),
+            "off" => Ok(StartWord::SafeMode(false)),
+            _ => Err("safe mode is not on or off".to_owned()),
+        },
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -346,6 +354,7 @@ impl fmt::Display for StartWord {
                 StartPopover::SafeMode => "popover:safe-mode",
                 StartPopover::RowLimit => "popover:rows",
             }),
+            Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
             Self::Shortcuts => f.write_str("shortcuts"),
             Self::Live => f.write_str("live"),
             Self::Theme(choice) => {
