@@ -109,7 +109,7 @@ enum Stage {
 /// a plain key bound in a context above the graph, the case ADR-0010 is about.
 const ROOT_CONTEXT: &str = "SelftestRoot";
 
-gpui::actions!(selftest_keys, [ProbeErase, ProbeShortcut]);
+gpui::actions!(selftest_keys, [ProbeErase, ProbeShortcut, ProbeControl]);
 
 /// What the key stages have seen on the GPUI side.
 #[derive(Clone, Debug, Default)]
@@ -118,6 +118,9 @@ struct KeyCounts {
     erase: usize,
     /// `ProbeShortcut` (Cmd-J, bound with no context) actions.
     shortcut: usize,
+    /// `ProbeControl` (Control-K, bound in [`ROOT_CONTEXT`]) actions. On macOS
+    /// Control with a letter is a plain key, so the page keeps it (ADR-0010).
+    control: usize,
     /// Plain keys the page left and the guard kept from GPUI's bindings.
     blocked: Vec<String>,
     /// `unhandledKey` messages from the page.
@@ -228,6 +231,7 @@ impl SelfTest {
         cx.bind_keys([
             gpui::KeyBinding::new("backspace", ProbeErase, Some(ROOT_CONTEXT)),
             gpui::KeyBinding::new("cmd-j", ProbeShortcut, None),
+            gpui::KeyBinding::new("ctrl-k", ProbeControl, Some(ROOT_CONTEXT)),
         ]);
 
         let timeout = options.timeout;
@@ -804,7 +808,7 @@ impl SelfTest {
 /// and input methods are not involved. The lines say so.
 impl SelfTest {
     fn run_key_stages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use super::host::{KEY_C, KEY_J, KEY_V, KEY_Z, SyntheticKey as Key};
+        use super::host::{KEY_C, KEY_J, KEY_K, KEY_V, KEY_Z, SyntheticKey as Key};
 
         let cmd = |code, chars| Key::letter(code, chars).with_command();
         cx.spawn_in(window, async move |this, cx| {
@@ -1034,6 +1038,50 @@ impl SelfTest {
                     "keys: with a GPUI element focused, Backspace and Cmd-J must each fire their binding once",
                 );
             }
+
+            // 7. Control with a letter (ADR-0010, issue #123): a plain key on macOS.
+            // With the GPUI element focused, Control-K fires its binding once.
+            let ctrl_k = Key::letter(KEY_K, "k").with_control();
+            let before = counts(&this, cx);
+            press(&this, cx, ctrl_k);
+            pause(cx, 700).await;
+            let after = counts(&this, cx);
+            let from_gpui = after.control - before.control;
+            // With the page focused, the guard keeps it from GPUI's bindings.
+            this.update_in(cx, |this, window, cx| {
+                this.surface
+                    .update(cx, |surface, cx| surface.focus_page(window, cx))
+            })
+            .ok();
+            pause(cx, 400).await;
+            call(&this, cx, ToPage::KeyProbe { field: false, prevent_default: false }).await;
+            let before = counts(&this, cx);
+            press(&this, cx, ctrl_k);
+            pause(cx, 700).await;
+            let report = call(&this, cx, ToPage::KeyReport).await;
+            let after = counts(&this, cx);
+            let from_page = after.control - before.control;
+            let kept = after.blocked[before.blocked.len()..]
+                .iter()
+                .any(|key| key == "ctrl-k");
+            st(format!(
+                "keys ctrl-k gpui element gpuiActions={from_gpui} page gpuiActions={from_page} pageSaw={} gpuiKeptIt={kept}",
+                page_saw(&report, "k"),
+            ));
+            if from_gpui != 1 {
+                fail(
+                    exit::KEYS,
+                    format!("keys: Control-K with a GPUI element focused fired {from_gpui} GPUI actions, not 1"),
+                );
+            }
+            if from_page != 0 || !kept {
+                fail(
+                    exit::KEYS,
+                    format!(
+                        "keys: Control-K in the page must be a plain key on macOS (gpuiActions={from_page}, kept from bindings={kept})"
+                    ),
+                );
+            }
             st("keys ok");
             this.update(cx, |this, _| this.finish()).ok();
         })
@@ -1191,6 +1239,7 @@ impl Render for SelfTest {
             .key_context(ROOT_CONTEXT)
             .on_action(cx.listener(|this, _: &ProbeErase, _, _| this.keys.erase += 1))
             .on_action(cx.listener(|this, _: &ProbeShortcut, _, _| this.keys.shortcut += 1))
+            .on_action(cx.listener(|this, _: &ProbeControl, _, _| this.keys.control += 1))
             .size_full()
             .flex()
             .bg(theme.deep)

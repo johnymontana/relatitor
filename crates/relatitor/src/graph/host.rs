@@ -232,12 +232,13 @@ impl NativeHost {
 }
 
 /// A key the self-test posts: its macOS virtual key code, the characters it types,
-/// and whether Command is held.
+/// and whether Command or Control is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyntheticKey {
     pub key_code: u16,
     pub chars: &'static str,
     pub command: bool,
+    pub control: bool,
 }
 
 impl SyntheticKey {
@@ -247,6 +248,7 @@ impl SyntheticKey {
             key_code,
             chars,
             command: false,
+            control: false,
         }
     }
 
@@ -262,11 +264,20 @@ impl SyntheticKey {
             ..self
         }
     }
+
+    /// The same key with Control held.
+    pub const fn with_control(self) -> Self {
+        Self {
+            control: true,
+            ..self
+        }
+    }
 }
 
 /// The virtual key codes of the letters the self-test presses with Command.
 pub const KEY_C: u16 = 8;
 pub const KEY_J: u16 = 38;
+pub const KEY_K: u16 = 40;
 pub const KEY_V: u16 = 9;
 pub const KEY_Z: u16 = 6;
 
@@ -277,6 +288,8 @@ const RIGHT_MOUSE_DOWN: usize = 3;
 const RIGHT_MOUSE_UP: usize = 4;
 /// NSEventModifierFlagCommand.
 const COMMAND_FLAG: usize = 1 << 20;
+/// NSEventModifierFlagControl.
+const CONTROL_FLAG: usize = 1 << 18;
 
 fn ns_string(text: &str) -> Result<*mut objc2::runtime::AnyObject, String> {
     use objc2::msg_send;
@@ -313,7 +326,8 @@ fn key_event(
     use objc2::runtime::{AnyObject, Bool};
 
     let chars = ns_string(key.chars)?;
-    let flags = if key.command { COMMAND_FLAG } else { 0 };
+    let flags = if key.command { COMMAND_FLAG } else { 0 }
+        | if key.control { CONTROL_FLAG } else { 0 };
     let kind = if down { KEY_DOWN } else { KEY_UP };
     // SAFETY: the arguments have the types NSEvent's factory method declares.
     let event: *mut AnyObject = unsafe {
