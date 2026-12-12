@@ -1017,6 +1017,84 @@ fn a_legend_eye_hides_and_shows_a_label(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn with_colour_by_on_the_legend_draws_the_groups_and_the_other_labels(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    redraw(&shell, cx);
+    let company = query_graph(&shell, id, cx)
+        .nodes()
+        .iter()
+        .find(|n| n.labels == ["Company"])
+        .map(|n| n.slot)
+        .expect("a company");
+    assert_ne!(
+        company,
+        relatitor_core::graph::LABEL_SLOTS,
+        "Company has a slot"
+    );
+
+    shell.update(cx, |s, cx| {
+        s.change_preferences(
+            id,
+            |p| p.graph_style.set_colour_by("Person", Some("name".into())),
+            cx,
+        )
+    });
+    redraw(&shell, cx);
+    let legend = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().views.graph.legend().clone()
+    });
+    let Legend::Groups { groups, labels, .. } = legend else {
+        panic!("a legend of groups, not {legend:?}");
+    };
+    // Company keeps its colour, and the groups do not take it.
+    assert!(
+        labels
+            .iter()
+            .any(|c| c.label == "Company" && c.slot == company),
+        "{labels:?}"
+    );
+    assert!(labels.iter().all(|c| c.label != "Person"));
+    assert!(groups.iter().all(|g| g.slot != company), "{groups:?}");
+    assert!(
+        query_graph(&shell, id, cx)
+            .nodes()
+            .iter()
+            .filter(|n| n.labels == ["Company"])
+            .all(|n| n.slot == company)
+    );
+
+    // Both parts are drawn, and the other labels' chips have their eyes.
+    assert!(cx.debug_bounds("legend-colour-by").is_some());
+    assert!(cx.debug_bounds("legend-labels").is_some());
+    assert!(cx.debug_bounds("legend-chip-Person").is_some(), "the head");
+    assert!(cx.debug_bounds("legend-chip-Company").is_some());
+    let eye = cx
+        .debug_bounds("legend-eye-Company")
+        .expect("the eye is drawn");
+
+    // Hiding Company from its chip still works, and its chip stays.
+    cx.simulate_click(eye.center(), gpui::Modifiers::none());
+    redraw(&shell, cx);
+    let hidden = query_graph(&shell, id, cx);
+    assert!(!hidden.nodes().is_empty());
+    assert!(hidden.nodes().iter().all(|n| n.labels != ["Company"]));
+    assert!(cx.debug_bounds("legend-chip-Company").is_some());
+    shell.update(cx, |s, cx| s.toggle_label_hidden(id, "Company", cx));
+    redraw(&shell, cx);
+    assert!(
+        query_graph(&shell, id, cx)
+            .nodes()
+            .iter()
+            .any(|n| n.labels == ["Company"])
+    );
+}
+
+#[gpui::test]
 fn the_layout_and_the_tip_belong_to_the_query_graph(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;

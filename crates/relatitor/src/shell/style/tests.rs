@@ -333,10 +333,16 @@ fn colour_by_a_property_size_by_a_number_and_width_by_weight(cx: &mut TestAppCon
     assert_eq!(groups.len(), 5);
     assert_eq!(other, 5);
     let model = query_graph(&shell, id, cx);
-    assert_eq!(
-        slot_of(&model, "Person"),
-        LABEL_SLOTS,
-        "other labels are neutral"
+    let before = slot_of(&model, "Person");
+    assert_ne!(before, LABEL_SLOTS);
+    let Legend::Groups { labels, .. } = legend(&shell, id, cx) else {
+        panic!("a legend of groups");
+    };
+    assert!(
+        labels
+            .iter()
+            .any(|c| c.label == "Person" && c.slot == before),
+        "other labels keep their colours: {labels:?}"
     );
 
     // Person by age: the amounts scale.
@@ -426,7 +432,9 @@ fn with_no_settings_store_the_colours_come_from_the_catalog(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn nodes_without_the_number_are_counted_in_other_and_the_panel_says_so(cx: &mut TestAppContext) {
+fn nodes_without_the_number_are_counted_in_other_and_the_legend_names_both_parts(
+    cx: &mut TestAppContext,
+) {
     let (_db, path) = ages_store();
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let settings = TempFolder::new();
@@ -469,26 +477,25 @@ fn nodes_without_the_number_are_counted_in_other_and_the_panel_says_so(cx: &mut 
             .unwrap_or_else(|| panic!("Other is not drawn in {choice:?}"));
         assert!(other_chip.left() > last_step.left() || other_chip.top() > last_step.top());
 
-        // The style panel says the other labels are neutral, for any label.
-        click("graph-style", cx);
-        click("style-target-Company", cx);
+        // The legend's two parts: the steps, then the other labels.
+        let colour_by = cx
+            .debug_bounds("legend-colour-by")
+            .unwrap_or_else(|| panic!("the colour-by part is not drawn in {choice:?}"));
+        let labels = cx
+            .debug_bounds("legend-labels")
+            .unwrap_or_else(|| panic!("the labels part is not drawn in {choice:?}"));
+        assert!(labels.left() > colour_by.left() || labels.top() > colour_by.top());
         assert!(
-            cx.debug_bounds("style-neutral-note").is_some(),
-            "{choice:?}"
-        );
-        click("style-target-Person", cx);
-        assert!(
-            cx.debug_bounds("style-neutral-note").is_some(),
+            cx.debug_bounds("legend-eye-Company").is_some(),
             "{choice:?}"
         );
 
-        // Back to colour by label: no Other, no note.
+        // Back to colour by label: no Other, one part.
+        click("graph-style", cx);
+        click("style-target-Person", cx);
         click("style-colour-label", cx);
         assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
-        assert!(
-            cx.debug_bounds("style-neutral-note").is_none(),
-            "{choice:?}"
-        );
         assert!(cx.debug_bounds("legend-other").is_none(), "{choice:?}");
+        assert!(cx.debug_bounds("legend-labels").is_none(), "{choice:?}");
     }
 }

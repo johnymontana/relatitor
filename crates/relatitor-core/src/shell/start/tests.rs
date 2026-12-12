@@ -329,3 +329,34 @@ fn save_field_opens_the_name_field_and_prints_as_it_reads() {
         "it takes no value"
     );
 }
+
+#[test]
+fn colour_by_names_a_label_and_a_property() {
+    let colour_by = |label: &str, property: &str| StartWord::ColourBy {
+        label: label.to_owned(),
+        property: property.to_owned(),
+    };
+    assert_eq!(
+        words("Colour-By:Person:name, colour-by: City : country ,style"),
+        vec![
+            colour_by("Person", "name"),
+            colour_by("City", "country"),
+            StartWord::Style,
+        ]
+    );
+    let bad: Vec<String> = errors("colour-by:,colour-by:Person,colour-by::name,colour-by:Person:")
+        .into_iter()
+        .map(|e| e.word)
+        .collect();
+    assert_eq!(
+        bad,
+        [
+            "colour-by:",
+            "colour-by:Person",
+            "colour-by::name",
+            "colour-by:Person:"
+        ]
+    );
+    let word = colour_by("Person", "name");
+    assert_eq!(words(&word.to_string()), vec![word]);
+}

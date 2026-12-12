@@ -60,6 +60,9 @@ pub enum StartWord {
     Select(StartSelect),
     /// `style`: opens the graph's style panel.
     Style,
+    /// `colour-by:<Label>:<property>`: colours a label of the database showing
+    /// by a property, as the style panel does. The preferences are saved.
+    ColourBy { label: String, property: String },
     /// `expand`: expands the node selected on the graph.
     Expand,
     /// `hide:<Label>`: hides a label's nodes on the graph.
@@ -259,6 +262,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             _ => Err("the view is not graph, table, plan or raw".to_owned()),
         },
         "select" => parse_select(value).map(StartWord::Select),
+        "colour-by" => parse_colour_by(value),
         "hide" => non_empty(value, "the label is empty").map(|l| StartWord::Hide(l.to_owned())),
         "save" => non_empty(value, "the name is empty").map(|n| StartWord::SaveQuery(n.to_owned())),
         "popover" => match value.to_ascii_lowercase().as_str() {
@@ -290,6 +294,19 @@ fn non_empty<'a>(value: &'a str, reason: &str) -> Result<&'a str, String> {
     } else {
         Ok(value)
     }
+}
+
+fn parse_colour_by(value: &str) -> Result<StartWord, String> {
+    let reason = "colour-by needs a label and a property: colour-by:<Label>:<property>";
+    let (label, property) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let (label, property) = (label.trim(), property.trim());
+    if label.is_empty() || property.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Ok(StartWord::ColourBy {
+        label: label.to_owned(),
+        property: property.to_owned(),
+    })
 }
 
 fn parse_select(value: &str) -> Result<StartSelect, String> {
@@ -348,6 +365,7 @@ impl fmt::Display for StartWord {
             Self::Select(StartSelect::Label(label)) => write!(f, "select:label:{label}"),
             Self::Select(StartSelect::Type(rel_type)) => write!(f, "select:type:{rel_type}"),
             Self::Style => f.write_str("style"),
+            Self::ColourBy { label, property } => write!(f, "colour-by:{label}:{property}"),
             Self::Expand => f.write_str("expand"),
             Self::Hide(label) => write!(f, "hide:{label}"),
             Self::Pin => f.write_str("pin"),

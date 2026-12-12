@@ -15,8 +15,12 @@
 //! In both, Other counts the label's nodes drawn in the neutral, those without
 //! the property among them (issue #251); it is left out when there are none.
 //!
-//! In the last two, the chip that names the label selects its nodes, as a
-//! label chip does.
+//! In the last two, the other labels keep their colours (issue #279), so the
+//! legend has two named parts: first the chip that names the label and the
+//! property (`City by country`) with its groups or steps and Other
+//! (`legend-colour-by`), then the caption Labels and a chip per other label
+//! in view, drawn as in a legend of labels (`legend-labels`). The chip that
+//! names the coloured label selects its nodes, as a label chip does.
 //!
 //! Every chip that names a label has an eye beside its words, its own hit
 //! target (issue #33): it hides that label's nodes from the view, or shows
@@ -34,7 +38,7 @@ use crate::graph::page::amount_fills;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{ActiveTheme, Theme};
-use crate::typography::SMALL;
+use crate::typography::{CAPTION, SMALL};
 use crate::ui::tooltip::Tooltip;
 
 /// What a chip says after its label: its count, whether it is showing, and
@@ -97,6 +101,19 @@ fn other_chip(count: usize, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// One named part of a legend coloured by a property: its chips, wrapping
+/// together.
+fn part(selector: &'static str, children: Vec<AnyElement>) -> AnyElement {
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .children(children)
+        .into_any_element()
+}
+
 /// The legend row of database `id`'s Query graph.
 pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyElement {
     let theme = cx.theme().clone();
@@ -131,7 +148,6 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
         .bg(theme.ground)
         .border_b_1()
         .border_color(theme.line);
-    // The chip that names a label and selects its nodes.
     // The chip that names a label and selects its nodes: its swatch, if it
     // has one, its words and its count, if it has one.
     let label_chip = |index: usize,
@@ -199,22 +215,41 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             .child(eye)
             .into_any_element()
     };
+    // A chip per label in its slot, with its count; `first` is the index of
+    // the first, so that the chips' ids differ from the head's.
+    let label_chips = |chips: Vec<LegendChip>, first: usize, cx: &mut Context<Shell>| {
+        chips
+            .into_iter()
+            .enumerate()
+            .map(|(index, c)| {
+                label_chip(
+                    first + index,
+                    c.label.clone(),
+                    c.label.clone(),
+                    Some(c.slot),
+                    Some(&c),
+                    cx,
+                )
+            })
+            .collect::<Vec<AnyElement>>()
+    };
+    // The second part of a legend coloured by a property: the other labels.
+    let labels_part = |labels: Vec<LegendChip>, cx: &mut Context<Shell>| {
+        (!labels.is_empty()).then(|| {
+            let caption = div()
+                .debug_selector(|| "legend-labels-caption".into())
+                .text_color(theme.muted)
+                .pl(px(6.))
+                .child(CAPTION.text("Labels"))
+                .into_any_element();
+            let mut children = vec![caption];
+            children.extend(label_chips(labels, 1, cx));
+            part("legend-labels", children)
+        })
+    };
     match legend {
         Legend::Labels(chips) => {
-            let children: Vec<AnyElement> = chips
-                .into_iter()
-                .enumerate()
-                .map(|(index, c)| {
-                    label_chip(
-                        index,
-                        c.label.clone(),
-                        c.label.clone(),
-                        Some(c.slot),
-                        Some(&c),
-                        cx,
-                    )
-                })
-                .collect();
+            let children = label_chips(chips, 0, cx);
             row.children(children).into_any_element()
         }
         Legend::Groups {
@@ -222,6 +257,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             property,
             groups,
             other,
+            labels,
         } => {
             let head = label_chip(
                 0,
@@ -252,13 +288,17 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             if other > 0 {
                 children.push(other_chip(other, &theme));
             }
-            row.children(children).into_any_element()
+            let labels = labels_part(labels, cx);
+            row.child(part("legend-colour-by", children))
+                .children(labels)
+                .into_any_element()
         }
         Legend::Amounts {
             label,
             property,
             steps,
             other,
+            labels,
         } => {
             let fills = amount_fills(&theme);
             let head = label_chip(
@@ -291,7 +331,10 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             if other > 0 {
                 children.push(other_chip(other, &theme));
             }
-            row.children(children).into_any_element()
+            let labels = labels_part(labels, cx);
+            row.child(part("legend-colour-by", children))
+                .children(labels)
+                .into_any_element()
         }
     }
 }
