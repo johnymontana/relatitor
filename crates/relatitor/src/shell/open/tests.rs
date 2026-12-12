@@ -521,3 +521,64 @@ fn the_mode_pill_switches_a_folder_to_live_and_back(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A drop on the graph web view (issue #181) comes to the shell as
+/// `DroppedPaths`, not as a window drop: the same handler turns a picture away
+/// with the status bar message, and opens nothing. Needs no fixture.
+#[gpui::test]
+fn a_picture_dropped_over_the_graph_is_turned_away(cx: &mut TestAppContext) {
+    let dir = scratch("graph-drop-picture");
+    let photo = dir.join("photo.png");
+    std::fs::write(&photo, b"not a store").expect("a file");
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let ids = shell.update(cx, |s, cx| {
+        s.on_paths_dropped_over_graph(vec![photo.clone()], cx)
+    });
+    assert!(ids.is_empty(), "nothing opens");
+    assert_eq!(
+        message(&shell, cx).as_deref(),
+        Some("photo.png is not a Relate store: open a folder or a .rl file")
+    );
+    shell.read_with(cx, |s, _| assert!(s.workspace().active().is_none()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A folder and a `.rl` file dropped over the graph open read-only, as a drop on
+/// the window does; one already open is shown again, not opened twice.
+#[gpui::test]
+fn stores_dropped_over_the_graph_open_and_an_open_one_is_shown(cx: &mut TestAppContext) {
+    let dir = scratch("graph-drop");
+    let Some((folder, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let ids = shell.update(cx, |s, cx| {
+        s.on_paths_dropped_over_graph(vec![folder.clone(), file.clone()], cx)
+    });
+    assert_eq!(ids.len(), 2);
+    wait_until(&shell, cx, "both dropped stores opened", |s| {
+        settled(s, &ids)
+    });
+    for id in &ids {
+        assert_eq!(state(&shell, *id, cx), Some(OpenState::Open));
+        shell.read_with(cx, |s, _| {
+            assert_eq!(
+                s.workspace().get(*id).unwrap().mode(),
+                Mode::ReadOnlySnapshot
+            );
+        });
+    }
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.workspace().active().unwrap().database().path(), file);
+    });
+    // The folder is open already: a second drop shows it, under the same id.
+    let again = shell.update(cx, |s, cx| {
+        s.on_paths_dropped_over_graph(vec![folder.clone()], cx)
+    });
+    assert_eq!(again, [ids[0]]);
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.workspace().active().unwrap().id(), ids[0]);
+        assert_eq!(s.route().scope(), Scope::Database);
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

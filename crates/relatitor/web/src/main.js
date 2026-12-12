@@ -16,6 +16,10 @@ import {
   HoverInteraction, BoxSelectInteraction, DrawInteraction,
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
+import { installDropGuard } from './drop_guard.js'
+
+// A file dropped on the page must not navigate it; the app opens drops (issue #181).
+installDropGuard(window)
 
 const cfg = window.__RELATITOR ?? { selftest: false, sabotage: false, keyProbe: false, theme: null }
 

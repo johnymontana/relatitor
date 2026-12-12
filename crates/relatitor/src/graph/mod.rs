@@ -18,6 +18,10 @@
 //! A plain key the page does not use comes to the owner as
 //! [`FromPage::UnhandledKey`].
 //!
+//! Drops: a folder or file dropped on the web view is caught by wry's native drag and
+//! drop handler, which blocks WebKit's default (navigating to the file), and comes to
+//! the owner as [`DroppedPaths`]. The page also refuses `dragover` and `drop`.
+//!
 //! Only macOS hosts the web view so far. On Windows and Linux the surface draws a
 //! labelled placeholder (ADR-0008 lists those hosts as not built), and the model and
 //! the bridge still compile and are unit-tested there.
@@ -62,6 +66,18 @@ pub struct SurfaceOptions {
 /// [`FromPage::UnhandledKey`], which says what the page made of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedKey(pub String);
+
+/// Files or folders dropped on the web view, in the order the system gave them. The
+/// native drop handler takes them before WebKit can navigate to one, so the owner can
+/// open them as it opens a drop on the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedPaths(pub Vec<std::path::PathBuf>);
+
+/// What a drop on the web view becomes: nothing when it carried no paths, as a drag
+/// of text does.
+pub fn dropped(paths: Vec<std::path::PathBuf>) -> Option<DroppedPaths> {
+    (!paths.is_empty()).then_some(DroppedPaths(paths))
+}
 
 /// The options of the self-test, `relatitor --selftest` (see [`selftest`] on macOS).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +195,8 @@ pub struct GraphSurface {
     /// The appearance the page was last given.
     page_appearance: Appearance,
     _pump: Option<gpui::Task<()>>,
+    /// Turns drops on the web view into [`DroppedPaths`] events.
+    _drop_pump: Option<gpui::Task<()>>,
     /// Keeps plain keys from GPUI's bindings while the page has the keyboard.
     _key_guard: Option<gpui::Subscription>,
     _theme: gpui::Subscription,
@@ -186,6 +204,7 @@ pub struct GraphSurface {
 
 impl EventEmitter<FromPage> for GraphSurface {}
 impl EventEmitter<BlockedKey> for GraphSurface {}
+impl EventEmitter<DroppedPaths> for GraphSurface {}
 
 // The surface's whole API is built here; the main window and the self-test use part of
 // it until the query workspace and editing use the rest.
@@ -224,6 +243,7 @@ impl GraphSurface {
             page_size: None,
             page_appearance: theme.appearance,
             _pump: None,
+            _drop_pump: None,
             _key_guard: None,
             _theme,
         };
@@ -244,7 +264,8 @@ impl GraphSurface {
         use futures::StreamExt as _;
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
-        match host::NativeHost::new(script, page::rgba8(theme.deep), tx, window, cx) {
+        let (drops_tx, mut drops) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
+        match host::NativeHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window, cx) {
             Ok(host) => {
                 use gpui::Focusable as _;
 
@@ -265,6 +286,16 @@ impl GraphSurface {
                             .update(cx, |this, cx| this.on_message(&raw, cx))
                             .is_err()
                         {
+                            break;
+                        }
+                    }
+                }));
+                self._drop_pump = Some(cx.spawn(async move |this, cx| {
+                    while let Some(paths) = drops.next().await {
+                        let Some(event) = dropped(paths) else {
+                            continue;
+                        };
+                        if this.update(cx, |_, cx| cx.emit(event)).is_err() {
                             break;
                         }
                     }
@@ -601,6 +632,21 @@ mod tests {
             options.parse_flag(&flag, &mut rest)?;
         }
         Ok(options)
+    }
+
+    #[test]
+    fn a_drop_with_no_paths_is_nothing() {
+        assert_eq!(dropped(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_drop_keeps_its_paths_in_order() {
+        let paths = vec![
+            std::path::PathBuf::from("/data/b.rl"),
+            std::path::PathBuf::from("/data/a"),
+            std::path::PathBuf::from("/data/photo.png"),
+        ];
+        assert_eq!(dropped(paths.clone()), Some(DroppedPaths(paths)));
     }
 
     #[test]
