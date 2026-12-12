@@ -48,6 +48,7 @@ crates/
     src/theme/            role tokens, dark and light; the only place colours are written
     src/gallery.rs        the theme and component gallery (--gallery)
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
+    src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
     web/                  the graph surface page: NVL, bridge.ts, the schema test
     tests/                bridge schema, colour literals, graph self-test (ignored by default)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
@@ -133,7 +134,10 @@ cargo run -p relatitor                                 # open the app window
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
 cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
 cargo run -p relatitor -- --gallery buttons            # one gallery section; an unknown name lists the sections
+cargo run -p relatitor -- --settings-dir /tmp/rt-settings   # keep settings in a temporary folder; manual checks and agent runs always do this
 ```
+
+Manual checks and agent runs always pass `--settings-dir` with a temporary folder, so that they never change the real settings. The self-test, `--key-probe`, `--popup-probe` and `--gallery` accept it too. The folder is created if it is missing, a relative path is taken from the current folder, and the app prints the folder it uses once to standard error at start.
 
 Debug modes. Each needs a macOS GUI session with the screen unlocked; off macOS the self-test and the popup probe print a FAIL line and exit 1.
 
@@ -158,10 +162,11 @@ Environment variables:
 | `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Nothing is saved |
 | `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
 | `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture or a missing `relate` CLI fails a test instead of skipping it |
+| `RELATITOR_SETTINGS_DIR=/tmp/rt-settings` | Keeps settings in this folder for the run, as `--settings-dir` does; the flag wins when both are given. An empty value is ignored |
 
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS. The bundle, `dist/` and `node_modules/` are never committed. On macOS, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Windows and Linux do not host the graph surface yet: they build a labelled placeholder and need no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
 
-Running the app writes `settings.json` in the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. Tests do not write to this folder: core tests use `SettingsStore::at` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store. The ignored self-test runs the app binary, which reads the saved theme but saves nothing. If you run the main window to check something, it changes your own settings file.
+Running the app writes `settings.json` in the settings folder. By default that is the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. `--settings-dir <folder>` or `RELATITOR_SETTINGS_DIR` moves it to another folder for the run; both name a folder, never a file, and the keychain is not affected. The folder is chosen once at start (`crates/relatitor/src/settings_dir.rs`), and every path that reads or writes settings takes its store from there. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. Tests do not write to the real folder: core tests use `SettingsStore::at` or `SettingsStore::open_with` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store or one in a temporary folder. The ignored self-test runs the app binary, which reads the saved theme but saves nothing; `cargo test -p relatitor --test settings_dir -- --ignored --test-threads=1` runs it with the override and checks that the real folder is unchanged. If you run the main window without `--settings-dir`, it changes your own settings file.
 
 Build output and git worktrees. Each worktree should have its own cargo target folder, which is what cargo does by default (`target/` in the worktree). A target folder shared between worktrees, through `CARGO_TARGET_DIR` or a `build.target-dir` setting, can link a crate built from another worktree. Tests then give wrong results, and tests that embed a path at compile time (`env!("CARGO_MANIFEST_DIR")`, used by the bridge schema, colour, fixture and font tests) fail once that worktree is removed. Use a target folder per worktree, or run `cargo clean -p relatitor-core -p relatitor` first.
 

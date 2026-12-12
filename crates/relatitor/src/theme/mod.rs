@@ -146,15 +146,13 @@ struct ThemeSettings(Option<SettingsStore>);
 impl Global for ThemeSettings {}
 
 /// Sets up the theme global. The choice comes from `session_choice` if given (it is
-/// not saved), otherwise from the app settings.
+/// not saved), otherwise from the app settings in the folder chosen at start
+/// ([`crate::settings_dir`]).
 pub fn init(session_choice: Option<ThemeChoice>, cx: &mut App) {
-    let store = match SettingsStore::open_default() {
-        Ok(store) => Some(store),
-        Err(err) => {
-            log::warn!("theme: settings unavailable, the choice will not be saved: {err}");
-            None
-        }
-    };
+    let store = crate::settings_dir::store(cx);
+    if store.is_none() {
+        log::warn!("theme: settings unavailable, the choice will not be saved");
+    }
     let saved = store
         .as_ref()
         .map_or(ThemeChoice::Auto, |store| match store.load_app() {

@@ -44,3 +44,4 @@ The owner decided on 2026-12-11, after M0.
 - Startup opens a store before the first window.
 - The app depends on the engine's file format for its own data, hence the newer-version rule.
 - Only development builds exist, so ignoring `settings.json` loses nothing a user relies on.
+- 2026-12-11, the override is built (issue #126): `--settings-dir` and `RELATITOR_SETTINGS_DIR` name a folder, never a file, created if missing, and the flag wins. The app chooses the folder once at start and every settings path uses it; the store of issue #137 goes inside that folder. Today it still holds the JSON settings files.
