@@ -279,6 +279,23 @@ fn a_click_on_the_stripe_opens_the_quilt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_closes_the_quilt_opened_by_a_click(cx: &mut TestAppContext) {
+    let cx = open(cx, vector_1536(), Variant::Compact);
+    let stripe = cx.debug_bounds("vector-stripe").expect("a stripe");
+    cx.simulate_click(stripe.center(), Modifiers::none());
+    // The frame the quilt opens in, then the one after, when its panel takes
+    // the focus.
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("vector-quilt").is_some(), "the quilt opens");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("vector-quilt").is_none(),
+        "Escape closes it"
+    );
+}
+
+#[gpui::test]
 fn copy_puts_the_raw_array_on_the_clipboard(cx: &mut TestAppContext) {
     let values = [0.12, -0.5, 0., 1., 0.25, 0.5, -0.75, 0.125];
     let cx = open(

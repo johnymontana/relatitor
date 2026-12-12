@@ -27,7 +27,11 @@
 //! in the frame being drawn and applies it.
 //!
 //! A click outside the panel or Escape, while the focus is in the trigger or the
-//! panel, dismisses it. The click outside is taken by the dismissal and does not
+//! panel, dismisses it. When the popover opens without the focus in either, as
+//! after a click on a control that takes no focus, the panel takes the focus
+//! after the frame it opens in, so Escape still closes it; an owner that puts
+//! the focus into the panel itself keeps it there. Closing does not move the
+//! focus back. The click outside is taken by the dismissal and does not
 //! also reach what is under it, so clicking the trigger again closes the popover
 //! rather than reopening it, and a click on the graph page only closes it.
 //!
@@ -37,9 +41,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Display, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    KeyBinding, LayoutId, Pixels, Point, Position, Size, Style, Window, actions, canvas, deferred,
-    div, point, prelude::*, px,
+    AnyElement, App, Bounds, Display, Div, Element, ElementId, FocusHandle, GlobalElementId,
+    InspectorElementId, KeyBinding, LayoutId, Pixels, Point, Position, Size, Style, Window,
+    actions, canvas, deferred, div, point, prelude::*, px,
 };
 
 use crate::theme::Theme;
@@ -191,11 +195,55 @@ impl Popover {
     }
 }
 
+/// The panel's focus handle, kept across frames, and whether the popover was open
+/// in the last frame drawn.
+struct PanelFocus {
+    handle: FocusHandle,
+    was_open: bool,
+}
+
+/// On the frame a popover opens, schedules moving the focus into its panel, so
+/// that Escape reaches the popover even when the click that opened it did not
+/// move the focus (#171). The move is deferred to the end of the effect cycle
+/// that draws the frame, so the panel's handle is in the window's dispatch
+/// tree by then. (`on_next_frame` would wait for the next frame request, which
+/// GPUI's test platform never makes on its own.) The panel takes the focus only
+/// if the focus is still where it was when the popover opened and not already
+/// in the panel: an owner that put the focus into the panel itself, such as on
+/// an input, keeps it.
+fn take_focus_on_open(
+    id: &ElementId,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let state = window.use_keyed_state(id.clone(), cx, |_, cx| PanelFocus {
+        handle: cx.focus_handle(),
+        was_open: false,
+    });
+    let (handle, opening) = state.update(cx, |state, _| {
+        let opening = open && !state.was_open;
+        state.was_open = open;
+        (state.handle.clone(), opening)
+    });
+    if opening {
+        let before = window.focused(cx);
+        let panel = handle.clone();
+        window.defer(cx, move |window, cx| {
+            if !panel.contains_focused(window, cx) && window.focused(cx) == before {
+                window.focus(&panel, cx);
+            }
+        });
+    }
+    handle
+}
+
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dismiss = self.on_dismiss;
         let open = self.open;
         let trigger_bounds = TriggerBounds::default();
+        let panel_focus = take_focus_on_open(&self.id, open, window, cx);
         div()
             .id(self.id)
             .relative()
@@ -221,6 +269,7 @@ impl RenderOnce for Popover {
                 .left_0()
                 .size_full();
                 let panel = div()
+                    .track_focus(&panel_focus)
                     .children(self.content)
                     .when_some(dismiss, |this, handler| {
                         this.on_mouse_down_out(move |_, window, cx| {
@@ -511,5 +560,166 @@ mod tests {
         );
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |held, _| held.behind), 1);
+    }
+
+    /// How a test popover is opened.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Opened {
+        /// By its owner, with a trigger that takes no focus.
+        FromOutside,
+        /// By a click on a focusable button.
+        ByButton,
+        /// By its owner, which also focuses an input inside the panel.
+        WithInputFocused,
+    }
+
+    /// A popover opened in one of the ways above, with Escape bound.
+    struct Opener {
+        how: Opened,
+        open: bool,
+        dismissed: usize,
+        input: FocusHandle,
+        /// Tracked by a box around the popover, to ask whether the focus is in
+        /// its trigger or its panel.
+        wrapper: FocusHandle,
+    }
+
+    impl Opener {
+        fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            self.open = true;
+            if self.how == Opened::WithInputFocused {
+                window.focus(&self.input, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    impl Render for Opener {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let trigger = match self.how {
+                Opened::ByButton => crate::ui::button::Button::new("opener", "Open")
+                    .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
+                    .into_any_element(),
+                _ => div()
+                    .debug_selector(|| "TRIGGER".into())
+                    .w(px(80.))
+                    .h(px(28.))
+                    .into_any_element(),
+            };
+            div().size_full().p(px(40.)).child(
+                div().track_focus(&self.wrapper).child(
+                    Popover::new("opener-popover", self.open)
+                        .trigger(trigger)
+                        .content(
+                            div()
+                                .debug_selector(|| "PANEL".into())
+                                .w(px(PANEL_WIDTH))
+                                .h(px(120.))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "INPUT".into())
+                                        .track_focus(&self.input)
+                                        .h(px(24.)),
+                                ),
+                        )
+                        .on_dismiss({
+                            let this = cx.entity().downgrade();
+                            move |_, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.open = false;
+                                    this.dismissed += 1;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                        }),
+                ),
+            )
+        }
+    }
+
+    fn opener(
+        how: Opened,
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<Opener>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            theme::init_for_tests(ThemeChoice::Dark, cx);
+            crate::ui::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Opener {
+            how,
+            open: false,
+            dismissed: 0,
+            input: cx.focus_handle(),
+            wrapper: cx.focus_handle(),
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn open_from_outside(view: &gpui::Entity<Opener>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |this, window, cx| this.open(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("PANEL").is_some(), "the panel is drawn");
+    }
+
+    fn press_escape(view: &gpui::Entity<Opener>, cx: &mut VisualTestContext) -> usize {
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |this, _| this.dismissed)
+    }
+
+    #[gpui::test]
+    fn escape_closes_a_popover_opened_without_the_focus(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::FromOutside, cx);
+        let focus = cx.update(|window, cx| window.focused(cx));
+        assert!(focus.is_none(), "nothing has the focus before it opens");
+        open_from_outside(&view, cx);
+        assert_eq!(press_escape(&view, cx), 1);
+        assert!(cx.debug_bounds("PANEL").is_none(), "closed");
+    }
+
+    #[gpui::test]
+    fn escape_closes_a_popover_opened_by_a_button(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::ByButton, cx);
+        // The button is the popover's trigger, at the wrapper's 40 px padding.
+        cx.simulate_click(point(px(50.), px(50.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |this, _| this.open),
+            "the button opens it"
+        );
+        let inside = view.read_with(cx, |this, _| this.wrapper.clone());
+        let in_popover = cx.update(|window, cx| inside.contains_focused(window, cx));
+        assert!(in_popover, "the focus is in the trigger or the panel");
+        assert_eq!(press_escape(&view, cx), 1);
+        assert!(cx.debug_bounds("PANEL").is_none(), "closed");
+    }
+
+    #[gpui::test]
+    fn an_input_focused_by_the_owner_keeps_the_focus(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::WithInputFocused, cx);
+        open_from_outside(&view, cx);
+        // Two more frames, past the one in which the panel could take the focus.
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let input = view.read_with(cx, |this, _| this.input.clone());
+        let kept = cx.update(|window, _| input.is_focused(window));
+        assert!(kept, "the input keeps the focus");
+        assert_eq!(press_escape(&view, cx), 1);
+    }
+
+    #[gpui::test]
+    fn the_panel_takes_the_focus_only_when_it_opens(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::FromOutside, cx);
+        open_from_outside(&view, cx);
+        // The owner moves the focus elsewhere while the popover stays open.
+        let elsewhere = view.read_with(cx, |this, _| this.wrapper.clone());
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let still = cx.update(|window, _| elsewhere.is_focused(window));
+        assert!(still, "a later frame does not take the focus back");
     }
 }
