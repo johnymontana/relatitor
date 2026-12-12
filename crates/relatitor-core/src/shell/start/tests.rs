@@ -360,3 +360,45 @@ fn colour_by_names_a_label_and_a_property() {
     let word = colour_by("Person", "name");
     assert_eq!(words(&word.to_string()), vec![word]);
 }
+
+#[test]
+fn schema_profile_names_a_label_and_a_property() {
+    let schema_profile = |label: &str, property: &str| StartWord::SchemaProfile {
+        label: label.to_owned(),
+        property: property.to_owned(),
+    };
+    assert_eq!(
+        words("open:x,Schema,Schema-Profile:Event:startsAt, schema-profile: City : name "),
+        vec![
+            StartWord::Open("x".into()),
+            StartWord::Tab(DatabaseTab::Schema),
+            schema_profile("Event", "startsAt"),
+            schema_profile("City", "name"),
+        ]
+    );
+    // Not read as a `profile:` statement.
+    assert_eq!(
+        words("schema-profile:Event:on,query"),
+        vec![
+            schema_profile("Event", "on"),
+            StartWord::Tab(DatabaseTab::Query),
+        ]
+    );
+    let bad: Vec<String> =
+        errors("schema-profile:,schema-profile:Event,schema-profile::on,schema-profile:Event:")
+            .into_iter()
+            .map(|e| e.word)
+            .collect();
+    assert_eq!(
+        bad,
+        [
+            "schema-profile:",
+            "schema-profile:Event",
+            "schema-profile::on",
+            "schema-profile:Event:"
+        ]
+    );
+    let word = schema_profile("Event", "startsAt");
+    assert_eq!(word.to_string(), "schema-profile:Event:startsAt");
+    assert_eq!(words(&word.to_string()), vec![word]);
+}

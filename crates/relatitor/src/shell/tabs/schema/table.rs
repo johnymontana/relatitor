@@ -125,6 +125,8 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
             crate::query_runner::RunState::Stopping { .. }
         ),
     });
+    // Zoned date-times in a profile read on the device's clock (issue #294).
+    let zone = crate::device_zone::zone(cx);
     let columns: Vec<Column> = COLUMNS
         .iter()
         .map(|(title, width)| Column::new(*title, px(*width)))
@@ -205,7 +207,7 @@ pub fn table(id: DatabaseId, tab: &SchemaTab, cx: &mut Context<Shell>) -> AnyEle
                                     &row.owner,
                                     count.unwrap_or(relatitor_core::catalog::Count::Unknown),
                                 );
-                                let details = profile_details(p);
+                                let details = profile_details(p, zone);
                                 let words = if details.is_empty() {
                                     share
                                 } else {

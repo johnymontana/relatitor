@@ -17,7 +17,9 @@
 //! timeout and safe mode apply as they do for a person. The app adds nothing
 //! to it. `theme:` changes the theme for this run only. `colour-by:` changes
 //! the graph style as the style panel does, so it is saved in the settings
-//! folder of the run: pass `--settings-dir` with a temporary folder. On macOS
+//! folder of the run: pass `--settings-dir` with a temporary folder.
+//! `schema-profile:` shows the Schema tab, filters it to the label and
+//! profiles the property as its Profile button does, then waits. On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
@@ -277,6 +279,40 @@ async fn run_word(
                 );
                 Ok(())
             })
+        }
+        StartWord::SchemaProfile { label, property } => {
+            let shown = update(this, cx, |shell, _, cx| {
+                shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.route.select_tab(DatabaseTab::Schema);
+                cx.notify();
+                Ok(())
+            });
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            // The rows are listed once the catalog has loaded.
+            let listed = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.schema_rows_listed(id))
+            })
+            .await;
+            if !listed {
+                return Outcome::TimedOut;
+            }
+            let mut started = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.start_schema_profile(id, label, property, cx)?;
+                started = Some(id);
+                Ok(())
+            });
+            let Some(id) = started else {
+                return outcome;
+            };
+            until(this, cx, |shell, _, _| shell.schema_profile_ended(id))
+                .await
+                .into()
         }
         StartWord::Expand => {
             let started = update(this, cx, |shell, _, cx| {
