@@ -1,7 +1,9 @@
 //! The editor's entries in the action registry (#127): Run, the one editor
 //! action that maps to Relate. Its shortcut is a command shortcut, so it is
-//! global (ADR-0010). Only the editor handles the action, so it does something
-//! only while an editor has the focus; elsewhere it reaches no handler.
+//! global (ADR-0010). The editor handles the action while it has the focus; the
+//! shell's root also handles it, running the Query tab's statement when the Query
+//! tab shows, so that Run works from the command palette wherever the focus was
+//! (`shell/palette`). Elsewhere, as in the gallery, it reaches no handler.
 
 use gpui::KeyBinding;
 

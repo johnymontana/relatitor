@@ -1,6 +1,6 @@
 //! The title bar and the rail: the parts of the shell that are always there.
 
-use gpui::{Context, ElementId, Entity, MouseButton, SharedString, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, ElementId, MouseButton, SharedString, div, img, prelude::*, px};
 use relatitor_core::about::APP_NAME;
 use relatitor_core::engine::ENGINE_VERSION;
 use relatitor_core::shell::{RAIL_WIDTH, Route, Scope};
@@ -10,10 +10,9 @@ use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, Theme, mix, with_alpha};
 use crate::ui::button::{HOVER_MIX, PRESSED_MIX};
 use crate::ui::interaction::{Interaction, Interactive, Look};
-use crate::ui::text_input::TextInput;
 use crate::ui::tooltip::Tooltip;
 
-use super::{Shell, keys};
+use super::{Shell, registry};
 
 /// The height of the title bar.
 pub const TITLE_BAR_HEIGHT: f32 = 36.;
@@ -32,14 +31,15 @@ pub fn engine_label() -> String {
     format!("Relate v{ENGINE_VERSION}")
 }
 
-/// The title bar: the app icon and name and the search field. The engine version
-/// is on the status bar (ADR-0049).
+/// The title bar: the app icon and name and the search field, which is the
+/// command palette's input (`search`, from [`super::palette::search`]). The
+/// engine version is on the status bar (ADR-0049).
 ///
 /// On macOS the window's own title bar is hidden and this one takes its place:
 /// it moves the window when dragged and zooms it on a double-click, and leaves
 /// room for the window buttons. Elsewhere the system title bar stays and this
 /// row sits under it.
-pub fn title_bar(search: &Entity<TextInput>, theme: &Theme) -> impl IntoElement {
+pub fn title_bar(search: AnyElement, theme: &Theme) -> impl IntoElement {
     let mac = cfg!(target_os = "macos");
     div()
         .id("title-bar")
@@ -86,7 +86,7 @@ pub fn title_bar(search: &Entity<TextInput>, theme: &Theme) -> impl IntoElement 
                     .min_w(px(160.))
                     .flex_shrink(1.)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(search.clone()),
+                    .child(search),
             ),
         )
 }
@@ -195,7 +195,7 @@ pub fn rail(route: &Route, cx: &mut Context<Shell>) -> impl IntoElement + use<> 
         id: "rail-settings",
         icon: Icon::Settings,
         label: "Settings",
-        shortcut: Some(keys("⌘,", "Ctrl+,")),
+        shortcut: registry().shortcut_label("shell.show_settings"),
         on: scope == Scope::Settings,
         go: Route::show_settings,
     };

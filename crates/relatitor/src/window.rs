@@ -28,7 +28,9 @@ pub fn window_title() -> SharedString {
 /// Debug builds only: where the shell starts, for checking screens by eye without
 /// a pointer, such as `RELATITOR_SHELL_START=query,ask-panel` or
 /// `RELATITOR_SHELL_START=open:fixtures/out/basic,sample,query`. See
-/// [`Shell::start_from`].
+/// [`Shell::start_from`]. The word `palette` also checks, a few seconds after
+/// start, that the palette's keys open it while the graph page has the keyboard
+/// ([`Shell::check_palette_over_page`]).
 #[cfg(debug_assertions)]
 const START_VAR: &str = "RELATITOR_SHELL_START";
 
@@ -126,6 +128,12 @@ pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
             #[cfg(debug_assertions)]
             if let Ok(start) = std::env::var(START_VAR) {
                 shell.start_from(&start, cx);
+                if start
+                    .split(',')
+                    .any(|word| word.trim().eq_ignore_ascii_case("palette"))
+                {
+                    shell.check_palette_over_page(window, cx);
+                }
             }
             shell
         })

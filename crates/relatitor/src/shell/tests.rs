@@ -86,29 +86,59 @@ fn tab_selector(tab: DatabaseTab) -> &'static str {
     }
 }
 
+/// Whether `binding` may be installed (ADR-0010): one with no key context is a
+/// command shortcut, which reaches GPUI while the graph page has the keyboard;
+/// one scoped to a component's key context may be any key.
+fn binding_is_allowed(binding: &KeyBinding) -> bool {
+    binding.predicate().is_some()
+        || binding
+            .keystrokes()
+            .iter()
+            .all(|keystroke| crate::graph::keys::is_command(keystroke.inner()))
+}
+
+/// Issue #216: the rule, read from the bindings themselves, with no list of
+/// which scoped shortcuts are allowed.
 #[test]
-fn every_shortcut_has_a_modifier_so_none_needs_a_context() {
-    // ADR-0010: plain keys are scoped; command shortcuts stay global.
+fn every_shortcut_has_a_modifier_or_a_context() {
     for binding in key_bindings() {
-        for keystroke in binding.keystrokes() {
-            let m = keystroke.modifiers();
-            assert!(
-                m.control || m.platform || m.alt,
-                "{} is bound to a plain key",
-                binding.action().name()
-            );
-        }
-        // A command shortcut may also be scoped to a component's key context,
-        // as Cmd-C is to a result table (issue #25). Only those that are scoped
-        // there have a predicate.
-        if binding.predicate().is_some() {
-            assert_eq!(
-                binding.action().name(),
-                "result_table::CopySelection",
-                "only the result table's copy is scoped"
-            );
-        }
+        assert!(
+            binding_is_allowed(&binding),
+            "{} is bound to a plain key with no key context",
+            binding.action().name()
+        );
     }
+}
+
+#[test]
+fn the_rule_refuses_a_plain_key_with_no_context() {
+    assert!(!binding_is_allowed(&KeyBinding::new("a", ShowQuery, None)));
+    assert!(!binding_is_allowed(&KeyBinding::new(
+        "escape", ShowQuery, None
+    )));
+    assert!(!binding_is_allowed(&KeyBinding::new(
+        "alt-b", ShowQuery, None
+    )));
+    assert!(binding_is_allowed(&KeyBinding::new(
+        "escape",
+        ShowQuery,
+        Some("Popover")
+    )));
+    assert!(binding_is_allowed(&KeyBinding::new(
+        cmd("j"),
+        ShowQuery,
+        None
+    )));
+    // The registry refuses one too, before it could be bound.
+    let mut registry = ActionRegistry::new();
+    let refused = registry.register(
+        ActionEntry::new::<ShowQuery>("t.plain", "t", ActionScope::Always, MapsTo::AppOnly)
+            .shortcut("a", None, "A"),
+    );
+    assert!(matches!(
+        refused,
+        Err(RegistryError::UnscopedPlainKey { .. })
+    ));
 }
 
 #[gpui::test]
