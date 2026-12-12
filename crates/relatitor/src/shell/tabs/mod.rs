@@ -18,6 +18,7 @@ mod schema;
 pub(super) use overview::{
     OverviewTabs, prepare as prepare_overview, register_actions as register_overview_actions,
 };
+pub(super) use schema::{SchemaTabs, prepare as prepare_schema};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::session::SessionError;

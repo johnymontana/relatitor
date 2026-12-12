@@ -43,7 +43,7 @@ Source: [`src/basic.cypher`](src/basic.cypher).
 
 Source: [`src/typed.cypher`](src/typed.cypher). Values a type profiler has to recognise (ADR-0020).
 
-- `Event` (20): `on` is a `DATE` and `startsAt` a `ZONED DATETIME` in eight time zones, monthly from January 2024 to December 2025 with no events from July to October 2024. `reported` is a date stored as text, `year` an integer year, `url` a URL and `summary` long text (over 600 characters).
+- `Event` (20): `on` is a `DATE` and `startsAt` a `ZONED DATETIME` in eight time zones, monthly from January 2024 to December 2025 with no events from July to October 2024. `reported` is a date stored as text, `year` an integer year, `code` of mixed types (an integer, `year * 100 + month`, in even months and a string, `EV-` and the event id, in odd ones), `url` a URL and `summary` long text (over 600 characters).
 - `Place` (8): `location` is a WGS-84 `POINT`, one in each of eight countries, with point index `place_location`. `url` is a URL and `image` an image URL.
 - `HELD_IN` (20): each event to one place.
 

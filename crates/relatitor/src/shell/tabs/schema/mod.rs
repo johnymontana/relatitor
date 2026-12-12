@@ -1,0 +1,264 @@
+//! The Schema tab (issue #20): every property of every label and relationship
+//! type, with what it holds (`docs/design/screens.md`, "B. Database overview";
+//! ADR-0020, ADR-0041).
+//!
+//! - A row per property, from the catalog the Overview loads: owner, property,
+//!   the types seen, mandatory or not, and marks (indexed, constrained, mixed
+//!   types; date stored as text once profiled), each an icon and a word.
+//! - A Profile button per row runs a bounded profile on demand
+//!   ([`relatitor_core::catalog::profile`]): the share of nodes that have it,
+//!   distinct values (capped), the range of numbers and dates, the length of
+//!   strings, the dimension and sparsity of vectors. One at a time, with Stop.
+//! - A filter by label or type, and a search by property name.
+//!
+//! The table is a [`VirtualTable`](crate::ui::virtual_table::VirtualTable), so
+//! only the rows in view are built. [`prepare`] asks the Overview to load the
+//! catalog (`ensure_catalog`) when the Schema tab of an open database shows,
+//! and rebuilds the rows when it changes. Until it has loaded the tab says
+//! "Counting…"; a failure says why.
+
+mod state;
+mod table;
+
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use relatitor_core::catalog::{CatalogState, owners};
+use relatitor_core::session::SessionError;
+use relatitor_core::shell::{DatabaseTab, OpenState, Scope};
+
+pub use state::SchemaTabs;
+
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::ActiveTheme;
+use crate::typography::SMALL;
+use crate::ui::button::Button;
+use crate::ui::empty_state::EmptyState;
+use crate::ui::list_row::ListRow;
+use crate::ui::pill::Pill;
+use crate::ui::popover::{Popover, popover_panel};
+use crate::ui::progress::InlineProgress;
+use crate::ui::section_caption::SectionCaption;
+
+/// The words while the catalog loads.
+pub const COUNTING: &str = "Counting…";
+
+/// Makes the Schema tab of the database showing, if the Schema tab is
+/// showing and the database is open, asks for its catalog, and rebuilds its
+/// rows when the catalog changed.
+pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
+    if shell.route().scope() != Scope::Database || shell.route().tab() != DatabaseTab::Schema {
+        return;
+    }
+    let Some(db) = shell.route().workspace().active() else {
+        return;
+    };
+    if db.state() != &OpenState::Open {
+        return;
+    }
+    let id = db.id();
+    super::overview::ensure_catalog(shell, id, cx);
+    state::ensure(shell, id, cx);
+    state::sync_rows(shell, id, cx);
+}
+
+/// Why the catalog could not be read, from the typed error, never its text.
+pub fn load_failure(err: &SessionError) -> String {
+    let what = match err {
+        SessionError::Cancelled => "Counting was stopped.".to_owned(),
+        SessionError::TimedOut { limit } => format!(
+            "Counting stopped after {} s, the statement timeout.",
+            limit.as_secs().max(1)
+        ),
+        SessionError::Closed => "The database closed before counting finished.".to_owned(),
+        other => format!("The catalog could not be read: {other}."),
+    };
+    format!("{what} Reload it from the Overview to list the properties.")
+}
+
+/// The line under the toolbar: how many properties show.
+pub fn count_line(shown: usize, total: usize) -> String {
+    let noun = if total == 1 { "property" } else { "properties" };
+    if shown == total {
+        format!("{total} {noun}")
+    } else {
+        format!("{shown} of {total} {noun}")
+    }
+}
+
+pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    let Some(db) = shell.route().workspace().active() else {
+        return super::not_built(DatabaseTab::Schema);
+    };
+    let Some(tab) = shell.schema.get(db.id()) else {
+        return super::not_built(DatabaseTab::Schema);
+    };
+    let id = db.id();
+    let theme = cx.theme().clone();
+
+    // Before the catalog has loaded: counting, or why it failed.
+    let waiting = match db.catalog() {
+        CatalogState::Loaded(_) => None,
+        CatalogState::Failed { error, .. } => Some(
+            div()
+                .debug_selector(|| "schema-failed".into())
+                .child(
+                    EmptyState::new(Icon::Warning, "The properties are not listed")
+                        .message(load_failure(error))
+                        .action(
+                            Button::new("schema-open-overview", "Open Overview").on_click(
+                                cx.listener(|shell, _, _, cx| {
+                                    shell.select_tab(DatabaseTab::Overview, cx)
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        ),
+        _ => Some(
+            div()
+                .debug_selector(|| "schema-counting".into())
+                .child(InlineProgress::new("schema-progress", COUNTING))
+                .into_any_element(),
+        ),
+    };
+    if let Some(waiting) = waiting {
+        return super::placeholder_element(waiting);
+    }
+
+    let total = tab.rows().len();
+    let shown = tab.visible().len();
+    let choices = owners(tab.rows());
+    let current = tab.owner_filter.clone();
+    let filter_text = match &current {
+        Some(name) => choices
+            .iter()
+            .find(|o| o.name() == name)
+            .map_or_else(|| name.clone(), |o| o.display()),
+        None => "All labels and types".to_owned(),
+    };
+    let entity = cx.entity().downgrade();
+    let all = ListRow::new("schema-owner-all", "All labels and types")
+        .selected(current.is_none())
+        .on_click(cx.listener(move |shell, _, _, cx| state::set_owner_filter(shell, id, None, cx)));
+    let rows = choices.into_iter().enumerate().map(|(at, owner)| {
+        let name = owner.name().to_owned();
+        let selected = current.as_deref() == Some(name.as_str());
+        let lead = match owner.entity() {
+            relatitor_core::catalog::EntityKind::Node => Icon::Tag,
+            relatitor_core::catalog::EntityKind::Relationship => Icon::Route,
+        };
+        ListRow::new(("schema-owner", at), owner.display())
+            .icon(lead)
+            .selected(selected)
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                state::set_owner_filter(shell, id, Some(name.clone()), cx)
+            }))
+    });
+    let filter = div().debug_selector(|| "schema-owner-filter".into()).child(
+        Popover::new("schema-owner-filter", tab.owner_open)
+            .trigger(
+                Pill::new("schema-owner-pill", filter_text)
+                    .icon(Icon::Filter)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(tab) = shell.schema.get_mut(id) {
+                            tab.owner_open = !tab.owner_open;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .content(
+                popover_panel(&theme)
+                    .id("schema-owner-list")
+                    .debug_selector(|| "schema-owner-list".into())
+                    .w(px(260.))
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .child(SectionCaption::new("Label or relationship type"))
+                    .child(all)
+                    .children(rows),
+            )
+            .on_dismiss(move |_, cx| {
+                entity
+                    .update(cx, |shell, cx| {
+                        if let Some(tab) = shell.schema.get_mut(id) {
+                            tab.owner_open = false;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+    );
+
+    let notice = tab.notice.map(|words| {
+        SMALL
+            .apply(div())
+            .debug_selector(|| "schema-notice".into())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            // A refusal carries its icon and its words, not colour alone.
+            .child(
+                div()
+                    .text_color(theme.warn)
+                    .child(icon(Icon::Clock).size(px(14.))),
+            )
+            .child(words)
+    });
+
+    let toolbar = div()
+        .debug_selector(|| "schema-toolbar".into())
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(8.))
+        .border_b_1()
+        .border_color(theme.line)
+        .child(filter)
+        .child(
+            div()
+                .debug_selector(|| "schema-search".into())
+                .w(px(280.))
+                .child(tab.search.clone()),
+        )
+        .child(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "schema-count".into())
+                .text_color(theme.muted)
+                .child(count_line(shown, total)),
+        )
+        .children(notice);
+
+    let body = if total == 0 {
+        super::placeholder_element(
+            EmptyState::new(Icon::Table, "No properties")
+                .message("No label or relationship type in this database has a property.")
+                .into_any_element(),
+        )
+    } else if shown == 0 {
+        super::placeholder_element(
+            EmptyState::new(Icon::Search, "No property matches")
+                .message("Change the filter or the search.")
+                .into_any_element(),
+        )
+    } else {
+        table::table(id, tab, cx)
+    };
+
+    div()
+        .id("schema")
+        .debug_selector(|| "schema".into())
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(toolbar)
+        .child(div().flex_1().min_h_0().child(body))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests;

@@ -4,6 +4,8 @@
 // - Event.startsAt  ZONED DATETIME in eight named time zones
 // - Event.reported  a date stored as text ('2024-01-08')
 // - Event.year      an integer year
+// - Event.code      mixed types: an integer (year * 100 + month) in even
+//                   months, a string ('EV-' and the event id) in odd ones
 // - Event.url       a URL
 // - Event.summary   long text (over 500 characters)
 // - Place.location  POINT (WGS-84) in eight countries, with a point index
@@ -46,6 +48,7 @@ CREATE (:Event {
   startsAt: datetime({year: y, month: mo, day: d, hour: 9 + m % 8, minute: (m * 5) % 60, timezone: tz}),
   reported: toString(date({year: y, month: mo, day: d}) + duration({days: 7})),
   year: y,
+  code: CASE WHEN mo % 2 = 0 THEN y * 100 + mo ELSE 'EV-' + toString(m) END,
   url: 'https://example.org/events/' + toString(m),
   summary: 'This is a deliberately long summary for event ' + toString(m) + '. '
     + 'It exists so that a table can show that long text is folded rather than drawn in full, '

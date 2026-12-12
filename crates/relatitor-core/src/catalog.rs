@@ -36,10 +36,13 @@ mod findings;
 mod headline;
 mod load;
 mod model;
+mod profile;
 mod state;
 
 #[cfg(test)]
 mod overview_tests;
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +57,12 @@ pub use load::CATALOG_TIMEOUT;
 pub use model::{
     CatalogSource, ColdCatalog, ConstraintEntry, ConstraintKind, Count, EntityKind, IndexEntry,
     IndexKind, LabelEntry, PropertyEntry, RelationshipTypeEntry,
+};
+pub use profile::{
+    DISTINCT_CAP, Mark, Owner, PROFILE_SAMPLE, PROFILE_VECTOR_SAMPLE, Profile, PropertyRow,
+    TEXT_SAMPLE, VectorProfile, base_type, base_types, filter_rows, marks_with, owners, profile,
+    profile_details, profile_options, profile_statements, property_rows, range_text, reads_as_date,
+    share_text, vector_profile,
 };
 pub use state::CatalogState;
 
