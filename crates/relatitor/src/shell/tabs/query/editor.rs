@@ -82,9 +82,12 @@ impl Completion {
 }
 
 /// Gives database `id`'s editor what completion offers now, if its Query tab
-/// exists and the source changed. Cheap enough to run before every frame.
+/// exists and the source changed. First it asks the Overview to load the
+/// catalog for the labels, types and properties, if it has not loaded for
+/// the session's snapshot (issue #226). Cheap enough to run before every
+/// frame.
 pub fn sync(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    ensure_catalog(shell, id, cx);
+    crate::shell::tabs::ensure_catalog(shell, id, cx);
     let (Some(db), Some(tab)) = (shell.route().workspace().get(id), shell.query.get(id)) else {
         return;
     };
@@ -110,14 +113,6 @@ pub fn sync(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     editor.update(cx, |editor, cx| {
         editor.set_completion_source(Some(Arc::new(source)), cx)
     });
-}
-
-/// Makes sure the catalog of database `id` is loading or loaded, for the
-/// labels, types and properties. A stand-in until the Overview offers this
-/// to other tabs (issue #197); until then the catalog is the one the
-/// Overview loaded, which it does when a database opens on it.
-fn ensure_catalog(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let _ = (shell, id, cx);
 }
 
 #[cfg(test)]
