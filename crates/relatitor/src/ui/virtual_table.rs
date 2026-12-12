@@ -21,8 +21,11 @@
 //! Headers (issue #25): a column can carry a second, muted line under its title
 //! ([`Column::subtitle`], the engine's type in a result table). With
 //! [`VirtualTable::on_header_click`] a header is a button, and
-//! [`VirtualTable::sorted`] draws the sort indicator on one column; sorting
-//! itself is the owner's. With [`VirtualTable::on_resize`] each header has a
+//! [`VirtualTable::sorted`] draws the sort indicator on one column, an up or
+//! down chevron in the text colour, and draws that column's title in the text
+//! colour too; sorting itself is the owner's. Header text that does not fit is
+//! clipped at its end, never at its start: the type ends in an ellipsis
+//! (issue #313). With [`VirtualTable::on_resize`] each header has a
 //! drag handle at its right edge, and the owner is told the new width, never
 //! less than [`MIN_RESIZE_WIDTH`] ([`resized_width`]). The owner keeps the
 //! widths and passes them back in the columns.
@@ -219,22 +222,49 @@ impl VirtualTable {
     }
 }
 
-/// The sort indicator: a chevron pointing down for descending, up for
-/// ascending.
-fn sort_indicator(direction: SortDirection) -> impl IntoElement {
+/// How wide the sort mark is, in logical pixels.
+pub const SORT_MARK_SIZE: f32 = 12.;
+
+/// The gap between a header's titles and its sort mark, in logical pixels.
+pub const SORT_MARK_GAP: f32 = 4.;
+
+/// The sort mark: the chevron from the icon set, pointing down for descending
+/// and up for ascending, in the text colour. An svg paints only with a text
+/// colour of its own, so the colour is set here (issue #313).
+fn sort_mark(direction: SortDirection, theme: &Theme) -> gpui::Svg {
     let turn = match direction {
         SortDirection::Ascending => 0.5,
         SortDirection::Descending => 0.,
     };
+    svg()
+        .path(Icon::ChevronDown.path())
+        .size(px(SORT_MARK_SIZE))
+        .flex_none()
+        .text_color(theme.text)
+        .with_transformation(Transformation::rotate(percentage(turn)))
+}
+
+/// The sort indicator: the [`sort_mark`] in a box the tests can find.
+fn sort_indicator(direction: SortDirection, theme: &Theme) -> impl IntoElement {
     div()
         .flex_none()
+        .flex()
+        .items_center()
         .debug_selector(move || format!("sorted-{}", direction.word()))
-        .child(
-            svg()
-                .path(Icon::ChevronDown.path())
-                .size(px(12.))
-                .with_transformation(Transformation::rotate(percentage(turn))),
-        )
+        .child(sort_mark(direction, theme))
+}
+
+/// One line of a header: as wide as the titles, clipping what does not fit at
+/// its end. In a column that lines up at the end, a spacer before the text
+/// pushes it to the end while it fits and shrinks to nothing when it does not,
+/// so text never runs past the start edge.
+fn header_line(align_end: bool) -> Div {
+    div()
+        .flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .when(align_end, |this| this.child(div().flex_1()))
 }
 
 /// What a header does besides showing its title.
@@ -253,29 +283,43 @@ fn header_cell(
     parts: HeaderParts,
     theme: &Theme,
 ) -> AnyElement {
+    // The title is letter-spaced, one box per character (see
+    // `TypeStyle::text`), so it cannot end in an ellipsis: it keeps its whole
+    // width and the line clips it at the end. The default width leaves room
+    // for it (`relatitor_core::result::table::header_width`). The type is one
+    // run of text and ends in an ellipsis when it does not fit.
+    let title = div()
+        .flex_none()
+        .debug_selector(move || format!("table-header-title-{col}"))
+        .when(parts.sorted.is_some(), |this| this.text_color(theme.text))
+        .child(CAPTION.text(column.title.clone()));
     let titles = div()
         .flex()
         .flex_col()
+        .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .when(column.align_end, |this| this.items_end())
-        .child(CAPTION.text(column.title.clone()))
+        .child(header_line(column.align_end).child(title))
         .when_some(column.subtitle.clone(), |this, subtitle| {
             this.child(
-                SMALL
-                    .apply(div())
-                    .font_family(MONO.face.family())
-                    .text_color(theme.muted)
-                    .whitespace_nowrap()
-                    .child(subtitle),
+                header_line(column.align_end).child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(move || format!("table-header-type-{col}"))
+                        .min_w_0()
+                        .font_family(MONO.face.family())
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(subtitle),
+                ),
             )
         });
     let body = cell(column)
         .h_full()
-        .gap(px(4.))
+        .gap(px(SORT_MARK_GAP))
         .child(titles)
         .when_some(parts.sorted, |this, direction| {
-            this.child(sort_indicator(direction))
+            this.child(sort_indicator(direction, theme))
         });
     let text = theme.text;
     let handle_hover = theme.line_strong;
@@ -463,6 +507,40 @@ mod tests {
         let typed = Column::new("n", px(80.)).subtitle("INTEGER");
         assert_eq!(typed.subtitle.as_deref(), Some("INTEGER"));
         assert_eq!(Column::new("n", px(80.)).subtitle, None);
+    }
+
+    #[gpui::test]
+    fn the_sort_mark_is_painted_in_the_text_colour(cx: &mut TestAppContext) {
+        // An svg with no text colour of its own is not painted (issue #313).
+        for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let theme = cx.update(|cx| {
+                theme::init_for_tests(choice, cx);
+                cx.theme().clone()
+            });
+            for direction in [SortDirection::Ascending, SortDirection::Descending] {
+                let mut mark = sort_mark(direction, &theme);
+                assert_eq!(
+                    mark.style().text.color,
+                    Some(gpui::Hsla::from(theme.text)),
+                    "{choice:?} {direction:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_header_widths_in_the_core_match_the_typography() {
+        use relatitor_core::result::table::{
+            HEADER_PADDING, HEADER_TITLE_CHAR_WIDTH, HEADER_TYPE_CHAR_WIDTH, SORT_MARK_ROOM,
+        };
+        // Fira Code's advance is 0.6 em; the caption adds its tracking.
+        // Within a rounding error: 0.6 and 0.7 are not exact in f32.
+        const ROUNDING: f32 = 1e-4;
+        const { assert!(CAPTION.size * (0.6 + CAPTION.tracking) <= HEADER_TITLE_CHAR_WIDTH + ROUNDING) };
+        const { assert!(SMALL.size * 0.6 <= HEADER_TYPE_CHAR_WIDTH + ROUNDING) };
+        assert_eq!(MONO.face, CAPTION.face);
+        assert_eq!(CELL_PADDING * 2., HEADER_PADDING);
+        assert_eq!(SORT_MARK_SIZE + SORT_MARK_GAP, SORT_MARK_ROOM);
     }
 
     const COLUMNS: usize = 20;

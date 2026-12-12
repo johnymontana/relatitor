@@ -373,6 +373,165 @@ fn a_header_click_sorts_and_a_second_reverses(cx: &mut TestAppContext) {
     assert!(first.starts_with("(:Person {name: \"Grace\"})"), "{first}");
 }
 
+/// The debug selectors of the header of column 0 or 1: the header, its title
+/// and its type.
+fn header_selectors(col: usize) -> [&'static str; 3] {
+    match col {
+        0 => [
+            "table-header-0",
+            "table-header-title-0",
+            "table-header-type-0",
+        ],
+        1 => [
+            "table-header-1",
+            "table-header-title-1",
+            "table-header-type-1",
+        ],
+        _ => unreachable!("only two columns are checked"),
+    }
+}
+
+/// Checks that the header of `col` shows its title and type whole, inside its
+/// padding, the title above the type, and, when `mark` is drawn, both before
+/// the mark without touching it. In a column lined up at the end, both lines
+/// end together. Bounds only, never text widths, so it holds on every
+/// platform (issue #313).
+fn assert_header_whole(
+    col: usize,
+    mark: Option<&'static str>,
+    align_end: bool,
+    cx: &mut VisualTestContext,
+) {
+    use crate::ui::virtual_table::{CELL_PADDING, SORT_MARK_GAP};
+    const TOLERANCE: f32 = 0.5;
+    let [header, title, kind] = header_selectors(col);
+    let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    };
+    let header = bounds(header, cx);
+    let title = bounds(title, cx);
+    let kind = bounds(kind, cx);
+    let start = f32::from(header.left()) + CELL_PADDING;
+    let mut end = f32::from(header.right()) - CELL_PADDING;
+    if let Some(mark) = mark {
+        let mark = bounds(mark, cx);
+        assert!(
+            f32::from(mark.left()) >= start - TOLERANCE
+                && f32::from(mark.right()) <= end + TOLERANCE,
+            "column {col}: the mark {mark:?} is outside the header {header:?}"
+        );
+        assert!(mark.top() >= header.top() && mark.bottom() <= header.bottom());
+        end = f32::from(mark.left()) - SORT_MARK_GAP;
+    }
+    for (what, line) in [("title", title), ("type", kind)] {
+        assert!(
+            f32::from(line.left()) >= start - TOLERANCE,
+            "column {col}: the {what} {line:?} starts before the header {header:?}"
+        );
+        assert!(
+            f32::from(line.right()) <= end + TOLERANCE,
+            "column {col}: the {what} {line:?} runs past {end} in {header:?}"
+        );
+        assert!(line.top() >= header.top() && line.bottom() <= header.bottom());
+    }
+    // The title is drawn at its full width and clipped by its line, so being
+    // inside is being whole. The type shrinks to its line and ends in an
+    // ellipsis when it does not fit, so it is whole only with room to spare.
+    assert!(
+        f32::from(kind.size.width) + TOLERANCE < end - start,
+        "column {col}: the type {kind:?} fills its line ({start}..{end}) and may be cut"
+    );
+    assert!(f32::from(title.bottom()) <= f32::from(kind.top()) + TOLERANCE);
+    if align_end {
+        assert!(
+            (f32::from(title.right()) - f32::from(kind.right())).abs() <= TOLERANCE,
+            "column {col}: {title:?} and {kind:?} do not end together"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_sorted_header_shows_its_direction_and_its_text_whole(cx: &mut TestAppContext) {
+    let result = result_of(
+        &[("r", ColumnType::Relationship), ("n", ColumnType::Integer)],
+        vec![
+            vec![knows(10, 1, 2), Value::Integer(1)],
+            vec![knows(11, 2, 3), Value::Integer(5)],
+        ],
+    );
+    let (_harness, table, _id, cx) = show(cx, result);
+    // Unsorted: no mark, and both headers whole.
+    assert!(!drawn("sorted-ascending", cx) && !drawn("sorted-descending", cx));
+    assert_header_whole(0, None, false, cx);
+    assert_header_whole(1, None, true, cx);
+
+    // The INTEGER column, up then down.
+    click("table-header-1", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((1, SortDirection::Ascending))
+    );
+    assert!(drawn("sorted-ascending", cx) && !drawn("sorted-descending", cx));
+    assert_header_whole(1, Some("sorted-ascending"), true, cx);
+    assert_header_whole(0, None, false, cx);
+
+    click("table-header-1", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((1, SortDirection::Descending))
+    );
+    assert!(drawn("sorted-descending", cx) && !drawn("sorted-ascending", cx));
+    assert_header_whole(1, Some("sorted-descending"), true, cx);
+
+    // The RELATIONSHIP column, up then down.
+    click("table-header-0", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((0, SortDirection::Ascending))
+    );
+    assert_header_whole(0, Some("sorted-ascending"), false, cx);
+    assert_header_whole(1, None, true, cx);
+    click("table-header-0", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((0, SortDirection::Descending))
+    );
+    assert_header_whole(0, Some("sorted-descending"), false, cx);
+}
+
+#[gpui::test]
+fn a_narrowed_header_cuts_its_text_at_the_end_not_the_start(cx: &mut TestAppContext) {
+    let result = result_of(
+        &[
+            ("relation", ColumnType::Relationship),
+            ("count", ColumnType::Integer),
+        ],
+        vec![vec![knows(10, 1, 2), Value::Integer(1)]],
+    );
+    let (_harness, table, _id, cx) = show(cx, result);
+    click("table-header-1", Modifiers::none(), cx);
+    table.update(cx, |t, cx| {
+        t.resize(0, px(48.), cx);
+        t.resize(1, px(48.), cx);
+    });
+    cx.run_until_parked();
+    use crate::ui::virtual_table::CELL_PADDING;
+    for col in [0, 1] {
+        let [header, title, kind] = header_selectors(col);
+        let header = cx.debug_bounds(header).unwrap();
+        for line in [title, kind] {
+            let line = cx.debug_bounds(line).unwrap();
+            // Too narrow to fit, but nothing starts before the padding.
+            assert!(
+                f32::from(line.left()) >= f32::from(header.left()) + CELL_PADDING - 0.5,
+                "column {col}: {line:?} starts before {header:?}"
+            );
+        }
+    }
+    assert!(drawn("sorted-ascending", cx));
+}
+
 #[gpui::test]
 fn resizing_keeps_the_new_width(cx: &mut TestAppContext) {
     let (_harness, table, _id, cx) = show(cx, people());
