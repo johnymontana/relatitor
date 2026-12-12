@@ -12,7 +12,7 @@ The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is bu
 
 What the app does today: it opens the shell with empty states that name the milestone each screen arrives in, and the Query tab shows a small sample graph. It does not open a database yet; the core can, and its tests do. The graph surface is hosted on macOS only. Windows and Linux build and pass the tests in CI and draw a labelled placeholder where the graph goes; the app has not been run on them.
 
-Work left open by M0 is in issues #107 (fixture tests in CI), #119 (hands-on input pass on macOS), #120 (copy, paste and undo in in-page text fields), #121 (popover and context menu faults over the graph), #122 (self-test robustness) and #123 (review nits). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
+Work left open by M0 is in issues #107 (fixture tests in CI), #119 (what is left of the hands-on input pass on macOS), #120 (copy, paste and undo in in-page text fields), #121 (popover and context menu faults over the graph), #122 (self-test robustness) and #123 (review nits). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
 
 The graph surface prototype is still in `spikes/nvl-gpui-desktop`, as a record. The app's graph surface is in `crates/relatitor/src/graph/` and `crates/relatitor/web/`.
 

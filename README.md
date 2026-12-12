@@ -15,7 +15,7 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 
 | Platform | State |
 |---|---|
-| macOS | Builds, runs and hosts the graph surface. Checked by the self-test and probes, which use events made inside the app. A pass with a real keyboard, pointer and trackpad is issue #119 |
+| macOS | Builds, runs and hosts the graph surface. Checked by the self-test and probes, which use events made inside the app, and by a first pass with keys and pointer events from outside it. What that pass could not check is in issue #119 |
 | Windows | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
 | Linux | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
 | Web | Not started (M6) |

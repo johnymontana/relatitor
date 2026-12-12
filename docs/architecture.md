@@ -206,7 +206,7 @@ Today Control counts as a command key on every platform, so a Ctrl key bound in 
 
 #### Results
 
-How each was checked: **unit**: GPUI's headless test platform with a real `NativeView` (`cargo test`, every platform). **in-process**: `relatitor --selftest` posts NSEvents to the app's own event queue, so AppKit routes them as it routes a key from the keyboard once it reaches the app, but they are not keyboard input and no input method is involved. **DOM**: a key event made inside the page, which proves nothing about AppKit. Nothing here was checked with a real keyboard, pointer or trackpad; the hands-on checklist below is for that.
+How each was checked: **unit**: GPUI's headless test platform with a real `NativeView` (`cargo test`, every platform). **in-process**: `relatitor --selftest` posts NSEvents to the app's own event queue, so AppKit routes them as it routes a key from the keyboard once it reaches the app, but they are not keyboard input and no input method is involved. **DOM**: a key event made inside the page, which proves nothing about AppKit. None of these three is input from outside the app. The hands-on results below record a pass with keys and pointer events sent from outside it.
 
 | Check | Result | How |
 |---|---|---|
@@ -219,15 +219,15 @@ How each was checked: **unit**: GPUI's headless test platform with a real `Nativ
 | Cmd-C in an in-page text field | Does not work: no `beforecopy` or `copy` event. Same path as Cmd-Z. Checked with a collapsed caret so the clipboard was not touched | in-process |
 | Cmd-V in an in-page text field | Does not work: no `paste` event. The self-test cancels any paste, so the clipboard is never read | in-process |
 | Right click on the graph | Works: the page reports `contextMenu`; no WebKit menu | in-process |
-| Input methods (dead keys, Pinyin, Japanese) in an in-page text field | Not checked: an input method cannot be driven without changing the system's input source. Hands-on | |
-| Trackpad pinch on the graph | Not checked: AppKit has no public way to make a magnify gesture event. Hands-on | |
-| Cmd-C, Cmd-V, Cmd-Z with real keys | Not checked by a person yet. Hands-on | |
+| Input methods (dead keys, Pinyin, Japanese) in an in-page text field | A dead key works (hands-on results, row 8). Pinyin and Japanese are not checked | hands-on |
+| Trackpad pinch on the graph | Not checked: neither AppKit nor the hands-on pass could make a magnify gesture. Needs a person | |
+| Cmd-C, Cmd-V, Cmd-Z with keys from outside the app | Do not work, the same as in-process (hands-on results, rows 6 and 7) | hands-on |
 
 The likely cause of the Cmd-Z, Cmd-C and Cmd-V result is that WKWebView turns these keys into editing commands through the app's Edit menu, and the app has no Edit menu yet; GPUI only offers the key to the view. ADR-0010 already says text entry in the page needs its own copy, paste and undo before the inline editor ships. That work is issue #120. GPUI dispatching an unused Command key twice is harmless while nothing is bound to it, and is noted for the gpui upgrade review.
 
 #### Hands-on checklist
 
-Needs a person at a Mac, with the window frontmost. This pass is issue #119, which also covers the popup probe and the shell. Build the web bundle first (see AGENTS.md), then run:
+Needs the window frontmost. This pass is issue #119, which also covers the popup probe and the shell. The first pass is recorded under "Hands-on results" below. Build the web bundle first (see AGENTS.md), then run:
 
 ```sh
 cargo run -p relatitor -- --key-probe
@@ -248,7 +248,60 @@ The left panel says which side has the keyboard and logs what GPUI received (`KE
 | 9 | Right click a node, then empty canvas | GPUI log: `page contextMenu ... target Some(Node ...)`, then `target None`. No WebKit menu |
 | 10 | Pinch on the trackpad over the graph | Record whether the graph zooms. NVL zooms on scroll; a pinch may do nothing |
 
-Record each result here, as works, does not work, or not checked with the reason.
+Record each result below, as works, does not work, or not checked with the reason.
+
+#### Hands-on results, 2026-12-11
+
+Issue #119. Run on macOS 26.7 from main at `548e4e8`, in the light theme, with the window frontmost on an external display. Keys and pointer events were sent by a desktop-control tool at the system level, so they reached the app through the window server, as input from outside it. That is closer to a person than the probes' own events, but it is not a hand on a keyboard or trackpad. The tool could not send a pinch, a held key that repeats, Escape or Cmd-Q, so those are still not checked.
+
+The key probe, by checklist row:
+
+| # | Result |
+|---|---|
+| 1 | Works. The page saw Backspace and sent `unhandledKey`; GPUI kept it from bindings; `ProbeErase` did not fire |
+| 2 | Works. `ProbeShortcut` fired once. The page also reported the Command key going down by itself as `unhandledKey cmd/ctrl+Meta` |
+| 3 | Works. `ProbeErase` and `ProbeShortcut` fired once each; the page saw nothing |
+| 4 | Works. `page keydown x prevented`, and nothing came back to GPUI |
+| 5 | Works. The field showed `ab`, the page logged `beforeinput` and `input`, and GPUI logged nothing |
+| 6 | Does not work, as with events made in the app. The page saw `meta+z`, nothing was undone, and GPUI logged the unused key twice |
+| 7 | Does not work, as with events made in the app. No `copy` or `paste` event, and the field did not change. GPUI logged each unused key twice |
+| 8 | Option-E then e works: `é` arrived, with `compositionstart` and `compositionend`. One GPUI line appeared, for the Option key going down by itself (`kept from bindings: alt`), and none for the text. Holding e was sent as one key down, so the accent menu is not checked. Pinyin and Japanese are not checked |
+| 9 | Works. `contextMenu` with `target Some(Node { id: "k1" })`, then `target None`. No WebKit menu appeared |
+| 10 | Not checked: the tool cannot pinch. A scroll over the graph zooms it |
+
+Found on the way: macOS autocorrection is on in the in-page text field. It offered a correction for the typed text and applied it when the field lost focus (`insertReplacementText`). In-page fields must turn autocorrection, capitalisation and spelling checks off (issue #120).
+
+The popup probe (`--popup-probe-manual`), on a second external display:
+
+| Check | Result |
+|---|---|
+| A click on the bare page reaches the page, and keys reach it after | Works |
+| A right click on the page opens the GPUI menu at that point | Works |
+| Menu: Down, Down, Enter picks item 1; the page gets no keys | Works |
+| Menu: a click on item 0 picks it and does not reach the page | Works |
+| Menu: a click on the page outside closes it | Closes it, and the page also gets the click, with `occlude()` off and on. Still a fault (issue #121) |
+| Popover: typing fills the input; a click into the input keeps focus there; the page gets no keys | Works |
+| Popover: a click on the page outside closes it and does not reach the page | Works, with `occlude()` off and on |
+| Popover covers its own trigger | Still a fault (issue #121) |
+| Tooltip shown by the app: a click on it falls through to the page | Works |
+| GPUI hover tooltip on an element off the page | Works. This was unknown before: the probe's own mouse moves do not drive GPUI hover |
+| GPUI hover tooltip on an element over the page | Works. Also unknown before |
+| Escape closes the menu and the popover | Not checked: the tool's Escape reached neither GPUI nor the page |
+| Resizing the window by its edge with a popup open | Not checked |
+
+The shell (`cargo run -p relatitor`, with the settings file backed up and put back afterwards):
+
+| Check | Result |
+|---|---|
+| Clicking tabs | Works |
+| Dragging the inspector's edge | Works; the width is saved |
+| Dragging the sidebar's edge | Works; the width is saved. The grab strip lies inside the panel only: a press one or two points to the right of the line lands on the graph and does nothing (issue #123) |
+| Dragging the window by its title bar | Works; the position is saved |
+| Double click on the title bar | Zooms the window, and a second one restores it. The graph is laid out again each time |
+| A new launch restores position, size and both panel widths | Works. Checked by starting a second copy of the app from the saved file, not by quitting and starting again |
+| Closing the last window | Ends the process |
+| Cmd-Q | Not checked: the tool does not send it |
+| The theme follows the system while set to Auto | Not checked: it needs the system appearance changed |
 
 ## From question to valid Cypher (ADR-0032)
 
@@ -279,9 +332,9 @@ Settled by the owner on 2026-12-11: features with no engine crate run the `relat
 
 Still open:
 
-- **Real input on macOS.** Every keyboard and popup check so far used events made inside the app. A real keyboard, pointer and trackpad, input methods, a pinch, a live resize by dragging the window edge, hover tooltips over the page and displays of different scale factors are not checked. Issue #119.
-- **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app. Needed before the inline editor. Issue #120.
-- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page. The fix for the click is decided (it only closes the menu) and not built. Issue #121.
+- **Real input on macOS.** A first pass with keys and pointer events from outside the app is done ("Hands-on results" above): plain keys, Command shortcuts, a dead key, right click, the menu, the popover, hover tooltips over the page, and the shell's edges, title bar and saved layout work. Still not checked, because they need a person: Escape on a menu and a popover, a trackpad pinch, the accent menu from a held key, Pinyin and Japanese input, Cmd-Q, a live resize by dragging the window edge with a popup open, the live theme switch, and displays of different scale factors. Issue #119.
+- **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app and with keys from outside it. macOS autocorrection is also on in such a field. Needed before the inline editor. Issue #120.
+- **Popups over the graph.** An open popover covers its own trigger, and a click on the page that closes a context menu also reaches the page; both are confirmed with a pointer from outside the app. The fix for the click is decided (it only closes the menu) and not built. Issue #121.
 - **Self-test robustness.** With another app in front the self-test can fail (exit 5 or 11); with the screen locked it times out. Issue #122.
 - **Fixture tests in CI.** They need the `relate` CLI, which CI does not have, so they skip there. Issue #107.
 - **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them. M1 is verified on macOS only, and the Windows host is M2 (ADR-0050).
