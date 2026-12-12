@@ -98,7 +98,16 @@ fn every_shortcut_has_a_modifier_so_none_needs_a_context() {
                 binding.action().name()
             );
         }
-        assert!(binding.predicate().is_none());
+        // A command shortcut may also be scoped to a component's key context,
+        // as Cmd-C is to a result table (issue #25). Only those that are scoped
+        // there have a predicate.
+        if binding.predicate().is_some() {
+            assert_eq!(
+                binding.action().name(),
+                "result_table::CopySelection",
+                "only the result table's copy is scoped"
+            );
+        }
     }
 }
 

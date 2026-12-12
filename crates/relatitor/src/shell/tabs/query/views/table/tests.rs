@@ -1,0 +1,663 @@
+//! The Table view, headless (issue #25). No graph surface is made
+//! (`SurfacePolicy::Never`), no file dialog opens, and the clipboard is the
+//! test platform's, so these run on every platform in CI.
+//!
+//! Most tests draw a [`ResultTable`] built in memory beside a shell whose
+//! database is only begun opening (no store), so they need no fixture. One
+//! test runs a statement on a copy of the `basic.rl` fixture through the Query
+//! tab; it skips with a message when the fixtures are not built, unless
+//! `RELATITOR_REQUIRE_FIXTURES=1` (CI sets it).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Entity, Modifiers, Render, TestAppContext, VisualTestContext, Window, div, point, px, size,
+};
+use relatitor_core::query::RunKind;
+use relatitor_core::result::table::SortDirection;
+use relatitor_core::result::{
+    Column, ColumnType, Map, Node, QueryKind, Relationship, ResultSet, Timings, Value,
+};
+use relatitor_core::settings::ThemeChoice;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, Selected, ShellLayout,
+};
+
+use super::export::{ExportFormat, contents, outcome_message, write};
+use super::*;
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::tabs::query::ResultView;
+use crate::shell::{SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+/// A window with a shell (not drawn) and the table under test (drawn).
+struct Harness {
+    shell: Entity<Shell>,
+    table: Option<Entity<ResultTable>>,
+}
+
+impl Render for Harness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(1000.))
+            .h(px(600.))
+            .flex()
+            .flex_col()
+            .children(self.table.clone())
+    }
+}
+
+fn result_of(columns: &[(&str, ColumnType)], rows: Vec<Vec<Value>>) -> ResultSet {
+    let n = rows.len() as u64;
+    ResultSet {
+        columns: columns
+            .iter()
+            .map(|(name, column_type)| Column {
+                name: (*name).to_owned(),
+                column_type: column_type.clone(),
+            })
+            .collect(),
+        rows,
+        truncated: false,
+        kept_rows: n,
+        total_rows: n,
+        query_kind: QueryKind::Read,
+        timings: Timings::default(),
+        plan: None,
+        notifications: Vec::new(),
+    }
+}
+
+fn node(id: i64, label: &str, name: &str) -> Value {
+    let mut properties = Map::new();
+    properties.insert("name".into(), Value::String(name.into()));
+    Value::Node(Node {
+        id,
+        labels: vec![label.into()],
+        properties,
+    })
+}
+
+fn knows(id: i64, start: i64, end: i64) -> Value {
+    Value::Relationship(Relationship {
+        id,
+        start,
+        end,
+        rel_type: "KNOWS".into(),
+        properties: Map::new(),
+    })
+}
+
+/// Draws a table of `result` beside a shell with one database, begun opening.
+fn show(
+    cx: &mut TestAppContext,
+    result: ResultSet,
+) -> (
+    Entity<Harness>,
+    Entity<ResultTable>,
+    DatabaseId,
+    &mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (harness, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| {
+            Shell::new(
+                ShellLayout::default(),
+                None,
+                SurfacePolicy::Never,
+                window,
+                cx,
+            )
+        });
+        Harness { shell, table: None }
+    });
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let shell = harness.read_with(cx, |h, _| h.shell.clone());
+    let id = shell.update(cx, |s, _| {
+        s.route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path(Path::new("not-opened.rl")))
+    });
+    let table = harness.update(cx, |h, cx| {
+        let weak = h.shell.downgrade();
+        let table = cx.new(|cx| ResultTable::new(Arc::new(result), id, weak, cx));
+        h.table = Some(table.clone());
+        cx.notify();
+        table
+    });
+    cx.run_until_parked();
+    (harness, table, id, cx)
+}
+
+fn shell_of(harness: &Entity<Harness>, cx: &mut VisualTestContext) -> Entity<Shell> {
+    harness.read_with(cx, |h, _| h.shell.clone())
+}
+
+fn click(selector: &'static str, modifiers: Modifiers, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), modifiers);
+    cx.run_until_parked();
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// Ada knows Grace; Alan has no friend; a company.
+fn people() -> ResultSet {
+    result_of(
+        &[
+            ("p", ColumnType::Node),
+            ("r", ColumnType::Relationship),
+            ("age", ColumnType::Integer),
+        ],
+        vec![
+            vec![
+                node(1, "Person", "Ada"),
+                knows(10, 1, 2),
+                Value::Integer(36),
+            ],
+            vec![node(2, "Person", "Grace"), Value::Null, Value::Integer(85)],
+            vec![node(3, "Company", "Acme"), Value::Null, Value::Null],
+            vec![node(4, "Person", "Alan"), Value::Null, Value::Integer(41)],
+        ],
+    )
+}
+
+#[gpui::test]
+fn nodes_draw_chips_and_a_chip_click_selects_the_node(cx: &mut TestAppContext) {
+    let (harness, table, id, cx) = show(cx, people());
+    let shell = shell_of(&harness, cx);
+    for selector in ["chip-0-0", "chip-1-0", "chip-2-0", "chip-0-1"] {
+        assert!(drawn(selector, cx), "{selector} is a chip");
+    }
+    assert!(!drawn("chip-0-2", cx), "an integer is not a chip");
+
+    click("chip-1-0", Modifiers::none(), cx);
+    let selection = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).and_then(|db| db.selection().cloned())
+    });
+    assert_eq!(selection, Some(Selected::Node("2".into())));
+    // The chip's cell is the table's selection too.
+    assert_eq!(
+        table.read_with(cx, |t, _| t.selection.clone()),
+        TableSelection::Cell { row: 1, column: 0 }
+    );
+
+    click("chip-0-1", Modifiers::none(), cx);
+    let selection = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).and_then(|db| db.selection().cloned())
+    });
+    assert_eq!(selection, Some(Selected::Relationship("10".into())));
+}
+
+#[gpui::test]
+fn an_empty_result_keeps_its_columns_and_types(cx: &mut TestAppContext) {
+    let empty = result_of(
+        &[("name", ColumnType::Any), ("born", ColumnType::Date)],
+        Vec::new(),
+    );
+    let (_harness, table, _id, cx) = show(cx, empty);
+    assert!(drawn("table-header-0", cx));
+    assert!(drawn("table-header-1", cx));
+    assert!(drawn("table-no-rows", cx), "No rows is said");
+    assert!(!drawn("cell-0-0", cx));
+    let columns = table.read_with(cx, |t, _| t.columns());
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0].title.as_ref(), "name");
+    assert_eq!(columns[0].subtitle.as_deref(), Some("ANY"));
+    assert_eq!(columns[1].subtitle.as_deref(), Some("DATE"));
+}
+
+#[gpui::test]
+fn copying_a_cell_and_rows_puts_tsv_on_the_clipboard(cx: &mut TestAppContext) {
+    let result = result_of(
+        &[("name", ColumnType::String), ("age", ColumnType::Integer)],
+        vec![
+            vec![Value::String("Ada\tL".into()), Value::Integer(36)],
+            vec![Value::String("Grace".into()), Value::Null],
+            vec![Value::String("Alan".into()), Value::Integer(41)],
+        ],
+    );
+    let (harness, table, _id, cx) = show(cx, result);
+    let shell = shell_of(&harness, cx);
+
+    // Nothing selected: Cmd-C copies nothing.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    table.update(cx, |t, cx| t.copy(false, cx));
+    assert_eq!(clipboard(cx).as_deref(), Some("before"));
+
+    // A cell: its bare text, through the action in the table's key context.
+    click("cell-0-0", Modifiers::none(), cx);
+    cx.dispatch_action(CopySelection);
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("Ada\tL"));
+    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    assert_eq!(
+        message.map(|m| m.text.to_string()).as_deref(),
+        Some("Copied 1 cell")
+    );
+
+    // Rows: Shift-click selects from the cell clicked to this row.
+    click("cell-2-1", Modifiers::shift(), cx);
+    cx.dispatch_action(CopySelection);
+    cx.run_until_parked();
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("name\tage\nAda\\tL\t36\nGrace\t\nAlan\t41\n")
+    );
+
+    // Cmd-click (Ctrl-click) takes a row out.
+    let secondary = if cfg!(target_os = "macos") {
+        Modifiers::command()
+    } else {
+        Modifiers::control()
+    };
+    click("cell-1-0", secondary, cx);
+    cx.dispatch_action(CopySelection);
+    cx.run_until_parked();
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("name\tage\nAda\\tL\t36\nAlan\t41\n")
+    );
+
+    // The Copy button copies the selection; with none, every row.
+    table.update(cx, |t, cx| {
+        t.selection = TableSelection::None;
+        t.copy(true, cx);
+    });
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("name\tage\nAda\\tL\t36\nGrace\t\nAlan\t41\n")
+    );
+}
+
+#[gpui::test]
+fn the_copy_shortcut_is_bound_in_the_table_context(cx: &mut TestAppContext) {
+    let result = result_of(&[("n", ColumnType::Integer)], vec![vec![Value::Integer(7)]]);
+    let (_harness, _table, _id, cx) = show(cx, result);
+    click("cell-0-0", Modifiers::none(), cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("7"));
+}
+
+#[gpui::test]
+fn a_header_click_sorts_and_a_second_reverses(cx: &mut TestAppContext) {
+    let (_harness, table, _id, cx) = show(cx, people());
+    assert_eq!(table.read_with(cx, |t, _| t.order.to_vec()), [0, 1, 2, 3]);
+
+    click("table-header-2", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((2, SortDirection::Ascending))
+    );
+    // 36, 41, 85, then null.
+    assert_eq!(table.read_with(cx, |t, _| t.order.to_vec()), [0, 3, 1, 2]);
+    assert!(drawn("sorted-ascending", cx));
+
+    click("table-header-2", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.sort),
+        Some((2, SortDirection::Descending))
+    );
+    assert_eq!(table.read_with(cx, |t, _| t.order.to_vec()), [1, 3, 0, 2]);
+    assert!(drawn("sorted-descending", cx));
+
+    // The selection stays with its row, and copying follows the order shown.
+    click("cell-0-2", Modifiers::none(), cx);
+    assert_eq!(
+        table.read_with(cx, |t, _| t.selection.clone()),
+        TableSelection::Cell { row: 1, column: 2 }
+    );
+    table.update(cx, |t, cx| {
+        t.selection = TableSelection::None;
+        t.copy(true, cx);
+    });
+    let copied = clipboard(cx).unwrap();
+    let first = copied.lines().nth(1).unwrap();
+    assert!(first.starts_with("(:Person {name: \"Grace\"})"), "{first}");
+}
+
+#[gpui::test]
+fn resizing_keeps_the_new_width(cx: &mut TestAppContext) {
+    let (_harness, table, _id, cx) = show(cx, people());
+    let before = table.read_with(cx, |t, _| t.widths.to_vec());
+    assert!(drawn("table-resize-0", cx));
+    table.update(cx, |t, cx| t.resize(0, px(222.), cx));
+    cx.run_until_parked();
+    let after = table.read_with(cx, |t, _| t.widths.to_vec());
+    assert_eq!(after[0], 222.);
+    assert_eq!(after[1..], before[1..]);
+    let header = cx.debug_bounds("table-header-0").unwrap();
+    assert_eq!(header.size.width, px(222.));
+
+    // Dragging the handle: the header follows the pointer.
+    let handle = cx.debug_bounds("table-resize-0").unwrap().center();
+    cx.simulate_mouse_down(handle, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(handle.x + px(40.), handle.y),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(handle.x + px(80.), handle.y),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        point(handle.x + px(80.), handle.y),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let dragged = table.read_with(cx, |t, _| t.widths[0]);
+    assert!((dragged - 302.).abs() <= 4., "{dragged}");
+    // The release did not sort.
+    assert_eq!(table.read_with(cx, |t, _| t.sort), None);
+}
+
+#[gpui::test]
+fn ten_thousand_rows_by_twenty_columns_build_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let columns: Vec<(String, ColumnType)> = (1..=20)
+        .map(|i| (format!("c{i}"), ColumnType::Integer))
+        .collect();
+    let columns: Vec<(&str, ColumnType)> = columns
+        .iter()
+        .map(|(name, t)| (name.as_str(), t.clone()))
+        .collect();
+    let rows: Vec<Vec<Value>> = (1..=10_000_i64)
+        .map(|i| (1..=20_i64).map(|c| Value::Integer(i * c)).collect())
+        .collect();
+    let (_harness, table, _id, cx) = show(cx, result_of(&columns, rows));
+    assert_eq!(table.read_with(cx, |t, _| t.list.count()), 10_000);
+    let in_view = table
+        .read_with(cx, |t, _| t.list.visible_range())
+        .expect("fixed rows");
+    assert!(in_view.len() > 5 && in_view.len() < 40, "{in_view:?}");
+    assert!(drawn("cell-0-0", cx));
+    assert!(!drawn("cell-100-0", cx));
+    assert!(!drawn("cell-9999-0", cx));
+
+    table.update(cx, |t, cx| {
+        t.list.scroll_to(9_990);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(drawn("cell-9999-0", cx));
+    assert!(!drawn("cell-0-0", cx));
+}
+
+#[gpui::test]
+fn a_double_click_shows_a_long_value_whole_and_another_folds_it(cx: &mut TestAppContext) {
+    let long = "word ".repeat(100);
+    let result = result_of(
+        &[("text", ColumnType::String), ("n", ColumnType::Integer)],
+        vec![vec![Value::String(long), Value::Integer(1)]],
+    );
+    let (_harness, table, _id, cx) = show(cx, result);
+    let cell = cx.debug_bounds("cell-0-0").unwrap().center();
+    cx.simulate_click(cell, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: cell,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: cell,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert!(table.read_with(cx, |t, _| t.expanded.contains(&(0, 0))));
+    let tall = cx.debug_bounds("cell-0-0").unwrap();
+    assert!(tall.size.height > px(ROW_HEIGHT), "{tall:?}");
+    // A number has nothing more to show.
+    table.update(cx, |t, cx| t.toggle_expanded(0, 0, cx));
+    cx.run_until_parked();
+    assert!(table.read_with(cx, |t, _| t.expanded.is_empty()));
+}
+
+#[test]
+fn the_truncation_line_names_the_display_limit() {
+    let mut result = result_of(
+        &[("n", ColumnType::Integer)],
+        (0..1000).map(|i| vec![Value::Integer(i)]).collect(),
+    );
+    assert_eq!(truncation_line(&result), None);
+    result.truncated = true;
+    result.total_rows = 52_310;
+    let line = truncation_line(&result).unwrap();
+    assert_eq!(
+        line,
+        "Show first 1,000 rows · showing the first 1,000 of 52,310. \
+         Copy and export include the 1,000 rows kept, not all 52,310."
+    );
+    assert!(!line.to_lowercase().contains("protect"));
+}
+
+#[test]
+fn exports_write_the_kept_rows_in_order_with_unix_line_ends() {
+    let result = result_of(
+        &[("name", ColumnType::String), ("n", ColumnType::Integer)],
+        vec![
+            vec![Value::String("a,b".into()), Value::Integer(1)],
+            vec![Value::String("c".into()), Value::Integer(2)],
+        ],
+    );
+    let csv = contents(ExportFormat::Csv, &result, &[1, 0]);
+    assert_eq!(csv, "name,n\nc,2\n\"a,b\",1\n");
+    let json = contents(ExportFormat::Json, &result, &[1, 0]);
+    assert!(json.ends_with("}\n]\n") && !json.contains('\r'), "{json}");
+    let back: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(back[0]["name"]["value"], "c");
+    assert_eq!(back[1]["n"]["value"], 1);
+
+    let dir = std::env::temp_dir().join(format!("relatitor-table-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("result.csv");
+    let outcome = write(&path, ExportFormat::Csv, &result, &[0, 1]);
+    assert_eq!(outcome.as_ref().ok(), Some(&2));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "name,n\n\"a,b\",1\nc,2\n"
+    );
+    let message = outcome_message(ExportFormat::Csv, &path, &outcome);
+    assert_eq!(
+        message.text.as_ref(),
+        "Exported 2 rows as CSV to result.csv"
+    );
+    assert_eq!(message.icon, crate::icons::Icon::Check);
+
+    let missing = dir.join("no-such-folder").join("result.json");
+    let outcome = write(&missing, ExportFormat::Json, &result, &[0]);
+    assert!(outcome.is_err());
+    let message = outcome_message(ExportFormat::Json, &missing, &outcome);
+    assert!(
+        message
+            .text
+            .starts_with("Could not export JSON to result.json: "),
+        "{}",
+        message.text
+    );
+    assert_eq!(message.icon, crate::icons::Icon::Warning);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_table_actions_are_registered_with_their_relate_commands() {
+    let mut registry = ActionRegistry::new();
+    register_actions(&mut registry).unwrap();
+    let copy = registry.get("table.copy").expect("table.copy");
+    let shortcut = copy.primary_shortcut().expect("a shortcut");
+    assert_eq!(shortcut.context, Some(KEY_CONTEXT));
+    assert!(matches!(copy.maps_to, MapsTo::AppOnly));
+    assert!(matches!(
+        registry.get("table.export_csv").unwrap().maps_to,
+        MapsTo::Relate("relate query --csv")
+    ));
+    assert!(matches!(
+        registry.get("table.export_json").unwrap().maps_to,
+        MapsTo::Relate("relate query --json")
+    ));
+}
+
+// The Query tab, on a copy of the `basic` fixture.
+
+/// A temporary folder, removed when dropped.
+struct TempFolder(PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of `basic.rl` in a temporary folder, or None, with a message, when
+/// the fixtures are not built.
+fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
+    if !fixture.exists() {
+        let reason = "fixture `basic.rl` has not been built; run scripts/build-fixtures.sh";
+        if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+            panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+        }
+        eprintln!("SKIPPED: {reason}");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-table-test-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let path = dir.join("basic.rl");
+    std::fs::copy(&fixture, &path).expect("copy the fixture");
+    Some((TempFolder(dir), path))
+}
+
+#[gpui::test]
+fn a_statement_returning_nodes_fills_the_table_view(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    cx.update(|cx| {
+        theme::init_for_tests(ThemeChoice::Dark, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(&path), cx)
+    });
+    let patience = Instant::now();
+    while shell.read_with(cx, |s, _| {
+        s.workspace().get(id).map(|db| db.state().clone()) == Some(OpenState::Opening)
+    }) {
+        assert!(
+            patience.elapsed() < Duration::from_secs(60),
+            "the store opens"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| {
+        let editor = s.query.get(id).unwrap().editor.clone();
+        editor.update(cx, |e, cx| {
+            e.set_text(
+                "MATCH (p:Person) RETURN p, p.name AS name ORDER BY name LIMIT 5",
+                cx,
+            )
+        });
+        s.run_query(id, RunKind::Run, cx);
+    });
+    let patience = Instant::now();
+    while !matches!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
+        ResultSlot::Ready(_) | ResultSlot::Failed(_)
+    ) {
+        assert!(
+            patience.elapsed() < Duration::from_secs(60),
+            "the statement ends"
+        );
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let table = shell
+        .read_with(cx, |s, _| {
+            s.query.get(id).unwrap().views.table.table.clone()
+        })
+        .expect("a table for the rows");
+    assert_eq!(table.read_with(cx, |t, _| t.list.count()), 5);
+    shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
+    cx.run_until_parked();
+    assert!(drawn("result-table", cx));
+    assert!(drawn("chip-0-0", cx), "the node draws a chip");
+    click("chip-0-0", Modifiers::none(), cx);
+    let selected = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).and_then(|db| db.selection().cloned())
+    });
+    assert!(matches!(selected, Some(Selected::Node(_))), "{selected:?}");
+
+    // An Explain has no rows: the table is dropped.
+    shell.update(cx, |s, cx| s.run_query(id, RunKind::Explain, cx));
+    let patience = Instant::now();
+    while shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().runner.read(cx).is_busy()
+    }) {
+        assert!(
+            patience.elapsed() < Duration::from_secs(60),
+            "the explain ends"
+        );
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+    assert!(
+        shell
+            .read_with(cx, |s, _| s
+                .query
+                .get(id)
+                .unwrap()
+                .views
+                .table
+                .table
+                .clone())
+            .is_none()
+    );
+}

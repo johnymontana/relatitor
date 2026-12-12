@@ -12,7 +12,7 @@
 mod graph;
 mod plan;
 mod raw;
-mod table;
+pub(in crate::shell) mod table;
 
 use gpui::{AnyElement, Context, Window};
 use relatitor_core::query::{QueryOutput, QueryResult, ResultSummary, RunKind};
