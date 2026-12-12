@@ -1,0 +1,567 @@
+//! The Schema tab, headless (issue #20). No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The fixture tests open copies of fixtures from `fixtures/out` in a
+//! temporary folder. A missing fixture skips with a message unless
+//! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::catalog::{
+    Catalog, CatalogSource, CatalogState, Count, LabelEntry, Mark, PropertyEntry,
+};
+use relatitor_core::session::{Params, RunOptions, SessionError};
+use relatitor_core::settings::{Guardrails, ThemeChoice};
+use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+
+use super::state::{BUSY, ROW_HEIGHT, profile_run_options};
+use super::table::{mandatory_text, mark_icon, mark_is_warning, profile_failure};
+use super::{count_line, load_failure};
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+/// A statement that runs until it is stopped, as in the query runner tests.
+const ENDLESS: &str = "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n";
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn open_shell(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A built fixture in `fixtures/out`, or None, with a message, when it is not
+/// built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Copies the store at `from` (a folder or a file) to `to`.
+fn copy_store(from: &Path, to: &Path) {
+    if from.is_file() {
+        std::fs::copy(from, to).expect("the file copies");
+        return;
+    }
+    std::fs::create_dir_all(to).expect("the folder is made");
+    for entry in std::fs::read_dir(from).expect("a readable folder") {
+        let entry = entry.expect("a folder entry");
+        copy_store(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+/// A temporary folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of fixture `name` in a new temporary folder, kept until the
+/// returned guard is dropped.
+fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
+    let from = fixture(name)?;
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-schema-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let to = dir.join(name);
+    copy_store(&from, &to);
+    Some((Scratch(dir), to))
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A selector made at run time, kept for the test's life.
+fn sel(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// Runs the app, advancing the test clock so the runners poll, until `done`
+/// holds. Fails after [`PATIENCE`].
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if cx.update(|_, cx| done(shell.read(cx), cx)) {
+            return;
+        }
+        if started.elapsed() > PATIENCE {
+            panic!("{what} did not happen");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens `path` on tab `tab` and waits until it is open.
+fn open_on(
+    shell: &Entity<Shell>,
+    path: &Path,
+    tab: DatabaseTab,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(path), cx);
+        s.select_tab(tab, cx);
+        id
+    });
+    settle(shell, cx, "the open", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() != &OpenState::Opening)
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).map(|d| d.state().clone())),
+        Some(OpenState::Open)
+    );
+    id
+}
+
+/// Runs a statement that only ends when cancelled on the session of `id`,
+/// so statements sent after it wait.
+fn block(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> relatitor_core::session::Pending<relatitor_core::result::ResultSet> {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().session().unwrap().run(
+            ENDLESS,
+            Params::new(),
+            RunOptions {
+                timeout: Some(Duration::from_secs(60)),
+                ..RunOptions::default()
+            },
+        )
+    })
+}
+
+/// The Schema tab of `id` has its rows.
+fn listed(id: DatabaseId) -> impl Fn(&Shell, &gpui::App) -> bool {
+    move |s, _| s.schema.get(id).is_some_and(|tab| !tab.rows().is_empty())
+}
+
+/// The index of `owner`.`property` among the rows of `id`.
+fn row_of(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    owner: &str,
+    property: &str,
+    cx: &mut VisualTestContext,
+) -> usize {
+    shell.read_with(cx, |s, _| {
+        s.schema
+            .get(id)
+            .unwrap()
+            .rows()
+            .iter()
+            .position(|r| r.owner.name() == owner && r.property == property)
+            .unwrap_or_else(|| panic!("no row {owner}.{property}"))
+    })
+}
+
+fn visible(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Vec<usize> {
+    shell.read_with(cx, |s, _| s.schema.get(id).unwrap().visible().to_vec())
+}
+
+#[gpui::test]
+fn the_schema_tab_lists_properties_once_the_catalog_loads(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        // Hold the session's thread so the catalog waits: "Counting…" then
+        // shows for certain.
+        let id = open_on(&shell, &typed, DatabaseTab::Query, cx);
+        let blocker = block(&shell, id, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Schema, cx));
+        redraw(&shell, cx);
+        assert!(drawn("schema-counting", cx), "{choice:?}: Counting… shows");
+        assert!(!drawn("schema-table", cx), "{choice:?}");
+        blocker.cancel();
+
+        settle(&shell, cx, "the rows", listed(id));
+        redraw(&shell, cx);
+        assert!(!drawn("schema-counting", cx), "{choice:?}");
+        assert!(drawn("schema-toolbar", cx) && drawn("schema-table", cx));
+        assert!(
+            drawn("schema-row-0", cx),
+            "{choice:?}: the first row is built"
+        );
+
+        let code = row_of(&shell, id, "Event", "code", cx);
+        let location = row_of(&shell, id, "Place", "location", cx);
+        let (rows, count) = shell.read_with(cx, |s, _| {
+            let tab = s.schema.get(id).unwrap();
+            (tab.rows().to_vec(), tab.list.count())
+        });
+        assert_eq!(count, rows.len());
+        assert_eq!(rows[code].marks, [Mark::MixedTypes]);
+        assert_eq!(rows[code].types, ["INTEGER NOT NULL", "STRING NOT NULL"]);
+        assert_eq!(rows[location].marks, [Mark::Indexed]);
+        let events = rows.iter().filter(|r| r.owner.name() == "Event").count();
+        let places = rows.iter().filter(|r| r.owner.name() == "Place").count();
+        assert_eq!((events, places), (9, 6), "{choice:?}");
+        assert_eq!(rows.len(), 15);
+        // The Overview's catalog loaded it; the Overview still has not shown.
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route().tab()),
+            DatabaseTab::Schema
+        );
+    }
+}
+
+#[gpui::test]
+fn rows_filter_by_owner_and_search(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    redraw(&shell, cx);
+    assert_eq!(visible(&shell, id, cx).len(), 15);
+
+    // The owner filter, from its list.
+    click("schema-owner-filter", cx);
+    redraw(&shell, cx);
+    assert!(shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_open));
+    assert!(drawn("schema-owner-list", cx), "the owner list is drawn");
+    shell.update(cx, |s, cx| {
+        super::state::set_owner_filter(s, id, Some("Place".into()), cx)
+    });
+    redraw(&shell, cx);
+    let shown = visible(&shell, id, cx);
+    assert_eq!(shown.len(), 6);
+    let rows = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().rows().to_vec());
+    assert!(shown.iter().all(|&at| rows[at].owner.name() == "Place"));
+    assert!(!shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_open));
+
+    // The search, typed into the field.
+    click("schema-search", cx);
+    cx.simulate_input("URL");
+    redraw(&shell, cx);
+    let shown = visible(&shell, id, cx);
+    assert_eq!(shown.len(), 1, "Place.url");
+    assert_eq!(rows[shown[0]].property, "url");
+
+    // Every owner again, the search kept: Event.url and Place.url.
+    shell.update(cx, |s, cx| super::state::set_owner_filter(s, id, None, cx));
+    redraw(&shell, cx);
+    assert_eq!(visible(&shell, id, cx).len(), 2);
+    let count = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().list.count());
+    assert_eq!(count, 2, "the list follows the filter");
+    assert!(drawn("schema-count", cx));
+
+    cx.simulate_input("zzz");
+    redraw(&shell, cx);
+    assert!(visible(&shell, id, cx).is_empty());
+    assert!(!drawn("schema-table", cx), "no table for no rows");
+}
+
+#[gpui::test]
+fn a_profile_shows_the_text_date_and_can_be_stopped(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    redraw(&shell, cx);
+
+    // Profile `reported`, filtered to the top so its button is in view.
+    shell.update(cx, |s, cx| {
+        super::state::set_owner_filter(s, id, Some("Event".into()), cx)
+    });
+    redraw(&shell, cx);
+    let reported = row_of(&shell, id, "Event", "reported", cx);
+    click(sel(format!("schema-profile-{reported}")), cx);
+    settle(&shell, cx, "the profile", move |s, _| {
+        s.schema
+            .get(id)
+            .is_some_and(|tab| tab.profiles.contains_key(&reported))
+    });
+    let profile = shell.read_with(cx, |s, _| {
+        s.schema.get(id).unwrap().profiles[&reported].clone()
+    });
+    let profile = profile.expect("the profile finishes");
+    assert!(profile.date_as_text);
+    assert_eq!((profile.sampled, profile.present), (20, 20));
+    redraw(&shell, cx);
+
+    // Hold the session, so the next profile waits; Stop ends it.
+    let code = row_of(&shell, id, "Event", "code", cx);
+    let blocker = block(&shell, id, cx);
+    click(sel(format!("schema-profile-{code}")), cx);
+    redraw(&shell, cx);
+    assert!(drawn(sel(format!("schema-stop-{code}")), cx), "Stop shows");
+    assert!(shell.read_with(cx, |s, cx| {
+        s.schema.get(id).unwrap().runner.read(cx).is_busy()
+    }));
+
+    // A second profile while one runs is refused with the busy words.
+    let on = row_of(&shell, id, "Event", "on", cx);
+    click(sel(format!("schema-profile-{on}")), cx);
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().notice),
+        Some(BUSY)
+    );
+    assert!(drawn("schema-notice", cx));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().profiling),
+        Some(code)
+    );
+
+    click(sel(format!("schema-stop-{code}")), cx);
+    blocker.cancel();
+    settle(&shell, cx, "the stop", move |s, cx| {
+        s.schema
+            .get(id)
+            .is_some_and(|tab| !tab.runner.read(cx).is_busy())
+    });
+    let outcome = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().profiles[&code].clone());
+    assert!(
+        matches!(outcome, Err(SessionError::Cancelled) | Ok(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().profiling),
+        None
+    );
+    redraw(&shell, cx);
+    assert!(
+        drawn(sel(format!("schema-profile-{code}")), cx),
+        "Profile again"
+    );
+
+    // The date stored as text is a mark now.
+    let marks = shell.read_with(cx, |s, _| {
+        let tab = s.schema.get(id).unwrap();
+        relatitor_core::catalog::marks_with(
+            &tab.rows()[reported],
+            tab.profiles[&reported].as_ref().ok(),
+        )
+    });
+    assert_eq!(marks, [Mark::DateAsText]);
+}
+
+/// A catalog with one label of `n` properties.
+fn wide_catalog(n: usize) -> Catalog {
+    Catalog {
+        source: CatalogSource::Open,
+        nodes: Count::Known(1),
+        relationships: Count::Known(0),
+        labels: vec![LabelEntry {
+            name: "Wide".into(),
+            count: Count::Known(1),
+            properties: (0..n)
+                .map(|i| PropertyEntry {
+                    name: format!("p{i:04}"),
+                    types: vec!["INTEGER NOT NULL".into()],
+                    mandatory: Some(true),
+                })
+                .collect(),
+        }],
+        relationship_types: Vec::new(),
+        indexes: Vec::new(),
+        constraints: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn two_thousand_rows_stay_virtualized(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    settle(&shell, cx, "the Overview's load", move |s, cx| {
+        s.overview.get(id).is_some_and(|tab| !tab.is_busy(cx))
+    });
+
+    // The loaded catalog is replaced by a synthetic one of 2,000 properties.
+    shell.update(cx, |s, cx| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .set_catalog(CatalogState::Loaded(Box::new(wide_catalog(2_000))));
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    let (rows, count) = shell.read_with(cx, |s, _| {
+        let tab = s.schema.get(id).unwrap();
+        (tab.rows().len(), tab.list.count())
+    });
+    assert_eq!((rows, count), (2_000, 2_000));
+    assert!(drawn("schema-row-0", cx));
+    let built = (0..2_000)
+        .filter(|at| drawn(sel(format!("schema-row-{at}")), cx))
+        .count();
+    let fits = (900. / ROW_HEIGHT).ceil() as usize;
+    assert!(
+        built > 5 && built <= fits,
+        "{built} rows are built; at most {fits} fit"
+    );
+    assert!(!drawn("schema-row-1999", cx));
+
+    // Scrolling builds the end, not everything.
+    shell.update(cx, |s, cx| {
+        s.schema.get(id).unwrap().list.scroll_to(1_999);
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    assert!(drawn("schema-row-1999", cx));
+    assert!(!drawn("schema-row-0", cx));
+
+    // A frame stays quick with 2,000 rows.
+    let started = Instant::now();
+    for _ in 0..10 {
+        redraw(&shell, cx);
+    }
+    let per_frame = started.elapsed() / 10;
+    assert!(
+        per_frame < Duration::from_millis(250),
+        "a frame took {per_frame:?}"
+    );
+}
+
+#[gpui::test]
+fn closing_the_database_drops_its_schema_tab(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.schema.get(id).is_none()));
+}
+
+#[gpui::test]
+fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+    let options = shell.read_with(cx, |s, _| {
+        let session = s.workspace().get(id).unwrap().session().unwrap();
+        (
+            profile_run_options(
+                session,
+                &Guardrails {
+                    timeout_secs: 0,
+                    safe_mode: false,
+                    row_limit: 10,
+                },
+            ),
+            session.safe_mode(),
+        )
+    });
+    let (options, safe) = options;
+    assert_eq!(
+        options.timeout,
+        Some(relatitor_core::session::DEFAULT_TIMEOUT)
+    );
+    assert_eq!(options.row_limit, None);
+    assert_eq!(options.safe_mode, safe, "the session's own setting");
+}
+
+#[test]
+fn words() {
+    assert_eq!(count_line(16, 16), "16 properties");
+    assert_eq!(count_line(1, 1), "1 property");
+    assert_eq!(count_line(2, 16), "2 of 16 properties");
+    assert_eq!(profile_failure(&SessionError::Cancelled), "Stopped.");
+    assert_eq!(
+        profile_failure(&SessionError::TimedOut {
+            limit: Duration::from_secs(30)
+        }),
+        "Stopped after 30 s, the statement timeout."
+    );
+    assert!(load_failure(&SessionError::Cancelled).starts_with("Counting was stopped."));
+    assert_eq!(mandatory_text(Some(true)), "yes");
+    assert_eq!(mandatory_text(Some(false)), "no");
+    assert_eq!(mandatory_text(None), "not known");
+    let marks = [
+        Mark::Indexed,
+        Mark::Constrained,
+        Mark::MixedTypes,
+        Mark::DateAsText,
+    ];
+    let icons: std::collections::BTreeSet<&str> =
+        marks.iter().map(|m| mark_icon(*m).name()).collect();
+    assert_eq!(icons.len(), marks.len(), "each mark has its own icon");
+    assert!(mark_is_warning(Mark::MixedTypes) && mark_is_warning(Mark::DateAsText));
+    assert!(!mark_is_warning(Mark::Indexed) && !mark_is_warning(Mark::Constrained));
+}

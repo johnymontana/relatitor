@@ -275,6 +275,14 @@ fn catalog_counts_match_the_fixture_table() {
                     counts(&catalog, &[("Event", 20), ("Place", 8)], &[("HELD_IN", 20)]);
                     assert_eq!(catalog.indexes[0].name, "place_location");
                     assert_eq!(catalog.indexes[0].kind, IndexKind::Point, "{at}");
+                    // A property with values of two types lists both.
+                    let code = catalog.label("Event").unwrap().properties.iter();
+                    let code = code.filter(|p| p.name == "code").collect::<Vec<_>>();
+                    assert_eq!(
+                        code[0].types,
+                        ["INTEGER NOT NULL", "STRING NOT NULL"],
+                        "{at}"
+                    );
                 }
                 "document" => counts(
                     &catalog,
