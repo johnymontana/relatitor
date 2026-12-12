@@ -49,6 +49,9 @@ Contrast is measured against the canvas of each theme.
 |---|---|---|---|---|
 | Canvas | `--deep` | `#0B212E` (Baltic Darkest with Black) | `#F7F1E3` (Cream with Light Gray) | graph and map canvas, window, table heads |
 | Panel | `--ground` | `#002B43` | `#FCF9F6` | side panels, cards |
+| Raised | `--raised`, `--raised-2` | `#0b3a50`, `#15475c` | `#f2f7f5`, `#e2f4f3` | buttons, empty states, the fill of a selected tab, segment or rail item |
+| Chrome | `--chrome` | `#0f1d26` | `#e5dec9` | title bar, rail, tooltips |
+| Lines | `--line`, `--line-strong` | Baltic Light at 15% and 32% | Baltic Darkest at 15% and 34% | dividers and borders; control outlines |
 | Text | `--text` | `#FCF9F6`, 15.7 to 1 | `#181414`, 16.2 to 1 | everything read |
 | Muted text | `--muted` | `#a6b3b9`, 7.7 to 1 | `#6f6b6a`, 4.7 to 1 | captions, counts, hints |
 | Accent | `--accent` | `#8FE3E8`, 11.3 to 1 | `#0A6190`, 6.0 to 1 | links, active tab, primary button, keywords |
@@ -109,6 +112,8 @@ The strong end of the amounts scale is the one furthest from the canvas, so the 
 ## Reference values
 
 These are the token blocks from the design brief, as CSS. `color-mix` expressions are kept as written so that the mixes can be reproduced exactly.
+
+The app's copy of every token is in `crates/relatitor/src/theme/tokens.rs`, with each mix resolved to a fixed colour. A test (`crates/relatitor/src/theme/token_tests.rs`) reads the two blocks below, resolves them and fails if a token name or value differs, so change both together. The test reads only the `css` blocks; keep exactly two, light first.
 
 ### Light
 

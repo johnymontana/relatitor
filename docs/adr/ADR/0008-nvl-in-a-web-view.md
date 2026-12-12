@@ -38,3 +38,4 @@ Every other lens is drawn natively.
 - On Windows and Linux the child view draws above everything GPUI draws (ADR-0011).
 - The permission covers Relatitor. The NVL bundle is fetched by npm at build time and is not committed to the repository.
 - The prototype is in `spikes/nvl-gpui-desktop`.
+- 2026-12-11, the macOS host moved from the spike into the app (#12, PR #111). `crates/relatitor/src/graph/host.rs` hosts a wry WKWebView in `NativeView`. The page and the NVL bundle are embedded in the binary and served over `relatitor://`; other requests are refused, and the self-test checks that no network request is made. Windows and Linux build a labelled placeholder. The Windows host is #37 (M1) and the Linux host #75 (M4).

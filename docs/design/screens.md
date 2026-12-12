@@ -17,6 +17,15 @@ One window. Three scopes share it: the fleet, one database, one element.
 - **Left sidebar** inside Query: labels with counts and colour dots, relationship types with counts, saved queries, history.
 - Both themes everywhere (ADR-0016). Selection is the only yellow in a view (ADR-0018).
 
+**Built in M0** (issue #11: `crates/relatitor/src/shell/`, `crates/relatitor/src/window.rs`, `relatitor_core::shell`). This records the build. It does not change the design above.
+
+- The window opens at 1280 × 800 the first time and reopens where it was if that is still on a screen. It cannot be made smaller than 968 × 560: the rail (48), both panels at their narrowest (sidebar 160, inspector 220) and 540 for the content. The panels open at 204 and 292. Window and panel sizes are saved in the app settings.
+- On macOS the shell draws the title bar under the system window buttons. On Windows and Linux the system title bar stays and the shell's row sits under it.
+- The database header also holds buttons that show or hide the sidebar and the inspector. Until a database can be opened (issue #17) the breadcrumb reads `Fleet / No database open`.
+- Each tab, fleet home and the Ask panel show an empty state naming the milestone that builds them. Query shows a sample graph on the graph surface. Not built yet: the Explore lens row, the command palette (the search field shows ⌘K as a hint only, issue #36) and every setting except the theme switch.
+- Not settled by this design: the tone of the mode pill and where the global Ask panel goes. The build shows `Editing` in the warning tone and both read-only modes as neutral, each with an icon, and puts the Ask panel in the inspector's place. These are open questions for the owner.
+- The shortcuts the build binds are in `key_bindings` in `crates/relatitor/src/shell/mod.rs`. Each carries a modifier (ADR-0010). The shortcut map is issue #36.
+
 ## A. Fleet home
 
 The first screen. Every database Relatitor knows about, with facts read from store metadata the way `relate info` does, so nothing is opened or locked to list it. ADR-0037, ADR-0038.
