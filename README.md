@@ -2,11 +2,11 @@
 
 A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
 
-**Status: M0 Foundations is built; M1 is next.** The workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
+**Status: M0 Foundations is built; M1 is in progress.** Of M1, the Overview and Schema tabs and the Query tab, with its Cypher editor, completion, guardrails, parameters and the Graph, Table, Plan and Raw result views, are built. In M0, the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
 
 ## What works today
 
-- The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. Each tab shows an empty state that names the milestone it arrives in.
+- The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. The Overview, Query and Schema tabs work; the tabs not built yet (Explore, Ask, Ontology, Operate) and fleet home show an empty state that names the milestone they arrive in.
 - It opens a Relate database read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line (`relatitor PATH`), or from the recents on the home screen. The mode pill shows `Read-only · snapshot`; a directory store can switch to `Read-only · live` to follow its writer. Several databases can be open at once, each with its own tabs and graph surface. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
 - Settings ends with an About section: the app, engine and NVL versions, and the credits. The app menu's About Relatitor shows it.
 - Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
