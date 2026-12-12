@@ -11,7 +11,8 @@
 //! - each group's neighbours by pages of [`NEIGHBOUR_PAGE`], read with
 //!   `SKIP $skip LIMIT $limit` ([`load_neighbours`]). A node with 500
 //!   relationships of one type reads 50 of them until more are asked for;
-//!   nothing is trimmed after a larger read.
+//!   nothing is trimmed after a larger read. A list that has read several
+//!   pages reads the same rows again in one read ([`reload_neighbours`]).
 //!
 //! Labels and relationship types need no statement: [`type_details`] reads
 //! the catalog the Overview loads.
@@ -195,7 +196,7 @@ fn node_on(runner: &mut Runner<'_>, id: i64) -> Result<Option<NodeDetails>, Sess
     let groups = groups_on(runner, id)?;
     let mut first_pages = Vec::new();
     for group in groups.iter().take(OPEN_GROUPS) {
-        first_pages.push(neighbours_on(runner, id, group, 0)?);
+        first_pages.push(neighbours_on(runner, id, group, 0, NEIGHBOUR_PAGE)?);
     }
     Ok(Some(NodeDetails {
         node,
@@ -234,12 +235,13 @@ fn neighbours_on(
     id: i64,
     group: &NeighbourGroup,
     skip: usize,
+    limit: usize,
 ) -> Result<Vec<Neighbour>, SessionError> {
     let mut params = id_params(id);
     params.insert("type".to_owned(), Value::String(group.rel_type.clone()));
     params.insert("outgoing".to_owned(), Value::Boolean(group.outgoing));
     params.insert("skip".to_owned(), as_count(skip));
-    params.insert("limit".to_owned(), as_count(NEIGHBOUR_PAGE));
+    params.insert("limit".to_owned(), as_count(limit));
     let result = runner.run(NEIGHBOURS, &params)?;
     result
         .rows
@@ -271,7 +273,32 @@ pub fn load_neighbours(
             options,
             cancel,
         };
-        neighbours_on(&mut runner, id, &group, skip)
+        neighbours_on(&mut runner, id, &group, skip, NEIGHBOUR_PAGE)
+    })
+}
+
+/// The first `count` of node `id`'s relationships in `group`, at least one,
+/// in one read with a `LIMIT`: the rows a list that has read `count` of them
+/// shows, read again (issue #271). The same order as reading them page by
+/// page with [`load_neighbours`]. One job on the session's thread; returns at
+/// once.
+pub fn reload_neighbours(
+    session: &Session,
+    id: i64,
+    group: &NeighbourGroup,
+    count: usize,
+    options: RunOptions,
+) -> Pending<Vec<Neighbour>> {
+    let options = inspect_options(options);
+    let group = group.clone();
+    let count = count.max(1);
+    session.submit(move |engine, cancel| {
+        let mut runner = Runner {
+            engine,
+            options,
+            cancel,
+        };
+        neighbours_on(&mut runner, id, &group, 0, count)
     })
 }
 
