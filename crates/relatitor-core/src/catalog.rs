@@ -37,6 +37,7 @@ mod headline;
 mod load;
 mod model;
 mod profile;
+mod schema_graph;
 mod state;
 
 #[cfg(test)]
@@ -63,6 +64,9 @@ pub use profile::{
     TEXT_SAMPLE, VectorProfile, base_type, base_types, filter_rows, marks_with, owners, profile,
     profile_details, profile_options, profile_statements, property_rows, range_text, reads_as_date,
     share_text, vector_profile,
+};
+pub use schema_graph::{
+    SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,
 };
 pub use state::CatalogState;
 

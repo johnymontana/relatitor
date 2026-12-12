@@ -8,7 +8,8 @@
 //! 2. The load through the session: [`Catalog::load`] on a [`QueryRunner`],
 //!    so it shows as running and Stop cancels it. Counts are full scans; the
 //!    timeout is always on (ADR-0048). Then the vector check,
-//!    [`vector_dimensions`], on a second runner.
+//!    [`vector_dimensions`], on a second runner, and the schema's patterns,
+//!    [`load_schema_patterns`], for the schema graph (issue #19), on a third.
 //!
 //! The result goes into the workspace as a [`CatalogState`], where other tabs
 //! read it. The Overview keeps only what is its own: the runners, the size and
@@ -19,8 +20,9 @@ use std::time::SystemTime;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
-    Catalog, CatalogState, Finding, FindingLimits, VectorDimensions, catalog_findings,
-    catalog_findings_with_vectors, size_on_disk, vector_dimensions,
+    Catalog, CatalogState, Finding, FindingLimits, SchemaPattern, VectorDimensions,
+    catalog_findings, catalog_findings_with_vectors, load_schema_patterns, size_on_disk,
+    vector_dimensions,
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{RunOptions, Session, SessionError};
@@ -70,6 +72,18 @@ pub struct OverviewTab {
     pub(super) runner: Entity<QueryRunner<Catalog>>,
     /// Reads the vector indexes' dimensions once the catalog is in.
     pub(super) vectors: Entity<QueryRunner<Vec<VectorDimensions>>>,
+    /// Reads the schema's patterns once the catalog is in, for the schema
+    /// graph.
+    pub(super) schema: Entity<QueryRunner<Vec<SchemaPattern>>>,
+    /// The schema's patterns, once read.
+    pub(super) patterns: Option<Vec<SchemaPattern>>,
+    /// What the schema graph in the workspace was last built from
+    /// (`schema_graph::fingerprint`), so it is built again only when that
+    /// changes. A new Overview starts with none and builds it again.
+    pub(super) schema_built_for: Option<u64>,
+    /// The label colours the schema graph was last drawn with
+    /// (`schema_graph::colour_print`); a change restyles it in place.
+    pub(super) schema_coloured_for: Option<u64>,
     /// Bytes on disk, from the cold read.
     pub(super) size: Option<u64>,
     pub(super) findings: Vec<Finding>,
@@ -86,9 +100,12 @@ pub struct OverviewTab {
 }
 
 impl OverviewTab {
-    /// Whether the catalog load or the vector check is running.
+    /// Whether the catalog load, the vector check or the schema's patterns
+    /// are running.
     pub fn is_busy(&self, cx: &gpui::App) -> bool {
-        self.runner.read(cx).is_busy() || self.vectors.read(cx).is_busy()
+        self.runner.read(cx).is_busy()
+            || self.vectors.read(cx).is_busy()
+            || self.schema.read(cx).is_busy()
     }
 
     pub fn findings(&self) -> &[Finding] {
@@ -139,9 +156,11 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
 
     let runner = cx.new(|_| QueryRunner::<Catalog>::new());
     let vectors = cx.new(|_| QueryRunner::<Vec<VectorDimensions>>::new());
+    let schema = cx.new(|_| QueryRunner::<Vec<SchemaPattern>>::new());
     let subscriptions = vec![
         cx.observe(&runner, |_, _, cx| cx.notify()),
         cx.observe(&vectors, |_, _, cx| cx.notify()),
+        cx.observe(&schema, |_, _, cx| cx.notify()),
         cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
             if *event == RunEvent::Done {
                 catalog_done(shell, id, cx);
@@ -152,6 +171,11 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
                 vectors_done(shell, id, cx);
             }
         }),
+        cx.subscribe(&schema, move |shell, _, event: &RunEvent, cx| {
+            if *event == RunEvent::Done {
+                schema_done(shell, id, cx);
+            }
+        }),
     ];
     // A new Overview replaces the old one, whose drop cancels its load.
     shell.overview.insert(
@@ -159,6 +183,10 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
         OverviewTab {
             runner: runner.clone(),
             vectors,
+            schema,
+            patterns: None,
+            schema_built_for: None,
+            schema_coloured_for: None,
             size: None,
             findings: Vec::new(),
             vectors_checked: false,
@@ -254,6 +282,7 @@ fn catalog_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
                 tab.labels.set_count(labels);
                 tab.types.set_count(types);
             }
+            start_schema(shell, id, cx);
             start_vectors(shell, id, cx);
             cx.notify();
             return;
@@ -265,6 +294,39 @@ fn catalog_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     };
     db.set_catalog(CatalogState::Failed { cold, error });
     cx.notify();
+}
+
+/// Starts reading the schema's patterns, for the schema graph.
+fn start_schema(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route().workspace().get(id) else {
+        return;
+    };
+    let Some(session) = db.session() else {
+        return;
+    };
+    let Some(tab) = shell.overview.get(id) else {
+        return;
+    };
+    let options = catalog_run_options(session, &Guardrails::default());
+    let refused = tab.schema.update(cx, |runner, cx| {
+        runner.start(cx, || load_schema_patterns(session, options))
+    });
+    if refused.is_err() {
+        log::warn!("overview: the schema's patterns were already being read");
+    }
+}
+
+/// The schema's patterns are in: keep them. A read that failed or was
+/// stopped leaves none; the schema graph's slot says why.
+fn schema_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.overview.get_mut(id) else {
+        return;
+    };
+    let patterns = tab.schema.update(cx, |runner, _| runner.take_result());
+    if patterns.is_some() {
+        tab.patterns = patterns;
+        cx.notify();
+    }
 }
 
 /// Starts the vector check on the loaded catalog.
