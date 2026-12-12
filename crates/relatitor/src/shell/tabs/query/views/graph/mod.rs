@@ -8,8 +8,8 @@
 //! (`relatitor_core::graph::result_view`). A result with the same nodes and
 //! relationships as the graph showing keeps the model, so the viewport and
 //! the moved nodes stay; only captions are refreshed. Any other result
-//! replaces the model, and the page fits the new graph once its layout is
-//! done, as it does after every full snapshot.
+//! replaces the model, and the page fits the whole new graph once its first
+//! layout settles, as it does after every full snapshot (issue #266).
 //!
 //! One selection source: what the inspector shows, `db.selection()`. A click
 //! on the page comes back through `Shell::on_page_event`; the legend, the
