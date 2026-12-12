@@ -1376,7 +1376,9 @@ fn a_failed_read_again_keeps_the_rows_and_says_why(cx: &mut TestAppContext) {
     });
     assert_eq!(error, Some((0, words.clone())));
     assert!(group.stale, "still out of date");
-    assert_eq!(group.group.count, 499, "the new count");
+    // The count is 499, or still 500 when the live reader saw the commit
+    // between the node's statements; the next round has it either way.
+    assert!((499..=500).contains(&group.group.count));
     assert_eq!(ids(&group.loaded), ids(&before), "the rows read stay");
     assert_eq!(
         rows[..3],
@@ -1388,7 +1390,7 @@ fn a_failed_read_again_keeps_the_rows_and_says_why(cx: &mut TestAppContext) {
 
     // The next round reads them again, and the error goes.
     state_refreshed_until(&shell, id, cx, "the rows read again", |state| {
-        !state.groups()[0].stale
+        !state.groups()[0].stale && state.groups()[0].group.count == 499
     });
     let (error, group) = shell.read_with(cx, |s, _| {
         let state = s.inspector.get(id).unwrap();
