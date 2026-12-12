@@ -4,8 +4,16 @@
 //! module (`src/theme/`) and fails if one writes a colour itself:
 //!
 //! - a CSS-style hex colour, `#` and six or eight hex digits, as in `"#0A6190"`;
+//! - a short CSS-style hex colour, `#` and three or four hex digits, when it is a
+//!   whole string literal in code, as in `"#fff"` or `"#0a6f"`. Only a whole string
+//!   counts, so issue numbers such as #121 in comments and messages are not colours;
 //! - a hex integer of six or eight digits, as in `0x0A6190` or `0x0A6190FF`;
-//! - a call to gpui's colour constructors: `rgb(`, `rgba(`, `hsla(`.
+//! - a call to gpui's colour constructors: `rgb(`, `rgba(`, `hsla(`;
+//! - a call to gpui's named colours in code (not in a comment or a string):
+//!   `black(`, `white(`, `red(`, `green(`, `blue(`, `yellow(`, `transparent_black(`,
+//!   `transparent_white(` and `opaque_grey(`, alone or through a `gpui::`, `Hsla::`
+//!   or `Rgba::` path. A method (`.red()`) or another module's function of the same
+//!   name (`other::red()`) is not a colour.
 //!
 //! To add a colour, add a token to the theme (`src/theme/tokens.rs`) and to
 //! `docs/design/tokens.md`.
@@ -18,6 +26,33 @@ const THEME_DIR: &str = "theme";
 
 /// gpui functions that build a colour from numbers.
 const CONSTRUCTORS: [&str; 3] = ["rgb", "rgba", "hsla"];
+
+/// gpui functions that return a fixed colour (`src/color.rs` in gpui 0.3.0): free
+/// functions, and the same names on `Hsla`.
+const NAMED: [&str; 9] = [
+    "black",
+    "white",
+    "red",
+    "green",
+    "blue",
+    "yellow",
+    "transparent_black",
+    "transparent_white",
+    "opaque_grey",
+];
+
+/// The paths a named colour may be called through.
+const NAMED_PATHS: [&str; 3] = ["gpui::", "Hsla::", "Rgba::"];
+
+/// What a byte of a line is part of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Code,
+    /// Inside a string literal, quotes included.
+    Str,
+    /// A `//` comment, to the end of the line.
+    Comment,
+}
 
 /// One colour written outside the theme.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,9 +81,65 @@ fn hex_run(s: &str) -> (usize, usize) {
     (digits, len)
 }
 
+/// Splits a line into code, string literals and a trailing `//` comment, byte by
+/// byte. Good enough for this check: a string literal is `"` to `"` with `\`
+/// escapes, and the character literal `'"'` is code.
+fn parts(line: &str) -> Vec<Part> {
+    let bytes = line.as_bytes();
+    let mut out = vec![Part::Code; bytes.len()];
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            out[i] = Part::Str;
+            if b == b'\\' && i + 1 < bytes.len() {
+                out[i + 1] = Part::Str;
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+        } else if bytes[i..].starts_with(b"'\"'") {
+            i += 3;
+            continue;
+        } else if b == b'"' {
+            in_string = true;
+            out[i] = Part::Str;
+        } else if bytes[i..].starts_with(b"//") {
+            out[i..].fill(Part::Comment);
+            break;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether the named colour whose name starts at byte `i` is called as gpui's: not
+/// as a method, and either without a path or through one of [`NAMED_PATHS`].
+fn is_named_colour_call(line: &str, i: usize) -> bool {
+    let before = &line[..i];
+    if before.ends_with('.') {
+        return false;
+    }
+    if !before.ends_with("::") {
+        return true;
+    }
+    NAMED_PATHS.iter().any(|path| {
+        before.strip_suffix(path).is_some_and(|head| {
+            !head
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident(c) || c == ':')
+        })
+    })
+}
+
 /// The colour literals on one line of source.
 fn line_violations(line: &str) -> Vec<String> {
     let mut found = Vec::new();
+    let parts = parts(line);
     for (i, c) in line.char_indices() {
         let before = line[..i].chars().next_back();
         let rest = &line[i + c.len_utf8()..];
@@ -58,6 +149,14 @@ fn line_violations(line: &str) -> Vec<String> {
                 let (digits, len) = hex_run(rest);
                 let after = rest[len..].chars().next();
                 if (digits == 6 || digits == 8) && len == digits && !after.is_some_and(is_ident) {
+                    found.push(format!("#{}", &rest[..len]));
+                } else if (digits == 3 || digits == 4)
+                    && len == digits
+                    && parts[i] == Part::Str
+                    && before == Some('"')
+                    && after == Some('"')
+                {
+                    // A whole string literal such as "#fff": a short CSS colour.
                     found.push(format!("#{}", &rest[..len]));
                 }
             }
@@ -78,7 +177,14 @@ fn line_violations(line: &str) -> Vec<String> {
                     .find(|c: char| !is_ident(c))
                     .unwrap_or(line.len() - i);
                 let word = &line[i..i + word_len];
-                if CONSTRUCTORS.contains(&word) && line[i + word_len..].starts_with('(') {
+                let call = line[i + word_len..].starts_with('(');
+                if CONSTRUCTORS.contains(&word) && call {
+                    found.push(format!("{word}("));
+                } else if NAMED.contains(&word)
+                    && call
+                    && parts[i] == Part::Code
+                    && is_named_colour_call(line, i)
+                {
                     found.push(format!("{word}("));
                 }
             }
@@ -223,6 +329,62 @@ fn hex_strings_are_caught() {
     assert_eq!(found("let c = 0x0A_61_90;"), ["0x0A_61_90"]);
     assert_eq!(found("let c = gpui::rgba(x);"), ["rgba("]);
     assert_eq!(found("let c = hsla(0.5, 0.2, 0.1, 1.);"), ["hsla("]);
+}
+
+fn texts(line: &str) -> Vec<String> {
+    violations(line).into_iter().map(|v| v.text).collect()
+}
+
+#[test]
+fn short_hex_strings_are_caught() {
+    assert_eq!(texts(r##"let c = "#fff";"##), ["#fff"]);
+    assert_eq!(texts(r##"let c = "#0A6F";"##), ["#0A6F"]);
+    assert_eq!(texts(r##"style("color", "#abc")"##), ["#abc"]);
+}
+
+#[test]
+fn issue_numbers_are_not_short_hex_colours() {
+    for line in [
+        "// Fixed in #121 and #123.",
+        "/// See issue #120, then #1234.",
+        r##"log::warn!("see #121 for this");"##,
+        r##"let s = "issue #123";"##,
+        r##"let s = "#123 is open";"##,
+        r##"let c = 1; // "#fff" in a comment"##,
+        r##"let s = "#fffff";"##,
+    ] {
+        assert_eq!(violations(line), [], "{line}");
+    }
+}
+
+#[test]
+fn named_gpui_colours_are_caught() {
+    assert_eq!(texts("div().bg(black())"), ["black("]);
+    assert_eq!(texts("let c = gpui::white();"), ["white("]);
+    assert_eq!(texts("let c = Hsla::red();"), ["red("]);
+    assert_eq!(texts("let c = transparent_black();"), ["transparent_black("]);
+    assert_eq!(texts("let c = opaque_grey(0.5, 1.0);"), ["opaque_grey("]);
+    assert_eq!(
+        texts("x(green(), blue(), yellow(), transparent_white())"),
+        ["green(", "blue(", "yellow(", "transparent_white("]
+    );
+    assert_eq!(texts(r#"let q = '"'; let c = white();"#), ["white("]);
+}
+
+#[test]
+fn other_uses_of_colour_names_are_not_colours() {
+    for line in [
+        "// Draw it black() here, as before.",
+        "let c = style.red();",
+        "let c = other::black();",
+        "let c = my::gpui::black();",
+        "let black = 1; let white_ish = blackish();",
+        "let c = Color::White;",
+        r#"let s = "white() in a string"; // and red() in a comment"#,
+        r#"let s = "a \" quote, then red()";"#,
+    ] {
+        assert_eq!(violations(line), [], "{line}");
+    }
 }
 
 #[test]
