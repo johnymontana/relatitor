@@ -13,15 +13,18 @@ use relatitor_core::catalog::{
     Catalog, CatalogSource, CatalogState, Count, Evidence, Finding, FindingKind, IndexKind,
     headline as headline_of,
 };
+use relatitor_core::query::ParamKind;
 use relatitor_core::session::{Params, RunOptions, SessionError, SnapshotFormat, StoreForm};
 use relatitor_core::settings::{Guardrails, ThemeChoice};
-use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
+};
 
 use super::catalog_list::{kind_heading, target};
 use super::findings::{describe, how_many};
 use super::headline::{UNKNOWN_TOOLTIP, count_text, form_text, load_notice};
 use super::state::catalog_run_options;
-use crate::query_runner::POLL_INTERVAL;
+use crate::query_runner::{POLL_INTERVAL, QueryRunner, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -377,18 +380,248 @@ fn the_findings_fixture_shows_its_findings(cx: &mut TestAppContext) {
     assert!(drawn("overview-finding-0", cx));
     assert!(drawn("overview-open-evidence-0", cx), "its button");
 
+    // Open in Query loads the evidence into the editor and runs nothing.
     click("overview-open-evidence-0", cx);
-    let (tab, message) = shell.read_with(cx, |s, _| {
-        (
-            s.route().tab(),
-            s.status_bar().message().map(|m| m.text.to_string()),
-        )
-    });
-    assert_eq!(tab, DatabaseTab::Query);
+    let shown = query_tab(&shell, id, cx);
+    assert_eq!(shown.tab, DatabaseTab::Query);
     assert_eq!(
-        message.as_deref(),
-        Some("Evidence: MATCH (n:`Ghost`) RETURN count(n) AS nodes")
+        shown.statement,
+        "MATCH (n:`Ghost`) RETURN count(n) AS nodes"
     );
+    assert!(shown.params.is_empty(), "{:?}", shown.params);
+    assert!(!shown.params_open, "no parameters, so the panel stays shut");
+    assert!(shown.idle && shown.empty, "nothing ran");
+    assert!(
+        shell.read_with(cx, |s, _| s.status_bar().message().is_none()),
+        "the statement is in the editor, not on the status bar"
+    );
+}
+
+/// What database `id`'s Query tab holds, as Open in Query leaves it.
+struct QueryShown {
+    tab: DatabaseTab,
+    statement: String,
+    /// Each parameter row's name, kind and text.
+    params: Vec<(String, ParamKind, String)>,
+    params_open: bool,
+    /// The runner has not run anything.
+    idle: bool,
+    /// The database's result slot is empty.
+    empty: bool,
+}
+
+fn query_tab(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> QueryShown {
+    shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).expect("Open in Query makes the Query tab");
+        QueryShown {
+            tab: s.route().tab(),
+            statement: tab.editor.read(cx).text().to_owned(),
+            params: tab
+                .params
+                .to_rows(cx)
+                .into_iter()
+                .map(|row| (row.name, row.kind, row.text))
+                .collect(),
+            params_open: tab.params.is_open(),
+            idle: *tab.runner.read(cx).state() == RunState::Idle,
+            empty: *s.workspace().get(id).unwrap().result() == ResultSlot::Empty,
+        }
+    })
+}
+
+#[gpui::test]
+fn open_in_query_binds_the_evidence_parameters(cx: &mut TestAppContext) {
+    let Some((_dir, findings)) = copy_of("findings") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
+        settle(&shell, cx, "the load and the vector check", move |s, cx| {
+            loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
+        });
+        let vector = shell.read_with(cx, |s, _| s.overview.get(id).unwrap().findings()[2].clone());
+        assert_eq!(vector.kind, FindingKind::VectorDimensionMismatch);
+        assert!(vector.evidence.statement.contains("$dimensions"));
+
+        redraw(&shell, cx);
+        click("overview-open-evidence-2", cx);
+        let shown = query_tab(&shell, id, cx);
+        assert_eq!(shown.tab, DatabaseTab::Query, "{choice:?}");
+        assert_eq!(shown.statement, vector.evidence.statement);
+        assert_eq!(
+            shown.params,
+            [("dimensions".to_owned(), ParamKind::Integer, "4".to_owned())],
+            "the declared dimension is bound"
+        );
+        assert!(shown.params_open, "the Params panel shows it");
+        assert!(shown.idle && shown.empty, "nothing ran");
+        redraw(&shell, cx);
+        assert!(drawn("query-editor", cx) && drawn("query-params", cx));
+    }
+}
+
+/// The Overview's runner, which a reload replaces.
+fn overview_runner(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Entity<QueryRunner<Catalog>> {
+    shell.read_with(cx, |s, _| s.overview.get(id).unwrap().runner.clone())
+}
+
+fn snapshot_time(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> std::time::SystemTime {
+    shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .session()
+            .unwrap()
+            .snapshot_time()
+    })
+}
+
+/// The kinds of database `id`'s findings, in order.
+fn finding_kinds(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Vec<FindingKind> {
+    shell.read_with(cx, |s, _| {
+        s.overview
+            .get(id)
+            .unwrap()
+            .findings()
+            .iter()
+            .map(|f| f.kind)
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_safe_mode_reopen_reloads_the_overview(cx: &mut TestAppContext) {
+    let Some((_dir, findings)) = copy_of("findings.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
+    let checked = move |s: &Shell, cx: &gpui::App| {
+        loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
+    };
+    settle(&shell, cx, "the first load", checked);
+    let (runner, before) = (
+        overview_runner(&shell, id, cx),
+        snapshot_time(&shell, id, cx),
+    );
+    // Forget the findings, so that seeing them again shows they were
+    // computed again.
+    shell.update(cx, |s, _| s.overview.get_mut(id).unwrap().findings.clear());
+
+    // The Query tab's safe mode pill opens the store again.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    redraw(&shell, cx);
+    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    settle(&shell, cx, "the reopen", |s, cx| {
+        let session = s.workspace().get(id).unwrap().session().unwrap();
+        !session.safe_mode() && !s.query.get(id).unwrap().reopen.read(cx).is_busy()
+    });
+    assert_ne!(snapshot_time(&shell, id, cx), before, "a new load time");
+
+    // Showing the Overview again loads it again, for the new snapshot.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    redraw(&shell, cx);
+    assert_ne!(
+        overview_runner(&shell, id, cx),
+        runner,
+        "the runner restarted"
+    );
+    settle(&shell, cx, "the reload", checked);
+    assert_eq!(
+        finding_kinds(&shell, id, cx),
+        [
+            FindingKind::IndexOnEmptyLabel,
+            FindingKind::ConstraintOnEmptyLabel,
+            FindingKind::VectorDimensionMismatch,
+        ],
+        "the findings are computed again"
+    );
+
+    // Showing it once more, with nothing changed, does not load again.
+    let reloaded = overview_runner(&shell, id, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    redraw(&shell, cx);
+    assert_eq!(overview_runner(&shell, id, cx), reloaded);
+}
+
+#[gpui::test]
+fn a_switch_between_snapshot_and_live_reloads_the_overview(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the first load", loaded(id));
+    let runner = overview_runner(&shell, id, cx);
+    let mode = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().mode());
+
+    shell.update(cx, |s, cx| s.toggle_live(cx));
+    settle(&shell, cx, "the switch", move |s, _| {
+        s.workspace().get(id).unwrap().mode() != mode
+    });
+    redraw(&shell, cx);
+    assert_ne!(
+        overview_runner(&shell, id, cx),
+        runner,
+        "the new session loads again"
+    );
+    settle(&shell, cx, "the reload", loaded(id));
+    let nodes = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .unwrap()
+            .catalog()
+            .catalog()
+            .unwrap()
+            .nodes
+    });
+    assert_eq!(nodes, Count::Known(50));
+}
+
+#[gpui::test]
+fn ensure_catalog_loads_it_while_the_query_tab_shows(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+    assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
+    assert!(!catalog_state(&shell, id, cx).is_loaded());
+
+    shell.update(cx, |s, cx| super::ensure_catalog(s, id, cx));
+    settle(&shell, cx, "the catalog load", loaded(id));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query,
+        "the Query tab still shows"
+    );
+    match catalog_state(&shell, id, cx) {
+        CatalogState::Loaded(catalog) => assert_eq!(catalog.nodes, Count::Known(50)),
+        other => panic!("{other:?}"),
+    }
+
+    // Called again, as every frame would, it does nothing.
+    let runner = overview_runner(&shell, id, cx);
+    for _ in 0..3 {
+        shell.update(cx, |s, cx| super::ensure_catalog(s, id, cx));
+    }
+    cx.run_until_parked();
+    assert_eq!(overview_runner(&shell, id, cx), runner);
+    assert!(catalog_state(&shell, id, cx).is_loaded());
 }
 
 #[test]

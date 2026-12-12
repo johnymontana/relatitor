@@ -210,7 +210,6 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
 }
 
 /// The parameter rows for `params`, in name order.
-#[cfg_attr(not(test), allow(dead_code))] // open_in_query's first callers are #18 and #29.
 fn rows_for(params: &Params) -> Vec<query::ParamRow> {
     params
         .iter()
@@ -241,7 +240,6 @@ impl Shell {
     /// Loads `statement` and `params` into database `id`'s Query tab and shows
     /// it, without running anything. For the history (#29) and the Overview
     /// findings (#18).
-    #[cfg_attr(not(test), allow(dead_code))] // #18 and #29 are its first callers.
     pub fn open_in_query(
         &mut self,
         id: DatabaseId,

@@ -15,6 +15,7 @@
 //! the findings.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
@@ -24,7 +25,7 @@ use relatitor_core::catalog::{
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{RunOptions, Session, SessionError};
 use relatitor_core::settings::Guardrails;
-use relatitor_core::shell::{DatabaseId, Mode};
+use relatitor_core::shell::DatabaseId;
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -74,9 +75,11 @@ pub struct OverviewTab {
     pub(super) findings: Vec<Finding>,
     /// Whether the vector check has run to the end.
     pub(super) vectors_checked: bool,
-    /// The mode the database was in when the load started. A switch between a
-    /// snapshot and live makes a new session, so the Overview loads again.
-    loaded_for: Mode,
+    /// The session's snapshot time ([`Session::snapshot_time`]) when the load
+    /// started. A safe-mode reopen loads the store again, and a switch between
+    /// a snapshot and live opens a new session: either gives a new time, so
+    /// the Overview loads again.
+    loaded_for: Option<SystemTime>,
     pub(super) labels: VirtualListState,
     pub(super) types: VirtualListState,
     _subscriptions: Vec<Subscription>,
@@ -111,11 +114,11 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(db) = shell.route().workspace().get(id) else {
         return;
     };
-    let mode = db.mode();
+    let now = db.session().map(Session::snapshot_time);
     if shell
         .overview
         .get(id)
-        .is_some_and(|tab| tab.loaded_for == mode)
+        .is_some_and(|tab| tab.loaded_for == now)
     {
         return;
     }
@@ -130,7 +133,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     let Some(session) = db.session() else {
         return;
     };
-    let mode = db.mode();
+    let loaded_for = Some(session.snapshot_time());
     let location = session.store().location.clone();
     let options = catalog_run_options(session, &Guardrails::default());
 
@@ -159,7 +162,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
             size: None,
             findings: Vec::new(),
             vectors_checked: false,
-            loaded_for: mode,
+            loaded_for,
             labels: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             types: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             _subscriptions: subscriptions,
