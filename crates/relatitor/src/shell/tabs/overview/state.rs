@@ -1,0 +1,314 @@
+//! The Overview's state for each open database, and how its catalog loads.
+//!
+//! Loading has two parts, both off the UI thread:
+//!
+//! 1. The cold read: [`Catalog::cold`] and [`size_on_disk`], on a background
+//!    task. They read the store's metadata and file sizes without opening it
+//!    (ADR-0037), so the totals of a Parquet store show at once.
+//! 2. The load through the session: [`Catalog::load`] on a [`QueryRunner`],
+//!    so it shows as running and Stop cancels it. Counts are full scans; the
+//!    timeout is always on (ADR-0048). Then the vector check,
+//!    [`vector_dimensions`], on a second runner.
+//!
+//! The result goes into the workspace as a [`CatalogState`], where other tabs
+//! read it. The Overview keeps only what is its own: the runners, the size and
+//! the findings.
+
+use std::collections::HashMap;
+
+use gpui::{AppContext as _, Context, Entity, Subscription, px};
+use relatitor_core::catalog::{
+    Catalog, CatalogState, Finding, FindingLimits, VectorDimensions, catalog_findings,
+    catalog_findings_with_vectors, size_on_disk, vector_dimensions,
+};
+use relatitor_core::engine::RelateEngine;
+use relatitor_core::session::{RunOptions, Session, SessionError};
+use relatitor_core::settings::Guardrails;
+use relatitor_core::shell::{DatabaseId, Mode};
+
+use crate::query_runner::{QueryRunner, RunEvent, RunState};
+use crate::shell::Shell;
+use crate::ui::virtual_list::VirtualListState;
+
+/// The height of one label or relationship type row.
+pub const ROW_HEIGHT: f32 = 26.;
+
+/// The Overview of every open database, by id.
+#[derive(Default)]
+pub struct OverviewTabs {
+    by_database: HashMap<DatabaseId, OverviewTab>,
+}
+
+impl OverviewTabs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: DatabaseId) -> Option<&OverviewTab> {
+        self.by_database.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: DatabaseId) -> Option<&mut OverviewTab> {
+        self.by_database.get_mut(&id)
+    }
+
+    fn insert(&mut self, id: DatabaseId, tab: OverviewTab) {
+        self.by_database.insert(id, tab);
+    }
+
+    /// Forgets the Overview of `id`. Dropping its runners cancels a load that
+    /// is still running.
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.by_database.remove(&id);
+    }
+}
+
+/// One database's Overview.
+pub struct OverviewTab {
+    /// Loads the catalog through the session.
+    pub(super) runner: Entity<QueryRunner<Catalog>>,
+    /// Reads the vector indexes' dimensions once the catalog is in.
+    pub(super) vectors: Entity<QueryRunner<Vec<VectorDimensions>>>,
+    /// Bytes on disk, from the cold read.
+    pub(super) size: Option<u64>,
+    pub(super) findings: Vec<Finding>,
+    /// Whether the vector check has run to the end.
+    pub(super) vectors_checked: bool,
+    /// The mode the database was in when the load started. A switch between a
+    /// snapshot and live makes a new session, so the Overview loads again.
+    loaded_for: Mode,
+    pub(super) labels: VirtualListState,
+    pub(super) types: VirtualListState,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl OverviewTab {
+    /// Whether the catalog load or the vector check is running.
+    pub fn is_busy(&self, cx: &gpui::App) -> bool {
+        self.runner.read(cx).is_busy() || self.vectors.read(cx).is_busy()
+    }
+
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
+    }
+}
+
+/// Today every session opens with safe mode on (`OpenConfig::new`), so this
+/// is the session's safe mode. Loading with the session's own setting never
+/// reopens the store, which would refresh a snapshot (ADR-0048).
+fn session_safe_mode(_: &Session) -> bool {
+    true
+}
+
+/// The options the Overview's statements run with: the default guardrails'
+/// timeout, never the Query tab's, and the session's own safe mode.
+pub fn catalog_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
+    RunOptions {
+        safe_mode: session_safe_mode(session),
+        ..RunOptions::from(defaults)
+    }
+}
+
+/// Makes the Overview of database `id` if it has none, or a new one if the
+/// database's session changed since it loaded, and starts loading it.
+pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route().workspace().get(id) else {
+        return;
+    };
+    let mode = db.mode();
+    if shell
+        .overview
+        .get(id)
+        .is_some_and(|tab| tab.loaded_for == mode)
+    {
+        return;
+    }
+    start(shell, id, cx);
+}
+
+/// Starts the Overview of `id` again: the cold read, then the load.
+pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route().workspace().get(id) else {
+        return;
+    };
+    let Some(session) = db.session() else {
+        return;
+    };
+    let mode = db.mode();
+    let location = session.store().location.clone();
+    let options = catalog_run_options(session, &Guardrails::default());
+
+    let runner = cx.new(|_| QueryRunner::<Catalog>::new());
+    let vectors = cx.new(|_| QueryRunner::<Vec<VectorDimensions>>::new());
+    let subscriptions = vec![
+        cx.observe(&runner, |_, _, cx| cx.notify()),
+        cx.observe(&vectors, |_, _, cx| cx.notify()),
+        cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
+            if *event == RunEvent::Done {
+                catalog_done(shell, id, cx);
+            }
+        }),
+        cx.subscribe(&vectors, move |shell, _, event: &RunEvent, cx| {
+            if *event == RunEvent::Done {
+                vectors_done(shell, id, cx);
+            }
+        }),
+    ];
+    // A new Overview replaces the old one, whose drop cancels its load.
+    shell.overview.insert(
+        id,
+        OverviewTab {
+            runner: runner.clone(),
+            vectors,
+            size: None,
+            findings: Vec::new(),
+            vectors_checked: false,
+            loaded_for: mode,
+            labels: VirtualListState::fixed(0, px(ROW_HEIGHT)),
+            types: VirtualListState::fixed(0, px(ROW_HEIGHT)),
+            _subscriptions: subscriptions,
+        },
+    );
+    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        db.set_catalog(CatalogState::NotRead);
+    }
+
+    // The cold read, off the UI thread. It never opens the store.
+    let reading = cx.background_spawn(async move {
+        let cold = Catalog::cold(&RelateEngine, &location).ok();
+        (cold, size_on_disk(&location))
+    });
+    let started = runner.clone();
+    cx.spawn(async move |this, cx| {
+        let (cold, size) = reading.await;
+        this.update(cx, |shell, cx| {
+            // A newer Overview may have replaced this one meanwhile.
+            let Some(tab) = shell.overview.get_mut(id).filter(|t| t.runner == started) else {
+                return;
+            };
+            tab.size = size;
+            if let (Some(cold), Some(db)) = (cold, shell.route.workspace_mut().get_mut(id)) {
+                let state = match db.catalog().clone() {
+                    CatalogState::NotRead | CatalogState::Cold(_) => {
+                        CatalogState::Cold(Box::new(cold))
+                    }
+                    CatalogState::Failed { cold: None, error } => CatalogState::Failed {
+                        cold: Some(Box::new(cold)),
+                        error,
+                    },
+                    // The load got there first.
+                    other => other,
+                };
+                db.set_catalog(state);
+            }
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+
+    // The load through the session.
+    let Some(session) = shell
+        .route()
+        .workspace()
+        .get(id)
+        .and_then(|db| db.session())
+    else {
+        return;
+    };
+    let refused = runner.update(cx, |runner, cx| {
+        runner.start(cx, || Catalog::load(session, options))
+    });
+    if refused.is_err() {
+        log::warn!("overview: a new runner refused to start");
+    }
+    cx.notify();
+}
+
+/// The catalog load ended: keep the catalog and compute the findings, or keep
+/// the cold catalog and the reason.
+fn catalog_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.overview.get(id) else {
+        return;
+    };
+    let (state, result) = tab.runner.update(cx, |runner, _| {
+        (runner.state().clone(), runner.take_result())
+    });
+    let Some(db) = shell.route.workspace_mut().get_mut(id) else {
+        return;
+    };
+    let cold = match db.catalog() {
+        CatalogState::Cold(cold) => Some(cold.clone()),
+        CatalogState::Failed { cold, .. } => cold.clone(),
+        _ => None,
+    };
+    let error = match state {
+        RunState::Finished { .. } => {
+            let Some(catalog) = result else {
+                return;
+            };
+            let findings = catalog_findings(&catalog, &FindingLimits::default());
+            let (labels, types) = (catalog.labels.len(), catalog.relationship_types.len());
+            db.set_catalog(CatalogState::Loaded(Box::new(catalog)));
+            if let Some(tab) = shell.overview.get_mut(id) {
+                tab.findings = findings;
+                tab.labels.set_count(labels);
+                tab.types.set_count(types);
+            }
+            start_vectors(shell, id, cx);
+            cx.notify();
+            return;
+        }
+        RunState::Failed(err) => err,
+        RunState::TimedOut { limit } => SessionError::TimedOut { limit },
+        RunState::Cancelled => SessionError::Cancelled,
+        RunState::Idle | RunState::Running { .. } | RunState::Stopping { .. } => return,
+    };
+    db.set_catalog(CatalogState::Failed { cold, error });
+    cx.notify();
+}
+
+/// Starts the vector check on the loaded catalog.
+fn start_vectors(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route().workspace().get(id) else {
+        return;
+    };
+    let (Some(session), Some(catalog)) = (db.session(), db.catalog().catalog()) else {
+        return;
+    };
+    let Some(tab) = shell.overview.get(id) else {
+        return;
+    };
+    let options = catalog_run_options(session, &Guardrails::default());
+    let refused = tab.vectors.update(cx, |runner, cx| {
+        runner.start(cx, || vector_dimensions(session, catalog, options))
+    });
+    if refused.is_err() {
+        log::warn!("overview: the vector check was already running");
+    }
+}
+
+/// The vector check ended: add its findings. A check that failed or was
+/// stopped leaves the other findings as they are.
+fn vectors_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.overview.get(id) else {
+        return;
+    };
+    let vectors = tab.vectors.update(cx, |runner, _| runner.take_result());
+    let Some(vectors) = vectors else {
+        return;
+    };
+    let Some(catalog) = shell
+        .route()
+        .workspace()
+        .get(id)
+        .and_then(|db| db.catalog().catalog().cloned())
+    else {
+        return;
+    };
+    if let Some(tab) = shell.overview.get_mut(id) {
+        tab.findings = catalog_findings_with_vectors(&catalog, &FindingLimits::default(), &vectors);
+        tab.vectors_checked = true;
+    }
+    cx.notify();
+}

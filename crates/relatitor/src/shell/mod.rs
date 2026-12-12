@@ -139,6 +139,8 @@ pub struct Shell {
     search: Entity<TextInput>,
     /// One graph surface per open database (ADR-0047).
     surfaces: GraphSurfaces,
+    /// The Overview tab of each open database (issue #18).
+    overview: tabs::OverviewTabs,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -187,6 +189,7 @@ impl Shell {
             layout: layout.sanitized(),
             search,
             surfaces: GraphSurfaces::new(surfaces),
+            overview: tabs::OverviewTabs::new(),
             persist: Persist {
                 store,
                 pending: None,
@@ -325,6 +328,7 @@ impl Shell {
         }
         self.surfaces.drop_for(id);
         cx.notify();
+        self.overview.drop_for(id);
         let Some(session) = self.route.workspace_mut().begin_close(id) else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.
@@ -543,6 +547,7 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        tabs::prepare_overview(self, window, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
         self.prepare_surface(window, cx);

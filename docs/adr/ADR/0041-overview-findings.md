@@ -30,3 +30,4 @@ The Overview tab shows counts, the schema graph and the catalog with no query ty
 - Findings come from cheap checks: catalog against data, value distributions, vector statistics.
 - The first release shows catalog-level findings. The full findings engine ships last (ADR-0042).
 - A finding is a pointer, not a fix. Fixes go through edit mode.
+- 2026-12-12, built (issue #18): the Overview's catalog-level findings: an index on a label or relationship type with no data, a constraint on one with no data, a label with no index at or above a node threshold (10,000, provisional), and a vector index whose declared dimension does not match a sample of up to 1,000 of its stored vectors. Relate 1.6.0 gives the declared dimension only in the `options` column of `SHOW INDEXES` (with `YIELD`), not in its default columns, so the check reads that. Each finding carries a statement that shows its evidence and passes safe mode. The schema graph and the value-level groups are not built.

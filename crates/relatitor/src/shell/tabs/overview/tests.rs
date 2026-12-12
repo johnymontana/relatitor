@@ -1,0 +1,514 @@
+//! The Overview tab, headless (issue #18). No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The fixture tests open copies of fixtures from `fixtures/out` in a
+//! temporary folder. A missing fixture skips with a message unless
+//! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::catalog::{
+    Catalog, CatalogSource, CatalogState, Count, Evidence, Finding, FindingKind, IndexKind,
+    headline as headline_of,
+};
+use relatitor_core::session::{Params, RunOptions, SessionError, SnapshotFormat, StoreForm};
+use relatitor_core::settings::{Guardrails, ThemeChoice};
+use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+
+use super::catalog_list::{kind_heading, target};
+use super::findings::{describe, how_many};
+use super::headline::{UNKNOWN_TOOLTIP, count_text, form_text, load_notice};
+use super::state::catalog_run_options;
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+/// A statement that runs until it is stopped, as in the query runner tests.
+const ENDLESS: &str = "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n";
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn open_shell(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A built fixture in `fixtures/out`, or None, with a message, when it is not
+/// built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Copies the store at `from` (a folder or a file) to `to`.
+fn copy_store(from: &Path, to: &Path) {
+    if from.is_file() {
+        std::fs::copy(from, to).expect("the file copies");
+        return;
+    }
+    std::fs::create_dir_all(to).expect("the folder is made");
+    for entry in std::fs::read_dir(from).expect("a readable folder") {
+        let entry = entry.expect("a folder entry");
+        copy_store(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+/// A temporary folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of fixture `name` in a new temporary folder, kept until the
+/// returned guard is dropped.
+fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
+    let from = fixture(name)?;
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-overview-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let to = dir.join(name);
+    copy_store(&from, &to);
+    Some((Scratch(dir), to))
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Runs the app, advancing the test clock so the runners poll, until `done`
+/// holds. Fails after [`PATIENCE`].
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if cx.update(|_, cx| done(shell.read(cx), cx)) {
+            return;
+        }
+        if started.elapsed() > PATIENCE {
+            panic!("{what} did not happen");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn catalog_state(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> CatalogState {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).expect("open").catalog().clone()
+    })
+}
+
+/// Opens `path`, on the tab `tab` (so the Overview does not start unless
+/// asked), and waits until it is open.
+fn open_on(
+    shell: &Entity<Shell>,
+    path: &Path,
+    tab: DatabaseTab,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(path), cx);
+        s.select_tab(tab, cx);
+        id
+    });
+    settle(shell, cx, "the open", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() != &OpenState::Opening)
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).map(|d| d.state().clone())),
+        Some(OpenState::Open)
+    );
+    id
+}
+
+/// Runs a statement that only ends when cancelled on the session of `id`,
+/// so statements sent after it wait.
+fn block(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> relatitor_core::session::Pending<relatitor_core::result::ResultSet> {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().session().unwrap().run(
+            ENDLESS,
+            Params::new(),
+            RunOptions {
+                timeout: Some(Duration::from_secs(60)),
+                ..RunOptions::default()
+            },
+        )
+    })
+}
+
+fn loaded(id: DatabaseId) -> impl Fn(&Shell, &gpui::App) -> bool {
+    move |s, cx| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.catalog().is_loaded())
+            && s.overview.get(id).is_some_and(|tab| !tab.is_busy(cx))
+    }
+}
+
+#[gpui::test]
+fn opening_shows_counting_then_the_numbers(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        // Open on Query, and hold the session's thread so the load waits
+        // behind a statement: the loading state then shows for certain.
+        let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+        let blocker = block(&shell, id, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+        redraw(&shell, cx);
+        assert!(drawn("overview", cx), "{choice:?}");
+        assert!(drawn("overview-loading", cx), "{choice:?}: Counting… shows");
+        assert!(drawn("overview-stop", cx), "{choice:?}: Stop shows");
+        assert!(drawn("overview-schema-graph", cx), "the reserved slot");
+        assert!(
+            drawn("overview-headline", cx),
+            "the cold numbers show at once"
+        );
+        blocker.cancel();
+
+        settle(&shell, cx, "the catalog load", loaded(id));
+        redraw(&shell, cx);
+        assert!(!drawn("overview-loading", cx), "{choice:?}");
+        assert!(drawn("overview-headline", cx), "{choice:?}");
+        assert!(drawn("overview-labels", cx) && drawn("overview-types", cx));
+        assert!(drawn("overview-indexes", cx) && drawn("overview-constraints", cx));
+        assert!(drawn("overview-no-findings", cx), "basic has no findings");
+
+        let (head, size) = shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            let tab = s.overview.get(id).unwrap();
+            let catalog = db.catalog().catalog().unwrap().clone();
+            (
+                headline_of(db.session().unwrap().store(), &catalog, tab.size),
+                tab.size,
+            )
+        });
+        // The fixtures/README.md row for basic.
+        assert_eq!(head.nodes, Count::Known(50));
+        assert_eq!(head.relationships, Count::Known(120));
+        assert_eq!(head.labels, Count::Known(3));
+        assert_eq!(head.relationship_types, Count::Known(3));
+        assert_eq!(head.indexes, Count::Known(2));
+        assert_eq!(head.constraints, Count::Known(1));
+        assert_eq!(head.form, StoreForm::Directory);
+        assert_eq!(head.snapshot_format, Some(SnapshotFormat::Parquet));
+        assert!(size.is_some_and(|n| n > 0), "the size on disk is read");
+
+        // Showing the tab again does not load again.
+        let runner = shell.read_with(cx, |s, _| s.overview.get(id).unwrap().runner.clone());
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+        cx.run_until_parked();
+        let again = shell.read_with(cx, |s, _| s.overview.get(id).unwrap().runner.clone());
+        assert_eq!(runner, again);
+
+        // Reload reads it all again.
+        click("overview-reload", cx);
+        let reloaded = shell.read_with(cx, |s, _| s.overview.get(id).unwrap().runner.clone());
+        assert_ne!(runner, reloaded);
+        settle(&shell, cx, "the reload", loaded(id));
+
+        // Closing the database drops its Overview.
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
+        settle(&shell, cx, "the close", |s, _| {
+            s.workspace().get(id).is_none()
+        });
+    }
+}
+
+#[gpui::test]
+fn stop_keeps_the_cold_catalog(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
+    assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
+
+    // Hold the session's thread, so the catalog load waits behind it.
+    let blocker = block(&shell, id, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+    settle(&shell, cx, "the cold read", |s, _| {
+        matches!(
+            s.workspace().get(id).unwrap().catalog(),
+            CatalogState::Cold(_)
+        )
+    });
+    redraw(&shell, cx);
+    assert!(drawn("overview-loading", cx));
+    // The cold read of a Parquet store has the totals at once.
+    match catalog_state(&shell, id, cx) {
+        CatalogState::Cold(cold) => assert_eq!(cold.nodes, Count::Known(50)),
+        other => panic!("{other:?}"),
+    }
+
+    click("overview-stop", cx);
+    blocker.cancel();
+    settle(&shell, cx, "the stop", |s, cx| {
+        s.overview.get(id).is_some_and(|tab| !tab.is_busy(cx))
+    });
+    match catalog_state(&shell, id, cx) {
+        CatalogState::Failed { cold, error } => {
+            assert_eq!(error, SessionError::Cancelled);
+            let cold = cold.expect("the cold catalog is kept");
+            assert_eq!(cold.source, CatalogSource::Cold);
+            assert_eq!(cold.nodes, Count::Known(50));
+            assert_eq!(cold.indexes.len(), 2);
+        }
+        other => panic!("{other:?}"),
+    }
+    redraw(&shell, cx);
+    assert!(!drawn("overview-loading", cx));
+    assert!(drawn("overview-notice", cx), "why the counts stopped");
+    assert!(drawn("overview-headline", cx));
+}
+
+#[gpui::test]
+fn the_findings_fixture_shows_its_findings(cx: &mut TestAppContext) {
+    let Some((_dir, findings)) = copy_of("findings") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the load and the vector check", move |s, cx| {
+        loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
+    });
+    let found: Vec<(FindingKind, String)> = shell.read_with(cx, |s, _| {
+        s.overview
+            .get(id)
+            .unwrap()
+            .findings()
+            .iter()
+            .map(|f| (f.kind, f.subject.clone()))
+            .collect()
+    });
+    assert_eq!(
+        found,
+        [
+            (FindingKind::IndexOnEmptyLabel, "ghost_name".to_owned()),
+            (
+                FindingKind::ConstraintOnEmptyLabel,
+                "phantom_id_exists".to_owned()
+            ),
+            (
+                FindingKind::VectorDimensionMismatch,
+                "sensor_embedding".to_owned()
+            ),
+        ]
+    );
+    redraw(&shell, cx);
+    assert!(drawn("overview-findings", cx));
+    assert!(drawn("overview-finding-0", cx));
+    assert!(drawn("overview-open-evidence-0", cx), "its button");
+
+    click("overview-open-evidence-0", cx);
+    let (tab, message) = shell.read_with(cx, |s, _| {
+        (
+            s.route().tab(),
+            s.status_bar().message().map(|m| m.text.to_string()),
+        )
+    });
+    assert_eq!(tab, DatabaseTab::Query);
+    assert_eq!(
+        message.as_deref(),
+        Some("Evidence: MATCH (n:`Ghost`) RETURN count(n) AS nodes")
+    );
+}
+
+#[test]
+fn counts_and_forms_read_as_words() {
+    assert_eq!(count_text(Count::Known(12_408)), "12,408");
+    assert_eq!(count_text(Count::Unknown), "unknown");
+    assert_eq!(UNKNOWN_TOOLTIP, "Known once the store is opened");
+    assert_eq!(
+        form_text(StoreForm::Directory, Some(&SnapshotFormat::Parquet)),
+        "Folder · Parquet"
+    );
+    assert_eq!(
+        form_text(StoreForm::Bundle, Some(&SnapshotFormat::Json)),
+        ".rl file · JSON"
+    );
+    assert_eq!(form_text(StoreForm::Memory, None), "In memory");
+}
+
+#[test]
+fn the_notice_comes_from_the_typed_error() {
+    assert_eq!(
+        load_notice(&SessionError::Cancelled, true),
+        "Counting was stopped. The numbers shown come from the store's metadata. \
+         Reload to count again."
+    );
+    assert_eq!(
+        load_notice(
+            &SessionError::TimedOut {
+                limit: Duration::from_secs(30)
+            },
+            false
+        ),
+        "Counting stopped after 30 s, the statement timeout. Reload to count again."
+    );
+    assert!(load_notice(&SessionError::Closed, false).starts_with("The database closed"));
+}
+
+fn finding(kind: FindingKind, subject: &str, label: &str, count: u64) -> Finding {
+    Finding {
+        kind,
+        subject: subject.into(),
+        label: label.into(),
+        entity: relatitor_core::catalog::EntityKind::Node,
+        count: Some(count),
+        evidence: Evidence {
+            statement: String::new(),
+            params: Params::new(),
+        },
+    }
+}
+
+#[test]
+fn findings_read_as_words() {
+    let empty = finding(FindingKind::IndexOnEmptyLabel, "ghost_name", "Ghost", 0);
+    assert_eq!(
+        describe(&empty),
+        "Index ghost_name is on :Ghost, which has no nodes"
+    );
+    assert_eq!(how_many(&empty).as_deref(), Some("0 nodes"));
+    let mut rel = finding(FindingKind::ConstraintOnEmptyLabel, "c", "GONE", 0);
+    rel.entity = relatitor_core::catalog::EntityKind::Relationship;
+    assert_eq!(
+        describe(&rel),
+        "Constraint c is on [:GONE], which has no relationships"
+    );
+    let big = finding(FindingKind::UnindexedLargeLabel, "Big", "Big", 30_000);
+    assert_eq!(describe(&big), ":Big has no index at all");
+    assert_eq!(how_many(&big).as_deref(), Some("30,000 nodes"));
+    let vectors = finding(FindingKind::VectorDimensionMismatch, "emb", "Item", 2);
+    assert!(describe(&vectors).starts_with("Vector index emb on :Item"));
+    assert_eq!(how_many(&vectors).as_deref(), Some("2 in the sample"));
+}
+
+#[test]
+fn catalog_lines_name_what_they_cover() {
+    use relatitor_core::catalog::EntityKind;
+    assert_eq!(
+        target(EntityKind::Node, "Person", &["id".into()]),
+        ":Person(id)"
+    );
+    assert_eq!(
+        target(EntityKind::Relationship, "KNOWS", &["a".into(), "b".into()]),
+        "[:KNOWS](a, b)"
+    );
+    assert_eq!(kind_heading(&IndexKind::Range), "Range");
+    assert_eq!(kind_heading(&IndexKind::Fulltext), "Fulltext");
+    assert_eq!(kind_heading(&IndexKind::Other("HNSW".into())), "HNSW");
+}
+
+#[test]
+fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
+    let session = relatitor_core::session::Session::open_snapshot(
+        &relatitor_core::engine::RelateEngine,
+        &relatitor_core::session::Location::Memory,
+    )
+    .unwrap();
+    let options = catalog_run_options(
+        &session,
+        &Guardrails {
+            safe_mode: false,
+            ..Guardrails::default()
+        },
+    );
+    assert!(options.safe_mode, "every session opens with safe mode on");
+    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn a_catalog_with_nothing_known_shows_unknowns() {
+    let blank = super::nothing_yet();
+    let store = relatitor_core::session::Store {
+        location: relatitor_core::session::Location::Memory,
+        form: StoreForm::Memory,
+        snapshot_format: None,
+        format_version: None,
+        bundle_version: None,
+        engine_version: "1.6.0".into(),
+    };
+    let head = headline_of(&store, &blank, None);
+    assert_eq!(head.nodes, Count::Unknown);
+    assert_eq!(head.indexes, Count::Unknown);
+    let _: &Catalog = &blank;
+}

@@ -51,6 +51,8 @@ The summary of one store, with no query typed. ADR-0041.
 - Findings panel in four groups: duplicates and near-duplicates, misplaced or missing data, query and index health, structure oddities. Each finding names what it found, how many, and offers a query that shows the evidence.
 - Full property profiles are in the Schema tab.
 
+Built (issue #18): the headline counts, size on disk and form and format; labels and relationship types with counts; indexes by kind (range, point, vector, fulltext, then others) and constraints with their kind, label and properties; and the catalog-level findings: an index or constraint on a label with no data, a vector index whose dimension does not match a sample of its vectors, and a label with no index at or above 10,000 nodes (a provisional threshold). Each finding has its words, how many, and an "Open in Query" button. Totals, indexes and constraints of a Parquet store show at once from the cold read; label and type counts appear once the store is counted, under "Counting…" with Stop. An unknown count reads "unknown" in the muted colour, with a tooltip. The schema graph slot shows an empty state until issue #19. The state shown beside indexes and the value-level finding groups are not built.
+
 ## C. Query workspace
 
 The Neo4j Browser job. ADR-0031.

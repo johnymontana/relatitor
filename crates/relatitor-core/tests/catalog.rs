@@ -281,6 +281,26 @@ fn catalog_counts_match_the_fixture_table() {
                     &[("Document", 1), ("Chunk", 10), ("Entity", 6)],
                     &[("FROM_DOCUMENT", 10), ("NEXT_CHUNK", 9), ("FROM_CHUNK", 14)],
                 ),
+                "findings" => {
+                    counts(
+                        &catalog,
+                        &[("Station", 4), ("Sensor", 6), ("Reading", 30)],
+                        &[("AT", 6), ("FROM", 30), ("NEXT", 24)],
+                    );
+                    assert!(catalog.label("Ghost").is_none(), "{at}: no node is a Ghost");
+                    let names: Vec<&str> =
+                        catalog.indexes.iter().map(|i| i.name.as_str()).collect();
+                    assert_eq!(
+                        names,
+                        ["ghost_name", "sensor_embedding", "station_name"],
+                        "{at}"
+                    );
+                    assert_eq!(
+                        catalog.constraints[0].kind,
+                        ConstraintKind::Existence,
+                        "{at}"
+                    );
+                }
                 other => panic!("fixtures/README.md lists {other}, which this test does not know"),
             }
         }

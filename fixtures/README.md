@@ -28,6 +28,7 @@ The counts are what `relate info --database fixtures/out/<name>` reports, for th
 | vectors | 20 | 0 | 2 | 0 |
 | document | 17 | 33 | 0 | 0 |
 | ontology | 50 | 120 | 2 | 1 |
+| findings | 40 | 60 | 3 | 1 |
 
 ### basic
 
@@ -68,6 +69,18 @@ Sources: [`src/basic.cypher`](src/basic.cypher) and [`src/ontology.yaml`](src/on
 
 - The `basic` graph, plus a stored ontology document (Ontology Graph Spec 1.2.0) describing it, set with `CALL db.ontology.set($ontology)`.
 - Reading it back needs the ontology preview: `relate query --preview ontology --read-only --database fixtures/out/ontology "CALL db.ontology.get()"`.
+
+### findings
+
+Source: [`src/findings.cypher`](src/findings.cypher). The catalog-level problems the Overview reports (issue #18, ADR-0041).
+
+- Labels: `Station` (4), `Sensor` (6), `Reading` (30). No node has the labels `Ghost` or `Phantom`.
+- Relationships: `AT` (6, sensor to station), `FROM` (30, reading to sensor), `NEXT` (24, each reading to the next one of the same sensor).
+- Range index `ghost_name` on `:Ghost(name)`, a label with no nodes.
+- Existence constraint `phantom_id_exists` on `:Phantom(id)`, a label with no nodes.
+- Range index `station_name` on `:Station(name)`.
+- Vector index `sensor_embedding` on `:Sensor(embedding)`, 4 dimensions, cosine. Sensors 0 to 3 store 4-dimensional vectors; sensors 4 and 5 store 3-dimensional ones, which Relate 1.6.0 accepts.
+- `Reading` has no index at all. It is far below the Overview's threshold for an unindexed label; tests use a lower one.
 
 ## In tests
 

@@ -19,6 +19,7 @@
 use std::path::{Component, Path};
 
 use super::route::{DatabaseRef, DatabaseTab, Mode, Selected};
+use crate::catalog::CatalogState;
 use crate::engine::Engine;
 use crate::graph::GraphModel;
 use crate::result::ResultSet;
@@ -86,6 +87,8 @@ pub struct OpenDatabase {
     overview_graph: GraphModel,
     /// The graph of the Query tab: the last result (issue #131 fills it).
     query_graph: GraphModel,
+    /// What the Overview read of this store (issue #18).
+    catalog: CatalogState,
 }
 
 impl OpenDatabase {
@@ -101,6 +104,7 @@ impl OpenDatabase {
             result: ResultSlot::Empty,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
+            catalog: CatalogState::NotRead,
         }
     }
 
@@ -188,6 +192,16 @@ impl OpenDatabase {
             }
             None => false,
         }
+    }
+
+    /// What the Overview read of this store's catalog: cold, loaded through
+    /// the session, or failed.
+    pub fn catalog(&self) -> &CatalogState {
+        &self.catalog
+    }
+
+    pub fn set_catalog(&mut self, state: CatalogState) {
+        self.catalog = state;
     }
 }
 
