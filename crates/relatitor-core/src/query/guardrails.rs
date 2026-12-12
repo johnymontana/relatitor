@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::result::group_thousands;
 use crate::session::{Namespace, RunOptions};
-use crate::settings::Guardrails;
+use crate::settings::{DatabaseGuardrails, Guardrails, RememberedRowLimit};
 
 /// The timeouts the timeout pill offers.
 pub const TIMEOUT_PRESETS: [Duration; 4] = [
@@ -174,6 +174,47 @@ impl QueryGuardrails {
     pub fn with_namespace(self, namespace: Namespace) -> Self {
         Self { namespace, ..self }
     }
+
+    /// The same guardrails with the timeout and row limit last chosen for a
+    /// database (issue #276). The timeout stays on (ADR-0048): a zero one
+    /// keeps this timeout, and one past [`MAX_TIMEOUT`] is brought down to
+    /// it. A zero row limit keeps this one, and one past [`MAX_ROW_LIMIT`] is
+    /// brought down to it. The namespace is not remembered and is kept; safe
+    /// mode belongs to the session.
+    pub fn with_remembered(self, saved: &DatabaseGuardrails) -> Self {
+        let timeout = if saved.timeout.is_zero() {
+            self.timeout
+        } else {
+            saved.timeout.min(MAX_TIMEOUT)
+        };
+        let row_limit = match saved.row_limit {
+            RememberedRowLimit::All => RowLimit::All,
+            RememberedRowLimit::First(0) => self.row_limit,
+            RememberedRowLimit::First(n) => RowLimit::First(
+                usize::try_from(n)
+                    .unwrap_or(MAX_ROW_LIMIT)
+                    .min(MAX_ROW_LIMIT),
+            ),
+        };
+        Self {
+            timeout,
+            row_limit,
+            ..self
+        }
+    }
+
+    /// These guardrails, with the session's `safe_mode`, as they are saved
+    /// for a database (issue #276).
+    pub fn remembered(&self, safe_mode: bool) -> DatabaseGuardrails {
+        DatabaseGuardrails {
+            timeout: self.timeout,
+            safe_mode,
+            row_limit: match self.row_limit {
+                RowLimit::First(n) => RememberedRowLimit::First(n as u64),
+                RowLimit::All => RememberedRowLimit::All,
+            },
+        }
+    }
 }
 
 /// The timeout `text` gives: `45` (seconds), `45 s`, `500 ms`, `2 min` or
@@ -264,5 +305,62 @@ pub fn row_limit_label(limit: RowLimit) -> String {
             format!("Show first {} {rows}", group_thousands(n))
         }
         RowLimit::All => "Show all rows".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod remembered_tests {
+    use super::*;
+
+    fn saved(timeout: Duration, row_limit: RememberedRowLimit) -> DatabaseGuardrails {
+        DatabaseGuardrails {
+            timeout,
+            safe_mode: false,
+            row_limit,
+        }
+    }
+
+    #[test]
+    fn remembered_guardrails_round_trip() {
+        let base = QueryGuardrails::default().with_namespace(Namespace::Ontologies);
+        for row_limit in [RowLimit::All, RowLimit::First(250), RowLimit::DEFAULT] {
+            for safe_mode in [false, true] {
+                let chosen = base
+                    .with_timeout(Duration::from_secs(45))
+                    .unwrap()
+                    .with_row_limit(row_limit)
+                    .unwrap();
+                let remembered = chosen.remembered(safe_mode);
+                assert_eq!(remembered.safe_mode, safe_mode);
+                assert_eq!(
+                    QueryGuardrails::default()
+                        .with_namespace(Namespace::Ontologies)
+                        .with_remembered(&remembered),
+                    chosen
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remembered_guardrails_keep_the_timeout_on_and_bounded() {
+        let base = QueryGuardrails::default();
+        let zero = base.with_remembered(&saved(Duration::ZERO, RememberedRowLimit::First(0)));
+        assert_eq!(zero.timeout, base.timeout, "a zero timeout is never used");
+        assert!(!zero.timeout.is_zero());
+        assert_eq!(zero.row_limit, base.row_limit);
+
+        let huge = base.with_remembered(&saved(
+            Duration::from_secs(1_000_000),
+            RememberedRowLimit::First(u64::MAX),
+        ));
+        assert_eq!(huge.timeout, MAX_TIMEOUT);
+        assert_eq!(huge.row_limit, RowLimit::First(MAX_ROW_LIMIT));
+
+        let all = base.with_remembered(&saved(Duration::from_secs(5), RememberedRowLimit::All));
+        assert_eq!(all.row_limit, RowLimit::All);
+        assert_eq!(all.timeout, Duration::from_secs(5));
+        assert_eq!(all.run_options(true).timeout, Some(Duration::from_secs(5)));
+        assert_eq!(all.namespace, base.namespace, "the namespace is kept");
     }
 }

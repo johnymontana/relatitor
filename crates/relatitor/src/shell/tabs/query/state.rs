@@ -5,7 +5,6 @@ use std::time::{Instant, SystemTime};
 
 use gpui::{AppContext as _, Context, Entity, Subscription};
 use relatitor_core::query::{QueryGuardrails, QueryOutput, QueryRequest, ResultSummary, RunKind};
-use relatitor_core::settings::Guardrails;
 use relatitor_core::shell::OpenDatabase;
 
 use super::messages::QueryNotice;
@@ -68,8 +67,9 @@ pub struct QueryTab {
 }
 
 impl QueryTab {
-    /// A Query tab for `db`, with the guardrails from `defaults`.
-    pub fn new(db: &OpenDatabase, defaults: &Guardrails, cx: &mut Context<Shell>) -> Self {
+    /// A Query tab for `db`, starting with `guardrails`: the defaults, or the
+    /// pills last chosen for the database (issue #276).
+    pub fn new(db: &OpenDatabase, guardrails: QueryGuardrails, cx: &mut Context<Shell>) -> Self {
         let id = db.id();
         let editor = cx.new(|cx| {
             let mut editor = CodeEditor::new(cx)
@@ -138,7 +138,7 @@ impl QueryTab {
             runner,
             reopen,
             params,
-            guardrails: QueryGuardrails::from_defaults(defaults),
+            guardrails,
             namespaces: super::namespace::NamespaceState::new(db, cx),
             popover: None,
             notice: None,

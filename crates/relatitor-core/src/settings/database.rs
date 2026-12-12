@@ -437,6 +437,30 @@ pub struct DocumentMapping {
     pub chunk_to_entity: String,
 }
 
+/// The guardrail pills last chosen for one database (issue #276): saved on
+/// their own, apart from [`DatabasePreferences`], and given back when the
+/// database opens again. The timeout is always on (ADR-0048): a zero one is
+/// never written, and one read as zero is replaced by the default
+/// (`QueryGuardrails::with_remembered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseGuardrails {
+    /// The statement timeout.
+    pub timeout: Duration,
+    /// Whether the session opens in safe mode.
+    pub safe_mode: bool,
+    /// How many rows a result keeps and shows: a display limit (ADR-0048).
+    pub row_limit: RememberedRowLimit,
+}
+
+/// The row limit pill as saved for a database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RememberedRowLimit {
+    /// The first `n` rows.
+    First(u64),
+    /// Every row.
+    All,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

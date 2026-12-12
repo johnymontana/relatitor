@@ -35,6 +35,7 @@ pub(in crate::shell) mod history;
 mod messages;
 pub(in crate::shell) mod namespace;
 mod params;
+mod remembered;
 pub(in crate::shell) mod sidebar;
 mod state;
 mod status_line;
@@ -73,6 +74,9 @@ use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
 #[derive(Default)]
 pub struct QueryTabs {
     by_database: HashMap<DatabaseId, QueryTab>,
+    /// The guardrail pills saved for each open database, read when it opened
+    /// (issue #276): its Query tab starts from them.
+    remembered: HashMap<DatabaseId, relatitor_core::settings::DatabaseGuardrails>,
 }
 
 impl QueryTabs {
@@ -92,6 +96,7 @@ impl QueryTabs {
     /// statement still running.
     pub fn drop_for(&mut self, id: DatabaseId) {
         self.by_database.remove(&id);
+        self.remembered.remove(&id);
     }
 }
 
@@ -274,7 +279,7 @@ impl Shell {
         if self.query.get(id).is_some() {
             return true;
         }
-        let defaults = self.default_guardrails();
+        let guardrails = remembered::initial(self, id, &self.default_guardrails());
         let Some(db) = self
             .route
             .workspace()
@@ -283,7 +288,7 @@ impl Shell {
         else {
             return false;
         };
-        let tab = QueryTab::new(db, &defaults, cx);
+        let tab = QueryTab::new(db, guardrails, cx);
         self.query.by_database.insert(id, tab);
         history::load(self, id, cx);
         true
@@ -449,7 +454,11 @@ impl Shell {
             .and_then(|db| db.session())
             .is_some_and(|s| s.safe_mode());
         let notice = match state {
-            RunState::Finished { .. } => messages::refreshed_notice(on),
+            RunState::Finished { .. } => {
+                // Safe mode changed: remembered for this database (issue #276).
+                remembered::save(self, id);
+                messages::refreshed_notice(on)
+            }
             RunState::Failed(err) => messages::safe_mode_failed_notice(&err),
             RunState::TimedOut { limit } => {
                 messages::safe_mode_failed_notice(&SessionError::TimedOut { limit })
@@ -644,16 +653,21 @@ impl Shell {
     /// Sets database `id`'s statement timeout. The core refuses zero and too
     /// long; the timeout cannot be removed (ADR-0048).
     fn set_query_timeout(&mut self, id: DatabaseId, timeout: Duration, cx: &mut Context<Shell>) {
+        let mut changed = false;
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_timeout(timeout) {
                 Ok(guardrails) => {
                     tab.guardrails = guardrails;
                     tab.guardrail_error = None;
                     tab.popover = None;
+                    changed = true;
                 }
                 Err(err) => tab.guardrail_error = Some(err.to_string()),
             }
         });
+        if changed {
+            remembered::save(self, id);
+        }
     }
 
     /// Reads a timeout typed into the timeout popover. One the core refuses,
@@ -670,16 +684,21 @@ impl Shell {
     /// Sets database `id`'s row limit: the first N rows or all of them. A
     /// display limit only (ADR-0048); the timeout is untouched.
     fn set_query_row_limit(&mut self, id: DatabaseId, limit: RowLimit, cx: &mut Context<Shell>) {
+        let mut changed = false;
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_row_limit(limit) {
                 Ok(guardrails) => {
                     tab.guardrails = guardrails;
                     tab.guardrail_error = None;
                     tab.popover = None;
+                    changed = true;
                 }
                 Err(err) => tab.guardrail_error = Some(err.to_string()),
             }
         });
+        if changed {
+            remembered::save(self, id);
+        }
     }
 
     fn apply_query_row_limit_text(&mut self, id: DatabaseId, text: &str, cx: &mut Context<Shell>) {

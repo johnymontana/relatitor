@@ -15,11 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabasePreferences, DocumentMapping,
-    HistoryEntry, HistoryOutcome, Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice,
-    ModelProvider, PropertyRef, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
-    SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
-    ThemeChoice, TimeGrain, default_root,
+    AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails, DatabasePreferences,
+    DocumentMapping, HistoryEntry, HistoryOutcome, Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets,
+    ModelChoice, ModelProvider, PropertyRef, RememberedRowLimit, RootSource, SCHEMA_VERSION,
+    STORE_FILE, SavedParameter, SavedQuery, SecretKey, SecretValue, Secrets, SettingsError,
+    SettingsNotice, SettingsStore, StoreIdentity, ThemeChoice, TimeGrain, default_root,
 };
 use relatitor_core::shell::{Rect, WindowPlacement};
 
@@ -1057,4 +1057,204 @@ fn the_clock_is_not_needed_to_order_history() {
         .map(|e| e.statement)
         .collect();
     assert_eq!(statements, ["RETURN 2", "RETURN 1", "RETURN 0"]);
+}
+
+// --- Guardrails per database (issue #276) -------------------------------------
+
+fn chosen_guardrails() -> DatabaseGuardrails {
+    DatabaseGuardrails {
+        timeout: Duration::from_secs(45),
+        safe_mode: false,
+        row_limit: RememberedRowLimit::All,
+    }
+}
+
+#[test]
+fn guardrails_come_back_after_a_restart_for_their_database_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let b = StoreIdentity::new(dir.path().join("b.rl"), Some("b-id".into()));
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(
+        store.load_guardrails(&a).unwrap(),
+        None,
+        "nothing saved yet"
+    );
+    store.save_guardrails(&a, chosen_guardrails());
+    assert_eq!(
+        store.load_guardrails(&a).unwrap(),
+        Some(chosen_guardrails()),
+        "read back while queued"
+    );
+    store.flush().unwrap();
+    drop(store);
+
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(reopened.notice(), None);
+    assert_eq!(
+        reopened.load_guardrails(&a).unwrap(),
+        Some(chosen_guardrails())
+    );
+    assert_eq!(reopened.load_guardrails(&b).unwrap(), None, "unaffected");
+
+    // A later choice replaces the first; the first N rows round-trip too.
+    let later = DatabaseGuardrails {
+        timeout: Duration::from_millis(1_500),
+        safe_mode: true,
+        row_limit: RememberedRowLimit::First(250),
+    };
+    reopened.save_guardrails(&a, later);
+    reopened.flush().unwrap();
+    drop(reopened);
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.load_guardrails(&a).unwrap(), Some(later));
+    drop(store);
+    let nodes = read_raw(
+        &dir.path().join(STORE_FILE),
+        "MATCH (g:QueryGuardrails) RETURN count(g)",
+    );
+    assert_eq!(nodes, [[relate::Value::Int(1)]], "replaced, not added");
+}
+
+#[test]
+fn guardrails_and_preferences_are_saved_apart_and_keep_each_other() {
+    // The lost-update hazard of issue #245 does not apply: neither save
+    // rewrites the other's nodes, in either order.
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let store = SettingsStore::at(dir.path());
+
+    // Guardrails first, then preferences, in separate writes.
+    store.save_guardrails(&id, chosen_guardrails());
+    store.flush().unwrap();
+    store.save_database(&id, &sample_preferences());
+    store.flush().unwrap();
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(
+        reopened.load_guardrails(&id).unwrap(),
+        Some(chosen_guardrails())
+    );
+    assert_eq!(reopened.load_database(&id).unwrap(), sample_preferences());
+    drop(reopened);
+
+    // Preferences first, then guardrails: saved queries are kept.
+    let other = StoreIdentity::new(dir.path().join("b.rl"), None);
+    store.save_database(&other, &sample_preferences());
+    store.flush().unwrap();
+    store.save_guardrails(&other, chosen_guardrails());
+    store.flush().unwrap();
+    // And both queued into one write.
+    let third = StoreIdentity::new(dir.path().join("c.rl"), None);
+    store.save_guardrails(&third, chosen_guardrails());
+    store.save_database(&third, &sample_preferences());
+    store.flush().unwrap();
+    drop(store);
+
+    let reopened = SettingsStore::at(dir.path());
+    for id in [&other, &third] {
+        let prefs = reopened.load_database(id).unwrap();
+        assert!(!prefs.saved_queries.is_empty());
+        assert_eq!(prefs, sample_preferences());
+        assert_eq!(
+            reopened.load_guardrails(id).unwrap(),
+            Some(chosen_guardrails())
+        );
+    }
+}
+
+#[test]
+fn a_store_at_schema_two_is_migrated_and_keeps_its_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    // A store as the build before issue #276 wrote it: version 2, a database
+    // with a saved query, and no guardrails. A fixed path keeps Windows
+    // backslashes out of the Cypher text.
+    let id = StoreIdentity::new("/data/old.rl", None);
+    let database = format!(
+        "CREATE (d:Database {{key: '{}', path: '/data/old.rl'}})\
+         -[:HAS_SAVED_QUERY]->(:SavedQuery {{name: 'Old', statement: 'RETURN 1', order: 0, \
+         keeps_values: true}})",
+        id.key()
+    );
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:SettingsSchema {version: 2})",
+            "CREATE (:AppSettings {theme: 'light'})",
+            &database,
+        ],
+    );
+
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.load_app().theme, ThemeChoice::Light);
+    assert_eq!(store.notice(), None);
+    let prefs = store.load_database(&id).unwrap();
+    assert_eq!(prefs.saved_queries.len(), 1);
+    assert_eq!(prefs.saved_queries[0].name, "Old");
+    assert_eq!(store.load_guardrails(&id).unwrap(), None, "the defaults");
+
+    // Saving guardrails then keeps the saved query.
+    store.save_guardrails(&id, chosen_guardrails());
+    store.flush().unwrap();
+    drop(store);
+    let version = read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version");
+    assert_eq!(version, [[relate::Value::Int(3)]]);
+    assert_eq!(SCHEMA_VERSION, 3);
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.load_database(&id).unwrap(), prefs);
+    assert_eq!(
+        store.load_guardrails(&id).unwrap(),
+        Some(chosen_guardrails())
+    );
+}
+
+#[test]
+fn guardrails_are_not_saved_into_a_store_from_a_newer_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let schema = format!(
+        "CREATE (:SettingsSchema {{version: {}}})",
+        SCHEMA_VERSION + 1
+    );
+    write_raw_store(&path, &[&schema]);
+    let before = fs::read(&path).unwrap();
+
+    let store = SettingsStore::at(dir.path());
+    assert!(matches!(
+        store.notice(),
+        Some(SettingsNotice::NewerApp { found, .. }) if found == SCHEMA_VERSION + 1
+    ));
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    store.save_guardrails(&id, chosen_guardrails());
+    assert!(store.flush().is_err());
+    assert_eq!(store.load_guardrails(&id).unwrap(), None);
+    drop(store);
+    assert_eq!(fs::read(&path).unwrap(), before, "byte for byte");
+}
+
+#[test]
+fn unreadable_saved_guardrails_give_the_defaults() {
+    // A zero timeout, or a missing flag, is not read: the timeout is always
+    // on (ADR-0048), and the database starts from the defaults.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let zero = StoreIdentity::new("/data/zero.rl", None);
+    let partial = StoreIdentity::new("/data/partial.rl", None);
+    let schema = format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})");
+    let zero_node = format!(
+        "CREATE (:Database {{key: '{}', path: '/data/zero.rl'}})-[:HAS_GUARDRAILS]->\
+         (:QueryGuardrails {{timeout_ms: 0, safe_mode: true, row_limit: 10, all_rows: false}})",
+        zero.key()
+    );
+    let partial_node = format!(
+        "CREATE (:Database {{key: '{}', path: '/data/partial.rl'}})-[:HAS_GUARDRAILS]->\
+         (:QueryGuardrails {{timeout_ms: 5000, all_rows: true}})",
+        partial.key()
+    );
+    write_raw_store(&path, &[&schema, &zero_node, &partial_node]);
+
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.notice(), None);
+    assert_eq!(store.load_guardrails(&zero).unwrap(), None);
+    assert_eq!(store.load_guardrails(&partial).unwrap(), None);
 }
