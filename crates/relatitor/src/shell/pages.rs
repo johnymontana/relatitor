@@ -84,6 +84,8 @@ fn database_header(
     let (mode_icon, tone) = mode_look(route.mode());
     let sidebar_open = !layout.sidebar.collapsed;
     let inspector_open = !layout.inspector.collapsed;
+    // With nothing open there is no store whose mode to show (issue #270).
+    let nothing_open = route.workspace().is_empty();
     page_head(&theme)
         .child(
             div()
@@ -102,12 +104,13 @@ fn database_header(
                         .child(name.to_owned()),
                 ),
         )
-        // Always visible: whether the store can change (ADR-0006). A click
-        // switches a directory store between a snapshot and following live.
-        .child({
+        // Always visible while a database is open: whether the store can
+        // change (ADR-0006). A click switches a directory store between a
+        // snapshot and following live.
+        .when(!nothing_open, |this| {
             let mode = route.mode();
             let pill = Pill::new("mode", mode.label()).icon(mode_icon).tone(tone);
-            if super::open::can_follow_live(route) {
+            let pill = if super::open::can_follow_live(route) {
                 div()
                     .id("mode-toggle")
                     .debug_selector(|| "mode-toggle".into())
@@ -116,7 +119,8 @@ fn database_header(
                     .into_any_element()
             } else {
                 pill.into_any_element()
-            }
+            };
+            this.child(div().debug_selector(|| "mode-pill".into()).child(pill))
         })
         .child(div().flex_1())
         .when(route.has_sidebar(), |this| {
@@ -157,25 +161,29 @@ pub fn database(
     let route = shell.route();
     let tab = route.tab();
     let header = database_header(route, shell.layout(), cx);
-    let tabs = DatabaseTab::ALL
-        .iter()
-        .fold(
-            TabBar::new("database-tabs", TabBarKind::Primary),
-            |bar, each| bar.tab(Tab::new(each.title())),
-        )
-        .selected(tab.index())
-        .on_select(cx.listener(|this, index: &usize, _, cx| {
-            if let Some(tab) = DatabaseTab::from_index(*index) {
-                this.select_tab(tab, cx);
-            }
-        }));
+    // With nothing open the home screen shows, and no tab is active (issue #270).
+    let tabs = (!route.workspace().is_empty()).then(|| {
+        let bar = DatabaseTab::ALL
+            .iter()
+            .fold(
+                TabBar::new("database-tabs", TabBarKind::Primary),
+                |bar, each| bar.tab(Tab::new(each.title())),
+            )
+            .selected(tab.index())
+            .on_select(cx.listener(|this, index: &usize, _, cx| {
+                if let Some(tab) = DatabaseTab::from_index(*index) {
+                    this.select_tab(tab, cx);
+                }
+            }));
+        div().debug_selector(|| "database-tabs".into()).child(bar)
+    });
     let content = super::tabs::content(tab, shell, window, cx);
     div()
         .flex()
         .flex_col()
         .size_full()
         .child(header)
-        .child(tabs)
+        .children(tabs)
         .child(div().flex_1().min_h_0().child(content))
 }
 

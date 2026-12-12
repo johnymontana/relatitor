@@ -313,6 +313,61 @@ fn the_opening_and_closing_states_draw_in_both_themes(cx: &mut TestAppContext) {
     }
 }
 
+/// With nothing open the header shows no mode pill and there is no tab row
+/// (issue #270); once a database opens, both are drawn.
+#[gpui::test]
+fn nothing_open_draws_no_mode_pill_and_no_tabs(cx: &mut TestAppContext) {
+    let Some(basic) = fixture("basic.rl") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-home-header-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = dir.join("basic.rl");
+    std::fs::copy(&basic, &store).unwrap();
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        assert!(drawn("home", cx), "{choice:?}: the home screen shows");
+        assert!(!drawn("mode-pill", cx), "{choice:?}: no mode pill");
+        assert!(!drawn("mode-toggle", cx));
+        assert!(!drawn("database-tabs", cx), "{choice:?}: no tab row");
+        assert!(!drawn("tab-Overview", cx));
+
+        let id = open_db(&shell, &store, cx);
+        assert_eq!(state(&shell, id, cx), Some(OpenState::Open));
+        redraw(&shell, cx);
+        assert!(!drawn("home", cx));
+        assert!(drawn("mode-pill", cx), "{choice:?}: the mode pill is back");
+        assert!(
+            drawn("database-tabs", cx),
+            "{choice:?}: the tab row is back"
+        );
+        assert!(drawn("tab-Overview", cx));
+
+        // Closing the last one goes back to the home screen, without either.
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if state(&shell, id, cx).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        redraw(&shell, cx);
+        assert!(drawn("home", cx));
+        assert!(!drawn("mode-pill", cx));
+        assert!(!drawn("database-tabs", cx));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Runs the start words in `start` and moves the test clock until `done`
 /// holds. The engine works on its own threads, so this also waits in real
 /// time, a little at a time, up to a minute.

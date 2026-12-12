@@ -227,7 +227,9 @@ fn nothing_open_shows_the_home_screen(cx: &mut TestAppContext) {
         let mut app = cx.clone();
         let (shell, cx) = open_shell(choice, None, &mut app);
         assert!(drawn("home", cx), "{choice:?}");
-        assert!(drawn("tab-Overview", cx), "the tab bar stays");
+        // No tab row and no mode pill with nothing open (issue #270).
+        assert!(!drawn("tab-Overview", cx), "{choice:?}");
+        assert!(!drawn("mode-pill", cx), "{choice:?}");
         shell.update(cx, |s, cx| s.navigate(cx, |route| route.show_fleet()));
         cx.run_until_parked();
         assert!(drawn("home", cx), "fleet home shows it too");
