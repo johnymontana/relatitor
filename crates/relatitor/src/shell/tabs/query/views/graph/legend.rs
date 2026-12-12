@@ -10,7 +10,10 @@
 //! - Groups: the label coloured by a text property, then a swatch, the value
 //!   and the count of each of at most five groups, and Other in the neutral.
 //! - Amounts: the label coloured by a number property, then the four steps of
-//!   the amounts scale with the values each covers and its count.
+//!   the amounts scale with the values each covers and its count, and Other.
+//!
+//! In both, Other counts the label's nodes drawn in the neutral, those without
+//! the property among them (issue #251); it is left out when there are none.
 //!
 //! In the last two, the chip that names the label selects its nodes, as a
 //! label chip does.
@@ -82,6 +85,16 @@ fn chip(id: impl Into<gpui::ElementId>, selector: String, theme: &Theme) -> Stat
 /// A colour swatch for a chip.
 fn swatch(fill: gpui::Rgba) -> Div {
     div().size(px(10.)).rounded_full().bg(fill)
+}
+
+/// The Other chip of a legend coloured by a property: the neutral swatch,
+/// the word and how many of the label's nodes are drawn in the neutral.
+fn other_chip(count: usize, theme: &Theme) -> AnyElement {
+    chip("legend-other", "legend-other".into(), theme)
+        .child(swatch(theme.label(LABEL_SLOTS as usize).fill))
+        .child("Other")
+        .child(div().text_color(theme.muted).child(group_thousands(count)))
+        .into_any_element()
 }
 
 /// The legend row of database `id`'s Query graph.
@@ -237,13 +250,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
                 );
             }
             if other > 0 {
-                children.push(
-                    chip("legend-other", "legend-other".into(), &theme)
-                        .child(swatch(theme.label(LABEL_SLOTS as usize).fill))
-                        .child("Other")
-                        .child(div().text_color(theme.muted).child(group_thousands(other)))
-                        .into_any_element(),
-                );
+                children.push(other_chip(other, &theme));
             }
             row.children(children).into_any_element()
         }
@@ -251,6 +258,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             label,
             property,
             steps,
+            other,
         } => {
             let fills = amount_fills(&theme);
             let head = label_chip(
@@ -279,6 +287,9 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
                     )
                     .into_any_element(),
                 );
+            }
+            if other > 0 {
+                children.push(other_chip(other, &theme));
             }
             row.children(children).into_any_element()
         }

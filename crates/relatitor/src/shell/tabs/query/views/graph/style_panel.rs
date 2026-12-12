@@ -18,7 +18,10 @@
 //! type: its caption property and its width (fixed, or by a number
 //! property). The properties come from the catalog. Every change is saved
 //! for the database and redraws the graph ([`Shell::change_preferences`]).
-//! Until the saved style is read the panel says so and offers nothing.
+//! While a label is coloured by a property, a short muted line under Colour
+//! by says that the other labels draw in the neutral ([`neutral_note`],
+//! issue #251). Until the saved style is read the panel says so and offers
+//! nothing.
 
 use gpui::{AnyElement, Context, ElementId, Rgba, SharedString, div, prelude::*, px};
 use relatitor_core::catalog::PropertyEntry;
@@ -76,6 +79,12 @@ fn targets(shell: &Shell, id: DatabaseId) -> Vec<StyleTarget> {
     types.dedup();
     out.extend(types.into_iter().map(|t| StyleTarget::Type(t.to_owned())));
     out
+}
+
+/// The line under Colour by while `label` is coloured by `property`: every
+/// other label draws in the neutral then.
+pub fn neutral_note(label: &str, property: &str) -> String {
+    format!("Other labels draw in the neutral while {label} is coloured by {property}.")
 }
 
 /// The step a fixed value moves to, held inside `lo` to `hi`.
@@ -456,12 +465,29 @@ fn label_rows(
         );
     }
 
-    vec![
+    let mut rows = vec![
         row("Colour", theme, swatches),
         row("Caption", theme, captions),
         row("Size", theme, sizes),
         row("Colour by", theme, colour_by),
-    ]
+    ];
+    // The label coloured by a property, as the graph finds it.
+    let coloured = prefs
+        .graph_style
+        .labels
+        .iter()
+        .find_map(|(l, s)| Some((l.as_str(), s.colour_by.as_deref()?)));
+    if let Some((l, property)) = coloured {
+        rows.push(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "style-neutral-note".into())
+                .text_color(theme.muted)
+                .child(neutral_note(l, property))
+                .into_any_element(),
+        );
+    }
+    rows
 }
 
 /// The rows for relationship type `rel_type`.
@@ -611,4 +637,17 @@ fn stepper(
         )
         .child(up)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neutral_note;
+
+    #[test]
+    fn the_neutral_note_names_the_label_and_the_property() {
+        assert_eq!(
+            neutral_note("Person", "age"),
+            "Other labels draw in the neutral while Person is coloured by age."
+        );
+    }
 }

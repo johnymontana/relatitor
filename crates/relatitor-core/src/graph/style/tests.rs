@@ -404,3 +404,64 @@ fn only_number_properties_size_or_widen() {
     assert!(!is_number_property(&prop(&["STRING NOT NULL"])));
     assert!(!is_number_property(&prop(&[])));
 }
+
+#[test]
+fn nodes_without_the_property_count_as_other() {
+    // Groups: City nodes without `country`, and one with it null.
+    let mut prefs = DatabasePreferences::default();
+    prefs.label_colours.assign("City", slot(3));
+    prefs
+        .graph_style
+        .set_colour_by("City", Some("country".into()));
+    let values = vec![
+        Value::Node(node(1, "City", &[("country", text("PT"))])),
+        Value::Node(node(2, "City", &[("country", text("KE"))])),
+        Value::Node(node(3, "City", &[])),
+        Value::Node(node(4, "City", &[("name", text("Nowhere"))])),
+        Value::Node(node(5, "City", &[("country", Value::Null)])),
+    ];
+    let shown = result_graph(&rows_of(values), Some(&prefs));
+    let Legend::Groups { groups, other, .. } = &shown.legend else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!(groups.len(), 2);
+    assert_eq!(*other, 3, "no property, or null, is Other");
+    assert_eq!(shown.legend.len(), 3, "two groups and Other");
+    for id in ["3", "4", "5"] {
+        assert_eq!(shown.model.node(id).unwrap().slot, LABEL_SLOTS, "{id}");
+    }
+
+    // Amounts: Person nodes with `age`, two without a number.
+    let mut prefs = DatabasePreferences::default();
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("age".into()));
+    let values = vec![
+        Value::Node(node(1, "Person", &[("age", Value::Integer(20))])),
+        Value::Node(node(2, "Person", &[("age", Value::Integer(40))])),
+        Value::Node(node(3, "Person", &[("age", Value::Integer(60))])),
+        Value::Node(node(4, "Person", &[])),
+        Value::Node(node(5, "Person", &[("age", Value::Null)])),
+        Value::Node(node(6, "City", &[])),
+    ];
+    let shown = result_graph(&rows_of(values), Some(&prefs));
+    let Legend::Amounts { steps, other, .. } = &shown.legend else {
+        panic!("{:?}", shown.legend);
+    };
+    assert_eq!(steps.len(), usize::from(AMOUNT_STEPS));
+    assert_eq!(*other, 2, "only the label's own nodes without a number");
+    assert_eq!(shown.legend.len(), 5, "four steps and Other");
+    for id in ["4", "5"] {
+        let n = shown.model.node(id).unwrap();
+        assert_eq!((n.slot, n.amount), (LABEL_SLOTS, None), "{id}");
+    }
+
+    // Every node has a number: no Other.
+    let values = vec![
+        Value::Node(node(1, "Person", &[("age", Value::Integer(20))])),
+        Value::Node(node(2, "Person", &[("age", Value::Integer(40))])),
+    ];
+    let shown = result_graph(&rows_of(values), Some(&prefs));
+    assert!(matches!(shown.legend, Legend::Amounts { other: 0, .. }));
+    assert_eq!(shown.legend.len(), 4);
+}
