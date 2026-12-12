@@ -78,7 +78,8 @@ pub(super) fn set_version(version: u64) -> Statement {
 const READ_APP: &str = "MATCH (a:AppSettings) RETURN a.theme, a.timeout_secs, a.safe_mode, \
      a.row_limit, a.model_provider, a.model_name, a.history_stores_values, a.window_x, \
      a.window_y, a.window_width, a.window_height, a.window_maximized, a.sidebar_width, \
-     a.sidebar_collapsed, a.inspector_width, a.inspector_collapsed LIMIT 1";
+     a.sidebar_collapsed, a.inspector_width, a.inspector_collapsed, \
+     a.saved_query_keeps_values LIMIT 1";
 const READ_RECENTS: &str = "MATCH (r:Recent) RETURN r.path ORDER BY r.order";
 const READ_WATCHED: &str = "MATCH (w:WatchedFolder) RETURN w.path ORDER BY w.order";
 
@@ -91,7 +92,8 @@ const CREATE_APP: &str = "CREATE (:AppSettings {theme: $theme, timeout_secs: $ti
      window_x: $window_x, window_y: $window_y, window_width: $window_width, \
      window_height: $window_height, window_maximized: $window_maximized, \
      sidebar_width: $sidebar_width, sidebar_collapsed: $sidebar_collapsed, \
-     inspector_width: $inspector_width, inspector_collapsed: $inspector_collapsed})";
+     inspector_width: $inspector_width, inspector_collapsed: $inspector_collapsed, \
+     saved_query_keeps_values: $saved_query_keeps_values})";
 const CREATE_RECENTS: &str =
     "UNWIND $items AS item CREATE (:Recent {path: item.path, order: item.order})";
 const CREATE_WATCHED: &str =
@@ -138,6 +140,8 @@ pub(super) fn read_app(session: &dyn Rows) -> Result<AppSettings, SessionError> 
         shell.sidebar = panel(at(12), at(13), shell.sidebar);
         shell.inspector = panel(at(14), at(15), shell.inspector);
         app.shell = shell;
+        // Absent in a store written before issue #322: the switch opens on.
+        app.saved_query_keeps_values = boolean(at(16)).unwrap_or(true);
     }
     app.recents = paths(session.rows(READ_RECENTS, Params::new())?);
     app.watched_folders = paths(session.rows(READ_WATCHED, Params::new())?);
@@ -216,6 +220,10 @@ pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
                 (
                     "inspector_collapsed",
                     Value::Boolean(app.shell.inspector.collapsed),
+                ),
+                (
+                    "saved_query_keeps_values",
+                    Value::Boolean(app.saved_query_keeps_values),
                 ),
             ],
         ),

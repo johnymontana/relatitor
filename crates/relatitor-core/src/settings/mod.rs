@@ -28,7 +28,8 @@
 //! (:AppSettings {theme, timeout_secs, safe_mode, row_limit,
 //!                model_provider, model_name, history_stores_values,
 //!                window_x, window_y, window_width, window_height, window_maximized,
-//!                sidebar_width, sidebar_collapsed, inspector_width, inspector_collapsed})
+//!                sidebar_width, sidebar_collapsed, inspector_width, inspector_collapsed,
+//!                saved_query_keeps_values})        absent reads as true (issue #322)
 //! (:Recent {path, order})                     most recent first, by order
 //! (:WatchedFolder {path, order})
 //! (:Database {key, path, store_id, embedding_model,

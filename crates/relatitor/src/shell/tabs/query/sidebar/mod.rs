@@ -83,8 +83,10 @@ pub struct SidebarState {
     pub name_error: Option<String>,
     /// Delete was pressed on saved statement `n`: the sidebar asks to confirm.
     pub confirm_delete: Option<usize>,
-    /// The Keep parameter values switch of the Save name field. On each time
-    /// the field opens to save; not remembered between saves (issue #273).
+    /// The Keep parameter values switch of the Save name field (issue #273).
+    /// It opens to save as it was at the last completed save, kept app-wide
+    /// in the settings store; on until the person first saves with it off,
+    /// and always on without a settings store (issue #322).
     pub keep_values: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -305,13 +307,21 @@ impl Shell {
             self.set_query_notice(id, Some(messages::empty_statement_notice()), cx);
             return;
         }
+        // The choice at the last completed save (issue #322).
+        let keep = self
+            .persist
+            .store
+            .as_ref()
+            .is_none_or(|store| store.load_app().saved_query_keeps_values);
         if let Some(tab) = self.query.get_mut(id) {
-            tab.sidebar.keep_values = true;
+            tab.sidebar.keep_values = keep;
         }
         self.open_name_field(id, SavedEdit::New, &default_name(&statement), window, cx);
     }
 
     /// The Keep parameter values switch of database `id`'s Save name field.
+    /// Turning it is not recorded: only a completed save keeps the choice
+    /// (issue #322).
     pub(in crate::shell) fn set_saved_keep_values(
         &mut self,
         id: DatabaseId,
@@ -375,7 +385,8 @@ impl Shell {
     /// statement under the name, with its parameter values or, with Keep
     /// parameter values off, their names alone; or renames. A
     /// name that is empty, too long or taken is refused with the reason, and
-    /// a Params row that is not a value refuses the save as Run does.
+    /// a Params row that is not a value refuses the save as Run does. A
+    /// completed save keeps the switch's choice for the next one (issue #322).
     pub(in crate::shell) fn submit_saved_name(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
         let Some(tab) = self.query.get(id) else {
             return;
@@ -399,6 +410,7 @@ impl Shell {
                 return;
             }
         };
+        let keep_values = tab.sidebar.keep_values;
         let change: Box<dyn FnOnce(&mut DatabasePreferences)> = match edit {
             SavedEdit::New => {
                 let statement = tab.editor.read(cx).text().to_owned();
@@ -415,8 +427,7 @@ impl Shell {
                         return;
                     }
                 };
-                let query =
-                    saved_rules::new_saved_query(name, statement, &params, tab.sidebar.keep_values);
+                let query = saved_rules::new_saved_query(name, statement, &params, keep_values);
                 Box::new(move |prefs| {
                     // The name was checked against this same list above.
                     let _ = saved_rules::save(&mut prefs.saved_queries, query);
@@ -427,6 +438,12 @@ impl Shell {
             }),
         };
         self.change_preferences(id, change, cx);
+        if matches!(edit, SavedEdit::New)
+            && let Some(store) = &self.persist.store
+        {
+            // The next Save name field opens as this one was saved (issue #322).
+            store.update_app(|app| app.saved_query_keeps_values = keep_values);
+        }
         self.update_query_tab(id, cx, |tab, _| {
             tab.sidebar.editing = None;
             tab.sidebar.name_error = None;
