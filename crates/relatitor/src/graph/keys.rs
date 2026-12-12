@@ -341,7 +341,9 @@ mod tests {
 
     #[test]
     fn modifier_keys_alone_are_modifier_only() {
-        for key in ["shift", "control", "alt", "platform", "function", "capslock"] {
+        for key in [
+            "shift", "control", "alt", "platform", "function", "capslock",
+        ] {
             let keystroke = Keystroke {
                 key: key.into(),
                 ..Keystroke::default()
@@ -360,10 +362,7 @@ mod tests {
         for binding in &bindings {
             if binding.predicate().is_none() {
                 assert!(
-                    binding
-                        .keystrokes()
-                        .iter()
-                        .all(|k| is_command(k.inner())),
+                    binding.keystrokes().iter().all(|k| is_command(k.inner())),
                     "{} has no key context, so it must be a command shortcut (ADR-0010)",
                     binding.action().name()
                 );

@@ -362,7 +362,10 @@ fn named_gpui_colours_are_caught() {
     assert_eq!(texts("div().bg(black())"), ["black("]);
     assert_eq!(texts("let c = gpui::white();"), ["white("]);
     assert_eq!(texts("let c = Hsla::red();"), ["red("]);
-    assert_eq!(texts("let c = transparent_black();"), ["transparent_black("]);
+    assert_eq!(
+        texts("let c = transparent_black();"),
+        ["transparent_black("]
+    );
     assert_eq!(texts("let c = opaque_grey(0.5, 1.0);"), ["opaque_grey("]);
     assert_eq!(
         texts("x(green(), blue(), yellow(), transparent_white())"),

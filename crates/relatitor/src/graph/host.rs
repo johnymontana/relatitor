@@ -326,8 +326,8 @@ fn key_event(
     use objc2::runtime::{AnyObject, Bool};
 
     let chars = ns_string(key.chars)?;
-    let flags = if key.command { COMMAND_FLAG } else { 0 }
-        | if key.control { CONTROL_FLAG } else { 0 };
+    let flags =
+        if key.command { COMMAND_FLAG } else { 0 } | if key.control { CONTROL_FLAG } else { 0 };
     let kind = if down { KEY_DOWN } else { KEY_UP };
     // SAFETY: the arguments have the types NSEvent's factory method declares.
     let event: *mut AnyObject = unsafe {
