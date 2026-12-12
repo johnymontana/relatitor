@@ -12,6 +12,7 @@ mod opening;
 pub mod palette;
 mod route;
 mod selection;
+mod start;
 mod workspace;
 
 pub use layout::{
@@ -24,6 +25,9 @@ pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,
 };
 pub use selection::{SelectedElements, selected_from_page};
+pub use start::{
+    MAX_START_WAIT, StartError, StartPopover, StartSelect, StartView, StartWord, parse_start,
+};
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, PreferencesState, ResultSlot, Workspace, open_session,
     open_session_as, open_session_with,

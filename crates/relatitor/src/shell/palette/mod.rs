@@ -533,7 +533,7 @@ impl Shell {
     }
 
     /// Shows Settings, scrolled to the keyboard shortcuts.
-    fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.navigate(cx, Route::show_settings);
         self.palette
             .settings_scroll

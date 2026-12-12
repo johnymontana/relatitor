@@ -575,14 +575,19 @@ impl Shell {
         self.update_query_tab(id, cx, |tab, _| tab.params.set_kind(at, kind));
     }
 
-    fn show_result_view(&mut self, id: DatabaseId, view: ResultView, cx: &mut Context<Shell>) {
+    pub(in crate::shell) fn show_result_view(
+        &mut self,
+        id: DatabaseId,
+        view: ResultView,
+        cx: &mut Context<Shell>,
+    ) {
         self.update_query_tab(id, cx, |tab, _| {
             tab.view = view;
             tab.history.shown_pin = None;
         });
     }
 
-    fn toggle_query_popover(
+    pub(in crate::shell) fn toggle_query_popover(
         &mut self,
         id: DatabaseId,
         which: ToolbarPopover,

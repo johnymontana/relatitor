@@ -174,6 +174,13 @@ pub fn init_for_tests(choice: ThemeChoice, cx: &mut App) {
 
 /// Changes the theme choice, redraws every window and saves the choice.
 pub fn set_choice(choice: ThemeChoice, cx: &mut App) {
+    set_choice_unsaved(choice, cx);
+    save_choice(choice, cx);
+}
+
+/// Changes the theme choice and redraws every window, for this run only, as
+/// `--theme` does: nothing is saved. The debug start word `theme:` uses it.
+pub fn set_choice_unsaved(choice: ThemeChoice, cx: &mut App) {
     pin_window_appearance(choice, cx);
     // Clearing a pinned appearance makes the windows follow the system again, so
     // read it afresh rather than trusting the last value seen.
@@ -183,7 +190,6 @@ pub fn set_choice(choice: ThemeChoice, cx: &mut App) {
     if changed {
         cx.refresh_windows();
     }
-    save_choice(choice, cx);
 }
 
 /// Keeps the theme in step with the system appearance as `window` sees it. Hold the
@@ -296,6 +302,33 @@ mod tests {
         );
         assert!((faded.a - 0.45).abs() < 1e-6);
         assert_eq!(with_alpha(theme.accent, 0.).a, 0.);
+    }
+
+    /// The start word `theme:` changes the theme for the run and saves
+    /// nothing; `set_choice`, as Settings uses it, saves.
+    #[gpui::test]
+    fn an_unsaved_choice_changes_the_theme_and_not_the_store(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "relatitor-theme-unsaved-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let store = SettingsStore::at(&dir);
+        cx.update(|cx| {
+            cx.set_global(ThemeSettings(Some(store.clone())));
+            cx.set_global(ThemeState::new(ThemeChoice::Dark, Appearance::Dark));
+            set_choice_unsaved(ThemeChoice::Light, cx);
+            assert_eq!(cx.theme().appearance, Appearance::Light);
+        });
+        store.flush().unwrap();
+        assert_eq!(SettingsStore::at(&dir).load_app().theme, ThemeChoice::Auto);
+        cx.update(|cx| set_choice(ThemeChoice::Light, cx));
+        store.flush().unwrap();
+        assert_eq!(SettingsStore::at(&dir).load_app().theme, ThemeChoice::Light);
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

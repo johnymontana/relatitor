@@ -158,6 +158,17 @@ pub fn run(_: ProbeOptions, _: &mut gpui::App) {
 #[cfg(target_os = "macos")]
 pub use macos::run;
 
+/// The number of `window`'s NSWindow, which is also its CGWindowID for
+/// `screencapture -l`, or None when it has none (a headless test window). The
+/// debug start words print it (`shell/start.rs`).
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub fn window_number_of(window: &gpui::Window) -> Option<isize> {
+    let win = appkit::ns_window(window)?;
+    // SAFETY: `win` is the GPUI window's live NSWindow.
+    Some(unsafe { appkit::window_number(win) })
+}
+
 #[cfg(target_os = "macos")]
 mod appkit {
     //! The few AppKit calls the probe needs, on raw Objective-C messages.

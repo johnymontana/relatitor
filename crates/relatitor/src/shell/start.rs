@@ -1,0 +1,466 @@
+//! Debug aid: the words of `RELATITOR_SHELL_START`, run in order (issues #17,
+//! #39 and #244).
+//!
+//! The core reads the words ([`relatitor_core::shell::parse_start`]); this runs
+//! them, one after another, each waiting for what it needs: `open:` waits for
+//! the store to open, `run:` for the statement to end, `expand` for the
+//! expansion. A step that waits longer than [`STEP_LIMIT`] is reported as timed
+//! out and the next one runs. Each step prints one line to standard error:
+//!
+//! ```text
+//! relatitor: start: 3/5 run:MATCH (n) RETURN n LIMIT 5;: done
+//! relatitor: start: all done
+//! ```
+//!
+//! A statement goes through the user's own path: it is loaded into the Query
+//! editor and run with Run, Explain or Profile, so the guardrails, the
+//! timeout and safe mode apply as they do for a person. The app adds nothing
+//! to it. Nothing here saves a setting: `theme:` changes the theme for this run
+//! only. On macOS the window's number is printed first, for `screencapture -l`.
+
+use std::time::Duration;
+
+use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use relatitor_core::query::RunKind;
+use relatitor_core::session::Params;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseTab, Mode, OpenState, ResultSlot, Selected, StartPopover, StartSelect,
+    StartView, StartWord, parse_start,
+};
+
+use super::Shell;
+use super::tabs::query::{ResultView, ToolbarPopover, views::graph::show_selection};
+
+/// How long one step may wait for what it needs.
+pub(crate) const STEP_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often a waiting step looks again.
+pub(crate) const POLL: Duration = Duration::from_millis(50);
+
+/// What came of one step.
+enum Outcome {
+    Done,
+    TimedOut,
+    Skipped(&'static str),
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Done => f.write_str("done"),
+            Self::TimedOut => f.write_str("timed out"),
+            Self::Skipped(why) => write!(f, "skipped, {why}"),
+        }
+    }
+}
+
+impl From<bool> for Outcome {
+    /// Whether a wait was met.
+    fn from(met: bool) -> Self {
+        if met { Self::Done } else { Self::TimedOut }
+    }
+}
+
+impl Shell {
+    /// Debug aid: moves the route as `start` says, applying only the words
+    /// that move it: tab titles (any case), `fleet`, `settings` and
+    /// `ask-panel`. Other words, and words that cannot be read, are ignored.
+    /// Nothing is saved. The main window uses
+    /// [`start_from`](Self::start_from), which runs every word.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn start_at(&mut self, start: &str) {
+        for word in parse_start(start).0 {
+            self.move_route(&word);
+        }
+    }
+
+    /// Debug aid: runs the words of `start` in order, each after the last has
+    /// finished (see the module documentation). Words that cannot be read are
+    /// printed and skipped.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub fn start_from(&mut self, start: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (words, errors) = parse_start(start);
+        for error in &errors {
+            eprintln!("relatitor: start: not run: {error}");
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(number) = crate::popup_probe::window_number_of(window) {
+            eprintln!("relatitor: start: window number {number}");
+        }
+        let total = words.len();
+        cx.spawn_in(window, async move |this, cx| {
+            for (at, word) in words.iter().enumerate() {
+                let outcome = run_word(&this, word, cx).await;
+                eprintln!("relatitor: start: {}/{total} {word}: {outcome}", at + 1);
+            }
+            eprintln!("relatitor: start: all done");
+        })
+        .detach();
+    }
+
+    /// Applies `word` if it only moves the route. Returns whether it did.
+    fn move_route(&mut self, word: &StartWord) -> bool {
+        match word {
+            StartWord::Fleet => self.route.show_fleet(),
+            StartWord::Settings => self.route.show_settings(),
+            StartWord::AskPanel => self.route.toggle_ask(),
+            StartWord::Tab(tab) => self.route.select_tab(*tab),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The database showing, if it is open.
+    fn open_showing(&self) -> Option<DatabaseId> {
+        self.route
+            .workspace()
+            .active()
+            .filter(|db| db.state() == &OpenState::Open)
+            .map(|db| db.id())
+    }
+}
+
+/// Looks at `check` now and then every [`POLL`], until it holds or
+/// [`STEP_LIMIT`] has passed. Returns whether it held.
+async fn until(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    mut check: impl FnMut(&mut Shell, &mut Window, &mut Context<Shell>) -> bool,
+) -> bool {
+    let tries = STEP_LIMIT.as_millis() / POLL.as_millis();
+    for _ in 0..=tries {
+        match this.update_in(cx, |shell, window, cx| check(shell, window, cx)) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            // The window or the shell is gone.
+            Err(_) => return false,
+        }
+        cx.background_executor().timer(POLL).await;
+    }
+    false
+}
+
+/// Runs one word, waiting for what it needs.
+async fn run_word(
+    this: &WeakEntity<Shell>,
+    word: &StartWord,
+    cx: &mut AsyncWindowContext,
+) -> Outcome {
+    // Words that need the Query tab of the database showing wait for it: it is
+    // made when the tab is first drawn.
+    let needs_query_tab = matches!(
+        word,
+        StartWord::View(_)
+            | StartWord::Select(_)
+            | StartWord::Style
+            | StartWord::Expand
+            | StartWord::Hide(_)
+            | StartWord::Pin
+            | StartWord::SaveQuery(_)
+            | StartWord::Popover(_)
+    );
+    if needs_query_tab {
+        let ready = until(this, cx, |shell, _, _| {
+            // Nothing showing: stop waiting, the step says so below.
+            shell.route.workspace().active().is_none()
+                || shell
+                    .open_showing()
+                    .is_some_and(|id| shell.query.get(id).is_some())
+        })
+        .await;
+        let has_tab = this
+            .read_with(cx, |shell, _| {
+                shell
+                    .open_showing()
+                    .is_some_and(|id| shell.query.get(id).is_some())
+            })
+            .unwrap_or(false);
+        if !ready || !has_tab {
+            return Outcome::Skipped("the database showing has no Query tab; show it first");
+        }
+    }
+    match word {
+        StartWord::Fleet | StartWord::Settings | StartWord::AskPanel | StartWord::Tab(_) => this
+            .update(cx, |shell, cx| {
+                shell.move_route(word);
+                cx.notify();
+            })
+            .map_or(Outcome::Skipped("the window is gone"), |_| Outcome::Done),
+        StartWord::Open(path) => {
+            let opened = this.update(cx, |shell, cx| {
+                shell.open_database(relatitor_core::shell::DatabaseRef::from_path(path), cx)
+            });
+            let Ok(id) = opened else {
+                return Outcome::Skipped("the window is gone");
+            };
+            until(this, cx, |shell, _, _| {
+                shell
+                    .route
+                    .workspace()
+                    .get(id)
+                    .is_none_or(|db| db.state() != &OpenState::Opening)
+            })
+            .await
+            .into()
+        }
+        StartWord::Sample => update(this, cx, |shell, _, cx| {
+            let id = shell.route.workspace().active_id().ok_or(NO_DATABASE)?;
+            let sample = crate::graph::page::sample_graph();
+            shell.set_graph(id, DatabaseTab::Query, sample, cx);
+            Ok(())
+        }),
+        StartWord::Run { kind, statement } => run_statement(this, cx, *kind, statement).await,
+        StartWord::View(view) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.show_result_view(id, result_view(*view), cx);
+            Ok(())
+        }),
+        StartWord::Select(select) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            let selected = resolve(shell, id, select)?;
+            show_selection(shell, id, Some(selected), cx);
+            Ok(())
+        }),
+        StartWord::Style => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            let open = shell
+                .query
+                .get(id)
+                .is_some_and(|tab| tab.views.graph.style_open());
+            if !open {
+                shell.toggle_style_panel(id, cx);
+            }
+            Ok(())
+        }),
+        StartWord::Expand => {
+            let started = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell
+                    .selected_node(id)
+                    .ok_or("no single node is selected on the Query graph")?;
+                shell.expand_selected(id, cx);
+                Ok(())
+            });
+            if !matches!(started, Outcome::Done) {
+                return started;
+            }
+            until(this, cx, |shell, _, cx| {
+                shell.open_showing().is_none_or(|id| {
+                    shell
+                        .query
+                        .get(id)
+                        .is_none_or(|tab| tab.views.graph.expansion_ended(cx))
+                })
+            })
+            .await
+            .into()
+        }
+        StartWord::Hide(label) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.toggle_label_hidden(id, label, cx);
+            Ok(())
+        }),
+        StartWord::Pin => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.pin_result(id, cx);
+            Ok(())
+        }),
+        StartWord::SaveQuery(name) => {
+            // The name field opens once the saved statements have been read.
+            let opened = until(this, cx, |shell, window, cx| {
+                let Some(id) = shell.open_showing() else {
+                    return false;
+                };
+                shell.start_saving(id, window, cx);
+                shell
+                    .query
+                    .get(id)
+                    .is_some_and(|tab| tab.sidebar.editing.is_some())
+            })
+            .await;
+            if !opened {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                let input = shell
+                    .query
+                    .get(id)
+                    .map(|tab| tab.sidebar.name_input.clone())
+                    .ok_or(NO_DATABASE)?;
+                input.update(cx, |input, cx| input.set_text(name, cx));
+                shell.submit_saved_name(id, cx);
+                Ok(())
+            })
+        }
+        StartWord::Popover(which) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            let which = toolbar_popover(*which);
+            let open = shell
+                .query
+                .get(id)
+                .is_some_and(|tab| tab.popover == Some(which));
+            if !open {
+                shell.toggle_query_popover(id, which, cx);
+            }
+            Ok(())
+        }),
+        StartWord::OpenPalette => update(this, cx, |shell, window, cx| {
+            shell.open_palette(window, cx);
+            Ok(())
+        }),
+        StartWord::PaletteCheck => update(this, cx, |shell, window, cx| {
+            check_palette(shell, window, cx);
+            Ok(())
+        }),
+        StartWord::Shortcuts => update(this, cx, |shell, _, cx| {
+            shell.show_shortcuts(cx);
+            Ok(())
+        }),
+        StartWord::Live => {
+            let started = update(this, cx, |shell, _, cx| {
+                let db = shell.route.workspace().active().ok_or(NO_DATABASE)?;
+                if db.mode() == Mode::ReadOnlyLive {
+                    return Ok(());
+                }
+                if !super::open::can_follow_live(&shell.route) {
+                    return Err("the store showing is not an open directory store");
+                }
+                shell.toggle_live(cx);
+                Ok(())
+            });
+            if !matches!(started, Outcome::Done) {
+                return started;
+            }
+            until(this, cx, |shell, _, _| {
+                shell
+                    .route
+                    .workspace()
+                    .active()
+                    .is_none_or(|db| db.mode() == Mode::ReadOnlyLive)
+            })
+            .await
+            .into()
+        }
+        StartWord::Theme(choice) => update(this, cx, |_, _, cx| {
+            crate::theme::set_choice_unsaved(*choice, cx);
+            Ok(())
+        }),
+        StartWord::Wait(wait) => {
+            cx.background_executor().timer(*wait).await;
+            Outcome::Done
+        }
+    }
+}
+
+/// Why a word that needs a database did nothing.
+const NO_DATABASE: &str = "no database is open and showing";
+
+/// Runs `step` on the shell now: done, or skipped with its reason.
+fn update(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    step: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> Result<(), &'static str>,
+) -> Outcome {
+    match this.update_in(cx, step) {
+        Ok(Ok(())) => Outcome::Done,
+        Ok(Err(why)) => Outcome::Skipped(why),
+        Err(_) => Outcome::Skipped("the window is gone"),
+    }
+}
+
+/// Loads `statement` into the Query editor of the database showing and runs
+/// it as Run, Explain or Profile does, then waits for it to end.
+async fn run_statement(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    kind: RunKind,
+    statement: &str,
+) -> Outcome {
+    let mut sent = None;
+    let started = update(this, cx, |shell, _, cx| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        shell.open_in_query(id, statement.to_owned(), Params::new(), cx);
+        shell.run_query(id, kind, cx);
+        let busy = shell.query.get(id).is_some_and(|tab| tab.is_busy(cx));
+        if !busy {
+            return Err("the statement was not sent; the Query tab's notice says why");
+        }
+        sent = Some(id);
+        Ok(())
+    });
+    let Some(id) = sent else {
+        return started;
+    };
+    until(this, cx, |shell, _, cx| {
+        let idle = shell.query.get(id).is_none_or(|tab| !tab.is_busy(cx));
+        let has_result = shell
+            .route
+            .workspace()
+            .get(id)
+            .is_none_or(|db| !matches!(db.result(), ResultSlot::Empty));
+        idle && has_result
+    })
+    .await
+    .into()
+}
+
+/// The element a `select:` word names, from database `id`'s Query graph.
+fn resolve(shell: &Shell, id: DatabaseId, select: &StartSelect) -> Result<Selected, &'static str> {
+    let graph = || {
+        shell
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Query))
+            .ok_or("the Query tab has no graph")
+    };
+    Ok(match select {
+        StartSelect::Node(at) => Selected::Node(
+            graph()?
+                .nodes()
+                .get(*at)
+                .ok_or("the Query graph has fewer nodes")?
+                .id
+                .clone(),
+        ),
+        StartSelect::Relationship(at) => Selected::Relationship(
+            graph()?
+                .relationships()
+                .get(*at)
+                .ok_or("the Query graph has fewer relationships")?
+                .id
+                .clone(),
+        ),
+        StartSelect::Label(label) => Selected::Label(label.clone()),
+        StartSelect::Type(rel_type) => Selected::RelationshipType(rel_type.clone()),
+    })
+}
+
+fn result_view(view: StartView) -> ResultView {
+    match view {
+        StartView::Graph => ResultView::Graph,
+        StartView::Table => ResultView::Table,
+        StartView::Plan => ResultView::Plan,
+        StartView::Raw => ResultView::Raw,
+    }
+}
+
+fn toolbar_popover(which: StartPopover) -> ToolbarPopover {
+    match which {
+        StartPopover::Namespace => ToolbarPopover::Namespace,
+        StartPopover::Timeout => ToolbarPopover::Timeout,
+        StartPopover::SafeMode => ToolbarPopover::SafeMode,
+        StartPopover::RowLimit => ToolbarPopover::RowLimit,
+    }
+}
+
+/// The word `palette`: the delayed check that the palette's keys open it over
+/// the graph page. Debug builds only, as the check is.
+#[cfg(debug_assertions)]
+fn check_palette(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.check_palette_over_page(window, cx);
+}
+
+#[cfg(not(debug_assertions))]
+fn check_palette(_: &mut Shell, _: &mut Window, _: &mut Context<Shell>) {}
