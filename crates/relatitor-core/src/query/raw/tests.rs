@@ -279,6 +279,7 @@ fn the_envelope_of_an_explain_has_the_plan_and_notifications() {
                 estimated_rows: Some(1),
                 actual_rows: None,
                 db_hits: None,
+                time_ns: None,
                 children: Vec::new(),
             },
         },
