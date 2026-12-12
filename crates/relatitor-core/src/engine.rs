@@ -44,6 +44,11 @@ pub trait Engine: Send + Sync {
     fn describe(&self, location: &Location) -> Result<Store, SessionError>;
 
     /// Opens a store that [`describe`](Self::describe) returned.
+    ///
+    /// A [`SessionKind::Writer`](crate::session::SessionKind::Writer)
+    /// configuration is refused unless this crate granted it, which only edit
+    /// mode's path does (ADR-0006). An engine checks
+    /// `OpenConfig::may_open` before it opens anything.
     fn open(
         &self,
         store: &Store,

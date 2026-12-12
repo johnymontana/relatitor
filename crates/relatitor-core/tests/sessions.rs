@@ -494,10 +494,7 @@ fn statements_run_in_the_namespace_the_options_name() {
     let hidden = Session::open(
         &RelateEngine,
         &Location::path(&path),
-        OpenConfig {
-            ontology_preview: false,
-            ..OpenConfig::new(SessionKind::Snapshot)
-        },
+        OpenConfig::new(SessionKind::Snapshot).with_ontology_preview(false),
     )
     .expect("open without the preview");
     let err = hidden
@@ -872,4 +869,33 @@ fn a_fixture_bundle_held_by_a_writer_process_is_locked() {
     let path = dir.path().join("basic.rl");
     std::fs::copy(&fixture, &path).expect("copy the fixture");
     check_locked(&path);
+}
+
+#[test]
+fn the_engine_refuses_a_writer_built_outside_the_core() {
+    // `Engine::open` is public. A writer configuration built outside the
+    // core has no grant, so the engine refuses it as `Session::open` does
+    // (ADR-0006).
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("people");
+    build_people(&path);
+    let store = RelateEngine
+        .describe(&Location::path(&path))
+        .expect("describe the store");
+    for config in [
+        OpenConfig::new(SessionKind::Writer),
+        OpenConfig::new(SessionKind::Writer).with_safe_mode(false),
+        {
+            let mut changed = OpenConfig::new(SessionKind::Snapshot);
+            changed.kind = SessionKind::Writer;
+            changed
+        },
+    ] {
+        let Err(err) = RelateEngine.open(&store, config) else {
+            panic!("a writer opened without the grant: {config:?}");
+        };
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+    }
+    // The refusal took no lease: a snapshot still opens.
+    open(&Location::path(&path), SessionKind::Snapshot);
 }
