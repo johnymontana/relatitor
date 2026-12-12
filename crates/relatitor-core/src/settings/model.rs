@@ -657,8 +657,10 @@ const CREATE_GUARDRAILS: &str = "MATCH (d:Database {key: $key}) CREATE (d)-[:HAS
      (:QueryGuardrails {timeout_ms: $timeout_ms, safe_mode: $safe_mode, row_limit: $row_limit, \
      all_rows: $all_rows})";
 
-/// The guardrails saved for `id`, or `None` when none were, or what was saved
-/// cannot be read: the database then starts from the defaults.
+/// The guardrails saved for `id`, or `None` when none were, or none of what
+/// was saved can be read: the database then follows the defaults. Each pill
+/// is read on its own (issue #321): one that is absent or cannot be read is
+/// `None` and follows the default, and the others are kept.
 pub(super) fn read_guardrails(
     session: &dyn Rows,
     id: &StoreIdentity,
@@ -671,62 +673,68 @@ pub(super) fn read_guardrails(
     if !same_store(id, at(0), at(1)) {
         return Ok(None);
     }
-    // The timeout is always on (ADR-0048): a missing or zero one is not read.
-    let Some(timeout_ms) = int(at(2))
+    // The timeout is always on (ADR-0048): a zero one is not read, and the
+    // default is followed instead.
+    let timeout = int(at(2))
         .and_then(|ms| u64::try_from(ms).ok())
         .filter(|ms| *ms > 0)
-    else {
-        return Ok(None);
-    };
-    let Some(safe_mode) = boolean(at(3)) else {
-        return Ok(None);
-    };
-    let row_limit = if boolean(at(5)).unwrap_or(false) {
-        RememberedRowLimit::All
+        .map(Duration::from_millis);
+    let safe_mode = boolean(at(3));
+    let row_limit = if boolean(at(5)) == Some(true) {
+        Some(RememberedRowLimit::All)
     } else {
-        match int(at(4))
+        int(at(4))
             .and_then(|n| u64::try_from(n).ok())
             .filter(|n| *n > 0)
-        {
-            Some(n) => RememberedRowLimit::First(n),
-            None => return Ok(None),
-        }
+            .map(RememberedRowLimit::First)
     };
-    Ok(Some(DatabaseGuardrails {
-        timeout: Duration::from_millis(timeout_ms),
+    let guardrails = DatabaseGuardrails {
+        timeout,
         safe_mode,
         row_limit,
-    }))
+    };
+    Ok((!guardrails.is_empty()).then_some(guardrails))
 }
 
 /// The statements that replace the guardrails saved for `id`. Its preferences
-/// and history are kept.
+/// and history are kept. A pill that is `None` is written as null, so it is
+/// not stored and follows the default (issue #321); with none left the node
+/// is only removed.
 pub(super) fn guardrails_statements(
     id: &StoreIdentity,
     guardrails: &DatabaseGuardrails,
 ) -> Vec<Statement> {
     let key = || ("key", Value::String(id.key()));
-    // Never zero: a zero timeout is not saved as off (ADR-0048).
-    let timeout_ms = i64::try_from(guardrails.timeout.as_millis())
-        .unwrap_or(i64::MAX)
-        .max(1);
-    let (row_limit, all_rows) = match guardrails.row_limit {
-        RememberedRowLimit::First(n) => (
-            Value::Integer(i64::try_from(n).unwrap_or(i64::MAX).max(1)),
-            false,
-        ),
-        RememberedRowLimit::All => (Value::Null, true),
-    };
     let mut statements = merge_database(id);
     statements.push(statement(DELETE_GUARDRAILS, [key()]));
+    if guardrails.is_empty() {
+        return statements;
+    }
+    // Never zero: a zero timeout is not saved as off (ADR-0048).
+    let timeout_ms = guardrails.timeout.map_or(Value::Null, |timeout| {
+        Value::Integer(
+            i64::try_from(timeout.as_millis())
+                .unwrap_or(i64::MAX)
+                .max(1),
+        )
+    });
+    let safe_mode = guardrails.safe_mode.map_or(Value::Null, Value::Boolean);
+    let (row_limit, all_rows) = match guardrails.row_limit {
+        Some(RememberedRowLimit::First(n)) => (
+            Value::Integer(i64::try_from(n).unwrap_or(i64::MAX).max(1)),
+            Value::Boolean(false),
+        ),
+        Some(RememberedRowLimit::All) => (Value::Null, Value::Boolean(true)),
+        None => (Value::Null, Value::Null),
+    };
     statements.push(statement(
         CREATE_GUARDRAILS,
         [
             key(),
-            ("timeout_ms", Value::Integer(timeout_ms)),
-            ("safe_mode", Value::Boolean(guardrails.safe_mode)),
+            ("timeout_ms", timeout_ms),
+            ("safe_mode", safe_mode),
             ("row_limit", row_limit),
-            ("all_rows", Value::Boolean(all_rows)),
+            ("all_rows", all_rows),
         ],
     ));
     statements
@@ -1101,9 +1109,9 @@ mod tests {
             .chain(guardrails_statements(
                 &id,
                 &DatabaseGuardrails {
-                    timeout: Duration::from_secs(45),
-                    safe_mode: false,
-                    row_limit: RememberedRowLimit::First(77),
+                    timeout: Some(Duration::from_secs(45)),
+                    safe_mode: Some(false),
+                    row_limit: Some(RememberedRowLimit::First(77)),
                 },
             ))
             .chain([clear_history(&id)]);

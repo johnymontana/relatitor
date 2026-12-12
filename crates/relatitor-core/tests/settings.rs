@@ -1059,13 +1059,13 @@ fn the_clock_is_not_needed_to_order_history() {
     assert_eq!(statements, ["RETURN 2", "RETURN 1", "RETURN 0"]);
 }
 
-// --- Guardrails per database (issue #276) -------------------------------------
+// --- Guardrails per database (issues #276, #321) -------------------------------
 
 fn chosen_guardrails() -> DatabaseGuardrails {
     DatabaseGuardrails {
-        timeout: Duration::from_secs(45),
-        safe_mode: false,
-        row_limit: RememberedRowLimit::All,
+        timeout: Some(Duration::from_secs(45)),
+        safe_mode: Some(false),
+        row_limit: Some(RememberedRowLimit::All),
     }
 }
 
@@ -1099,9 +1099,9 @@ fn guardrails_come_back_after_a_restart_for_their_database_only() {
 
     // A later choice replaces the first; the first N rows round-trip too.
     let later = DatabaseGuardrails {
-        timeout: Duration::from_millis(1_500),
-        safe_mode: true,
-        row_limit: RememberedRowLimit::First(250),
+        timeout: Some(Duration::from_millis(1_500)),
+        safe_mode: Some(true),
+        row_limit: Some(RememberedRowLimit::First(250)),
     };
     reopened.save_guardrails(&a, later);
     reopened.flush().unwrap();
@@ -1198,8 +1198,7 @@ fn a_store_at_schema_two_is_migrated_and_keeps_its_preferences() {
     store.flush().unwrap();
     drop(store);
     let version = read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version");
-    assert_eq!(version, [[relate::Value::Int(3)]]);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(version, [[relate::Value::Int(SCHEMA_VERSION as i64)]]);
     let store = SettingsStore::at(dir.path());
     assert_eq!(store.load_database(&id).unwrap(), prefs);
     assert_eq!(
@@ -1228,18 +1227,30 @@ fn guardrails_are_not_saved_into_a_store_from_a_newer_app() {
     store.save_guardrails(&id, chosen_guardrails());
     assert!(store.flush().is_err());
     assert_eq!(store.load_guardrails(&id).unwrap(), None);
+    // A save of one pill is refused the same way.
+    store.save_guardrails(
+        &id,
+        DatabaseGuardrails {
+            timeout: Some(Duration::from_secs(45)),
+            ..DatabaseGuardrails::default()
+        },
+    );
+    assert!(store.flush().is_err());
+    assert_eq!(store.load_guardrails(&id).unwrap(), None);
     drop(store);
     assert_eq!(fs::read(&path).unwrap(), before, "byte for byte");
 }
 
 #[test]
 fn unreadable_saved_guardrails_give_the_defaults() {
-    // A zero timeout, or a missing flag, is not read: the timeout is always
-    // on (ADR-0048), and the database starts from the defaults.
+    // Each pill is read on its own (issue #321): one that is absent or cannot
+    // be read follows the default, and the others are kept. A zero timeout is
+    // never read: the timeout is always on (ADR-0048).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(STORE_FILE);
     let zero = StoreIdentity::new("/data/zero.rl", None);
     let partial = StoreIdentity::new("/data/partial.rl", None);
+    let unreadable = StoreIdentity::new("/data/unreadable.rl", None);
     let schema = format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})");
     let zero_node = format!(
         "CREATE (:Database {{key: '{}', path: '/data/zero.rl'}})-[:HAS_GUARDRAILS]->\
@@ -1251,10 +1262,161 @@ fn unreadable_saved_guardrails_give_the_defaults() {
          (:QueryGuardrails {{timeout_ms: 5000, all_rows: true}})",
         partial.key()
     );
-    write_raw_store(&path, &[&schema, &zero_node, &partial_node]);
+    let unreadable_node = format!(
+        "CREATE (:Database {{key: '{}', path: '/data/unreadable.rl'}})-[:HAS_GUARDRAILS]->\
+         (:QueryGuardrails {{timeout_ms: -5, safe_mode: 'yes', row_limit: 0, all_rows: 'no'}})",
+        unreadable.key()
+    );
+    write_raw_store(
+        &path,
+        &[&schema, &zero_node, &partial_node, &unreadable_node],
+    );
 
     let store = SettingsStore::at(dir.path());
     assert_eq!(store.notice(), None);
-    assert_eq!(store.load_guardrails(&zero).unwrap(), None);
-    assert_eq!(store.load_guardrails(&partial).unwrap(), None);
+    assert_eq!(
+        store.load_guardrails(&zero).unwrap(),
+        Some(DatabaseGuardrails {
+            timeout: None,
+            safe_mode: Some(true),
+            row_limit: Some(RememberedRowLimit::First(10)),
+        })
+    );
+    assert_eq!(
+        store.load_guardrails(&partial).unwrap(),
+        Some(DatabaseGuardrails {
+            timeout: Some(Duration::from_secs(5)),
+            safe_mode: None,
+            row_limit: Some(RememberedRowLimit::All),
+        })
+    );
+    assert_eq!(store.load_guardrails(&unreadable).unwrap(), None);
+}
+
+#[test]
+fn one_changed_pill_leaves_the_others_following_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let timeout_only = DatabaseGuardrails {
+        timeout: Some(Duration::from_secs(45)),
+        ..DatabaseGuardrails::default()
+    };
+    let store = SettingsStore::at(dir.path());
+    store.save_guardrails(&id, timeout_only);
+    store.flush().unwrap();
+    drop(store);
+
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(reopened.load_guardrails(&id).unwrap(), Some(timeout_only));
+    drop(reopened);
+    // The pills not changed are not stored.
+    let raw = read_raw(
+        &dir.path().join(STORE_FILE),
+        "MATCH (g:QueryGuardrails) RETURN g.timeout_ms, g.safe_mode, g.row_limit, g.all_rows",
+    );
+    assert_eq!(
+        raw,
+        [[
+            relate::Value::Int(45_000),
+            relate::Value::Null,
+            relate::Value::Null,
+            relate::Value::Null,
+        ]]
+    );
+
+    // A second pill changed later joins the first; the third still follows
+    // the defaults.
+    let store = SettingsStore::at(dir.path());
+    let both = DatabaseGuardrails {
+        row_limit: Some(RememberedRowLimit::First(250)),
+        ..timeout_only
+    };
+    store.save_guardrails(&id, both);
+    store.flush().unwrap();
+    drop(store);
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(reopened.load_guardrails(&id).unwrap(), Some(both));
+    drop(reopened);
+    let raw = read_raw(
+        &dir.path().join(STORE_FILE),
+        "MATCH (g:QueryGuardrails) RETURN g.timeout_ms, g.safe_mode, g.row_limit, g.all_rows",
+    );
+    assert_eq!(
+        raw,
+        [[
+            relate::Value::Int(45_000),
+            relate::Value::Null,
+            relate::Value::Int(250),
+            relate::Value::Bool(false),
+        ]]
+    );
+}
+
+#[test]
+fn a_schema_3_store_is_migrated_and_its_guardrails_read_as_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    // A store as the build of issue #276 wrote it: version 3, a database with
+    // a saved query and all three pills saved. Which of them were chosen is
+    // not known, so all three are read as chosen. A fixed path keeps Windows
+    // backslashes out of the Cypher text.
+    let id = StoreIdentity::new("/data/three.rl", None);
+    let database = format!(
+        "CREATE (d:Database {{key: '{}', path: '/data/three.rl'}})\
+         -[:HAS_SAVED_QUERY]->(:SavedQuery {{name: 'Old', statement: 'RETURN 1', order: 0, \
+         keeps_values: true}})",
+        id.key()
+    );
+    let guardrails = format!(
+        "MATCH (d:Database {{key: '{}'}}) CREATE (d)-[:HAS_GUARDRAILS]->\
+         (:QueryGuardrails {{timeout_ms: 45000, safe_mode: false, row_limit: 250, \
+         all_rows: false}})",
+        id.key()
+    );
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:SettingsSchema {version: 3})",
+            "CREATE (:AppSettings {theme: 'light', row_limit: 77})",
+            &database,
+            &guardrails,
+        ],
+    );
+
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.notice(), None);
+    assert_eq!(store.load_app().theme, ThemeChoice::Light);
+    assert_eq!(store.load_app().default_guardrails.row_limit, 77);
+    let prefs = store.load_database(&id).unwrap();
+    assert_eq!(prefs.saved_queries.len(), 1);
+    assert_eq!(
+        store.load_guardrails(&id).unwrap(),
+        Some(DatabaseGuardrails {
+            timeout: Some(Duration::from_secs(45)),
+            safe_mode: Some(false),
+            row_limit: Some(RememberedRowLimit::First(250)),
+        })
+    );
+    drop(store);
+
+    let version = read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version");
+    assert_eq!(
+        version,
+        [[relate::Value::Int(SCHEMA_VERSION as i64)]],
+        "migrated to this build's version"
+    );
+    let raw = read_raw(
+        &path,
+        "MATCH (g:QueryGuardrails) RETURN g.timeout_ms, g.safe_mode, g.row_limit, g.all_rows",
+    );
+    assert_eq!(
+        raw,
+        [[
+            relate::Value::Int(45_000),
+            relate::Value::Bool(false),
+            relate::Value::Int(250),
+            relate::Value::Bool(false),
+        ]],
+        "the guardrails are kept as they were"
+    );
 }

@@ -67,8 +67,8 @@ pub struct QueryTab {
 }
 
 impl QueryTab {
-    /// A Query tab for `db`, starting with `guardrails`: the defaults, or the
-    /// pills last chosen for the database (issue #276).
+    /// A Query tab for `db`, starting with `guardrails`: the defaults, with
+    /// the pills changed for the database in their place (issues #276, #321).
     pub fn new(db: &OpenDatabase, guardrails: QueryGuardrails, cx: &mut Context<Shell>) -> Self {
         let id = db.id();
         let editor = cx.new(|cx| {

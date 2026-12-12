@@ -16,7 +16,7 @@ pub const SCHEMA_VERSION: u64 = MIGRATIONS.len() as u64;
 pub(super) type Step = fn() -> Vec<Statement>;
 
 /// The chain, oldest first.
-pub(super) const MIGRATIONS: &[Step] = &[to_version_1, to_version_2, to_version_3];
+pub(super) const MIGRATIONS: &[Step] = &[to_version_1, to_version_2, to_version_3, to_version_4];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
 /// 0 is new or empty, so there is nothing to change; the version is set.
@@ -40,6 +40,18 @@ fn to_version_2() -> Vec<Statement> {
 /// from the defaults, so nothing changes; the version is set. The new version
 /// keeps a build that knows only version 2 from saving over them.
 fn to_version_3() -> Vec<Statement> {
+    Vec::new()
+}
+
+/// Version 3 to 4 (issue #321): the properties of `QueryGuardrails` each
+/// become optional. A pill is stored once it is changed for that database,
+/// and an absent one follows the defaults. A store at version 3 holds all
+/// three for every database it saved guardrails for, and which of them were
+/// chosen is not known: they are read as chosen, so those databases keep
+/// what they showed, and nothing changes; the version is set. The new version
+/// keeps a build that knows only version 3, which reads a node missing a
+/// pill as nothing saved and would write all three back, from saving over it.
+fn to_version_4() -> Vec<Statement> {
     Vec::new()
 }
 
@@ -67,12 +79,13 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_three() {
-        assert_eq!(SCHEMA_VERSION, 3);
+    fn the_schema_is_at_four() {
+        assert_eq!(SCHEMA_VERSION, 4);
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(2, MIGRATIONS).len(), 1, "only the version");
+        assert_eq!(statements(3, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain

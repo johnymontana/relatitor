@@ -322,7 +322,8 @@ impl SettingsStore {
     }
 
     /// The guardrail pills saved for one store, or `None` when none were: the
-    /// store then starts from the defaults. Reads the store each time, from a
+    /// store then starts from the defaults. Only the pills changed for it are
+    /// `Some`; the others follow the defaults (issue #321). Reads the store each time, from a
     /// short read-only snapshot; call it off the UI thread. Guardrails queued
     /// and not written yet are returned as queued.
     pub fn load_guardrails(
@@ -335,7 +336,7 @@ impl SettingsStore {
         {
             let state = lock(&shared.state);
             if let Some((_, guardrails)) = state.pending.guardrails.get(&id.key()) {
-                return Ok(Some(*guardrails));
+                return Ok(Some(*guardrails).filter(|g| !g.is_empty()));
             }
             if !state.readable {
                 return Ok(None);
@@ -348,8 +349,9 @@ impl SettingsStore {
         model::read_guardrails(&session, id).map_err(SettingsError::Engine)
     }
 
-    /// Queues a save of one store's guardrail pills (issue #276). Only they
-    /// are written: its preferences and history are kept, so this never
+    /// Queues a save of one store's guardrail pills (issue #276): those that
+    /// are `Some`, the pills changed for it (issue #321). Only they are
+    /// written: its preferences and history are kept, so this never
     /// undoes a save made elsewhere.
     pub fn save_guardrails(&self, id: &StoreIdentity, guardrails: DatabaseGuardrails) {
         self.ensure_loaded();

@@ -47,7 +47,9 @@
 //!                                          vectors_label, vectors_property, vectors_colour_by})
 //!   -[:HAS_AI_DATA]->            (:AiData {sample_values, result_rows})
 //!   -[:HAS_GUARDRAILS]->         (:QueryGuardrails {timeout_ms, safe_mode, row_limit, all_rows})
-//!                                  version 3 (issue #276); row_limit absent when all_rows
+//!                                  version 3 (issue #276); each absent, and following the
+//!                                  defaults, until that pill is changed for the database
+//!                                  (version 4, issue #321); row_limit absent when all_rows
 //!   -[:HAS_HISTORY]->            (:HistoryEntry {seq, statement, at_ms, duration_ms, rows,
 //!                                                outcome, error, parameter_names,
 //!                                                parameter_values_json})
@@ -58,7 +60,8 @@
 //! collision never gives one the other's data. Saving a database's preferences
 //! replaces its owned nodes in one transaction and keeps its history and its
 //! guardrails. The guardrails are saved on their own, a small write that
-//! replaces only the `QueryGuardrails` node (issue #276). History
+//! replaces only the `QueryGuardrails` node (issue #276); it holds only the
+//! pills changed for that database (issue #321). History
 //! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
 //! parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when

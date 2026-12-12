@@ -175,22 +175,23 @@ impl QueryGuardrails {
         Self { namespace, ..self }
     }
 
-    /// The same guardrails with the timeout and row limit last chosen for a
-    /// database (issue #276). The timeout stays on (ADR-0048): a zero one
-    /// keeps this timeout, and one past [`MAX_TIMEOUT`] is brought down to
-    /// it. A zero row limit keeps this one, and one past [`MAX_ROW_LIMIT`] is
-    /// brought down to it. The namespace is not remembered and is kept; safe
-    /// mode belongs to the session.
+    /// The same guardrails with the timeout and row limit chosen for a
+    /// database (issues #276, #321). A pill that is `None` was not changed
+    /// there and keeps this value, which comes from the defaults. The timeout
+    /// stays on (ADR-0048): a zero one keeps this timeout, and one past
+    /// [`MAX_TIMEOUT`] is brought down to it. A zero row limit keeps this
+    /// one, and one past [`MAX_ROW_LIMIT`] is brought down to it. The
+    /// namespace is not remembered and is kept; safe mode belongs to the
+    /// session.
     pub fn with_remembered(self, saved: &DatabaseGuardrails) -> Self {
-        let timeout = if saved.timeout.is_zero() {
-            self.timeout
-        } else {
-            saved.timeout.min(MAX_TIMEOUT)
+        let timeout = match saved.timeout {
+            Some(timeout) if !timeout.is_zero() => timeout.min(MAX_TIMEOUT),
+            _ => self.timeout,
         };
         let row_limit = match saved.row_limit {
-            RememberedRowLimit::All => RowLimit::All,
-            RememberedRowLimit::First(0) => self.row_limit,
-            RememberedRowLimit::First(n) => RowLimit::First(
+            Some(RememberedRowLimit::All) => RowLimit::All,
+            Some(RememberedRowLimit::First(0)) | None => self.row_limit,
+            Some(RememberedRowLimit::First(n)) => RowLimit::First(
                 usize::try_from(n)
                     .unwrap_or(MAX_ROW_LIMIT)
                     .min(MAX_ROW_LIMIT),
@@ -203,18 +204,34 @@ impl QueryGuardrails {
         }
     }
 
-    /// These guardrails, with the session's `safe_mode`, as they are saved
-    /// for a database (issue #276).
-    pub fn remembered(&self, safe_mode: bool) -> DatabaseGuardrails {
-        DatabaseGuardrails {
-            timeout: self.timeout,
-            safe_mode,
-            row_limit: match self.row_limit {
-                RowLimit::First(n) => RememberedRowLimit::First(n as u64),
-                RowLimit::All => RememberedRowLimit::All,
-            },
+    /// Records `pill` as it is now in `saved`, the pills chosen for a
+    /// database (issue #321): the timeout or row limit from these guardrails,
+    /// safe mode from the session's `safe_mode`. The other pills are left as
+    /// they are, so one never changed keeps following the defaults.
+    pub fn remember(&self, pill: GuardrailPill, safe_mode: bool, saved: &mut DatabaseGuardrails) {
+        match pill {
+            GuardrailPill::Timeout => saved.timeout = Some(self.timeout),
+            GuardrailPill::SafeMode => saved.safe_mode = Some(safe_mode),
+            GuardrailPill::RowLimit => {
+                saved.row_limit = Some(match self.row_limit {
+                    RowLimit::First(n) => RememberedRowLimit::First(n as u64),
+                    RowLimit::All => RememberedRowLimit::All,
+                });
+            }
         }
     }
+}
+
+/// One of the guardrail pills remembered per database (issue #321). The
+/// namespace is not one: it is not remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GuardrailPill {
+    /// The statement timeout.
+    Timeout,
+    /// Safe mode, which belongs to the session.
+    SafeMode,
+    /// The row limit.
+    RowLimit,
 }
 
 /// The timeout `text` gives: `45` (seconds), `45 s`, `500 ms`, `2 min` or
@@ -314,9 +331,9 @@ mod remembered_tests {
 
     fn saved(timeout: Duration, row_limit: RememberedRowLimit) -> DatabaseGuardrails {
         DatabaseGuardrails {
-            timeout,
-            safe_mode: false,
-            row_limit,
+            timeout: Some(timeout),
+            safe_mode: Some(false),
+            row_limit: Some(row_limit),
         }
     }
 
@@ -330,8 +347,15 @@ mod remembered_tests {
                     .unwrap()
                     .with_row_limit(row_limit)
                     .unwrap();
-                let remembered = chosen.remembered(safe_mode);
-                assert_eq!(remembered.safe_mode, safe_mode);
+                let mut remembered = DatabaseGuardrails::default();
+                for pill in [
+                    GuardrailPill::Timeout,
+                    GuardrailPill::SafeMode,
+                    GuardrailPill::RowLimit,
+                ] {
+                    chosen.remember(pill, safe_mode, &mut remembered);
+                }
+                assert_eq!(remembered.safe_mode, Some(safe_mode));
                 assert_eq!(
                     QueryGuardrails::default()
                         .with_namespace(Namespace::Ontologies)
@@ -340,6 +364,82 @@ mod remembered_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn remember_records_only_its_pill() {
+        let chosen = QueryGuardrails::default()
+            .with_timeout(Duration::from_secs(45))
+            .unwrap()
+            .with_row_limit(RowLimit::All)
+            .unwrap();
+
+        let mut saved = DatabaseGuardrails::default();
+        chosen.remember(GuardrailPill::Timeout, true, &mut saved);
+        assert_eq!(
+            saved,
+            DatabaseGuardrails {
+                timeout: Some(Duration::from_secs(45)),
+                ..DatabaseGuardrails::default()
+            }
+        );
+
+        let mut saved = DatabaseGuardrails::default();
+        chosen.remember(GuardrailPill::SafeMode, true, &mut saved);
+        assert_eq!(
+            saved,
+            DatabaseGuardrails {
+                safe_mode: Some(true),
+                ..DatabaseGuardrails::default()
+            }
+        );
+
+        let mut saved = DatabaseGuardrails::default();
+        chosen.remember(GuardrailPill::RowLimit, true, &mut saved);
+        assert_eq!(
+            saved,
+            DatabaseGuardrails {
+                row_limit: Some(RememberedRowLimit::All),
+                ..DatabaseGuardrails::default()
+            }
+        );
+
+        // A pill already saved is kept when another is recorded.
+        chosen.remember(GuardrailPill::Timeout, false, &mut saved);
+        assert_eq!(saved.row_limit, Some(RememberedRowLimit::All));
+        assert_eq!(saved.timeout, Some(Duration::from_secs(45)));
+        assert_eq!(saved.safe_mode, None);
+    }
+
+    #[test]
+    fn each_remembered_pill_alone_leaves_the_others_from_the_defaults() {
+        let base = QueryGuardrails::from_defaults(&Guardrails {
+            timeout_secs: 20,
+            safe_mode: true,
+            row_limit: 250,
+        });
+        assert_eq!(base.with_remembered(&DatabaseGuardrails::default()), base);
+
+        let timeout = base.with_remembered(&DatabaseGuardrails {
+            timeout: Some(Duration::from_secs(45)),
+            ..DatabaseGuardrails::default()
+        });
+        assert_eq!(timeout.timeout, Duration::from_secs(45));
+        assert_eq!(timeout.row_limit, RowLimit::First(250));
+
+        let rows = base.with_remembered(&DatabaseGuardrails {
+            row_limit: Some(RememberedRowLimit::First(5)),
+            ..DatabaseGuardrails::default()
+        });
+        assert_eq!(rows.timeout, Duration::from_secs(20));
+        assert_eq!(rows.row_limit, RowLimit::First(5));
+
+        // Safe mode belongs to the session: the toolbar's values are kept.
+        let safe = base.with_remembered(&DatabaseGuardrails {
+            safe_mode: Some(false),
+            ..DatabaseGuardrails::default()
+        });
+        assert_eq!(safe, base);
     }
 
     #[test]

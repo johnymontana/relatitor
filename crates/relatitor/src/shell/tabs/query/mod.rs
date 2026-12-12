@@ -48,8 +48,8 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::cypher;
 use relatitor_core::query::{
-    self, QueryFailure, QueryRequest, QueryResult, ResultSummary, RowLimit, RunKind, param_row,
-    parameter_names, params_from_rows, parse_row_limit, parse_timeout,
+    self, GuardrailPill, QueryFailure, QueryRequest, QueryResult, ResultSummary, RowLimit, RunKind,
+    param_row, parameter_names, params_from_rows, parse_row_limit, parse_timeout,
 };
 use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
@@ -460,8 +460,9 @@ impl Shell {
             .is_some_and(|s| s.safe_mode());
         let notice = match state {
             RunState::Finished { .. } => {
-                // Safe mode changed: remembered for this database (issue #276).
-                remembered::save(self, id);
+                // Safe mode changed: remembered for this database (issues
+                // #276, #321).
+                remembered::save(self, id, GuardrailPill::SafeMode);
                 messages::refreshed_notice(on)
             }
             RunState::Failed(err) => messages::safe_mode_failed_notice(&err),
@@ -662,16 +663,18 @@ impl Shell {
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_timeout(timeout) {
                 Ok(guardrails) => {
+                    // Picking the timeout already showing records nothing
+                    // (issue #321).
+                    changed = guardrails.timeout != tab.guardrails.timeout;
                     tab.guardrails = guardrails;
                     tab.guardrail_error = None;
                     tab.popover = None;
-                    changed = true;
                 }
                 Err(err) => tab.guardrail_error = Some(err.to_string()),
             }
         });
         if changed {
-            remembered::save(self, id);
+            remembered::save(self, id, GuardrailPill::Timeout);
         }
     }
 
@@ -693,16 +696,18 @@ impl Shell {
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_row_limit(limit) {
                 Ok(guardrails) => {
+                    // Picking the limit already showing records nothing
+                    // (issue #321).
+                    changed = guardrails.row_limit != tab.guardrails.row_limit;
                     tab.guardrails = guardrails;
                     tab.guardrail_error = None;
                     tab.popover = None;
-                    changed = true;
                 }
                 Err(err) => tab.guardrail_error = Some(err.to_string()),
             }
         });
         if changed {
-            remembered::save(self, id);
+            remembered::save(self, id, GuardrailPill::RowLimit);
         }
     }
 
