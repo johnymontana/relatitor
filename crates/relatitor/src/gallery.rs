@@ -15,8 +15,8 @@
 //! activates the focused control, and the line at the top says which one did.
 
 mod components;
-mod values;
 mod lists;
+mod values;
 
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, FontFeatures, FontWeight, IntoElement, Render,
