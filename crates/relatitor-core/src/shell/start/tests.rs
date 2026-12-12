@@ -55,7 +55,9 @@ fn every_tab_title_is_a_word_in_any_case() {
 #[test]
 fn every_simple_word_reads() {
     assert_eq!(
-        words("Open-Palette, STYLE ,expand,pin,shortcuts,live,sample,fleet,settings,ask-panel"),
+        words(
+            "Open-Palette, STYLE ,expand,pin,shortcuts,live,Database-Menu,sample,fleet,settings,ask-panel"
+        ),
         vec![
             StartWord::OpenPalette,
             StartWord::Style,
@@ -63,11 +65,31 @@ fn every_simple_word_reads() {
             StartWord::Pin,
             StartWord::Shortcuts,
             StartWord::Live,
+            StartWord::DatabaseMenu,
             StartWord::Sample,
             StartWord::Fleet,
             StartWord::Settings,
             StartWord::AskPanel,
         ]
+    );
+}
+
+#[test]
+fn database_menu_opens_the_menu_and_prints_as_it_reads() {
+    assert_eq!(
+        words("open:/a.rl,open:/b.rl,query,database-menu"),
+        vec![
+            StartWord::Open(PathBuf::from("/a.rl")),
+            StartWord::Open(PathBuf::from("/b.rl")),
+            StartWord::Tab(DatabaseTab::Query),
+            StartWord::DatabaseMenu,
+        ]
+    );
+    assert_eq!(StartWord::DatabaseMenu.to_string(), "database-menu");
+    assert_eq!(
+        errors("database-menu:x")[0].reason,
+        "not a start word",
+        "it takes no value"
     );
 }
 

@@ -252,6 +252,11 @@ fn tab_and_enter_reach_every_tab(cx: &mut TestAppContext) {
         if shell.read_with(cx, |s, _| s.route().ask_open()) != ask_before {
             press("enter", cx);
         }
+        // Enter on the database name opens the menu of open databases
+        // (issue #166); Escape closes it.
+        if shell.read_with(cx, |s, _| s.database_menu().is_open()) {
+            press("escape", cx);
+        }
         if shell.read_with(cx, |s, _| s.route().scope()) != Scope::Database {
             shell.update(cx, |s, cx| s.navigate(cx, Route::show_database));
             cx.run_until_parked();
