@@ -30,19 +30,21 @@ pub fn window_title() -> SharedString {
 const START_VAR: &str = "RELATITOR_SHELL_START";
 
 /// The settings store for this run ([`crate::settings_dir`]) and the layout saved
-/// in it, or defaults if there is none.
+/// in it, or defaults if there is none. The store was read once, before this, when
+/// the theme was set up; this reads the copy in memory. Prints how long after the
+/// process started the layout was known, and the store's notice if it has one.
 fn saved_layout(cx: &App) -> (Option<SettingsStore>, ShellLayout) {
     let Some(store) = crate::settings_dir::store(cx) else {
         log::warn!("shell: settings unavailable, sizes will not be saved");
         return (None, ShellLayout::default());
     };
-    let layout = match store.load_app() {
-        Ok(loaded) => loaded.value.shell.sanitized(),
-        Err(err) => {
-            log::warn!("shell: could not read settings, using the default layout: {err}");
-            ShellLayout::default()
-        }
-    };
+    let layout = store.load_app().shell.sanitized();
+    let ms = crate::started().elapsed().as_millis();
+    log::info!("settings: layout known after {ms} ms");
+    eprintln!("relatitor: settings: layout known after {ms} ms");
+    if let Some(notice) = store.notice() {
+        eprintln!("relatitor: {}", notice.message());
+    }
     (Some(store), layout)
 }
 

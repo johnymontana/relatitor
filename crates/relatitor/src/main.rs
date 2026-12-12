@@ -15,6 +15,8 @@ mod ui;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
@@ -101,7 +103,17 @@ impl Args {
     }
 }
 
+/// When the process started, for the start-up timing line (issue #137).
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// When the process started; in tests, when this was first asked.
+pub(crate) fn started() -> Instant {
+    *STARTED.get_or_init(Instant::now)
+}
+
 fn main() {
+    let started = Instant::now();
+    let _ = STARTED.set(started);
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(err) => {

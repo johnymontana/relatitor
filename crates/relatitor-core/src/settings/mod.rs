@@ -1,75 +1,113 @@
-//! The app's own state on this device: app settings and per-database preferences.
+//! The app's own state on this device: app settings, and preferences and query
+//! history per database (ADR-0051).
 //!
-//! Files live in one settings folder ([`SettingsStore::open`]):
+//! Everything is kept in one single-file Relate store, `settings.rl`, in the
+//! settings folder ([`SettingsStore`]). The folder is the platform config folder
+//! ([`default_root`]) unless it is overridden for a run, by the app's
+//! `--settings-dir` flag or the [`SETTINGS_DIR_ENV`] environment variable; the
+//! flag wins ([`resolve_root`], issue #126). Tests, manual checks and agent runs
+//! use the override with a temporary folder, so that they never touch the real
+//! one. The override always names a folder, never a file. The keychain is not
+//! affected by it. No JSON settings file is read or written.
+//!
+//! # Reading and writing
+//!
+//! The app is the store's only writer. It reads from a read-only snapshot,
+//! which is closed again at once, and takes the writer lease only for each
+//! save, on the store's own thread; saves queued meanwhile are combined. A
+//! `.rl` cannot be opened at all while a writer holds it, and a writer cannot
+//! take it while a reader has it open, so both are held only for moments. The
+//! app settings are read once, before the first window, and kept in memory.
+//! Every statement is a constant in `model.rs`; values always go in as
+//! parameters.
+//!
+//! # The graph
 //!
 //! ```text
-//! settings.json                 app settings
-//! databases/<key>.json          preferences for one store, see StoreIdentity::key
+//! (:SettingsSchema {version})                 one node; absent means version 0
+//! (:AppSettings {theme, timeout_secs, safe_mode, row_limit,
+//!                model_provider, model_name, history_stores_values,
+//!                window_x, window_y, window_width, window_height, window_maximized,
+//!                sidebar_width, sidebar_collapsed, inspector_width, inspector_collapsed})
+//! (:Recent {path, order})                     most recent first, by order
+//! (:WatchedFolder {path, order})
+//! (:Database {key, path, store_id, embedding_model,
+//!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity})
+//!   -[:HAS_LABEL_COLOUR]->       (:LabelColour {label, slot})            slot 0 to 7
+//!   -[:HAS_LABEL_STYLE]->        (:LabelStyle {label, caption, size_by, colour_by})
+//!   -[:HAS_RELATIONSHIP_STYLE]-> (:RelationshipStyle {type, caption, width_by})
+//!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, statement, order})
+//!                                  -[:HAS_PARAMETER]-> (:SavedParameter {name, value_json, order})
+//!   -[:HAS_LENSES]->             (:Lenses {last_lens, map_point_label, map_point_property,
+//!                                          time_date_label, time_date_property, time_grain,
+//!                                          vectors_label, vectors_property, vectors_colour_by})
+//!   -[:HAS_AI_DATA]->            (:AiData {sample_values, result_rows})
+//!   -[:HAS_HISTORY]->            (:HistoryEntry {seq, statement, at_ms, duration_ms, rows,
+//!                                                outcome, error, parameter_names,
+//!                                                parameter_values_json})
 //! ```
 //!
-//! The folder is the platform config folder ([`default_root`]) unless it is
-//! overridden for a run, by the app's `--settings-dir` flag or the
-//! [`SETTINGS_DIR_ENV`] environment variable; the flag wins ([`resolve_root`],
-//! issue #126). Tests, manual checks and agent runs use the override with a
-//! temporary folder, so that they never touch the real one. The override always
-//! names a folder, never a file: the Relate settings store of ADR-0051 (issue #137)
-//! keeps its `.rl` file inside it. The keychain is not affected by it.
+//! A `Database` is found by [`StoreIdentity::key`], and its `path` and
+//! `store_id` are checked, so a key shared by two stores through a hash
+//! collision never gives one the other's data. Saving a database's preferences
+//! replaces its owned nodes in one transaction and keeps its history. History
+//! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
+//! parameter values are stored only when
+//! [`AppSettings::history_stores_values`] is on. A typed parameter value is kept
+//! as the JSON of [`crate::result::Value`], which names its type. Paths are
+//! stored as text; a path that is not valid Unicode loses its invalid parts.
+//! A property that is absent or of the wrong type reads as its default.
 //!
-//! Each file carries a `schema_version`, is written atomically and is migrated when
-//! loaded. A file that cannot be used is moved aside as `<name>.corrupt-<seconds>`,
-//! a warning is logged and defaults are used.
+//! # Versions and failures
+//!
+//! The schema version is [`SCHEMA_VERSION`]. An older store is migrated in one
+//! transaction (`migrate.rs`). When the store cannot be used, the app runs on
+//! defaults and [`SettingsStore::notice`] says why ([`SettingsNotice`]):
+//!
+//! - held by another process: retried for about half a second, then no saving;
+//! - written by a newer app (a higher schema version) or a newer engine: left
+//!   untouched, no saving;
+//! - not readable as a store: moved aside as `settings.rl.corrupt-<seconds>`,
+//!   and saving starts a new store;
+//! - a file this process may not open: left untouched, no saving.
 //!
 //! Secrets are not stored here. API keys go through the [`Secrets`] trait to the
 //! system keychain (ADR-0034). No settings type has a field for a key, and
-//! [`SecretValue`] cannot be serialized, so it cannot be written through this API:
+//! [`SecretValue`] cannot be serialized:
 //!
 //! ```compile_fail
 //! use relatitor_core::settings::SecretValue;
 //! fn written_to_settings<T: serde::Serialize>(_: &T) {}
 //! written_to_settings(&SecretValue::new("sk-..."));
 //! ```
-//!
-//! A field a settings file does not define, such as an `api_key` added by hand, is
-//! ignored on load and dropped on the next save.
 
 mod app;
 mod database;
-mod file;
+mod migrate;
+mod model;
+mod notice;
 mod secrets;
+mod store;
+mod writer;
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub use app::{AppSettings, Guardrails, MAX_RECENTS, ModelChoice, ModelProvider, ThemeChoice};
 pub use database::{
-    AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, GraphStyle,
-    InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices, PropertyRef, RelationshipStyle,
-    SavedQuery, StoreIdentity, TimeGrain,
+    AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, GraphStyle, HistoryEntry,
+    HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices,
+    MAX_HISTORY_PER_DATABASE, PropertyRef, RelationshipStyle, SavedParameter, SavedQuery,
+    StoreIdentity, TimeGrain,
 };
-pub use file::{Loaded, Recovery};
+pub use migrate::SCHEMA_VERSION;
+pub use notice::SettingsNotice;
 pub use secrets::{KeychainSecrets, MemorySecrets, SecretKey, SecretValue, Secrets, SecretsError};
+pub use store::{STORE_FILE, SettingsStore};
 
-use database::DatabaseFile;
-use file::Migration;
-
-/// Steps that bring an older `settings.json` up to date. Step `i` takes version
-/// `i + 1` to `i + 2`; the current version is one more than the number of steps.
-const APP_MIGRATIONS: &[Migration] = &[];
-
-/// Steps that bring an older per-database file up to date, as for [`APP_MIGRATIONS`].
-const DATABASE_MIGRATIONS: &[Migration] = &[];
-
-/// The schema version this build writes for `settings.json`.
-pub const APP_SCHEMA_VERSION: u64 = file::current_version(APP_MIGRATIONS);
-
-/// The schema version this build writes for per-database files.
-pub const DATABASE_SCHEMA_VERSION: u64 = file::current_version(DATABASE_MIGRATIONS);
-
-const APP_FILE: &str = "settings.json";
-const DATABASES_DIR: &str = "databases";
+use crate::session::SessionError;
 
 /// The environment variable that overrides the settings folder for a run. The
 /// app's `--settings-dir` flag does the same and wins over it.
@@ -149,10 +187,12 @@ pub fn resolve_root(
 pub enum SettingsError {
     /// The platform has no config folder for this user.
     NoConfigDir,
-    /// A file could not be read, written or moved.
+    /// A folder could not be created.
     Io { path: PathBuf, source: io::Error },
-    /// Settings could not be turned into JSON.
-    Serialize(serde_json::Error),
+    /// The settings store could not be opened or read.
+    Engine(SessionError),
+    /// Saving has stopped for this run; the notice says why.
+    Unavailable(SettingsNotice),
 }
 
 impl fmt::Display for SettingsError {
@@ -160,7 +200,8 @@ impl fmt::Display for SettingsError {
         match self {
             Self::NoConfigDir => f.write_str("no config folder was found for this user"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            Self::Serialize(err) => write!(f, "settings could not be written as JSON: {err}"),
+            Self::Engine(err) => write!(f, "the settings store could not be read: {err}"),
+            Self::Unavailable(notice) => f.write_str(&notice.message()),
         }
     }
 }
@@ -168,119 +209,10 @@ impl fmt::Display for SettingsError {
 impl std::error::Error for SettingsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NoConfigDir => None,
             Self::Io { source, .. } => Some(source),
-            Self::Serialize(err) => Some(err),
+            Self::Engine(err) => Some(err),
+            Self::NoConfigDir | Self::Unavailable(_) => None,
         }
-    }
-}
-
-/// Reads and writes settings files under one folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsStore {
-    root: PathBuf,
-}
-
-impl SettingsStore {
-    /// The store for this run. `flag` is the app's `--settings-dir` value; the
-    /// [`SETTINGS_DIR_ENV`] variable is read from the process environment and a
-    /// relative path is taken from the current folder. See [`Self::open_with`].
-    pub fn open(flag: Option<&Path>) -> Result<(Self, RootSource), SettingsError> {
-        let env = std::env::var_os(SETTINGS_DIR_ENV);
-        // Without a current folder a relative override stays relative, which the
-        // operating system resolves the same way when the folder is used.
-        let cwd = std::env::current_dir().unwrap_or_default();
-        Self::open_with(flag, env.as_deref(), &cwd)
-    }
-
-    /// The store in the folder [`resolve_root`] chooses. An overridden folder is
-    /// created, with its parents, if it is missing. The platform config folder (a
-    /// `Relatitor` folder under Application Support on macOS, the roaming app data
-    /// folder on Windows, or the XDG config folder on Linux) is not: nothing is
-    /// created there until something is saved.
-    pub fn open_with(
-        flag: Option<&Path>,
-        env: Option<&OsStr>,
-        cwd: &Path,
-    ) -> Result<(Self, RootSource), SettingsError> {
-        let SettingsRoot { path, source } = resolve_root(flag, env, cwd)?;
-        if source.is_override() {
-            fs::create_dir_all(&path).map_err(|source| SettingsError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        }
-        Ok((Self::at(path), source))
-    }
-
-    /// A store in `root`. Tests use a temporary folder.
-    pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    /// The folder this store reads and writes.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The path of the app settings file.
-    pub fn app_path(&self) -> PathBuf {
-        self.root.join(APP_FILE)
-    }
-
-    /// The path of the preferences file for one store.
-    pub fn database_path(&self, store: &StoreIdentity) -> PathBuf {
-        self.root
-            .join(DATABASES_DIR)
-            .join(format!("{}.json", store.key()))
-    }
-
-    /// Loads the app settings. See [`Loaded`] for what happens to an unusable file.
-    pub fn load_app(&self) -> Result<Loaded<AppSettings>, SettingsError> {
-        file::load(&self.app_path(), APP_MIGRATIONS)
-    }
-
-    /// Saves the app settings atomically.
-    pub fn save_app(&self, settings: &AppSettings) -> Result<(), SettingsError> {
-        file::save(&self.app_path(), settings, APP_MIGRATIONS)
-    }
-
-    /// Loads the preferences for one store, or defaults if none were saved.
-    pub fn load_database(
-        &self,
-        store: &StoreIdentity,
-    ) -> Result<Loaded<DatabasePreferences>, SettingsError> {
-        let path = self.database_path(store);
-        let loaded: Loaded<DatabaseFile> = file::load(&path, DATABASE_MIGRATIONS)?;
-        let Loaded { value, recovered } = loaded;
-        if recovered.is_none() && path.exists() && value.store != *store {
-            // Two identities share a key (a hash collision): start this store clean.
-            log::warn!(
-                "preferences file {} belongs to another store; using defaults",
-                path.display()
-            );
-            return Ok(Loaded {
-                value: DatabasePreferences::default(),
-                recovered: None,
-            });
-        }
-        Ok(Loaded {
-            value: value.preferences,
-            recovered,
-        })
-    }
-
-    /// Saves the preferences for one store atomically.
-    pub fn save_database(
-        &self,
-        store: &StoreIdentity,
-        preferences: &DatabasePreferences,
-    ) -> Result<(), SettingsError> {
-        let file = DatabaseFile {
-            store: store.clone(),
-            preferences: preferences.clone(),
-        };
-        file::save(&self.database_path(store), &file, DATABASE_MIGRATIONS)
     }
 }
 
@@ -292,12 +224,6 @@ pub fn default_root() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn schema_versions_start_at_one() {
-        assert_eq!(APP_SCHEMA_VERSION, 1);
-        assert_eq!(DATABASE_SCHEMA_VERSION, 1);
-    }
 
     #[test]
     fn default_root_is_named_for_the_app() {
@@ -381,15 +307,5 @@ mod tests {
         assert_eq!(RootSource::Platform.to_string(), "the platform");
         assert!(RootSource::Flag.is_override());
         assert!(RootSource::Environment.is_override());
-    }
-
-    #[test]
-    fn database_files_live_under_databases() {
-        let store = SettingsStore::at("/tmp/x");
-        let id = StoreIdentity::new("/data/a.rl", None);
-        assert_eq!(
-            store.database_path(&id),
-            Path::new("/tmp/x/databases").join(format!("{}.json", id.key()))
-        );
     }
 }

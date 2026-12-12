@@ -112,7 +112,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     registry().key_bindings()
 }
 
-/// Writes the layout to the app settings, a moment after the last change.
+/// Queues the layout for saving in the app settings, a moment after the last change.
 struct Persist {
     store: Option<SettingsStore>,
     pending: Option<Task<()>>,
@@ -151,6 +151,13 @@ impl Shell {
             }),
             cx.on_app_quit(|this, _| {
                 this.save_now();
+                // Saves run on the settings store's thread; wait for them so the
+                // last layout is on disk before the process ends.
+                if let Some(store) = &this.persist.store
+                    && let Err(err) = store.flush()
+                {
+                    log::warn!("shell: settings were not saved on quit: {err}");
+                }
                 async {}
             }),
         ];
@@ -271,25 +278,15 @@ impl Shell {
         }));
     }
 
-    /// Writes the layout into the app settings now, keeping every other setting as
-    /// it is on disk.
+    /// Puts the layout into the app settings now, keeping every other setting. The
+    /// store writes it on its own thread, so this never waits on the disk.
     fn save_now(&mut self) {
         self.persist.pending = None;
         let Some(store) = &self.persist.store else {
             return;
         };
         let layout = self.layout;
-        let result = store.load_app().and_then(|loaded| {
-            let mut settings = loaded.value;
-            if settings.shell == layout {
-                return Ok(());
-            }
-            settings.shell = layout;
-            store.save_app(&settings)
-        });
-        if let Err(err) = result {
-            log::warn!("shell: could not save the window and panel sizes: {err}");
-        }
+        store.update_app(|settings| settings.shell = layout);
     }
 
     /// The panels to draw and their widths in a window `window_width` wide.

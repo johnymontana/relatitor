@@ -3,8 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+
+use crate::graph::LABEL_SLOTS;
+use crate::result::Value;
+
+/// How many history entries are kept per database. Older entries are removed
+/// when a new one is recorded.
+pub const MAX_HISTORY_PER_DATABASE: usize = 500;
 
 /// Identifies one store for its saved preferences: its path, plus an id read from
 /// the store's metadata where the store has one.
@@ -67,8 +75,10 @@ impl Fnv1a {
     }
 }
 
-/// Everything the app remembers about one database.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything the app remembers about one database, apart from its query
+/// history, which is recorded and read on its own
+/// ([`SettingsStore::record_history`](super::SettingsStore::record_history)).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DatabasePreferences {
     /// Which label has which colour slot (ADR-0017).
@@ -105,6 +115,22 @@ impl ColourSlot {
     /// The slot's position in the order, 0 to 7.
     pub fn index(self) -> u8 {
         self.0
+    }
+
+    /// The slot number the graph model and the theme use
+    /// ([`crate::graph::LabelSlots`]): the same 0 to 7. The graph's
+    /// neutral is [`LABEL_SLOTS`] (8), which no settings slot maps to.
+    pub fn graph_slot(self) -> u32 {
+        u32::from(self.0)
+    }
+
+    /// The settings slot for a graph slot number, or `None` for the neutral:
+    /// [`LABEL_SLOTS`] and any number after it.
+    pub fn from_graph_slot(slot: u32) -> Option<Self> {
+        if slot >= LABEL_SLOTS {
+            return None;
+        }
+        u8::try_from(slot).ok().and_then(Self::new)
     }
 }
 
@@ -188,6 +214,14 @@ impl LabelColours {
     }
 }
 
+impl FromIterator<(String, ColourSlot)> for LabelColours {
+    /// Labels and slots as they were saved, without the swapping
+    /// [`LabelColours::assign`] does.
+    fn from_iter<I: IntoIterator<Item = (String, ColourSlot)>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
 /// Graph styling per label and relationship type (ADR-0031).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -221,11 +255,52 @@ pub struct RelationshipStyle {
 }
 
 /// A query the user saved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedQuery {
     pub name: String,
     /// The Cypher text, with values as parameters.
     pub statement: String,
+    /// The parameter values saved with it, in order, each with its type.
+    #[serde(default)]
+    pub parameters: Vec<SavedParameter>,
+}
+
+/// One named parameter value, kept with its type: a date stays a date and an
+/// integer stays an integer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedParameter {
+    pub name: String,
+    pub value: Value,
+}
+
+/// One statement the user ran, as the history keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    /// The Cypher text as it was run. Values are not in it: they were
+    /// parameters.
+    pub statement: String,
+    /// When it started. Kept to the millisecond.
+    pub at: SystemTime,
+    /// How long it ran. Kept to the millisecond.
+    pub duration: Duration,
+    /// How many rows it returned, when it finished.
+    pub rows: Option<u64>,
+    pub outcome: HistoryOutcome,
+    /// The names of its parameters. Always kept.
+    pub parameter_names: Vec<String>,
+    /// Its parameter values. Stored only when
+    /// [`AppSettings::history_stores_values`](super::AppSettings::history_stores_values)
+    /// is on; otherwise they are dropped when the entry is recorded.
+    pub parameter_values: Option<Vec<SavedParameter>>,
+}
+
+/// How a statement in the history ended.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HistoryOutcome {
+    Succeeded,
+    Failed { message: String },
+    Cancelled,
+    TimedOut,
 }
 
 /// The lenses in the Explore tab (ADR-0020).
@@ -301,24 +376,6 @@ pub struct DocumentMapping {
     pub chunk_to_entity: String,
 }
 
-/// The on-disk form of one database's preferences: the identity is stored with them,
-/// so a file is only used for the store it was written for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DatabaseFile {
-    pub store: StoreIdentity,
-    #[serde(default)]
-    pub preferences: DatabasePreferences,
-}
-
-impl Default for DatabaseFile {
-    fn default() -> Self {
-        Self {
-            store: StoreIdentity::new(PathBuf::new(), None),
-            preferences: DatabasePreferences::default(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,8 +388,33 @@ mod tests {
     fn colour_slots_are_zero_to_seven() {
         assert!(ColourSlot::new(7).is_some());
         assert!(ColourSlot::new(8).is_none());
-        assert!(serde_json::from_str::<ColourSlot>("8").is_err());
-        assert_eq!(serde_json::from_str::<ColourSlot>("3").unwrap(), slot(3));
+        assert_eq!(ColourSlot::try_from(3), Ok(slot(3)));
+        assert_eq!(ColourSlot::try_from(8), Err(InvalidColourSlot(8)));
+    }
+
+    #[test]
+    fn every_slot_and_the_neutral_convert_to_the_graph_numbering() {
+        assert_eq!(LABEL_SLOTS, 8, "eight slots, then the neutral (ADR-0017)");
+        for index in 0..8u8 {
+            let settings = slot(index);
+            assert_eq!(settings.graph_slot(), u32::from(index));
+            assert_eq!(
+                ColourSlot::from_graph_slot(u32::from(index)),
+                Some(settings)
+            );
+        }
+        assert_eq!(ColourSlot::from_graph_slot(LABEL_SLOTS), None);
+        assert_eq!(ColourSlot::from_graph_slot(LABEL_SLOTS + 1), None);
+        assert_eq!(ColourSlot::from_graph_slot(u32::MAX), None);
+    }
+
+    #[test]
+    fn saved_colours_load_as_saved() {
+        let colours: LabelColours = [("A".to_owned(), slot(2)), ("B".to_owned(), slot(5))]
+            .into_iter()
+            .collect();
+        assert_eq!(colours.slot("A"), Some(slot(2)));
+        assert_eq!(colours.slot("B"), Some(slot(5)));
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //!
 //! Every code path that reads or writes settings takes its store from [`store`]:
 //! the theme, the main window's layout, and the gallery through the theme. The
+//! store is `settings.rl` in the folder (ADR-0051); saves are queued and written on
+//! its own thread, and quitting waits for them. The
 //! folder is printed once to standard error at start, so that the self-test's and
 //! the probes' standard output stays as it was.
 
@@ -33,6 +35,17 @@ pub fn init(flag: Option<PathBuf>, cx: &mut App) {
             None
         }
     };
+    if let Some(store) = store.clone() {
+        // Saves are written on the store's own thread. On quit, wait for them,
+        // so a theme chosen in the gallery a moment before is not lost.
+        cx.on_app_quit(move |_| {
+            if let Err(err) = store.flush() {
+                log::warn!("settings: not saved on quit: {err}");
+            }
+            async {}
+        })
+        .detach();
+    }
     cx.set_global(SettingsAccess(store));
 }
 
@@ -55,6 +68,7 @@ pub fn store(cx: &App) -> Option<SettingsStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relatitor_core::settings::STORE_FILE;
 
     #[test]
     fn the_start_line_names_the_folder_and_its_source() {
@@ -119,9 +133,51 @@ mod tests {
             .advance_clock(std::time::Duration::from_secs(2));
         cx.run_until_parked();
 
-        let saved = opened.load_app().unwrap().value;
-        assert!(root.join("nested").join("settings.json").is_file());
+        opened.flush().unwrap();
+        let folder = root.join("nested");
+        assert!(folder.join(STORE_FILE).is_file());
+        let saved = SettingsStore::at(&folder).load_app();
         assert_eq!(saved.shell.sidebar.width, 300.);
+        // The store is the only file: no JSON settings are written.
+        let names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [STORE_FILE]);
+        assert!(!folder.join("settings.json").exists());
+        drop(opened);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A theme chosen in the app is saved in the store, beside the layout, and no
+    /// JSON file is written.
+    #[gpui::test]
+    fn the_theme_is_saved_in_the_store_not_in_json(cx: &mut gpui::TestAppContext) {
+        use relatitor_core::settings::ThemeChoice;
+
+        let dir = temp_folder("theme");
+        let store = SettingsStore::at(&dir);
+        cx.update(|cx| {
+            cx.set_global(SettingsAccess(Some(store.clone())));
+            crate::theme::init(None, cx);
+            crate::theme::set_choice(ThemeChoice::Light, cx);
+        });
+        store.flush().unwrap();
+        assert_eq!(SettingsStore::at(&dir).load_app().theme, ThemeChoice::Light);
+        assert!(!dir.join("settings.json").exists());
+        assert!(dir.join(STORE_FILE).is_file());
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new folder name under the system's temporary folder, not created.
+    fn temp_folder(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "relatitor-settings-dir-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ))
     }
 }

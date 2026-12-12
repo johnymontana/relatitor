@@ -238,6 +238,42 @@ impl EngineSession for RelateSession {
             query_kind: convert::query_kind(result.header.query_type),
         })
     }
+
+    fn run_in_transaction(
+        &mut self,
+        statements: &[(String, Params)],
+        options: &RunOptions,
+    ) -> Result<(), SessionError> {
+        if self.config.kind.is_read_only() {
+            return Err(SessionError::Unsupported {
+                message: "a transaction that writes needs a writer session".into(),
+            });
+        }
+        // Every parameter is converted before the transaction starts, so a
+        // value the engine cannot take changes nothing.
+        let converted = statements
+            .iter()
+            .map(|(statement, params)| Ok((statement.as_str(), engine_params(params)?)))
+            .collect::<Result<Vec<_>, SessionError>>()?;
+        let path = self.path();
+        let handle = self.handle(options.safe_mode)?;
+        set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
+        handle.conn.set_statement_timeout(options.timeout);
+        let conn = &mut handle.conn;
+        conn.begin()
+            .map_err(|err| session_error(&err, path.as_deref()))?;
+        for (statement, params) in converted {
+            if let Err(err) = conn.query_with_params(statement, params) {
+                // The statement's error is the one to report; a failed
+                // rollback leaves nothing committed either.
+                let _ = conn.rollback();
+                return Err(session_error(&err, path.as_deref()));
+            }
+        }
+        conn.commit()
+            .map(|_| ())
+            .map_err(|err| session_error(&err, path.as_deref()))
+    }
 }
 
 fn engine_params(

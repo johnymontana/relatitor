@@ -76,4 +76,14 @@ pub trait EngineSession: Send {
     /// and whether it reads or writes. A write is planned even on a read-only
     /// session, and nothing is changed.
     fn explain(&mut self, statement: &str, params: &Params) -> Result<Explained, SessionError>;
+
+    /// Runs `statements` in order in one explicit transaction: all of them
+    /// are committed, or, when one fails, none is. Each statement carries its
+    /// own parameters. Only a writer session can run it; the settings store
+    /// is its one user outside edit mode (ADR-0051).
+    fn run_in_transaction(
+        &mut self,
+        statements: &[(String, Params)],
+        options: &RunOptions,
+    ) -> Result<(), SessionError>;
 }
