@@ -22,7 +22,7 @@ use super::route::{DatabaseRef, DatabaseTab, Mode, Selected};
 use crate::engine::Engine;
 use crate::graph::GraphModel;
 use crate::result::ResultSet;
-use crate::session::{Location, Session, SessionError};
+use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
 
 /// One open database, for as long as it is open. Ids are never reused within a
 /// workspace, so a late reply for a closed database cannot reach a new one.
@@ -376,6 +376,26 @@ impl Workspace {
         }
         Some(db)
     }
+
+    /// Puts `session`, opened in `mode`, in place of the session of open database
+    /// `id`, such as when a directory store switches between a snapshot and
+    /// following its writer live. Returns the old session, which the caller drops
+    /// off the UI thread. For a database that is not open (opening, failed,
+    /// closing or gone) nothing changes and `session` is handed back as the error,
+    /// boxed.
+    #[must_use = "the session handed back must be dropped, off the UI thread"]
+    pub fn swap_session(
+        &mut self,
+        id: DatabaseId,
+        session: Session,
+        mode: Mode,
+    ) -> Result<Option<Session>, Box<Session>> {
+        let Some(db) = self.get_mut(id).filter(|db| db.state == OpenState::Open) else {
+            return Err(Box::new(session));
+        };
+        db.mode = mode;
+        Ok(db.session.replace(session))
+    }
 }
 
 /// Whether `a` and `b` name the same store, without touching the disk.
@@ -391,7 +411,29 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// This blocks while the store loads: call it off the UI thread and hand the
 /// result to [`Workspace::finish_open`].
 pub fn open_session(engine: &dyn Engine, database: &DatabaseRef) -> Result<Session, SessionError> {
-    Session::open_snapshot(engine, &Location::Path(database.path.clone()))
+    open_session_as(engine, database, Mode::ReadOnlySnapshot)
+}
+
+/// Opens `database` in `mode` with `engine`: a snapshot, or read-only following
+/// its writer live, which the engine allows only for a directory store (it
+/// refuses a `.rl` file with [`SessionError::Unsupported`]). Edit mode is refused
+/// with [`SessionError::Unsupported`]: it is not built, and only it may take the
+/// writer lease (ADR-0006).
+///
+/// This blocks while the store loads: call it off the UI thread.
+pub fn open_session_as(
+    engine: &dyn Engine,
+    database: &DatabaseRef,
+    mode: Mode,
+) -> Result<Session, SessionError> {
+    let location = Location::Path(database.path.clone());
+    match mode {
+        Mode::ReadOnlySnapshot => Session::open_snapshot(engine, &location),
+        Mode::ReadOnlyLive => Session::open(engine, &location, OpenConfig::new(SessionKind::Live)),
+        Mode::Editing => Err(SessionError::Unsupported {
+            message: "edit mode is not built yet; every store opens read-only (ADR-0006)".into(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -645,5 +687,90 @@ mod tests {
         let b = opened(&mut workspace, "/a");
         assert_ne!(a, b);
         assert!(b.get() > a.get());
+    }
+
+    #[test]
+    fn swap_session_replaces_an_open_session_and_its_mode() {
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let old = workspace
+            .swap_session(id, memory_session(), Mode::ReadOnlyLive)
+            .expect("an open database takes the new session");
+        assert!(old.is_some(), "the old session is handed out");
+        assert_eq!(workspace.get(id).unwrap().mode(), Mode::ReadOnlyLive);
+        assert_eq!(workspace.get(id).unwrap().state(), &OpenState::Open);
+        assert!(workspace.get(id).unwrap().session().is_some());
+    }
+
+    #[test]
+    fn swap_session_hands_the_session_back_unless_open() {
+        let mut workspace = Workspace::new();
+        let opening = workspace.begin_open(DatabaseRef::from_path("/data/opening"));
+        assert!(
+            workspace
+                .swap_session(opening, memory_session(), Mode::ReadOnlyLive)
+                .is_err()
+        );
+        assert_eq!(
+            workspace.get(opening).unwrap().mode(),
+            Mode::ReadOnlySnapshot
+        );
+        assert!(workspace.get(opening).unwrap().session().is_none());
+
+        let failed = workspace.begin_open(DatabaseRef::from_path("/data/failed"));
+        let _ = workspace.finish_open(failed, Err(SessionError::Closed));
+        assert!(
+            workspace
+                .swap_session(failed, memory_session(), Mode::ReadOnlyLive)
+                .is_err()
+        );
+
+        let closing = opened(&mut workspace, "/data/closing");
+        drop(workspace.begin_close(closing));
+        assert!(
+            workspace
+                .swap_session(closing, memory_session(), Mode::ReadOnlyLive)
+                .is_err()
+        );
+        assert!(
+            workspace
+                .swap_session(DatabaseId(99), memory_session(), Mode::ReadOnlyLive)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn open_session_as_refuses_edit_mode() {
+        let err = open_session_as(
+            &RelateEngine,
+            &DatabaseRef::from_path("/nowhere"),
+            Mode::Editing,
+        )
+        .expect_err("edit mode is not built");
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn open_session_as_opens_snapshot_and_live_for_a_directory_store() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("store");
+        // Make a small directory store with the engine, then let it go.
+        {
+            let options = relate::OpenOptions::with_mode(relate::OpenMode::Writable);
+            let db = relate::Database::open_with(path.to_str().expect("a UTF-8 path"), options)
+                .expect("a new directory store");
+            let mut conn = db.connect().expect("a connection");
+            conn.query("CREATE (:Thing)").expect("a write");
+            drop(conn);
+            db.checkpoint().expect("a checkpoint");
+        }
+        let database = DatabaseRef::from_path(&path);
+        let snapshot = open_session_as(&RelateEngine, &database, Mode::ReadOnlySnapshot)
+            .expect("a snapshot opens");
+        assert_eq!(snapshot.kind(), SessionKind::Snapshot);
+        drop(snapshot);
+        let live = open_session_as(&RelateEngine, &database, Mode::ReadOnlyLive)
+            .expect("live opens for a directory store");
+        assert_eq!(live.kind(), SessionKind::Live);
     }
 }

@@ -49,6 +49,17 @@ impl AppSettings {
         self.recents.retain(|p| p != path);
     }
 
+    /// Forgets every recent path that `exists` says is gone, keeping the order of
+    /// the rest, and returns the ones forgotten. The app passes [`Path::exists`]:
+    /// a store is never opened to decide (ADR-0037).
+    pub fn drop_missing_recents(&mut self, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let (kept, dropped) = std::mem::take(&mut self.recents)
+            .into_iter()
+            .partition(|path| exists(path));
+        self.recents = kept;
+        dropped
+    }
+
     /// Adds a watched folder. Returns `false` if it was already watched.
     pub fn watch_folder(&mut self, path: impl Into<PathBuf>) -> bool {
         let path = path.into();
@@ -154,6 +165,27 @@ mod tests {
         assert_eq!(s.recents, [PathBuf::from("/a.rl"), PathBuf::from("/b.rl")]);
         s.remove_recent(Path::new("/a.rl"));
         assert_eq!(s.recents, [PathBuf::from("/b.rl")]);
+    }
+
+    #[test]
+    fn missing_recents_are_dropped_and_returned() {
+        let mut s = AppSettings::default();
+        for path in ["/c.rl", "/gone", "/b", "/gone.rl", "/a.rl"] {
+            s.push_recent(path);
+        }
+        let gone = |p: &Path| p.to_string_lossy().contains("gone");
+        let dropped = s.drop_missing_recents(|p| !gone(p));
+        assert_eq!(dropped, [PathBuf::from("/gone.rl"), PathBuf::from("/gone")]);
+        assert_eq!(
+            s.recents,
+            [
+                PathBuf::from("/a.rl"),
+                PathBuf::from("/b"),
+                PathBuf::from("/c.rl")
+            ]
+        );
+        assert!(s.drop_missing_recents(|_| true).is_empty());
+        assert_eq!(s.recents.len(), 3);
     }
 
     #[test]

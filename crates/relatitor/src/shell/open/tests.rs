@@ -1,0 +1,523 @@
+//! Opening databases in the shell, headless (issue #17): by path, by a drop, by
+//! the open dialog and from the recents; the lock and newer-format messages; the
+//! mode pill and the switch to live. No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The fixture tests use copies of `basic` from `fixtures/out` in a temporary
+//! folder, so nothing in `fixtures/out` is ever opened live or recorded. A
+//! missing fixture skips with a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    Entity, ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px,
+    size,
+};
+use relatitor_core::engine::ENGINE_VERSION;
+use relatitor_core::session::{SessionError, StoreForm};
+use relatitor_core::settings::{SettingsStore, ThemeChoice};
+use relatitor_core::shell::{DatabaseId, DatabaseRef, Mode, OpenState, Scope, ShellLayout};
+
+use super::*;
+use crate::shell::pages::mode_look;
+use crate::shell::tabs::failure_view;
+use crate::shell::{SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+fn open_shell(
+    choice: ThemeChoice,
+    store: Option<SettingsStore>,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = Shell::new(
+            ShellLayout::default(),
+            store,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        );
+        shell.load_recents(cx);
+        shell
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A new, empty temporary folder for one test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-open-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    dir
+}
+
+/// A built fixture in `fixtures/out`, or None, with a message, when it is not
+/// built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Copies the store at `from` (a folder or a file) to `to`.
+fn copy_store(from: &Path, to: &Path) {
+    if from.is_file() {
+        std::fs::copy(from, to).expect("the file copies");
+        return;
+    }
+    std::fs::create_dir_all(to).expect("the folder is made");
+    for entry in std::fs::read_dir(from).expect("a readable folder") {
+        let entry = entry.expect("a folder entry");
+        copy_store(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+/// Copies of the `basic` fixture, as a folder and as a `.rl` file, in `dir`.
+fn basic_copies(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (folder, file) = (fixture("basic")?, fixture("basic.rl")?);
+    let (to_folder, to_file) = (dir.join("basic"), dir.join("basic.rl"));
+    copy_store(&folder, &to_folder);
+    copy_store(&file, &to_file);
+    Some((to_folder, to_file))
+}
+
+fn state(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Option<OpenState> {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).map(|db| db.state().clone())
+    })
+}
+
+/// Runs the app until `done` holds, or fails after a few seconds.
+fn wait_until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell) -> bool,
+) {
+    for _ in 0..250 {
+        cx.run_until_parked();
+        if shell.read_with(cx, |s, _| done(s)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{what} did not happen");
+}
+
+fn settled(shell: &Shell, ids: &[DatabaseId]) -> bool {
+    ids.iter().all(|id| {
+        shell
+            .workspace()
+            .get(*id)
+            .is_some_and(|db| db.state() != &OpenState::Opening)
+    })
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn message(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, _| {
+        s.status_bar().message().map(|m| m.text.to_string())
+    })
+}
+
+#[test]
+fn the_rejected_message_names_what_was_turned_away() {
+    assert_eq!(
+        rejected_message(&[PathBuf::from("/a/photo.png")]),
+        "photo.png is not a Relate store: open a folder or a .rl file"
+    );
+    assert_eq!(
+        rejected_message(&[PathBuf::from("/a/x.txt"), PathBuf::from("y.csv")]),
+        "x.txt, y.csv are not Relate stores: open a folder or a .rl file"
+    );
+}
+
+#[test]
+fn failures_are_told_from_the_typed_error() {
+    let locked = failure_view(
+        "basic.rl",
+        &SessionError::Locked {
+            path: "/data/basic.rl".into(),
+        },
+    );
+    assert_eq!(
+        locked.title,
+        "basic.rl is locked by a writer in another process"
+    );
+    assert!(locked.message.contains("/data/basic.rl"), "{locked:?}");
+    assert!(locked.retry);
+    assert!(!locked.message.contains("live") && !locked.title.contains("live"));
+
+    let newer = failure_view(
+        "future.rl",
+        &SessionError::FormatTooNew {
+            store_format: 9999,
+            engine_version: ENGINE_VERSION.into(),
+        },
+    );
+    assert!(newer.message.contains("9999"), "{newer:?}");
+    assert!(newer.message.contains(ENGINE_VERSION), "{newer:?}");
+    assert!(!newer.retry);
+
+    let missing = failure_view(
+        "gone",
+        &SessionError::NotFound {
+            path: "/data/gone".into(),
+        },
+    );
+    assert!(missing.message.contains("/data/gone"));
+    assert!(!missing.retry);
+
+    let other = failure_view(
+        "x",
+        &SessionError::Io {
+            message: "disk".into(),
+        },
+    );
+    assert_eq!(other.message, "disk");
+    assert!(other.retry);
+}
+
+#[gpui::test]
+fn nothing_open_shows_the_home_screen(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        assert!(drawn("home", cx), "{choice:?}");
+        assert!(drawn("tab-Overview", cx), "the tab bar stays");
+        shell.update(cx, |s, cx| s.navigate(cx, |route| route.show_fleet()));
+        cx.run_until_parked();
+        assert!(drawn("home", cx), "fleet home shows it too");
+    }
+}
+
+#[gpui::test]
+fn open_paths_opens_a_folder_and_a_file_as_snapshots(cx: &mut TestAppContext) {
+    let dir = scratch("paths");
+    let Some((folder, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let photo = dir.join("photo.png");
+    std::fs::write(&photo, b"not a store").expect("a file");
+    let ids = shell.update(cx, |s, cx| {
+        s.open_paths(vec![folder.clone(), photo.clone(), file.clone()], cx)
+    });
+    assert_eq!(ids.len(), 2, "the picture is turned away");
+    assert_eq!(
+        message(&shell, cx).as_deref(),
+        Some("photo.png is not a Relate store: open a folder or a .rl file")
+    );
+    wait_until(&shell, cx, "both opened", |s| settled(s, &ids));
+    for (id, form) in ids.iter().zip([StoreForm::Directory, StoreForm::Bundle]) {
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(*id).unwrap();
+            assert_eq!(db.state(), &OpenState::Open);
+            assert_eq!(db.mode(), Mode::ReadOnlySnapshot);
+            assert_eq!(db.session().unwrap().store().form, form);
+        });
+    }
+    // The last one opened shows, and both are recorded.
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.route().breadcrumb()[1], "basic.rl");
+        assert_eq!(s.route().mode(), Mode::ReadOnlySnapshot);
+        let mut recents = s.recents().to_vec();
+        recents.sort();
+        assert_eq!(recents, [folder.clone(), file.clone()]);
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn a_drop_on_the_window_opens_the_store(cx: &mut TestAppContext) {
+    let dir = scratch("drop");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let position = point(px(640.), px(400.));
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(vec![folder.clone()].into()),
+    });
+    cx.simulate_event(FileDropEvent::Pending { position });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    wait_until(&shell, cx, "the dropped store opened", |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.workspace().active().unwrap().database().path(), folder);
+        assert_eq!(s.route().scope(), Scope::Database);
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn the_open_dialog_opens_what_is_chosen(cx: &mut TestAppContext) {
+    let dir = scratch("dialog");
+    let Some((_, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    cx.dispatch_action(OpenDatabaseDialog);
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.files && options.directories && !options.multiple);
+        Some(vec![chosen])
+    });
+    wait_until(&shell, cx, "the chosen store opened", |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.workspace().active().unwrap().database().path(), file);
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn a_locked_store_shows_the_lock_with_retry_and_no_open_live(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let path = PathBuf::from("/data/held.rl");
+        shell.update(cx, |s, _| {
+            let id = s
+                .route
+                .workspace_mut()
+                .begin_open(DatabaseRef::from_path(&path));
+            let leftover = s
+                .route
+                .workspace_mut()
+                .finish_open(id, Err(SessionError::Locked { path: path.clone() }));
+            assert!(leftover.is_none());
+        });
+        redraw(&shell, cx);
+        assert!(drawn("database-failed", cx), "{choice:?}");
+        assert!(drawn("database-locked", cx), "{choice:?}");
+        assert!(drawn("retry-open", cx), "{choice:?}");
+        // A locked file cannot follow its writer: the mode pill is a label.
+        assert!(!drawn("mode-toggle", cx), "{choice:?}");
+    }
+}
+
+#[gpui::test]
+fn a_newer_format_names_both_versions_and_offers_no_retry(cx: &mut TestAppContext) {
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    shell.update(cx, |s, _| {
+        let id = s
+            .route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path("/data/future.rl"));
+        let _ = s.route.workspace_mut().finish_open(
+            id,
+            Err(SessionError::FormatTooNew {
+                store_format: 9999,
+                engine_version: ENGINE_VERSION.into(),
+            }),
+        );
+    });
+    redraw(&shell, cx);
+    assert!(drawn("database-failed", cx));
+    assert!(!drawn("database-locked", cx));
+    assert!(!drawn("retry-open", cx));
+}
+
+#[gpui::test]
+fn retry_opens_the_store_once_the_lock_is_gone(cx: &mut TestAppContext) {
+    let dir = scratch("retry");
+    let Some((_, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = shell.update(cx, |s, _| {
+        let id = s
+            .route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path(&file));
+        let _ = s
+            .route
+            .workspace_mut()
+            .finish_open(id, Err(SessionError::Locked { path: file.clone() }));
+        id
+    });
+    redraw(&shell, cx);
+    click("retry-open", cx);
+    wait_until(&shell, cx, "the retried store opened", |s| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    assert_eq!(shell.read_with(cx, |s, _| s.workspace().len()), 1);
+    assert!(!drawn("database-failed", cx));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn recents_persist_across_restarts_and_drop_missing_paths(cx: &mut TestAppContext) {
+    let dir = scratch("recents");
+    let Some((folder, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let settings = dir.join("settings");
+    {
+        let store = SettingsStore::at(&settings);
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(ThemeChoice::Dark, Some(store.clone()), &mut app);
+        // One at a time, so the order of the recents is known.
+        for path in [&file, &folder] {
+            let ids = shell.update(cx, |s, cx| s.open_paths(vec![path.clone()], cx));
+            wait_until(&shell, cx, "opened", |s| settled(s, &ids));
+        }
+        store.flush().expect("the recents are saved");
+    }
+    // A restart: the recents are read back, most recent first.
+    let store = SettingsStore::at(&settings);
+    assert_eq!(store.load_app().recents, [folder.clone(), file.clone()]);
+
+    // The folder copy goes away: the next start drops it, and saves that.
+    std::fs::remove_dir_all(&folder).expect("the copy is removed");
+    let store = SettingsStore::at(&settings);
+    let mut app = cx.clone();
+    let (shell, cx) = open_shell(ThemeChoice::Light, Some(store.clone()), &mut app);
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.recents(), std::slice::from_ref(&file))
+    });
+    assert!(drawn("recent-0", cx));
+    assert!(!drawn("recent-1", cx));
+    store.flush().expect("the pruned list is saved");
+    assert_eq!(
+        SettingsStore::at(&settings).load_app().recents,
+        std::slice::from_ref(&file)
+    );
+
+    // A click on a recent opens it.
+    click("recent-0", cx);
+    wait_until(&shell, cx, "the recent opened", |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    drop(store);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn the_mode_pill_switches_a_folder_to_live_and_back(cx: &mut TestAppContext) {
+    let dir = scratch("live");
+    let Some((folder, file)) = basic_copies(&dir) else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let ids = shell.update(cx, |s, cx| {
+            s.open_paths(vec![file.clone(), folder.clone()], cx)
+        });
+        wait_until(&shell, cx, "both opened", |s| settled(s, &ids));
+        redraw(&shell, cx);
+        // The folder shows: its pill is a control, as a snapshot.
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route().mode()),
+            Mode::ReadOnlySnapshot
+        );
+        assert!(drawn("mode-toggle", cx), "{choice:?}");
+        assert_eq!(
+            mode_look(Mode::ReadOnlySnapshot),
+            (crate::icons::Icon::Lock, crate::ui::pill::PillTone::Neutral)
+        );
+
+        click("mode-toggle", cx);
+        wait_until(&shell, cx, "live", |s| {
+            s.route().mode() == Mode::ReadOnlyLive
+        });
+        redraw(&shell, cx);
+        assert!(drawn("mode-toggle", cx), "{choice:?}");
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().active().unwrap();
+            assert_eq!(
+                db.session().unwrap().kind(),
+                relatitor_core::session::SessionKind::Live
+            );
+        });
+        assert_eq!(
+            mode_look(Mode::ReadOnlyLive),
+            (crate::icons::Icon::Eye, crate::ui::pill::PillTone::Accent)
+        );
+
+        // Back to a snapshot, by the action.
+        cx.dispatch_action(ToggleLive);
+        wait_until(&shell, cx, "snapshot", |s| {
+            s.route().mode() == Mode::ReadOnlySnapshot
+        });
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().active().unwrap();
+            assert_eq!(
+                db.session().unwrap().kind(),
+                relatitor_core::session::SessionKind::Snapshot
+            );
+        });
+
+        // The file shows: its pill is a label, and the action does nothing.
+        shell.update(cx, |s, cx| s.activate_database(ids[0], cx));
+        redraw(&shell, cx);
+        assert!(!drawn("mode-toggle", cx), "{choice:?}");
+        cx.dispatch_action(ToggleLive);
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route().mode()),
+            Mode::ReadOnlySnapshot
+        );
+        let _ = state(&shell, ids[0], cx);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

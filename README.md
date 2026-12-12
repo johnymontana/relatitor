@@ -7,7 +7,7 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 ## What works today
 
 - The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. Each tab shows an empty state that names the milestone it arrives in.
-- No screen opens a database yet; the open dialog comes in M1. The shell can already hold several databases open read-only, each with its own tabs and graph surface, and a debug build can open them for a check by eye. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
+- It opens a Relate database read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line (`relatitor PATH`), or from the recents on the home screen. The mode pill shows `Read-only · snapshot`; a directory store can switch to `Read-only · live` to follow its writer. Several databases can be open at once, each with its own tabs and graph surface. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
 - Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
 - A gallery of every colour token and component, and debug modes that check the graph surface: see [`AGENTS.md`](AGENTS.md), "Commands".
 

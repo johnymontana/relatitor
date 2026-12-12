@@ -298,6 +298,7 @@ pub fn pills(_: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) -> AnyE
         PillTone::Confirmed => ("12 checks passed", Icon::Check),
         PillTone::Warning => ("3 findings", Icon::Warning),
         PillTone::Danger => ("Check failed", Icon::Error),
+        PillTone::Accent => ("Read-only · live", Icon::Eye),
     };
     let labels = PillTone::ALL.iter().map(|&tone| {
         let (text, each) = words(tone);
@@ -330,12 +331,14 @@ pub fn pills(_: &mut Gallery, _: &mut Window, cx: &mut Context<Gallery>) -> AnyE
                 PillTone::Confirmed => "safe mode",
                 PillTone::Warning => "no row limit",
                 PillTone::Danger => "writes on",
+                PillTone::Accent => "live",
             };
             let live_label = match tone {
                 PillTone::Neutral => "pill timeout",
                 PillTone::Confirmed => "pill safe mode",
                 PillTone::Warning => "pill row limit",
                 PillTone::Danger => "pill writes",
+                PillTone::Accent => "pill live",
             };
             let cells = per_state(
                 |state| {

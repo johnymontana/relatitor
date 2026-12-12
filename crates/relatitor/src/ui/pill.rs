@@ -33,14 +33,18 @@ pub enum PillTone {
     Warning,
     /// Something failed or destructive.
     Danger,
+    /// A state to tell apart from the neutral one at a glance, in the accent
+    /// colour, such as `Read-only · live` beside a frozen snapshot (ADR-0006).
+    Accent,
 }
 
 impl PillTone {
-    pub const ALL: [PillTone; 4] = [
+    pub const ALL: [PillTone; 5] = [
         PillTone::Neutral,
         PillTone::Confirmed,
         PillTone::Warning,
         PillTone::Danger,
+        PillTone::Accent,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +53,7 @@ impl PillTone {
             PillTone::Confirmed => "confirmed",
             PillTone::Warning => "warning",
             PillTone::Danger => "danger",
+            PillTone::Accent => "accent",
         }
     }
 
@@ -59,6 +64,7 @@ impl PillTone {
             PillTone::Confirmed => (theme.ok, with_alpha(theme.ok, 0.45)),
             PillTone::Warning => (theme.warn, with_alpha(theme.warn, 0.5)),
             PillTone::Danger => (theme.danger, with_alpha(theme.danger, 0.45)),
+            PillTone::Accent => (theme.accent, with_alpha(theme.accent, 0.5)),
         }
     }
 }
@@ -222,6 +228,7 @@ mod tests {
             assert_eq!(text(PillTone::Confirmed), theme.ok);
             assert_eq!(text(PillTone::Warning), theme.warn);
             assert_eq!(text(PillTone::Danger), theme.danger);
+            assert_eq!(text(PillTone::Accent), theme.accent);
         }
     }
 }

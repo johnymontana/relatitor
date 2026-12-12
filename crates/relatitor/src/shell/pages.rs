@@ -17,6 +17,7 @@ use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
 use crate::ui::segmented::{Segment, SegmentedControl};
 use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
+use crate::ui::tooltip::Tooltip;
 
 use super::{Shell, Side};
 
@@ -34,11 +35,21 @@ pub fn tab_icon(tab: DatabaseTab) -> Icon {
 }
 
 /// The icon and tone of the mode pill. Editing is a warning: the store can change.
+/// Live has the accent, so it is not mistaken for a frozen snapshot (ADR-0006).
 pub fn mode_look(mode: Mode) -> (Icon, PillTone) {
     match mode {
         Mode::ReadOnlySnapshot => (Icon::Lock, PillTone::Neutral),
-        Mode::ReadOnlyLive => (Icon::Eye, PillTone::Neutral),
+        Mode::ReadOnlyLive => (Icon::Eye, PillTone::Accent),
         Mode::Editing => (Icon::Edit, PillTone::Warning),
+    }
+}
+
+/// The mode pill's tooltip when a click switches the mode: only a directory
+/// store can follow its writer live.
+pub fn mode_toggle_tip(mode: Mode) -> &'static str {
+    match mode {
+        Mode::ReadOnlyLive => "Return to a snapshot",
+        _ => "Follow the writer live",
     }
 }
 
@@ -91,12 +102,22 @@ fn database_header(
                         .child(name.to_owned()),
                 ),
         )
-        // Always visible: whether the store can change (ADR-0006).
-        .child(
-            Pill::new("mode", route.mode().label())
-                .icon(mode_icon)
-                .tone(tone),
-        )
+        // Always visible: whether the store can change (ADR-0006). A click
+        // switches a directory store between a snapshot and following live.
+        .child({
+            let mode = route.mode();
+            let pill = Pill::new("mode", mode.label()).icon(mode_icon).tone(tone);
+            if super::open::can_follow_live(route) {
+                div()
+                    .id("mode-toggle")
+                    .debug_selector(|| "mode-toggle".into())
+                    .tooltip(Tooltip::text(mode_toggle_tip(mode), None))
+                    .child(pill.on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))))
+                    .into_any_element()
+            } else {
+                pill.into_any_element()
+            }
+        })
         .child(div().flex_1())
         .when(route.has_sidebar(), |this| {
             this.child(
@@ -169,18 +190,32 @@ pub(super) fn placeholder(state: EmptyState) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// Fleet home, until M5 builds it.
-pub fn fleet(theme: &Theme) -> impl IntoElement {
+/// Fleet home, until M5 builds it: the simple home screen, to open a database
+/// or a recent one, with what M5 brings below it.
+pub fn fleet(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let theme = cx.theme().clone();
     div()
         .flex()
         .flex_col()
         .size_full()
-        .child(page_head(theme).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Fleet")))
-        .child(div().flex_1().min_h_0().child(placeholder(
-            EmptyState::new(Icon::Home, arrives("Fleet home", Milestone::M5)).message(
-                "Every Relate database on this device, found through watched folders and recents.",
-            ),
-        )))
+        .child(
+            page_head(&theme).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Fleet")),
+        )
+        .child(
+            div()
+                .id("fleet-body")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(super::home::home(shell, cx))
+                .child(
+                    EmptyState::new(Icon::Home, arrives("Fleet home", Milestone::M5)).message(
+                        "Every Relate database on this device, found through watched folders and recents.",
+                    ),
+                ),
+        )
 }
 
 /// The theme choices in the order the switch shows them.
@@ -357,7 +392,18 @@ mod tests {
             assert!(!mode.label().is_empty());
             assert_eq!(tone == PillTone::Warning, mode == Mode::Editing);
         }
-        assert_eq!(mode_look(Mode::ReadOnlySnapshot).0, Icon::Lock);
+        // Each mode has its own icon and tone (ADR-0006).
+        assert_eq!(
+            mode_look(Mode::ReadOnlySnapshot),
+            (Icon::Lock, PillTone::Neutral)
+        );
+        assert_eq!(mode_look(Mode::ReadOnlyLive), (Icon::Eye, PillTone::Accent));
+        assert_eq!(mode_look(Mode::Editing), (Icon::Edit, PillTone::Warning));
+        assert_eq!(
+            mode_toggle_tip(Mode::ReadOnlySnapshot),
+            "Follow the writer live"
+        );
+        assert_eq!(mode_toggle_tip(Mode::ReadOnlyLive), "Return to a snapshot");
     }
 
     #[test]

@@ -208,6 +208,7 @@ impl StatusBar {
                 PillTone::Confirmed => theme.ok,
                 PillTone::Warning => theme.warn,
                 PillTone::Danger => theme.danger,
+                PillTone::Accent => theme.accent,
             };
             div()
                 .debug_selector(|| "status-message".into())
