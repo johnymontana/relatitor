@@ -228,6 +228,15 @@ impl TextInput {
         self.buffer.text()
     }
 
+    /// Replaces the text with `text`, the caret at its end, as a program
+    /// change: the owner sets its own state, so no [`InputEvent::Changed`] is
+    /// emitted. It takes no `Window`, so it does not tell the platform's input
+    /// method that the text changed.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer = TextBuffer::new(text);
+        cx.notify();
+    }
+
     fn is_live(&self) -> bool {
         !self.disabled && self.preview.is_none()
     }
@@ -847,6 +856,25 @@ mod tests {
                 theme.accent
             );
         }
+    }
+
+    #[gpui::test]
+    fn set_text_replaces_the_text_without_a_changed_event(cx: &mut gpui::TestAppContext) {
+        let input = cx.new(|cx| TextInput::new(cx).text_value("old"));
+        let events = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&input, move |_, _: &InputEvent, _| seen.set(seen.get() + 1))
+        });
+        input.update(cx, |input, cx| input.set_text("Person 1", cx));
+        assert_eq!(
+            input.read_with(cx, |input, _| input.text().to_owned()),
+            "Person 1"
+        );
+        input.update(cx, |input, cx| input.set_text("", cx));
+        assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
+        cx.run_until_parked();
+        assert_eq!(events.get(), 0, "a program change emits no Changed");
     }
 
     #[test]

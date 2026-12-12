@@ -98,7 +98,8 @@ fn graph_of_result(result: &QueryResult) -> ResultGraph {
 
 /// Database `id` has a new result in `db.result()`. A result replaces the
 /// Query graph, unless it holds the same elements; a failed statement leaves
-/// the graph as it is.
+/// the graph as it is. A replaced graph also empties the search field and
+/// hides its count (issue #214).
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
@@ -112,16 +113,34 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         && db
             .graph(DatabaseTab::Query)
             .is_some_and(|current| same_elements(current, &model));
-    if same {
+    let search = shell
+        .query
+        .get(id)
+        .and_then(|tab| tab.views.graph.search.clone());
+    // The same elements keep the graph and the search text, so the count is
+    // worked out again against the new captions; the selection is left as it
+    // is. Any other result clears the text: it was typed for another graph.
+    let matches = if same {
+        let text = search
+            .as_ref()
+            .map(|search| search.read(cx).text().to_owned())
+            .unwrap_or_default();
+        let count = (!text.trim().is_empty())
+            .then(|| result_view::search(&model, &captions, &text).nodes.len());
         refresh_captions(shell, id, model.nodes(), cx);
+        count
     } else {
         shell.set_graph(id, DatabaseTab::Query, model, cx);
-    }
+        None
+    };
     if let Some(tab) = shell.query.get_mut(id) {
         let view = &mut tab.views.graph;
         view.legend = legend;
         view.captions = captions;
-        view.matches = None;
+        view.matches = matches;
+    }
+    if !same && let Some(search) = search {
+        search.update(cx, |input, cx| input.set_text("", cx));
     }
 }
 

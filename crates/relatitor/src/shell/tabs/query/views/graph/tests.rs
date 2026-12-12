@@ -510,3 +510,58 @@ fn the_graph_actions_are_registered_app_only_with_no_shortcut() {
         assert!(entry.shortcuts.is_empty(), "{id} has no shortcut yet (#36)");
     }
 }
+
+/// The search field's text and the match count it shows.
+fn search_state(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (String, Option<usize>) {
+    shell.read_with(cx, |s, cx| {
+        let view = &s.query.get(id).unwrap().views.graph;
+        let text = view.search.as_ref().unwrap().read(cx).text().to_owned();
+        (text, view.matches)
+    })
+}
+
+#[gpui::test]
+fn a_new_graph_clears_the_search_and_the_same_one_keeps_it(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+
+    // Text typed in the field: set it, then search as typing would.
+    let type_search = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            let search = s.query.get(id).unwrap().views.graph.search.clone().unwrap();
+            search.update(cx, |input, cx| input.set_text("person", cx));
+            s.search_graph(id, "person", cx);
+        });
+        redraw(shell, cx);
+    };
+    type_search(&shell, cx);
+    assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(10)));
+
+    // A result with other elements replaces the graph: the field empties and
+    // the count is hidden.
+    run(
+        &shell,
+        id,
+        "MATCH p=(:Person)-[:LIVES_IN]->(:City) RETURN p LIMIT 5",
+        RunKind::Run,
+        cx,
+    );
+    assert_eq!(search_state(&shell, id, cx), (String::new(), None));
+
+    // The same elements again keep the graph, the text and the selection, and
+    // the count is worked out again.
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    type_search(&shell, cx);
+    let selected = query_graph(&shell, id, cx).selection().clone();
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert_eq!(search_state(&shell, id, cx), ("person".into(), Some(10)));
+    assert_eq!(query_graph(&shell, id, cx).selection(), &selected);
+}
