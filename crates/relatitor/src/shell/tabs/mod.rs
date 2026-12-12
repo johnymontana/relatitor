@@ -1,9 +1,10 @@
 //! The content of each database tab, one module per tab, so each issue that
 //! builds a tab adds its view in its own file.
 //!
-//! [`content`] draws the tab that is showing. While the database showing is
-//! opening, has failed to open or is closing, that state is drawn in place of
-//! the tab. The tabs that draw a graph, Query and Overview, show the database's
+//! [`content`] draws the tab that is showing. With no database open it draws
+//! the home screen ([`super::home`]). While the database showing is opening,
+//! has failed to open or is closing, that state is drawn in place of the tab; a
+//! failure says what went wrong from the typed error ([`failure_view`]). The tabs that draw a graph, Query and Overview, show the database's
 //! graph surface when their model has nodes (ADR-0047); every tab not built yet
 //! is an empty state naming the milestone that builds it.
 
@@ -15,7 +16,8 @@ mod overview;
 mod query;
 mod schema;
 
-use gpui::{AnyElement, Context, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState};
 
 use super::Shell;
@@ -32,6 +34,10 @@ pub fn content(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    // Nothing open: the home screen, to open a database or a recent one.
+    if shell.route().workspace().is_empty() {
+        return super::home::home(shell, cx);
+    }
     if let Some(db) = shell.route().workspace().active()
         && let Some(state) = state_view(db, cx)
     {
@@ -68,6 +74,55 @@ pub fn state_icon(state: &OpenState) -> Option<Icon> {
     }
 }
 
+/// What a database that failed to open shows: a title, a sentence, and whether
+/// trying again can help. Built from the typed error, never from its text
+/// (ADR-0045). Close is always offered; "Open live" never is, since a store
+/// that failed to open has nothing to follow, and a locked `.rl` file cannot be
+/// read live at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureView {
+    pub title: String,
+    pub message: String,
+    /// Offer Retry: the cause can pass, such as a writer letting go of the store.
+    pub retry: bool,
+}
+
+/// The failure view of database `name` for `err`. See [`FailureView`].
+pub fn failure_view(name: &str, err: &SessionError) -> FailureView {
+    match err {
+        SessionError::Locked { path } => FailureView {
+            title: format!("{name} is locked by a writer in another process"),
+            message: format!(
+                "Relate cannot read a .rl file while another process holds its writer lease. \
+                 Retry once that process has closed {}.",
+                path.display()
+            ),
+            retry: true,
+        },
+        SessionError::FormatTooNew {
+            store_format,
+            engine_version,
+        } => FailureView {
+            title: failed_title(name),
+            message: format!(
+                "This store uses snapshot format {store_format}, which is newer than \
+                 Relate {engine_version} in this app can read. Open it with a newer Relatitor."
+            ),
+            retry: false,
+        },
+        SessionError::NotFound { path } => FailureView {
+            title: failed_title(name),
+            message: format!("No Relate store was found at {}.", path.display()),
+            retry: false,
+        },
+        other => FailureView {
+            title: failed_title(name),
+            message: other.to_string(),
+            retry: true,
+        },
+    }
+}
+
 /// What `db` shows in place of its tabs while it is not open, if anything.
 fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let icon = state_icon(db.state())?;
@@ -81,13 +136,41 @@ fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> 
         ),
         OpenState::Failed(err) => {
             let id = db.id();
-            div().debug_selector(|| "database-failed".into()).child(
-                EmptyState::new(icon, failed_title(&name))
-                    .message(err.to_string())
-                    .action(Button::new("close-failed-database", "Close").on_click(
-                        cx.listener(move |shell, _, _, cx| shell.close_database(id, cx)),
-                    )),
-            )
+            let view = failure_view(&name, err);
+            let locked = matches!(err, SessionError::Locked { .. });
+            let database = db.database().clone();
+            let actions = div()
+                .flex()
+                .gap(px(8.))
+                .when(view.retry, |this| {
+                    this.child(div().debug_selector(|| "retry-open".into()).child(
+                        Button::new("retry-open", "Retry").on_click(cx.listener(
+                            move |shell, _, _, cx| {
+                                shell.open_database(database.clone(), cx);
+                            },
+                        )),
+                    ))
+                })
+                .child(
+                    Button::new("close-failed-database", "Close")
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.close_database(id, cx))),
+                );
+            let state = EmptyState::new(icon, view.title)
+                .message(view.message)
+                .action(actions);
+            // A lock is told apart for the tests: it is the one failure a
+            // writer in another process causes and Retry can clear.
+            let state = if locked {
+                div()
+                    .debug_selector(|| "database-locked".into())
+                    .child(state)
+                    .into_any_element()
+            } else {
+                state.into_any_element()
+            };
+            div()
+                .debug_selector(|| "database-failed".into())
+                .child(state)
         }
         OpenState::Closing => div()
             .debug_selector(|| "database-closing".into())

@@ -14,7 +14,7 @@ mod typography;
 mod ui;
 mod window;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -23,7 +23,10 @@ use relatitor_core::settings::ThemeChoice;
 
 actions!(relatitor, [Quit]);
 
-const USAGE: &str = "usage: relatitor [--gallery [section]] [--theme auto|dark|light] [--settings-dir DIR] [--selftest ...]
+const USAGE: &str = "usage: relatitor [options] [PATH ...]
+       options: [--gallery [section]] [--theme auto|dark|light] [--settings-dir DIR] [--selftest ...]
+
+  PATH                    open this store read-only in the main window: a folder or a .rl file
 
   --gallery [section]     open the theme gallery (a debug view) instead of the main window,
                           showing one section if named (see the gallery's switcher)
@@ -49,6 +52,8 @@ struct Args {
     key_probe: bool,
     /// Run the popup probe (issue #15) instead of opening the main window.
     popup_probe: Option<popup_probe::ProbeOptions>,
+    /// Stores to open in the main window, made absolute.
+    open: Vec<PathBuf>,
 }
 
 impl Args {
@@ -96,8 +101,18 @@ impl Args {
                     .parse_flag(flag, &mut args)?,
                 // Older macOS passes a process serial number to apps opened from Finder.
                 other if other.starts_with("-psn_") => {}
+                path if !path.starts_with('-') => parsed
+                    .open
+                    .push(relatitor_core::shell::absolute(Path::new(path))),
                 other => return Err(format!("unknown argument {other:?}")),
             }
+        }
+        let other_mode = parsed.gallery
+            || parsed.selftest.is_some()
+            || parsed.key_probe
+            || parsed.popup_probe.is_some();
+        if other_mode && !parsed.open.is_empty() {
+            return Err("a path opens only in the main window".into());
         }
         Ok(parsed)
     }
@@ -151,7 +166,7 @@ fn main() {
         } else if args.gallery {
             gallery::open_gallery_window(args.gallery_section, cx);
         } else {
-            window::open_main_window(cx);
+            window::open_main_window(args.open.clone(), cx);
         }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
@@ -183,6 +198,7 @@ mod tests {
                 selftest: None,
                 key_probe: false,
                 popup_probe: None,
+                open: Vec::new(),
             })
         );
         assert_eq!(
@@ -262,6 +278,31 @@ mod tests {
     fn the_usage_names_the_flag_and_the_variable() {
         assert!(USAGE.contains("--settings-dir DIR"));
         assert!(USAGE.contains(relatitor_core::settings::SETTINGS_DIR_ENV));
+    }
+
+    #[test]
+    fn a_path_opens_a_store_in_the_main_window() {
+        let args = parse(&["--settings-dir", "s", "fixtures/out/basic", "a.rl"]).unwrap();
+        assert_eq!(args.settings_dir, Some(PathBuf::from("s")));
+        assert_eq!(args.open.len(), 2);
+        assert!(args.open.iter().all(|path| path.is_absolute()));
+        assert!(args.open[0].ends_with(Path::new("fixtures").join("out").join("basic")));
+        assert!(args.open[1].ends_with("a.rl"));
+        let absolute = std::env::temp_dir().join("store.rl");
+        let args = parse(&[absolute.to_str().unwrap()]).unwrap();
+        assert_eq!(args.open, [absolute]);
+        assert!(USAGE.contains("[PATH ...]"));
+    }
+
+    #[test]
+    fn a_path_is_refused_outside_the_main_window() {
+        let refused = Err("a path opens only in the main window".to_string());
+        assert_eq!(parse(&["--key-probe", "a.rl"]), refused);
+        assert_eq!(parse(&["--selftest", "a.rl"]), refused);
+        assert_eq!(parse(&["--popup-probe", "a.rl"]), refused);
+        // After --gallery, a word is a section name, not a path.
+        assert!(parse(&["--gallery", "a.rl"]).is_err());
+        assert_eq!(parse(&["--gallery", "buttons", "a.rl"]), refused);
     }
 
     #[test]

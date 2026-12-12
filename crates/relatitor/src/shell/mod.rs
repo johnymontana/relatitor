@@ -27,6 +27,8 @@
 //! from it.
 
 mod chrome;
+mod home;
+mod open;
 mod pages;
 mod panel;
 mod registry;
@@ -34,11 +36,12 @@ mod status_bar;
 mod surfaces;
 mod tabs;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Task,
-    Window, actions, div, prelude::*,
+    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    Subscription, Task, Window, actions, div, prelude::*,
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::graph::GraphModel;
@@ -54,6 +57,7 @@ use crate::typography::BODY;
 use crate::ui::{self, search_field::SearchField, text_input::TextInput};
 
 pub use chrome::TRAFFIC_LIGHTS_POSITION;
+pub use open::{OpenDatabaseDialog, ToggleLive};
 pub use panel::Side;
 #[allow(unused_imports)] // The palette (issue #36) is the first user outside the shell.
 pub use registry::{
@@ -139,6 +143,8 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
     status: status_bar::StatusBar,
+    /// Recently opened stores, most recent first (`open.rs`, ADR-0037).
+    recents: Vec<PathBuf>,
 }
 
 impl Shell {
@@ -187,6 +193,7 @@ impl Shell {
             },
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
+            recents: Vec::new(),
         };
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
@@ -278,6 +285,7 @@ impl Shell {
             return id;
         }
         let id = self.route.workspace_mut().begin_open(database.clone());
+        let path = database.path().to_path_buf();
         let opening = cx.background_spawn(async move { open_session(&RelateEngine, &database) });
         cx.spawn(async move |this, cx| {
             let mut result = Some(opening.await);
@@ -285,7 +293,12 @@ impl Shell {
                 .update(cx, |this, cx| {
                     cx.notify();
                     let result = result.take().expect("taken once");
-                    this.route.workspace_mut().finish_open(id, result)
+                    let unwanted = this.route.workspace_mut().finish_open(id, result);
+                    let opened = this.route.workspace().get(id).map(|db| db.state());
+                    if opened == Some(&OpenState::Open) {
+                        this.record_recent(path);
+                    }
+                    unwanted
                 })
                 .ok()
                 .flatten()
@@ -534,7 +547,7 @@ impl Render for Shell {
         self.prepare_surface(window, cx);
         let centre = match self.route.scope() {
             Scope::Database => pages::database(self, window, cx).into_any_element(),
-            Scope::Fleet => pages::fleet(&theme).into_any_element(),
+            Scope::Fleet => pages::fleet(self, cx).into_any_element(),
             Scope::Settings => pages::settings(cx).into_any_element(),
         };
 
@@ -613,6 +626,15 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &CloseDatabase, _, cx| this.close_active_database(cx)))
         .on_action(cx.listener(|this, _: &NextDatabase, _, cx| this.step_database(true, cx)))
         .on_action(cx.listener(|this, _: &PreviousDatabase, _, cx| this.step_database(false, cx)))
+        .on_action(cx.listener(|this, _: &OpenDatabaseDialog, _, cx| this.open_dialog(cx)))
+        .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
+        // Folders and `.rl` files dropped anywhere on the window open (issue #17).
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            this.open_paths(paths.paths().to_vec(), cx);
+        }))
+        .drag_over::<ExternalPaths>(|style, _, _, cx| {
+            style.bg(crate::theme::mix(cx.theme().deep, cx.theme().accent, 0.12))
+        })
         .size_full()
         .flex()
         .flex_col()

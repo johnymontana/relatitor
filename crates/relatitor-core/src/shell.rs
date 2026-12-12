@@ -7,6 +7,7 @@
 //! See `docs/design/screens.md`, "Shell".
 
 mod layout;
+mod opening;
 mod route;
 mod workspace;
 
@@ -15,7 +16,10 @@ pub use layout::{
     Rect, SIDEBAR, STATUS_BAR_HEIGHT, ShellLayout, WindowPlacement, default_size, fit_panels,
     initial_placement,
 };
+pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};
 pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,
 };
-pub use workspace::{DatabaseId, OpenDatabase, OpenState, ResultSlot, Workspace, open_session};
+pub use workspace::{
+    DatabaseId, OpenDatabase, OpenState, ResultSlot, Workspace, open_session, open_session_as,
+};
