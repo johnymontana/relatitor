@@ -17,16 +17,16 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 | Platform | State |
 |---|---|
 | macOS | Builds, runs and hosts the graph surface. Checked by the self-test and probes, which use events made inside the app, and by a first pass with keys and pointer events from outside it. What that pass could not check is in issue #119 |
-| Windows | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
+| Windows | Builds and passes the tests in CI, with the graph surface in a WebView2 child window. Never run |
 | Linux | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
 | Web | Not started (M6) |
 
 ## Build and run
 
-You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on macOS Node and npm for the graph surface page. From the repository root:
+You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on macOS and Windows Node and npm for the graph surface page. From the repository root:
 
 ```sh
-(cd crates/relatitor/web && npm ci && npm run build)  # macOS only: the graph surface page
+(cd crates/relatitor/web && npm ci && npm run build)  # macOS and Windows: the graph surface page
 cargo run -p relatitor                                 # open the app
 cargo test --workspace                                 # run the tests
 ```

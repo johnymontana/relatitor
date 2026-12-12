@@ -69,7 +69,7 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 | Part | Where | State |
 |---|---|---|
 | Graph model and bridge | `relatitor-core/src/graph/` | The graph Rust owns, and the bridge messages (version 5: `relayout`, and the pointer's place on `hover`, for graph exploration, issue #33; version 4 added a node's `amount`, its step on the amounts scale, a relationship's `width`, and the theme's `amountFills`, for graph styling, issue #30; version 3 added `zoomBy`) |
-| Graph surface | `relatitor/src/graph/`, `relatitor/web/` | NVL in a WKWebView on macOS, with the typed bridge and keyboard scoping. A folder or `.rl` file dropped on the graph is caught by wry's native drop handler and opened like a drop on the window; the page also refuses drops. A labelled placeholder on Windows and Linux |
+| Graph surface | `relatitor/src/graph/`, `relatitor/web/` | NVL in a WKWebView on macOS, with the typed bridge and keyboard scoping; in a WebView2 child window on Windows, with the same bridge and drops, built and tested in CI and never run. A folder or `.rl` file dropped on the graph is caught by wry's native drop handler and opened like a drop on the window; the page also refuses drops. A labelled placeholder on Linux |
 
 ### Settings
 
@@ -105,7 +105,7 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 | Part | Where | State |
 |---|---|---|
-| Windows graph host | `relatitor/src/graph/` | Not built (#37). The app draws a labelled placeholder where the graph goes on Windows. Packaging and the rest of the Windows work are in the Windows milestone |
+| Windows graph host | `relatitor/src/graph/` (`child_host.rs`, `child_frame.rs`, `origin.rs`, `web_view.rs`), `relatitor/src/shell/surfaces.rs` | Built (#37), tested in CI, never run: a WebView2 child window with the web bundle embedded, placed on the graph slot after each paint and hidden when the shell draws a frame without it ("The graph surface", below). Keyboard scoping and the self-test's Windows input path (#329), popups (#330), packaging and the rest of the Windows work are in the Windows milestone |
 
 Nothing else in the "Layers" tables is built yet.
 
@@ -264,7 +264,7 @@ The graph is drawn by NVL in a web view. Everything else is drawn by GPUI.
 | Platform | Host | State |
 |---|---|---|
 | macOS | WKWebView created with wry, hosted in GPUI's `NativeView` | Built in the app (issue #12). Checked by the self-test with events made in the app |
-| Windows | Child WebView2 positioned from GPUI layout | Not built. The app draws a labelled placeholder. Built and tested in CI, never run. The host is M2 (issue #37, ADR-0050) |
+| Windows | Child WebView2 positioned from GPUI layout | Built (issue #37), in `graph/child_host.rs`: wry's `build_as_child` on the GPUI window's handle, since gpui 0.3.0 has no `NativeView` on Windows. Placed on the slot after each paint in physical pixels at GPUI's scale factor, and hidden when the shell draws a frame without it (`graph/child_frame.rs`, `GraphSurfaces::end_frame`). The page is served from `https://relatitor.localhost/` (`graph/origin.rs`). Built and tested in CI, never run. No keyboard scoping or self-test there yet (#329); popups #330 |
 | Linux | Child WebKitGTK view, X11 or XWayland only | Not built. The app draws a labelled placeholder. Built and tested in CI, never run. CI does not install GTK or WebKitGTK; the host (issue #75) adds them back |
 | Web | NVL as a DOM element over GPUI's canvas | Not built |
 
@@ -488,7 +488,7 @@ Still open:
 - **Copy, paste and undo in an in-page text field.** Cmd-C, Cmd-V and Cmd-Z do nothing there, with events made in the app and with keys from outside it. macOS autocorrection is also on in such a field. Needed before the inline editor. Issue #120.
 - **Popups over the graph.** Both faults found with a pointer from outside the app are fixed in issue #121, and checked only with events made in the app (`--popup-probe`) and in headless GPUI tests: a click that closes a context menu only closes it and the page does not receive it, and a popover's panel opens below its trigger, or above it when there is no room below, without covering it. In-process mouse moves over a menu item on the page reach GPUI with or without `occlude()`, so the menu does not use it. Still to check with a real pointer: the closing click and the menu items' hover highlight over the page (issue #119).
 - **Self-test robustness.** Fixed for another app in front: the self-test activates the app before its stages and takes the key window back if another app takes it during the run (issue #122). Exit 5 came from a covered window: GPUI stops drawing a covered window, so the web view is never hidden, and the page's animation frames stop, so the first render can stall until the timeout. Exit 11 came from a window that was not the key window when the keyboard stages began. With the screen locked it now stops at once with exit 12; that path is unit-tested but has not been seen in a run with the screen really locked.
-- **The Windows, Linux and web graph surface hosts.** None is built. Windows and Linux are built and tested in CI only; the app has never been run on them. M1 is verified on macOS only, and the Windows host is M2 (ADR-0050).
+- **The Windows, Linux and web graph surface hosts.** The Windows host is built (issue #37) but has never been run: whether the child window stays above GPUI's DirectComposition content (gpui creates its target with `topmost` false, which should put child windows above it), how it follows a DPI change, and how focus moves between it and GPUI are unknown (#329, #330). The Linux and web hosts are not built. Windows and Linux are built and tested in CI only; the app has never been run on them.
 - **The binary format for basemap tiers.**
 
 Facts found in M0 that later work must allow for (details in "Sessions" above):
