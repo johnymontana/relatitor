@@ -33,7 +33,7 @@ Settled by the owner on 11 Dec 2026, after M0:
 Open, for the owner:
 
 - The shortcut map. The M0 shell binds shortcuts for tabs, panels and settings; the full map is issue #36.
-- Checks with real input on macOS: keys, pointer and popups over the graph (ADR-0010, ADR-0011, issue #119), and copy, paste and undo in text fields inside the graph page (issue #120).
+- The checks with real input on macOS that still need a person: Escape on popups, a trackpad pinch, input methods beyond a dead key, and Cmd-Q (ADR-0010, ADR-0011, issue #119). Copy, paste and undo in text fields inside the graph page (issue #120).
 - Map work the ADRs leave for later: the binary tier format (issue #46), the near-miss rule for shading (ADR-0024), name matching for places that are areas (ADR-0025) and street-level detail (ADR-0022, issue #100).
 
 ## Principles
