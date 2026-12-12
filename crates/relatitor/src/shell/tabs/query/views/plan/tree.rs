@@ -46,6 +46,13 @@ pub fn render(
         .into_any_element()
 }
 
+/// One operator: the guides, then the name, the details and the warning
+/// mark, then the figures, `est. 30` and after Profile
+/// `rows 5 · db hits 30 · 0.053 ms`, on a line of their own under the name,
+/// so that they never squeeze the details (issue #269). The details wrap
+/// rather than being cut short: an index seek's index name and pattern are
+/// longer than the tree is wide. A row with no figures and short details is
+/// one line, 28 high.
 fn operator_row(
     id: DatabaseId,
     row: PlanRow,
@@ -65,11 +72,66 @@ fn operator_row(
             .border_color(theme.line_strong)
     });
     let details = SharedString::from(row.details.clone());
+    let estimate = row.estimate_text();
+    let measured = row.measured_text();
+    let has_figures = estimate.is_some() || measured.is_some();
+    let first_line = div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .py(px(4.))
+        .min_w_0()
+        .child(
+            BODY.apply(div())
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(row.name.clone()),
+        )
+        .child(
+            MONO.apply(div())
+                .id(("plan-details", operator))
+                .debug_selector(move || format!("plan-details-{operator}"))
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.muted)
+                .child(details),
+        )
+        .when(!warnings.is_empty(), |this| {
+            this.child(warning_mark(operator, warnings, theme))
+        });
+    let figures = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .pb(px(5.))
+        .when_some(estimate, |this, text| {
+            this.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(move || format!("plan-estimate-{operator}"))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted)
+                    .child(text),
+            )
+        })
+        .when_some(measured, |this, text| {
+            this.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(move || format!("plan-measured-{operator}"))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(theme.text)
+                    .child(text),
+            )
+        });
     div()
         .id(("plan-operator", operator))
         .debug_selector(move || format!("plan-operator-{operator}"))
         .flex()
-        .items_center()
         .gap(px(8.))
         .min_h(px(28.))
         .pl(px(8.))
@@ -89,46 +151,14 @@ fn operator_row(
         )
         .child(div().flex().flex_none().self_stretch().children(guides))
         .child(
-            BODY.apply(div())
-                .flex_none()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(row.name.clone()),
-        )
-        .child(
-            MONO.apply(div())
-                .id(("plan-details", operator))
+            div()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(theme.muted)
-                .child(details.clone())
-                .when(!details.is_empty(), |this| {
-                    this.tooltip(Tooltip::text(details, None))
-                }),
+                .child(first_line)
+                .when(has_figures, |this| this.child(figures)),
         )
-        .when(!warnings.is_empty(), |this| {
-            this.child(warning_mark(operator, warnings, theme))
-        })
-        .when_some(row.estimate_text(), |this, text| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .flex_none()
-                    .text_color(theme.muted)
-                    .child(text),
-            )
-        })
-        .when_some(row.measured_text(), |this, text| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .debug_selector(move || format!("plan-measured-{operator}"))
-                    .flex_none()
-                    .text_color(theme.text)
-                    .child(text),
-            )
-        })
         .into_any_element()
 }
 

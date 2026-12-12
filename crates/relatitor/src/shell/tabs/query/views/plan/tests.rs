@@ -20,6 +20,7 @@ use crate::shell::tabs::query::tests::{
     basic_copy, drawn, open_query, open_shell, redraw, run, runner_state, set_statement,
     settle_runner, slot,
 };
+use crate::typography::MONO;
 
 /// Two patterns with no join anchor: a cartesian product.
 const CARTESIAN: &str = "MATCH (a:Person), (b:Company) RETURN a, b LIMIT 25";
@@ -267,4 +268,156 @@ fn marks_group_the_notifications_by_operator() {
         .map(|(op, notes)| (op, notes.iter().map(|n| n.title.as_str()).collect()))
         .collect();
     assert_eq!(marks, [(2, vec!["a", "d"]), (1, vec!["c"])]);
+}
+
+/// The statement of the screen review's profiled plan (capture 09 of #39): an
+/// index seek on `company_name`, so the details hold the index and its pattern.
+const BIRCH_WORKS: &str = "MATCH (p:Person)-[:WORKS_AT]->(c:Company) \
+    WHERE c.name = 'Birch Works' RETURN p, c LIMIT 25";
+
+/// The drawn bounds of `selector`, a name made at run time.
+fn bounds_of(selector: String, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+}
+
+/// How wide `text` is in the mono style the details are drawn in.
+fn mono_width(text: &str, cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.update(|window, _| {
+        let font = gpui::font(MONO.face.family());
+        let run = gpui::TextRun {
+            len: text.len(),
+            font,
+            color: gpui::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), gpui::px(MONO.size), &[run], None)
+            .width
+    })
+}
+
+#[gpui::test]
+fn profiled_rows_keep_the_details_readable(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    // 1280 by 800 with the sidebar and the inspector open: the default.
+    let (shell, cx) = open_shell(cx);
+    let layout = shell.read_with(cx, |s, _| *s.layout());
+    assert!(!layout.sidebar.collapsed && !layout.inspector.collapsed);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, BIRCH_WORKS, cx);
+    run(&shell, id, RunKind::Profile, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let result = result(&shell, id, cx);
+    let plan = result.output.plan().expect("a profile has a plan");
+    assert!(plan.is_profiled());
+    let rows = plan.rows();
+    assert!(
+        rows.iter()
+            .any(|row| row.details.contains("company_name") || row.details.contains("INDEX")),
+        "the plan seeks the index: {rows:?}"
+    );
+    shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Plan, cx));
+    redraw(&shell, cx);
+
+    let tree = cx.debug_bounds("plan-tree").expect("the tree is drawn");
+    let mut measured_rows = 0;
+    for row in &rows {
+        let n = row.operator_id;
+        let details = bounds_of(format!("plan-details-{n}"), cx)
+            .unwrap_or_else(|| panic!("operator {n} has its details drawn"));
+        let text = mono_width(&row.details, cx);
+        // The details get the width of the row, not what the figures leave,
+        // and wrap rather than being cut: as many lines as their text needs.
+        assert!(
+            details.size.width >= tree.size.width * 0.5,
+            "operator {n} ({}): details {:?} wide in a tree {:?} wide",
+            row.name,
+            details.size.width,
+            tree.size.width
+        );
+        assert!(
+            details.right() <= tree.right(),
+            "operator {n}: inside the tree"
+        );
+        let line = gpui::px(MONO.line_height_px());
+        let lines = (details.size.height / line).round();
+        assert!(
+            details.size.width * lines + gpui::px(0.5) >= text,
+            "operator {n} ({}): {lines} line(s) of {:?} hold less than the text, {text:?}",
+            row.name,
+            details.size.width
+        );
+        if row.details.contains("INDEX") {
+            assert!(row.details.contains("c:Company(name)"), "{}", row.details);
+        }
+
+        // The figures are on a line of their own under the details, and inside
+        // the tree. Operators fused into their parent measured nothing.
+        if row.measured_text().is_some() {
+            let measured = bounds_of(format!("plan-measured-{n}"), cx)
+                .unwrap_or_else(|| panic!("operator {n} has its measured figures drawn"));
+            assert!(
+                measured.top() >= details.bottom(),
+                "operator {n}: figures {measured:?} under the details {details:?}"
+            );
+            assert!(
+                measured.right() <= tree.right(),
+                "operator {n}: figures {measured:?} inside the tree {tree:?}"
+            );
+            measured_rows += 1;
+        }
+        if row.estimate_text().is_some() {
+            let estimate = bounds_of(format!("plan-estimate-{n}"), cx)
+                .unwrap_or_else(|| panic!("operator {n} has its estimate drawn"));
+            assert!(
+                estimate.top() >= details.bottom(),
+                "operator {n}: est. under"
+            );
+            assert!(estimate.right() <= tree.right());
+        }
+    }
+    assert!(
+        measured_rows >= 2,
+        "the root and the seek measured their rows"
+    );
+}
+
+#[gpui::test]
+fn an_operator_with_no_figures_is_one_line(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    explain(&shell, id, BIRCH_WORKS, cx);
+    let result = result(&shell, id, cx);
+    let plan = result.output.plan().expect("an explain has a plan");
+    redraw(&shell, cx);
+    for row in plan.rows() {
+        let n = row.operator_id;
+        let drawn_row = bounds_of(format!("plan-operator-{n}"), cx).expect("the row is drawn");
+        assert!(
+            bounds_of(format!("plan-measured-{n}"), cx).is_none(),
+            "nothing measured in an Explain"
+        );
+        if row.estimate_text().is_none() {
+            assert!(
+                drawn_row.size.height <= gpui::px(28.5),
+                "operator {n}: one line, {:?} high",
+                drawn_row.size.height
+            );
+        } else {
+            let estimate = bounds_of(format!("plan-estimate-{n}"), cx).expect("est. is drawn");
+            let details = bounds_of(format!("plan-details-{n}"), cx).expect("details drawn");
+            assert!(estimate.top() >= details.bottom(), "est. under the details");
+        }
+    }
 }
