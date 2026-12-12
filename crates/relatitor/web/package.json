@@ -4,13 +4,15 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "tsc -p tsconfig.json && node --test test/"
   },
   "dependencies": {
     "@neo4j-nvl/base": "2.1.2",
     "@neo4j-nvl/interaction-handlers": "2.1.2"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
   }
 }

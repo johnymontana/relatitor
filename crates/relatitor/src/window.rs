@@ -8,7 +8,7 @@ use gpui::{
 };
 use relatitor_core::about::APP_NAME;
 
-use crate::graph::{GraphSurface, SurfaceOptions};
+use crate::graph::{GraphSurface, SurfaceOptions, page};
 use crate::theme::{self, ActiveTheme};
 use crate::typography;
 
@@ -52,7 +52,9 @@ pub fn open_main_window(cx: &mut App) {
     cx.open_window(options, |window, cx| {
         let appearance = theme::observe_system_appearance(window);
         cx.new(|cx| MainWindow {
-            graph: cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), window, cx)),
+            graph: cx.new(|cx| {
+                GraphSurface::new(SurfaceOptions::default(), page::sample_graph(), window, cx)
+            }),
             _appearance: appearance,
         })
     })

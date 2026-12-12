@@ -1,0 +1,359 @@
+{
+  "version": 1,
+  "toPage": [
+    {
+      "reqId": 1,
+      "cmd": "setGraph",
+      "nodes": [
+        {
+          "id": "9007199254740993",
+          "labels": [
+            "Person",
+            "Author"
+          ],
+          "caption": "Ada",
+          "slot": 0,
+          "size": 25.0,
+          "pinned": null
+        },
+        {
+          "id": "2",
+          "labels": [
+            "City"
+          ],
+          "caption": "London",
+          "slot": 1,
+          "size": 40.0,
+          "pinned": {
+            "x": 12.5,
+            "y": -3.0
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "id": "10",
+          "from": "9007199254740993",
+          "to": "2",
+          "type": "LIVES_IN",
+          "caption": "LIVES_IN"
+        }
+      ],
+      "selection": {
+        "nodes": [
+          "9007199254740993"
+        ],
+        "relationships": [
+          "10"
+        ]
+      }
+    },
+    {
+      "reqId": 2,
+      "cmd": "add",
+      "nodes": [
+        {
+          "id": "9007199254740993",
+          "labels": [
+            "Person",
+            "Author"
+          ],
+          "caption": "Ada",
+          "slot": 0,
+          "size": 25.0,
+          "pinned": null
+        },
+        {
+          "id": "2",
+          "labels": [
+            "City"
+          ],
+          "caption": "London",
+          "slot": 1,
+          "size": 40.0,
+          "pinned": {
+            "x": 12.5,
+            "y": -3.0
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "id": "10",
+          "from": "9007199254740993",
+          "to": "2",
+          "type": "LIVES_IN",
+          "caption": "LIVES_IN"
+        }
+      ]
+    },
+    {
+      "reqId": 3,
+      "cmd": "update",
+      "nodes": [
+        {
+          "id": "9007199254740993",
+          "labels": [
+            "Person",
+            "Author"
+          ],
+          "caption": "Ada",
+          "slot": 0,
+          "size": 25.0,
+          "pinned": null
+        },
+        {
+          "id": "2",
+          "labels": [
+            "City"
+          ],
+          "caption": "London",
+          "slot": 1,
+          "size": 40.0,
+          "pinned": {
+            "x": 12.5,
+            "y": -3.0
+          }
+        }
+      ],
+      "relationships": []
+    },
+    {
+      "reqId": 4,
+      "cmd": "remove",
+      "nodes": [
+        "2"
+      ],
+      "relationships": [
+        "10"
+      ]
+    },
+    {
+      "reqId": 5,
+      "cmd": "setSelection",
+      "selection": {
+        "nodes": [
+          "9007199254740993"
+        ],
+        "relationships": [
+          "10"
+        ]
+      }
+    },
+    {
+      "reqId": 6,
+      "cmd": "setStyle",
+      "style": {
+        "nodeCaptions": true,
+        "relationshipCaptions": true,
+        "relationshipWidth": 1.0
+      }
+    },
+    {
+      "reqId": 7,
+      "cmd": "setLayout",
+      "layout": "hierarchical"
+    },
+    {
+      "reqId": 8,
+      "cmd": "fit",
+      "nodes": []
+    },
+    {
+      "reqId": 9,
+      "cmd": "zoom",
+      "scale": 1.5
+    },
+    {
+      "reqId": 10,
+      "cmd": "setMode",
+      "mode": "draw"
+    },
+    {
+      "reqId": 11,
+      "cmd": "setTheme",
+      "theme": {
+        "appearance": "dark",
+        "canvas": "var(--deep)",
+        "text": "var(--text)",
+        "muted": "var(--muted)",
+        "select": "var(--select)",
+        "selectHalo": "var(--select-halo)",
+        "labelFills": [
+          "var(--c1)",
+          "var(--c-other)"
+        ]
+      }
+    },
+    {
+      "reqId": 12,
+      "cmd": "selftestClick",
+      "node": "2"
+    },
+    {
+      "reqId": 13,
+      "cmd": "selftestDrag"
+    },
+    {
+      "reqId": 14,
+      "cmd": "selftestReload"
+    },
+    {
+      "reqId": 15,
+      "cmd": "selftestThrow",
+      "asynchronous": true
+    },
+    {
+      "reqId": null,
+      "cmd": "offlineReport"
+    }
+  ],
+  "fromPage": [
+    {
+      "t": "ready",
+      "version": 1,
+      "width": 800.0,
+      "height": 600.0,
+      "webgl2": true,
+      "href": "relatitor://localhost/index.html"
+    },
+    {
+      "t": "rendered",
+      "nodeCount": 500,
+      "relationshipCount": 1000,
+      "nonBlank": true,
+      "colours": 40,
+      "why": "layoutDone"
+    },
+    {
+      "t": "nodeClick",
+      "id": "9007199254740993",
+      "modifiers": {
+        "shift": true,
+        "ctrl": false,
+        "alt": false,
+        "meta": false
+      },
+      "trusted": true
+    },
+    {
+      "t": "nodeDoubleClick",
+      "id": "2",
+      "modifiers": {
+        "shift": false,
+        "ctrl": false,
+        "alt": false,
+        "meta": false
+      }
+    },
+    {
+      "t": "relationshipClick",
+      "id": "10",
+      "modifiers": {
+        "shift": false,
+        "ctrl": false,
+        "alt": false,
+        "meta": false
+      }
+    },
+    {
+      "t": "canvasClick",
+      "modifiers": {
+        "shift": false,
+        "ctrl": false,
+        "alt": false,
+        "meta": false
+      }
+    },
+    {
+      "t": "hover",
+      "target": {
+        "kind": "relationship",
+        "id": "10"
+      }
+    },
+    {
+      "t": "selectionChanged",
+      "selection": {
+        "nodes": [
+          "9007199254740993"
+        ],
+        "relationships": [
+          "10"
+        ]
+      },
+      "source": "box"
+    },
+    {
+      "t": "nodesMoved",
+      "positions": [
+        {
+          "id": "2",
+          "x": 1.5,
+          "y": -2.0
+        }
+      ],
+      "trusted": true
+    },
+    {
+      "t": "drawEnded",
+      "from": "2",
+      "to": null,
+      "at": {
+        "x": 100.0,
+        "y": 40.0
+      }
+    },
+    {
+      "t": "contextMenu",
+      "at": {
+        "x": 320.0,
+        "y": 200.0
+      },
+      "target": {
+        "kind": "node",
+        "id": "2"
+      }
+    },
+    {
+      "t": "keyDown",
+      "key": "Delete",
+      "code": "Delete",
+      "modifiers": {
+        "shift": false,
+        "ctrl": false,
+        "alt": false,
+        "meta": false
+      },
+      "repeat": false
+    },
+    {
+      "t": "error",
+      "message": "receive(fit): boom"
+    },
+    {
+      "t": "resized",
+      "width": 640.0,
+      "height": 480.0
+    },
+    {
+      "t": "ack",
+      "cmd": "setSelection",
+      "reqId": 5,
+      "ok": true,
+      "detail": {
+        "nodes": [
+          "9007199254740993"
+        ],
+        "relationships": [
+          "10"
+        ]
+      }
+    },
+    {
+      "t": "resources",
+      "origin": "relatitor://localhost/index.html",
+      "names": []
+    }
+  ]
+}

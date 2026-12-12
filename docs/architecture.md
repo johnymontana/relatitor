@@ -151,6 +151,7 @@ Rules:
 
 - **Rust owns the graph** (ADR-0009). The page is a view. Rust sends snapshots and commands over a typed bridge. A gesture that would change data is a proposal that Rust validates and stages.
 - **Commands queue until the page is ready.** Every script is wrapped, so a failure in the page comes back to Rust as an error.
+- **One message set, typed on both sides.** The graph model and the messages live in `relatitor-core` (`graph`); the page mirrors them in `web/src/bridge.ts` and reports a version at ready. Ids travel as text, because JavaScript numbers cannot hold every 64-bit id. When the page reloads, Rust sends the theme, the style and a full snapshot of the graph and its selection.
 - **Keyboard** (ADR-0010). While the page has focus it sees plain keys first and GPUI bindings also fire. Plain-key bindings are scoped to GPUI focus. Command shortcuts stay with GPUI.
 - **Popups** (ADR-0011). Native GPUI popups on macOS. In-page popups on Windows and Linux, where the child view draws above everything GPUI draws.
 

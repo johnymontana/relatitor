@@ -1,26 +1,20 @@
-//! What Rust sends the graph page: the graph, styled by label slot, and the theme.
+//! What the graph page needs from the app besides the graph: the theme's colours, and
+//! graphs to show until a query fills the surface.
 //!
-//! Rust owns the graph (ADR-0009). The page gets each node with its label slot and
-//! the theme's colours, and draws the slot's fill. Colours come from the theme's role
-//! tokens (ADR-0016) and label slots (ADR-0017); the page names none itself.
-
-use std::collections::BTreeMap;
+//! Colours come from the theme's role tokens (ADR-0016) and label slots (ADR-0017),
+//! written as CSS strings; the page names none itself.
 
 use gpui::Rgba;
-use serde::Serialize;
-use serde_json::{Value, json};
+use relatitor_core::graph::bridge::{Appearance as PageAppearance, ThemeColours};
+use relatitor_core::graph::{
+    DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LabelSlots,
+};
 
 use crate::theme::{Appearance, LABEL_SLOTS, Theme};
 
 /// A colour as CSS reads it: `#rrggbb`, or `#rrggbbaa` when it is not opaque.
 pub fn css_colour(colour: Rgba) -> String {
-    let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    let (r, g, b, a) = (
-        channel(colour.r),
-        channel(colour.g),
-        channel(colour.b),
-        channel(colour.a),
-    );
+    let (r, g, b, a) = rgba8(colour);
     if a == u8::MAX {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
@@ -40,187 +34,128 @@ pub fn rgba8(colour: Rgba) -> (u8, u8, u8, u8) {
 }
 
 /// The theme colours the page uses.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageTheme {
-    /// `dark` or `light`.
-    pub appearance: &'static str,
-    /// The graph canvas (`--deep`).
-    pub canvas: String,
-    /// Text (`--text`).
-    pub text: String,
-    /// Relationships and their captions (`--muted`).
-    pub muted: String,
-    /// The ring around a selected node (`--select`).
-    pub select: String,
-    /// The band inside the selection ring (`--select-halo`).
-    pub select_halo: String,
-    /// The eight label fills in slot order, then the neutral (`--c1` to `--c8`, `--c-other`).
-    pub label_fills: Vec<String>,
-}
-
-impl PageTheme {
-    pub fn from_theme(theme: &Theme) -> Self {
-        Self {
-            appearance: match theme.appearance {
-                Appearance::Dark => "dark",
-                Appearance::Light => "light",
-            },
-            canvas: css_colour(theme.deep),
-            text: css_colour(theme.text),
-            muted: css_colour(theme.muted),
-            select: css_colour(theme.select),
-            select_halo: css_colour(theme.select_halo),
-            label_fills: (0..=LABEL_SLOTS)
-                .map(|slot| css_colour(theme.label(slot).fill))
-                .collect(),
-        }
+pub fn theme_colours(theme: &Theme) -> ThemeColours {
+    ThemeColours {
+        appearance: match theme.appearance {
+            Appearance::Dark => PageAppearance::Dark,
+            Appearance::Light => PageAppearance::Light,
+        },
+        canvas: css_colour(theme.deep),
+        text: css_colour(theme.text),
+        muted: css_colour(theme.muted),
+        select: css_colour(theme.select),
+        select_halo: css_colour(theme.select_halo),
+        label_fills: (0..=LABEL_SLOTS)
+            .map(|slot| css_colour(theme.label(slot).fill))
+            .collect(),
     }
 }
 
-/// A node as the page draws it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageNode {
-    pub id: String,
-    pub labels: Vec<String>,
-    pub properties: Value,
-    pub caption: String,
-    /// The label slot, counted from 0. Slots from [`LABEL_SLOTS`] on share the neutral.
-    pub slot: usize,
-}
-
-/// A relationship as the page draws it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageRel {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-    #[serde(rename = "type")]
-    pub rel_type: String,
-}
-
-/// Label slots, by node count when first assigned (ADR-0017). Once a label has a
-/// slot it keeps it; a label seen later takes the next slot.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct LabelSlots {
-    slots: BTreeMap<String, usize>,
-}
-
-impl LabelSlots {
-    /// Slots for the labels of `nodes`: most nodes first, ties by name.
-    pub fn assign<'a>(nodes: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for label in nodes {
-            *counts.entry(label).or_default() += 1;
-        }
-        let mut order: Vec<(&str, usize)> = counts.into_iter().collect();
-        order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        Self {
-            slots: order
-                .into_iter()
-                .enumerate()
-                .map(|(slot, (label, _))| (label.to_string(), slot))
-                .collect(),
-        }
-    }
-
-    /// The slot of `label`, giving it the next free one if it has none.
-    pub fn slot(&mut self, label: &str) -> usize {
-        let next = self.slots.len();
-        *self.slots.entry(label.to_string()).or_insert(next)
+fn node(slots: &mut LabelSlots, id: String, label: &str, caption: String) -> GraphNode {
+    let labels = vec![label.to_string()];
+    GraphNode {
+        slot: slots.slot_for(&labels),
+        id,
+        labels,
+        caption,
+        size: DEFAULT_NODE_SIZE,
+        pinned: None,
     }
 }
 
-/// The graph Rust holds and the page shows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PageGraph {
-    pub nodes: Vec<PageNode>,
-    pub rels: Vec<PageRel>,
-    pub slots: LabelSlots,
+fn relationship(id: String, from: &str, to: &str, rel_type: &str) -> GraphRelationship {
+    GraphRelationship {
+        id,
+        from: from.into(),
+        to: to.into(),
+        rel_type: rel_type.into(),
+        caption: rel_type.into(),
+    }
 }
 
-impl PageGraph {
-    /// A few hard-coded nodes, until a query fills the surface.
-    pub fn sample() -> Self {
-        let nodes = [
-            ("c1", "City", "Lisbon"),
-            ("c2", "City", "Porto"),
-            ("r1", "River", "Tagus"),
-            ("r2", "River", "Douro"),
-            ("k1", "Country", "Portugal"),
-        ];
-        let rels = [
-            ("e1", "c1", "k1", "IN"),
-            ("e2", "c2", "k1", "IN"),
-            ("e3", "c1", "r1", "ON"),
-            ("e4", "c2", "r2", "ON"),
-            ("e5", "r1", "k1", "FLOWS_THROUGH"),
-            ("e6", "r2", "k1", "FLOWS_THROUGH"),
-        ];
-        let mut slots = LabelSlots::assign(nodes.iter().map(|(_, label, _)| *label));
-        Self {
-            nodes: nodes
-                .iter()
-                .map(|(id, label, name)| PageNode {
-                    id: (*id).into(),
-                    labels: vec![(*label).into()],
-                    properties: json!({ "name": name }),
-                    caption: (*name).into(),
-                    slot: slots.slot(label),
-                })
-                .collect(),
-            rels: rels
-                .iter()
-                .map(|(id, from, to, rel_type)| PageRel {
-                    id: (*id).into(),
-                    from: (*from).into(),
-                    to: (*to).into(),
-                    rel_type: (*rel_type).into(),
-                })
-                .collect(),
-            slots,
-        }
-    }
+/// A few hard-coded nodes, until a query fills the surface.
+pub fn sample_graph() -> GraphModel {
+    let nodes = [
+        ("c1", "City", "Lisbon"),
+        ("c2", "City", "Porto"),
+        ("r1", "River", "Tagus"),
+        ("r2", "River", "Douro"),
+        ("k1", "Country", "Portugal"),
+    ];
+    let rels = [
+        ("e1", "c1", "k1", "IN"),
+        ("e2", "c2", "k1", "IN"),
+        ("e3", "c1", "r1", "ON"),
+        ("e4", "c2", "r2", "ON"),
+        ("e5", "r1", "k1", "FLOWS_THROUGH"),
+        ("e6", "r2", "k1", "FLOWS_THROUGH"),
+    ];
+    let mut model = GraphModel::new();
+    *model.slots_mut() = LabelSlots::assign(nodes.iter().map(|(_, label, _)| *label));
+    let nodes = nodes
+        .iter()
+        .map(|(id, label, name)| node(model.slots_mut(), (*id).into(), label, (*name).into()))
+        .collect();
+    let rels = rels
+        .iter()
+        .map(|(id, from, to, t)| relationship((*id).into(), from, to, t))
+        .collect();
+    model
+        .add(nodes, rels)
+        .expect("the sample graph is consistent");
+    model
+}
 
-    /// Adds a node with one label and a relationship to it from `from`, and returns
-    /// both as the page should draw them.
-    pub fn add_node_and_rel(
-        &mut self,
-        id: &str,
-        label: &str,
-        name: &str,
-        from: &str,
-        rel_id: &str,
-        rel_type: &str,
-    ) -> (PageNode, PageRel) {
-        let node = PageNode {
-            id: id.into(),
-            labels: vec![label.into()],
-            properties: json!({ "name": name }),
-            caption: name.into(),
-            slot: self.slots.slot(label),
-        };
-        let rel = PageRel {
-            id: rel_id.into(),
-            from: from.into(),
-            to: id.into(),
-            rel_type: rel_type.into(),
-        };
-        self.nodes.push(node.clone());
-        self.rels.push(rel.clone());
-        (node, rel)
-    }
-
-    /// The graph as the page's initial data.
-    pub fn to_json(&self) -> Value {
-        json!({ "nodes": self.nodes, "rels": self.rels })
-    }
+/// A generated graph of `node_count` nodes and `relationship_count` relationships,
+/// for the self-test. Ids start at 2^53, beyond what a JavaScript number holds
+/// exactly, so the page must carry them as text. Ten labels cycle, so the ninth and
+/// tenth share the neutral colour.
+pub fn large_graph(node_count: usize, relationship_count: usize) -> GraphModel {
+    const LABELS: [&str; 10] = [
+        "Person", "City", "Company", "Product", "Topic", "Event", "Place", "Team", "Tag", "Note",
+    ];
+    const BASE: u64 = 1 << 53;
+    let id = |i: u64| (BASE + i).to_string();
+    // Every label has the same count, so each takes the next slot as it first appears.
+    let mut model = GraphModel::new();
+    let nodes = (0..node_count)
+        .map(|i| {
+            let label = LABELS[i % LABELS.len()];
+            node(
+                model.slots_mut(),
+                id(i as u64),
+                label,
+                format!("{label} {i}"),
+            )
+        })
+        .collect();
+    let n = node_count.max(1);
+    let rels = (0..relationship_count)
+        .map(|j| {
+            let from = j % n;
+            // A stride coprime with most sizes spreads the ends; never a self-loop.
+            let mut to = (j * 7 + 1 + j / n) % n;
+            if to == from {
+                to = (to + 1) % n;
+            }
+            relationship(
+                id(BASE + j as u64),
+                &id(from as u64),
+                &id(to as u64),
+                "LINKS",
+            )
+        })
+        .collect();
+    model
+        .add(nodes, rels)
+        .expect("the generated graph is consistent");
+    model
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     fn parse_css(s: &str) -> (u8, u8, u8, u8) {
@@ -256,76 +191,61 @@ mod tests {
     #[test]
     fn the_page_theme_comes_from_the_role_tokens() {
         for theme in [Theme::dark(), Theme::light()] {
-            let page = PageTheme::from_theme(&theme);
+            let page = theme_colours(&theme);
             assert_eq!(page.canvas, css_colour(theme.deep));
             assert_eq!(page.text, css_colour(theme.text));
             assert_eq!(page.muted, css_colour(theme.muted));
+            assert_eq!(page.select, css_colour(theme.select));
+            assert_eq!(page.select_halo, css_colour(theme.select_halo));
             assert_eq!(page.label_fills.len(), LABEL_SLOTS + 1);
             assert_eq!(page.label_fills[0], css_colour(theme.c1));
             assert_eq!(page.label_fills[7], css_colour(theme.c8));
             assert_eq!(page.label_fills[8], css_colour(theme.c_other));
         }
-        let dark = PageTheme::from_theme(&Theme::dark());
-        let light = PageTheme::from_theme(&Theme::light());
-        assert_eq!((dark.appearance, light.appearance), ("dark", "light"));
+        let dark = theme_colours(&Theme::dark());
+        let light = theme_colours(&Theme::light());
+        assert_eq!(
+            (dark.appearance, light.appearance),
+            (PageAppearance::Dark, PageAppearance::Light)
+        );
         assert_ne!(dark.canvas, light.canvas);
         assert_ne!(dark.text, light.text);
     }
 
     #[test]
-    fn the_page_theme_serializes_in_camel_case() {
-        let value = serde_json::to_value(PageTheme::from_theme(&Theme::light())).unwrap();
-        for key in [
-            "appearance",
-            "canvas",
-            "text",
-            "muted",
-            "select",
-            "selectHalo",
-            "labelFills",
-        ] {
-            assert!(value.get(key).is_some(), "{key}");
-        }
-    }
-
-    #[test]
-    fn labels_take_slots_by_node_count_then_name() {
-        let mut slots = LabelSlots::assign(["River", "City", "Country", "City", "River"]);
-        assert_eq!(slots.slot("City"), 0);
-        assert_eq!(slots.slot("River"), 1);
-        assert_eq!(slots.slot("Country"), 2);
-        // A label seen later takes the next slot, and the others keep theirs.
-        assert_eq!(slots.slot("New"), 3);
-        assert_eq!(slots.slot("City"), 0);
-        assert_eq!(slots.slot("New"), 3);
+    fn the_core_and_the_theme_agree_on_the_slot_count() {
+        assert_eq!(relatitor_core::graph::LABEL_SLOTS as usize, LABEL_SLOTS);
     }
 
     #[test]
     fn the_sample_graph_is_consistent() {
-        let graph = PageGraph::sample();
-        assert_eq!(graph.nodes.len(), 5);
-        assert_eq!(graph.rels.len(), 6);
-        let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
-        for rel in &graph.rels {
-            assert!(ids.contains(&rel.from.as_str()), "{rel:?}");
-            assert!(ids.contains(&rel.to.as_str()), "{rel:?}");
-        }
-        let city = graph.nodes.iter().find(|n| n.id == "c1").unwrap();
-        assert_eq!(city.slot, 0);
-        let country = graph.nodes.iter().find(|n| n.id == "k1").unwrap();
-        assert_eq!(country.slot, 2);
+        let graph = sample_graph();
+        assert_eq!(graph.nodes().len(), 5);
+        assert_eq!(graph.relationships().len(), 6);
+        assert_eq!(graph.node("c1").unwrap().slot, 0);
+        assert_eq!(graph.node("r1").unwrap().slot, 1);
+        assert_eq!(graph.node("k1").unwrap().slot, 2);
     }
 
     #[test]
-    fn adding_a_node_updates_the_rust_graph_first() {
-        let mut graph = PageGraph::sample();
-        let (node, rel) = graph.add_node_and_rel("n1", "New", "New 1", "c1", "x1", "LINKS_TO");
-        assert_eq!(node.slot, 3);
-        assert_eq!((rel.from.as_str(), rel.to.as_str()), ("c1", "n1"));
-        assert_eq!(graph.nodes.last(), Some(&node));
-        assert_eq!(graph.rels.last(), Some(&rel));
-        let json = graph.to_json();
-        assert_eq!(json["nodes"].as_array().unwrap().len(), 6);
-        assert_eq!(json["rels"][6]["type"], "LINKS_TO");
+    fn the_large_graph_has_the_requested_size_and_text_ids() {
+        let graph = large_graph(500, 1000);
+        assert_eq!(graph.nodes().len(), 500);
+        assert_eq!(graph.relationships().len(), 1000);
+        let first = &graph.nodes()[0];
+        assert_eq!(first.id, "9007199254740992");
+        assert_eq!(graph.nodes()[1].id, "9007199254740993");
+        let ids: HashSet<&str> = graph
+            .relationships()
+            .iter()
+            .map(|r| r.id.as_str())
+            .chain(graph.nodes().iter().map(|n| n.id.as_str()))
+            .collect();
+        assert_eq!(ids.len(), 1500, "every id is distinct");
+        assert!(graph.relationships().iter().all(|r| r.from != r.to));
+        // Ten labels: the last two share the neutral slot.
+        let slots: HashSet<u32> = graph.nodes().iter().map(|n| n.slot).collect();
+        assert_eq!(slots.len(), 10);
+        assert_eq!(graph.nodes()[9].slot, 9);
     }
 }
