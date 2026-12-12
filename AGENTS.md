@@ -10,9 +10,9 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 is next, and is verified on macOS only; the Windows graph host and Windows packaging are in M2 (ADR-0050). The build plan is in GitHub milestones M0 to M6 and their issues.
 
-What the app does today: it opens the shell with empty states that name the milestone each screen arrives in, and the Query tab shows a small sample graph. It does not open a database yet; the core can, and its tests do. The graph surface is hosted on macOS only. Windows and Linux build and pass the tests in CI and draw a labelled placeholder where the graph goes; the app has not been run on them.
+What the app does today: it opens the shell with empty states that name the milestone each screen arrives in, and a status bar along the bottom with the engine version (ADR-0049). Settings live in a Relate store, `settings.rl` (ADR-0051). A Cypher editor component and vector pictures exist and are shown in the gallery; the editor is not in the Query tab yet. The shell can hold several open databases, each opened read-only off the UI thread with its own tab, selection and graph surface (issue #130), but no screen opens one yet: the open dialog, drop and recents are issue #17. Until then a debug build opens stores from `RELATITOR_SHELL_START` (see the table below). The Query tab no longer shows a sample graph unless that variable asks for it. The graph surface is hosted on macOS only. Windows and Linux build and pass the tests in CI and draw a labelled placeholder where the graph goes; the app has not been run on them.
 
-Work left open by M0 is in issues #107 (fixture tests in CI), #119 (what is left of the hands-on input pass on macOS), #120 (copy, paste and undo in in-page text fields), #121 (popover and context menu faults over the graph), #122 (self-test robustness) and #123 (review nits). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
+Work left open by M0 is in issues #119 (what is left of the hands-on input pass on macOS) and #120 (copy, paste and undo in in-page text fields). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
 
 The graph surface prototype is still in `spikes/nvl-gpui-desktop`, as a record. The app's graph surface is in `crates/relatitor/src/graph/` and `crates/relatitor/web/`.
 
@@ -163,7 +163,7 @@ Environment variables:
 
 | Variable | Effect |
 |---|---|
-| `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Nothing is saved |
+| `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Opens the main window on the listed tabs and scopes, in order: any tab title, `fleet`, `settings`, `ask-panel`. Two more words check open databases before the open dialog exists (issue #17): `open:<path>` opens that store read-only and shows it, and `sample` puts the sample graph into the Query tab of the database showing. For example `open:fixtures/out/basic.rl,sample,query,open:fixtures/out/typed,sample,query`. Nothing is saved |
 | `RELATITOR_GALLERY_MEASURE=1` | Debug builds only. The gallery's `lists` section starts "Measure scrolling" as soon as it is drawn, and prints `LISTS frame_ms p50=.. p95=.. max=..` when done |
 | `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
 | `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture fails a test instead of skipping it. CI sets it |

@@ -1,0 +1,316 @@
+//! The open-database workspace in the shell, headless (issue #130): databases
+//! open off the UI thread, each keeps its tab and selection, closing one leaves
+//! the others alone, and the opening, failed and closing states draw in place of
+//! the tab. No graph surface is made (`SurfacePolicy::Never`), so these run on
+//! every platform in CI.
+//!
+//! The fixture tests open `basic` and `typed` from `fixtures/out`, which
+//! `scripts/build-fixtures.sh` builds and CI requires. Elsewhere they skip with
+//! a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::engine::RelateEngine;
+use relatitor_core::session::{Location, Session};
+use relatitor_core::settings::ThemeChoice;
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, Route, Scope, Selected, ShellLayout,
+};
+
+use super::*;
+use crate::shell::{NextDatabase, PreviousDatabase, SurfacePolicy, key_bindings};
+use crate::theme;
+use crate::ui;
+
+fn open_shell(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A built fixture in `fixtures/out`, or None, with a message, when it is not
+/// built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Opens `path` in the shell and waits until it has opened or failed.
+fn open_db(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(path), cx)
+    });
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if state(shell, id, cx) != Some(OpenState::Opening) {
+            return id;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{} did not finish opening", path.display());
+}
+
+fn state(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Option<OpenState> {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).map(|db| db.state().clone())
+    })
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn two_databases_keep_their_tab_and_selection_and_close_apart(cx: &mut TestAppContext) {
+    let (Some(basic), Some(typed)) = (fixture("basic.rl"), fixture("typed")) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+
+    let a = open_db(&shell, &basic, cx);
+    assert_eq!(state(&shell, a, cx), Some(OpenState::Open));
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Query, cx);
+        s.navigate(cx, |route| {
+            route.select(Some(Selected::Label("Person".into())))
+        });
+    });
+
+    let b = open_db(&shell, &typed, cx);
+    assert_eq!(state(&shell, b, cx), Some(OpenState::Open));
+    let (tab, name) = shell.read_with(cx, |s, _| {
+        (s.route().tab(), s.route().breadcrumb()[1].to_owned())
+    });
+    assert_eq!((tab, name.as_str()), (DatabaseTab::Overview, "typed"));
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Schema, cx);
+        s.navigate(cx, |route| route.select(Some(Selected::Node("e1".into()))));
+    });
+
+    // Back to basic, by the action: its tab and selection are as it left them.
+    cx.dispatch_action(PreviousDatabase);
+    cx.run_until_parked();
+    let view = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            (
+                s.route().breadcrumb()[1].to_owned(),
+                s.route().tab(),
+                s.route().selection().cloned(),
+            )
+        })
+    };
+    assert_eq!(
+        view(cx),
+        (
+            "basic.rl".to_owned(),
+            DatabaseTab::Query,
+            Some(Selected::Label("Person".into()))
+        )
+    );
+    assert!(drawn("tab-Query", cx));
+    cx.dispatch_action(NextDatabase);
+    cx.run_until_parked();
+    assert_eq!(
+        view(cx),
+        (
+            "typed".to_owned(),
+            DatabaseTab::Schema,
+            Some(Selected::Node("e1".into()))
+        )
+    );
+    // From fleet home, activating a database shows it.
+    shell.update(cx, |s, cx| {
+        s.navigate(cx, Route::show_fleet);
+        s.activate_database(a, cx);
+    });
+    assert_eq!(view(cx).1, DatabaseTab::Query);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().scope()),
+        Scope::Database
+    );
+    shell.update(cx, |s, cx| s.activate_database(b, cx));
+
+    // Close basic: typed is untouched, and basic's store is released.
+    shell.update(cx, |s, cx| s.close_database(a, cx));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if state(&shell, a, cx).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(state(&shell, a, cx), None);
+    assert_eq!(state(&shell, b, cx), Some(OpenState::Open));
+    assert_eq!(view(cx).1, DatabaseTab::Schema);
+    assert_eq!(shell.read_with(cx, |s, _| s.workspace().len()), 1);
+    Session::open_snapshot(&RelateEngine, &Location::path(&basic))
+        .expect("basic.rl opens again once closed");
+
+    // Opening typed again shows it, without a second session.
+    let again = shell.update(cx, |s, cx| {
+        s.open_database(DatabaseRef::from_path(&typed), cx)
+    });
+    assert_eq!(again, b);
+    assert_eq!(shell.read_with(cx, |s, _| s.workspace().len()), 1);
+}
+
+#[gpui::test]
+fn a_failed_open_draws_its_error_and_leaves_the_other_alone(cx: &mut TestAppContext) {
+    let Some(basic) = fixture("basic") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-failed-open-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let missing = dir.join("no-such-store");
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let a = open_db(&shell, &basic, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+
+        let bad = open_db(&shell, &missing, cx);
+        let Some(OpenState::Failed(err)) = state(&shell, bad, cx) else {
+            panic!("a missing store opened");
+        };
+        assert!(!err.to_string().is_empty());
+        assert!(drawn("database-failed", cx), "{choice:?}");
+        assert!(drawn("tab-Overview", cx), "the tab bar stays");
+        assert_eq!(state(&shell, a, cx), Some(OpenState::Open));
+
+        // Close the failed one: basic shows again, as it was.
+        shell.update(cx, |s, cx| s.close_database(bad, cx));
+        cx.run_until_parked();
+        assert!(!drawn("database-failed", cx));
+        assert_eq!(state(&shell, bad, cx), None);
+        assert_eq!(
+            shell.read_with(cx, |s, _| (s.route().tab(), s.workspace().active_id())),
+            (DatabaseTab::Query, Some(a))
+        );
+    }
+    assert!(!missing.exists(), "a failed open writes nothing");
+}
+
+#[gpui::test]
+fn the_opening_and_closing_states_draw_in_both_themes(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        // An entry that is opening, with no open running: it stays opening.
+        let id = shell.update(cx, |s, _| {
+            s.route
+                .workspace_mut()
+                .begin_open(DatabaseRef::from_path("/data/movies.rl"))
+        });
+        redraw(&shell, cx);
+        assert!(drawn("database-opening", cx), "{choice:?}");
+        assert!(drawn("tab-Query", cx));
+
+        shell.update(cx, |s, _| {
+            let session = s.route.workspace_mut().begin_close(id);
+            assert!(session.is_none());
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("database-opening", cx));
+        assert!(drawn("database-closing", cx), "{choice:?}");
+
+        shell.update(cx, |s, _| s.route.workspace_mut().finish_close(id));
+        redraw(&shell, cx);
+        assert!(!drawn("database-closing", cx));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route().breadcrumb()[1].to_owned()),
+            "No database open"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_debug_start_words_open_a_store_and_load_the_sample(cx: &mut TestAppContext) {
+    let Some(basic) = fixture("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let start = format!("fleet, open:{}, sample, QUERY", basic.display());
+    shell.update(cx, |s, cx| s.start_from(&start, cx));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        let opening = shell.read_with(cx, |s, _| {
+            s.workspace()
+                .active()
+                .is_some_and(|db| db.state() == &OpenState::Opening)
+        });
+        if !opening {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().active().expect("the store is open");
+        assert_eq!(db.state(), &OpenState::Open);
+        assert_eq!(db.database().path(), basic.as_path());
+        assert_eq!(db.tab(), DatabaseTab::Query);
+        let sample = crate::graph::page::sample_graph();
+        assert_eq!(db.graph(DatabaseTab::Query), Some(&sample));
+        assert_eq!(s.route().scope(), Scope::Database);
+        // No surface in a headless run: the tab shows its empty state.
+        assert!(s.surfaces.get(db.id()).is_none());
+    });
+    redraw(&shell, cx);
+    assert!(!drawn("graph-slot", cx));
+}
+
+#[test]
+fn the_state_titles_name_the_database() {
+    assert_eq!(opening_title("basic.rl"), "Opening basic.rl…");
+    assert_eq!(failed_title("basic.rl"), "Could not open basic.rl");
+    assert_eq!(state_icon(&OpenState::Opening), Some(Icon::Database));
+    assert_eq!(
+        state_icon(&OpenState::Failed(
+            relatitor_core::session::SessionError::Closed
+        )),
+        Some(Icon::Warning)
+    );
+    assert_eq!(state_icon(&OpenState::Open), None);
+}

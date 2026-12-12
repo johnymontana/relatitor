@@ -1,8 +1,9 @@
-//! What fills the shell: the database scope with its header and tabs, fleet home,
-//! settings, and the panels' contents. Until the milestones that build them, each
-//! is an empty state that says what is coming and when.
+//! What fills the shell: the database scope with its header and tab bar, fleet
+//! home, settings, and the panels' contents. Each tab's content is in
+//! [`super::tabs`]. Until the milestones that build them, each is an empty state
+//! that says what is coming and when.
 
-use gpui::{App, Context, SharedString, div, prelude::*, px};
+use gpui::{App, Context, SharedString, Window, div, prelude::*, px};
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{DatabaseTab, Milestone, Mode, Route, ShellLayout};
 
@@ -125,9 +126,13 @@ fn database_header(
         )
 }
 
-/// The database scope: header, tabs and the selected tab's content.
-pub fn database(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
+/// The database scope: header, tabs and the selected tab's content
+/// ([`super::tabs::content`]).
+pub fn database(
+    shell: &Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
     let route = shell.route();
     let tab = route.tab();
     let header = database_header(route, shell.layout(), cx);
@@ -143,32 +148,7 @@ pub fn database(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
                 this.select_tab(tab, cx);
             }
         }));
-    let content = match (tab, &shell.graph) {
-        (DatabaseTab::Query, Some(graph)) => div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                SMALL
-                    .apply(div())
-                    .flex_none()
-                    .px(px(16.))
-                    .py(px(6.))
-                    .text_color(theme.muted)
-                    .border_b_1()
-                    .border_color(theme.line)
-                    .child(format!(
-                        "{}. The graph below is a sample.",
-                        arrives("The query workspace", tab.milestone())
-                    )),
-            )
-            .child(div().flex_1().min_h_0().child(graph.clone()))
-            .into_any_element(),
-        _ => placeholder(
-            EmptyState::new(tab_icon(tab), arrives(tab.title(), tab.milestone()))
-                .message(tab.summary()),
-        ),
-    };
+    let content = super::tabs::content(tab, shell, window, cx);
     div()
         .flex()
         .flex_col()
@@ -179,7 +159,7 @@ pub fn database(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
 }
 
 /// An empty state in the middle of the space it is given.
-fn placeholder(state: EmptyState) -> gpui::AnyElement {
+pub(super) fn placeholder(state: EmptyState) -> gpui::AnyElement {
     div()
         .size_full()
         .flex()

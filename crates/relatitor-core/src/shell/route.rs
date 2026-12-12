@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::layout::ShellLayout;
+use super::workspace::{OpenDatabase, Workspace};
 use crate::graph::Selection as GraphSelection;
 
 /// What fills the window beside the rail.
@@ -124,6 +125,12 @@ impl DatabaseTab {
         }
     }
 
+    /// Whether the tab draws a graph on its database's graph surface: the Query
+    /// result and the Overview schema graph (ADR-0047).
+    pub fn shows_graph(self) -> bool {
+        matches!(self, DatabaseTab::Overview | DatabaseTab::Query)
+    }
+
     /// The tab's position, from 0.
     pub fn index(self) -> usize {
         Self::ALL
@@ -177,7 +184,8 @@ impl Mode {
     }
 }
 
-/// A database the shell shows. Opening one is issue #17; the shell only names it.
+/// A store the shell can open: its name and where it is. Opening one from a
+/// dialog, a drop or the recents is issue #17.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DatabaseRef {
     /// The name in the breadcrumb: the store's file or folder name.
@@ -270,16 +278,25 @@ pub struct Panels {
     pub right: Option<RightPanel>,
 }
 
-/// Which scope, database, tab and selection are showing. The one place the
-/// shell's navigation state lives.
+/// The tab and selection the database scope shows while no database is open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Route {
-    scope: Scope,
-    database: Option<DatabaseRef>,
-    mode: Mode,
+struct IdleView {
     tab: DatabaseTab,
     selection: Option<Selected>,
+}
+
+/// Which scope, database, tab and selection are showing. The one place the
+/// shell's navigation state lives.
+///
+/// The open databases are a [`Workspace`]. Each keeps its own tab, selection and
+/// mode, and the route's tab, selection and mode are those of the database
+/// showing. With no database open they are the route's own.
+#[derive(Debug, Default)]
+pub struct Route {
+    scope: Scope,
     ask_open: bool,
+    workspace: Workspace,
+    idle: IdleView,
 }
 
 impl Route {
@@ -292,22 +309,40 @@ impl Route {
         self.scope
     }
 
+    /// The database showing.
     pub fn database(&self) -> Option<&DatabaseRef> {
-        self.database.as_ref()
+        self.workspace.active().map(OpenDatabase::database)
     }
 
+    /// Every open database.
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.workspace
+    }
+
+    /// The mode of the database showing; read-only when none is (ADR-0006).
     pub fn mode(&self) -> Mode {
-        self.mode
+        self.workspace
+            .active()
+            .map_or(Mode::ReadOnlySnapshot, OpenDatabase::mode)
     }
 
     /// The database tab: the one showing in the database scope, and the one the
     /// database scope returns to from elsewhere.
     pub fn tab(&self) -> DatabaseTab {
-        self.tab
+        self.workspace
+            .active()
+            .map_or(self.idle.tab, OpenDatabase::tab)
     }
 
     pub fn selection(&self) -> Option<&Selected> {
-        self.selection.as_ref()
+        match self.workspace.active() {
+            Some(db) => db.selection(),
+            None => self.idle.selection.as_ref(),
+        }
     }
 
     pub fn ask_open(&self) -> bool {
@@ -316,7 +351,7 @@ impl Route {
 
     /// Whether `tab` is the tab showing now.
     pub fn is_showing(&self, tab: DatabaseTab) -> bool {
-        self.scope == Scope::Database && self.tab == tab
+        self.scope == Scope::Database && self.tab() == tab
     }
 
     /// Shows fleet home.
@@ -334,17 +369,24 @@ impl Route {
         self.scope = Scope::Settings;
     }
 
+    fn set_tab(&mut self, tab: DatabaseTab) {
+        match self.workspace.active_mut() {
+            Some(db) => db.set_tab(tab),
+            None => self.idle.tab = tab,
+        }
+    }
+
     /// Shows `tab` of the current database.
     pub fn select_tab(&mut self, tab: DatabaseTab) {
         self.scope = Scope::Database;
-        self.tab = tab;
+        self.set_tab(tab);
     }
 
     /// Moves to the next tab, wrapping round. From another scope, returns to the
     /// database on the tab it last showed.
     pub fn next_tab(&mut self) {
         if self.scope == Scope::Database {
-            self.tab = self.tab.next();
+            self.set_tab(self.tab().next());
         }
         self.scope = Scope::Database;
     }
@@ -353,28 +395,25 @@ impl Route {
     /// the database on the tab it last showed.
     pub fn previous_tab(&mut self) {
         if self.scope == Scope::Database {
-            self.tab = self.tab.previous();
+            self.set_tab(self.tab().previous());
         }
         self.scope = Scope::Database;
     }
 
-    /// Shows `database`, read-only (ADR-0006), on Overview, with nothing selected.
-    pub fn open_database(&mut self, database: DatabaseRef) {
-        self.database = Some(database);
-        self.scope = Scope::Database;
-        self.tab = DatabaseTab::Overview;
-        self.mode = Mode::ReadOnlySnapshot;
-        self.selection = None;
-    }
-
-    /// Records the mode the database is open in.
+    /// Records the mode the database showing is open in. With none open there is
+    /// nothing to record.
     pub fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
+        if let Some(db) = self.workspace.active_mut() {
+            db.set_mode(mode);
+        }
     }
 
     /// Records what is selected, for the inspector.
     pub fn select(&mut self, selection: Option<Selected>) {
-        self.selection = selection;
+        match self.workspace.active_mut() {
+            Some(db) => db.select(selection),
+            None => self.idle.selection = selection,
+        }
     }
 
     /// Opens or closes the global Ask panel.
@@ -386,8 +425,7 @@ impl Route {
     pub fn breadcrumb(&self) -> [&str; 2] {
         [
             "Fleet",
-            self.database
-                .as_ref()
+            self.database()
                 .map_or("No database open", |db| db.name.as_str()),
         ]
     }
@@ -527,13 +565,17 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_database_resets_to_overview_read_only() {
+    fn opening_a_database_shows_it_on_overview_read_only() {
         let mut route = Route::new();
         route.select_tab(DatabaseTab::Query);
-        route.set_mode(Mode::Editing);
+        route.set_mode(Mode::Editing); // Nothing open: nothing to record.
+        assert_eq!(route.mode(), Mode::ReadOnlySnapshot);
         route.select(Some(Selected::Node("n1".into())));
         route.show_fleet();
-        route.open_database(DatabaseRef::from_path("/data/movies.rl"));
+        route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path("/data/movies.rl"));
+        route.show_database();
         assert_eq!(route.scope(), Scope::Database);
         assert_eq!(route.tab(), DatabaseTab::Overview);
         assert_eq!(route.mode(), Mode::ReadOnlySnapshot);
@@ -543,6 +585,52 @@ mod tests {
             route.database().map(|db| db.path()),
             Some(Path::new("/data/movies.rl"))
         );
+    }
+
+    #[test]
+    fn the_route_reads_and_writes_the_database_showing() {
+        let mut route = Route::new();
+        route.select_tab(DatabaseTab::Schema);
+        let a = route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path("/a"));
+        route.select_tab(DatabaseTab::Query);
+        route.select(Some(Selected::Node("a1".into())));
+        route.set_mode(Mode::ReadOnlyLive);
+        let b = route
+            .workspace_mut()
+            .begin_open(DatabaseRef::from_path("/b"));
+        route.next_tab();
+        route.select(Some(Selected::Label("Person".into())));
+        assert_eq!(route.tab(), DatabaseTab::Query);
+        assert_eq!(route.mode(), Mode::ReadOnlySnapshot);
+
+        assert!(route.workspace_mut().activate(a));
+        assert_eq!(route.tab(), DatabaseTab::Query);
+        assert_eq!(route.selection(), Some(&Selected::Node("a1".into())));
+        assert_eq!(route.mode(), Mode::ReadOnlyLive);
+        assert_eq!(route.breadcrumb(), ["Fleet", "a"]);
+        assert!(route.has_sidebar());
+
+        assert!(route.workspace_mut().activate(b));
+        assert_eq!(route.tab(), DatabaseTab::Query);
+        assert_eq!(route.selection(), Some(&Selected::Label("Person".into())));
+
+        // With every database closed, the idle view is back as it was left.
+        route.workspace_mut().close(a);
+        route.workspace_mut().close(b);
+        assert_eq!(route.tab(), DatabaseTab::Schema);
+        assert!(route.selection().is_none());
+        assert_eq!(route.breadcrumb(), ["Fleet", "No database open"]);
+    }
+
+    #[test]
+    fn the_query_and_overview_tabs_draw_a_graph() {
+        let graph: Vec<DatabaseTab> = DatabaseTab::ALL
+            .into_iter()
+            .filter(|tab| tab.shows_graph())
+            .collect();
+        assert_eq!(graph, [DatabaseTab::Overview, DatabaseTab::Query]);
     }
 
     #[test]

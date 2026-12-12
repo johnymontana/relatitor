@@ -126,7 +126,13 @@ mod tests {
 
         let store = cx.update(|cx| store(cx));
         let (shell, cx) = cx.add_window_view(|window, cx| {
-            Shell::new(ShellLayout::default(), store, None, window, cx)
+            Shell::new(
+                ShellLayout::default(),
+                store,
+                crate::shell::SurfacePolicy::Never,
+                window,
+                cx,
+            )
         });
         shell.update(cx, |shell, cx| shell.set_panel_width(Side::Left, 300., cx));
         cx.executor()

@@ -17,8 +17,15 @@ fn open(choice: ThemeChoice, cx: &mut TestAppContext) -> (Entity<Shell>, &mut Vi
         ui::init(cx);
         cx.bind_keys(key_bindings());
     });
-    let (shell, cx) =
-        cx.add_window_view(|window, cx| Shell::new(ShellLayout::default(), None, None, window, cx));
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            crate::shell::SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
     cx.simulate_resize(size(px(1280.), px(800.)));
     cx.run_until_parked();
     (shell, cx)

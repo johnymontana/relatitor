@@ -6,8 +6,8 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 
 ## What works today
 
-- The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. Each tab shows an empty state that names the milestone it arrives in. The Query tab shows a small sample graph drawn by NVL.
-- The app does not open a database yet. The core crate can open a store read-only and run parameterized Cypher with timeouts, row limits and safe mode, and its tests do; the screens that use it come in M1.
+- The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. Each tab shows an empty state that names the milestone it arrives in.
+- No screen opens a database yet; the open dialog comes in M1. The shell can already hold several databases open read-only, each with its own tabs and graph surface, and a debug build can open them for a check by eye. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
 - Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
 - A gallery of every colour token and component, and debug modes that check the graph surface: see [`AGENTS.md`](AGENTS.md), "Commands".
 

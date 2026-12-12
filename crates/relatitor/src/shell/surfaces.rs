@@ -1,0 +1,194 @@
+//! One graph surface per open database (ADR-0047).
+//!
+//! A database's surface is made the first time one of its tabs has a graph to
+//! show ([`DatabaseTab::shows_graph`]) and kept while the user moves between tabs
+//! and databases, so each web view keeps its own viewport and layout. Only the
+//! database showing has its surface rendered; GPUI hides the others' web views.
+//! When the tab changes, the surface is reloaded from that tab's model in the
+//! workspace, which Rust owns (ADR-0009). Closing the database drops its surface.
+//!
+//! Headless tests and Windows and Linux CI make no surface
+//! ([`SurfacePolicy::Never`]). On Windows and Linux a surface draws its labelled
+//! placeholder (ADR-0050).
+//!
+//! This module also registers the actions that move between open databases.
+
+use std::collections::HashMap;
+
+use gpui::{AppContext as _, Context, Entity, Subscription, Window, actions};
+use relatitor_core::graph::GraphModel;
+use relatitor_core::shell::{DatabaseId, DatabaseTab, Selected};
+
+use super::Shell;
+use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::graph::bridge::FromPage;
+use crate::graph::{GraphSurface, SurfaceOptions};
+
+actions!(
+    database,
+    [
+        /// Close the database showing.
+        CloseDatabase,
+        /// Show the next open database.
+        NextDatabase,
+        /// Show the previous open database.
+        PreviousDatabase,
+    ]
+);
+
+/// Whether the shell makes graph surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfacePolicy {
+    /// Make one per open database, on first need. The main window.
+    Create,
+    /// Never make one: a graph tab shows its empty state. Headless tests.
+    Never,
+}
+
+/// A database's surface, and the tab whose graph it holds.
+struct Held {
+    surface: Entity<GraphSurface>,
+    tab: DatabaseTab,
+    _subscription: Subscription,
+}
+
+/// The graph surfaces of the open databases. See the module documentation.
+pub struct GraphSurfaces {
+    policy: SurfacePolicy,
+    by_database: HashMap<DatabaseId, Held>,
+}
+
+impl GraphSurfaces {
+    pub fn new(policy: SurfacePolicy) -> Self {
+        Self {
+            policy,
+            by_database: HashMap::new(),
+        }
+    }
+
+    /// The surface of `id`, if it has one.
+    pub fn get(&self, id: DatabaseId) -> Option<&Entity<GraphSurface>> {
+        self.by_database.get(&id).map(|held| &held.surface)
+    }
+
+    /// The tab whose graph the surface of `id` holds.
+    pub fn tab_of(&self, id: DatabaseId) -> Option<DatabaseTab> {
+        self.by_database.get(&id).map(|held| held.tab)
+    }
+
+    /// The surface of `id` showing `tab`'s graph, `model`. Made on first need
+    /// (none with [`SurfacePolicy::Never`]); reloaded from `model` when it last
+    /// showed another tab.
+    pub fn get_or_create(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        model: &GraphModel,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Option<Entity<GraphSurface>> {
+        if let Some(held) = self.by_database.get_mut(&id) {
+            if held.tab != tab {
+                held.tab = tab;
+                let model = model.clone();
+                held.surface
+                    .update(cx, |surface, _| surface.set_graph(model));
+            }
+            return Some(held.surface.clone());
+        }
+        if self.policy == SurfacePolicy::Never {
+            return None;
+        }
+        let model = model.clone();
+        let surface = cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), model, window, cx));
+        let subscription = cx.subscribe(&surface, move |shell, _, event: &FromPage, cx| {
+            shell.on_page_event(id, event, cx);
+        });
+        self.by_database.insert(
+            id,
+            Held {
+                surface: surface.clone(),
+                tab,
+                _subscription: subscription,
+            },
+        );
+        Some(surface)
+    }
+
+    /// Sends `model` to the surface of `id` if it is showing `tab`'s graph.
+    pub fn reload(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        model: &GraphModel,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Some(held) = self.by_database.get(&id).filter(|held| held.tab == tab) {
+            let model = model.clone();
+            held.surface
+                .update(cx, |surface, _| surface.set_graph(model));
+        }
+    }
+
+    /// Drops the surface of `id`, and its web view, when the database closes.
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.by_database.remove(&id);
+    }
+}
+
+impl Shell {
+    /// What a database's graph page reports: a selection becomes that database's
+    /// selection, for the inspector, and is recorded in the model of the tab the
+    /// surface shows, as are moved nodes, so a reload keeps both.
+    fn on_page_event(&mut self, id: DatabaseId, event: &FromPage, cx: &mut Context<Self>) {
+        let Some(tab) = self.surfaces.tab_of(id) else {
+            return;
+        };
+        let Some(db) = self.route.workspace_mut().get_mut(id) else {
+            return;
+        };
+        match event {
+            FromPage::SelectionChanged { selection, .. } => {
+                db.select(Selected::from_graph(selection));
+                if let Some(model) = db.graph_mut(tab) {
+                    model.record_selection(selection.clone());
+                }
+                cx.notify();
+            }
+            FromPage::NodesMoved { positions, .. } => {
+                if let Some(model) = db.graph_mut(tab) {
+                    model.record_moves(positions);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The actions that move between open databases and close one. Each changes
+/// only what the window shows, or drops a session the app opened, so none maps
+/// to a Relate command. None has a shortcut yet (the shortcut map is issue #36).
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Database;
+    use MapsTo::AppOnly;
+
+    r.register(ActionEntry::new::<CloseDatabase>(
+        "database.close",
+        "Close this database",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<NextDatabase>(
+        "database.next",
+        "Show the next open database",
+        Database,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<PreviousDatabase>(
+        "database.previous",
+        "Show the previous open database",
+        Database,
+        AppOnly,
+    ))?;
+    Ok(())
+}
