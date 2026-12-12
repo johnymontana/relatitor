@@ -3,15 +3,14 @@
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::catalog::{EntityKind, Finding, FindingKind};
-use relatitor_core::shell::{DatabaseId, DatabaseTab};
+use relatitor_core::shell::DatabaseId;
 
 use crate::icons::{Icon, icon};
-use crate::shell::{Shell, StatusMessage};
+use crate::shell::Shell;
 use crate::theme::ActiveTheme;
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::button::Button;
 use crate::ui::list_row::format_count;
-use crate::ui::pill::PillTone;
 use crate::ui::section_caption::SectionCaption;
 
 /// `:Label` for a node label, `[:TYPE]` for a relationship type.
@@ -62,9 +61,9 @@ pub fn how_many(finding: &Finding) -> Option<String> {
     Some(format!("{} {what}", format_count(n)))
 }
 
-/// Shows a finding's evidence. Until the Query tab can take a statement
-/// (issue #23), this shows the Query tab and puts the statement on the status
-/// bar.
+/// Loads a finding's evidence statement and its parameters (such as
+/// `$dimensions`) into the Query tab and shows it, without running it. Only
+/// for the database showing.
 pub fn open_evidence(
     shell: &mut Shell,
     id: DatabaseId,
@@ -74,13 +73,12 @@ pub fn open_evidence(
     if shell.route().workspace().active_id() != Some(id) {
         return;
     }
-    shell.select_tab(DatabaseTab::Query, cx);
-    let message = StatusMessage {
-        text: format!("Evidence: {}", finding.evidence.statement).into(),
-        icon: Icon::Code,
-        tone: PillTone::Neutral,
-    };
-    shell.update_status_bar(cx, |bar| bar.set_message(Some(message)));
+    shell.open_in_query(
+        id,
+        finding.evidence.statement.clone(),
+        finding.evidence.params.clone(),
+        cx,
+    );
 }
 
 /// The findings panel.
