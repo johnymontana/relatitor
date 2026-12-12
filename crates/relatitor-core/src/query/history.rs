@@ -19,7 +19,7 @@ use crate::shell::DatabaseRef;
 
 /// How many results can be pinned at once in one database's Query tab. A
 /// pinned result is a whole `ResultSet` in memory, with no row limit from the
-/// engine, so the number is capped. Provisional. Pinning one more when the cap
+/// engine, so the number is capped. Pinning one more when the cap
 /// is reached closes the oldest pin first (issue #280): see [`pins_to_drop`].
 pub const MAX_PINS: usize = 5;
 

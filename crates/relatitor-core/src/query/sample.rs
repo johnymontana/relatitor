@@ -10,7 +10,7 @@
 
 use crate::cypher::{quote_name, written_name};
 
-/// How many rows a sample asks for. Provisional: the design names no number.
+/// How many rows a sample asks for. The owner confirmed 25 on 2026-12-12 (issue #156).
 pub const SAMPLE_LIMIT: usize = 25;
 
 /// A sample of the nodes with `label`:

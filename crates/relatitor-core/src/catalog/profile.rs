@@ -26,7 +26,8 @@
 //! types the catalog saw; no text from the engine is written into a
 //! statement.
 //!
-//! The numbers are provisional: neither the design nor an ADR sets them.
+//! The numbers are named constants that the owner confirmed on 2026-12-12
+//! (issue #156).
 
 use std::collections::BTreeMap;
 

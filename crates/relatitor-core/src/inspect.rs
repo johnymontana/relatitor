@@ -43,12 +43,11 @@ pub use statements::{
     NEIGHBOURS, NODE_BY_ID, RELATIONSHIP_BY_ID,
 };
 
-/// How many neighbours one page of a group reads. Provisional: a screenful of
+/// How many neighbours one page of a group reads. A screenful of
 /// rows and a little more.
 pub const NEIGHBOUR_PAGE: usize = 50;
 
 /// The most relationship groups (type and direction) read for one node.
-/// Provisional.
 pub const MAX_NEIGHBOUR_GROUPS: usize = 200;
 
 /// How many groups have their first page read with the node, so the list

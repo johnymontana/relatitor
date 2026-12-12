@@ -40,3 +40,4 @@ Moving the pill is the recorder's reading of the owner's choice "add a status ba
 - The CLI version, the upgrade check and skill status come from the `relate` CLI (ADR-0046). The engine version is `ENGINE_VERSION`, fixed when the app is built.
 - 2026-12-11, built (issue #134): the status bar is 24 high along the bottom of the window in every scope, the engine version pill moved there from the title bar, and other issues add items through an API in `crates/relatitor/src/shell/status_bar.rs`. The minimum window size is restated as 968 × 584 (560 plus the bar).
 - 2026-12-12, the settings store's notice shows on the left of the status bar with a warning icon and words (#164).
+- 2026-12-12, the owner confirmed that the engine version shows in the status bar only, not also in the title bar (issue #156).

@@ -72,7 +72,7 @@ pub struct Finding {
 }
 
 /// The node count at or above which a label with no index is a finding.
-/// Provisional: neither the design nor an ADR sets a number.
+/// The owner confirmed 10,000 on 2026-12-12 (issue #156).
 pub const UNINDEXED_LABEL_NODES: u64 = 10_000;
 
 /// How many stored values [`vector_dimensions`] looks at per vector index.
