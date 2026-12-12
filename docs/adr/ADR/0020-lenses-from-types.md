@@ -30,3 +30,4 @@ The Explore tab holds lenses: Graph, Table, Map, Time, Vectors and Reader. A typ
 
 - The profiler's result is cached per database and refreshed when the store changes.
 - A user can always copy the statement behind a filtered view into the Query tab.
+- 2026-12-11, typed cells are built (issue #26): `ui/value_view.rs` in the app draws every value type in a compact and an expanded variant, from pure formatting in the core (`result/display.rs`). Links open in the system browser only after a click, and the first time in a run after a confirmation.

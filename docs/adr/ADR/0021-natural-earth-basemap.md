@@ -30,3 +30,4 @@ The basemap is Natural Earth at 1:10m, cultural and physical: admin 0 countries,
 - Admin 2 covers the United States only: 3,224 counties.
 - Measured in a trial: three tiers total 24.2 MB as gzipped GeoJSON, of which full-detail admin 1 polygons are 7.3 MB. The app needs a compact binary format, which has not been built or measured.
 - The North America roads supplement, a further 45.6 MB download, is not included.
+- 2026-12-11, the M1 point locator ships a 2-degree land mask (180 by 90 cells, 4,365 bytes as text) derived from `ne_10m_admin_0_countries` version 5.1.1 by `scripts/derive-land-mask.py` (issue #26). It is separate from the M2 basemap tiers.

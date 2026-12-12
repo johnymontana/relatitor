@@ -210,7 +210,7 @@ fn write_offset(f: &mut fmt::Formatter<'_>, offset_seconds: i32) -> fmt::Result 
 
 /// Whether a zone name is only an offset (`Z`, `+01:00`), which the offset
 /// already prints.
-fn is_offset_spelling(zone: &str) -> bool {
+pub(super) fn is_offset_spelling(zone: &str) -> bool {
     zone.eq_ignore_ascii_case("z") || zone.starts_with('+') || zone.starts_with('-')
 }
 

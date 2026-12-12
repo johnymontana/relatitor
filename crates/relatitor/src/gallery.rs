@@ -15,6 +15,7 @@
 //! activates the focused control, and the line at the top says which one did.
 
 mod components;
+mod values;
 
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, FontFeatures, FontWeight, IntoElement, Render,
@@ -115,6 +116,11 @@ pub const SECTIONS: &[Section] = &[
         title: "Split panel, empty state, inline progress",
         render: Draw::Live(components::layout),
     },
+    Section {
+        slug: "values",
+        title: "Typed values, compact and expanded",
+        render: Draw::Live(values::values),
+    },
 ];
 
 /// The index of the section named `slug`.
@@ -137,6 +143,8 @@ pub struct Gallery {
     focus_handle: FocusHandle,
     /// The section shown, or every section.
     section: Option<usize>,
+    /// The typed values' expanded rows.
+    pub values: values::ValuesDemo,
     /// The live components' state.
     pub demo: Demo,
     _appearance: Option<Subscription>,
@@ -149,6 +157,7 @@ impl Gallery {
         window.focus(&focus_handle, cx);
         Self {
             focus_handle,
+            values: values::ValuesDemo::default(),
             section,
             demo: Demo::new(cx),
             _appearance: None,

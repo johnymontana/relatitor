@@ -106,6 +106,10 @@ icons! {
     Code => "code",
     /// Compare, a column per database.
     Columns => "columns",
+    /// A web link in a value, opened in the system browser.
+    Link => "link",
+    /// An image link in a value. Remote images are not loaded (ADR-0029).
+    Image => "image",
 
     // Status. Confirmed, note, warning and danger always carry an icon (ADR-0018).
     Check => "check",
