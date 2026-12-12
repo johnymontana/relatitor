@@ -14,7 +14,9 @@ use relatitor_core::catalog::{
 };
 use relatitor_core::session::{Params, RunOptions, SessionError};
 use relatitor_core::settings::{Guardrails, ThemeChoice};
-use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+use relatitor_core::shell::{
+    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, RAIL_WIDTH, ShellLayout,
+};
 
 use super::state::{BUSY, ROW_HEIGHT, profile_run_options};
 use super::table::{mandatory_text, mark_icon, mark_is_warning, profile_failure};
@@ -472,6 +474,98 @@ fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
     assert!(lo.ends_with(" +09:00"), "{details}");
     assert!(hi.ends_with(" +09:00"), "{details}");
     redraw(&shell, cx);
+
+    // Issues #311 and #230: at a 1280-wide window with the inspector open,
+    // the table fits the room, and the button and the found words lie inside
+    // it, so nothing is reached by scrolling sideways. Bounds only: the test
+    // text system differs per platform.
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    redraw(&shell, cx);
+    assert!(drawn("right-panel", cx), "the inspector is open");
+    let room = 1280. - RAIL_WIDTH - INSPECTOR.default;
+    let table = cx.debug_bounds("schema-table").expect("the table is drawn");
+    assert!(
+        (f32::from(table.size.width) - room).abs() <= 1.,
+        "the table is {:?} wide in {room} px of room",
+        table.size.width
+    );
+    for what in [format!("schema-profile-{at}"), format!("schema-found-{at}")] {
+        let bounds = cx
+            .debug_bounds(sel(what.clone()))
+            .unwrap_or_else(|| panic!("{what} is drawn"));
+        assert!(
+            bounds.left() >= table.left() && bounds.right() <= table.right(),
+            "{what} {bounds:?} lies inside the table {table:?}"
+        );
+        assert!(
+            bounds.top() >= table.top() && bounds.bottom() <= table.bottom(),
+            "{what} {bounds:?}"
+        );
+    }
+    let button = cx
+        .debug_bounds(sel(format!("schema-profile-{at}")))
+        .unwrap();
+    let found = cx.debug_bounds(sel(format!("schema-found-{at}"))).unwrap();
+    assert!(button.right() <= found.left(), "the button, then the words");
+    // Every row's button before a profile is in view too (#230).
+    for row in visible(&shell, id, cx) {
+        let Some(bounds) = cx.debug_bounds(sel(format!("schema-profile-{row}"))) else {
+            continue;
+        };
+        assert!(bounds.right() <= table.right(), "row {row}: {bounds:?}");
+    }
+}
+
+#[test]
+fn the_profile_column_takes_the_room_left() {
+    use super::table::{COLUMNS, PROFILE_MIN_WIDTH, column_widths};
+    /// The most the Profile button takes before a profile, with its word: an
+    /// estimate with a margin. The gpui test checks the drawn bounds too.
+    const PROFILE_BUTTON_ROOM: f32 = 100.;
+    use crate::ui::virtual_table::CELL_PADDING;
+    let fixed: f32 = COLUMNS[..5].iter().map(|(_, w)| w).sum();
+    assert_eq!(COLUMNS[5].1, PROFILE_MIN_WIDTH);
+
+    let widths = column_widths(940.);
+    assert_eq!(widths.iter().sum::<f32>(), 940.);
+    assert!(widths[5] >= PROFILE_MIN_WIDTH);
+    for (each, (_, width)) in widths[..5].iter().zip(COLUMNS) {
+        assert_eq!(*each, width, "the first five keep their widths");
+    }
+
+    // Too little room: Profile keeps its least, and the table scrolls.
+    assert_eq!(column_widths(600.)[5], PROFILE_MIN_WIDTH);
+    assert_eq!(column_widths(0.)[5], PROFILE_MIN_WIDTH);
+    assert_eq!(
+        column_widths(fixed + PROFILE_MIN_WIDTH)[5],
+        PROFILE_MIN_WIDTH
+    );
+
+    // More room, a wider Profile column, and the total still fits.
+    let mut last = 0.;
+    for available in [1000., 1200., 1600., 2400.] {
+        let widths = column_widths(available);
+        assert!(widths[5] > last, "{available}: {widths:?}");
+        assert_eq!(widths.iter().sum::<f32>(), available);
+        last = widths[5];
+    }
+
+    // A 1280 window with the inspector at its default width (the Schema tab
+    // has no sidebar): the Profile button is in view without scrolling (#230).
+    let available = 1280. - RAIL_WIDTH - INSPECTOR.default;
+    let widths = column_widths(available);
+    let left: f32 = widths[..5].iter().sum();
+    assert!(
+        left + CELL_PADDING + PROFILE_BUTTON_ROOM <= available,
+        "the button ends at {} in {available}",
+        left + CELL_PADDING + PROFILE_BUTTON_ROOM
+    );
+    assert!(
+        widths.iter().sum::<f32>() <= available,
+        "no sideways scroll"
+    );
+    // At its least the column fits the button, the gap and some words.
+    const { assert!(PROFILE_MIN_WIDTH - 2. * CELL_PADDING - PROFILE_BUTTON_ROOM >= 150.) };
 }
 
 /// A catalog with one label of `n` properties.

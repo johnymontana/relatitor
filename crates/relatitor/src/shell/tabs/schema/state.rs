@@ -29,8 +29,9 @@ use crate::ui::search_field::SearchField;
 use crate::ui::text_input::{InputEvent, TextInput};
 use crate::ui::virtual_list::VirtualListState;
 
-/// The height of one property row.
-pub const ROW_HEIGHT: f32 = 34.;
+/// The height of one property row: room for a profile's two lines of SMALL
+/// text (issue #311).
+pub const ROW_HEIGHT: f32 = 40.;
 
 /// What a second Profile says while one runs: refused, not queued (#156).
 pub const BUSY: &str = "A profile is running. Stop it or wait for it to end.";
