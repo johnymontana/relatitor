@@ -23,6 +23,11 @@
 //! numbers that copy back exactly. Numbers, durations, ids and bytes are set in
 //! Fira Code and line up at the end of a column.
 //!
+//! Vectors: a `VECTOR` value, and a `LIST` of at least eight floats, are drawn
+//! as pictures (issue #32, ADR-0019): a stripe in a table cell; the type line,
+//! health badges, stripe and Copy in the inspector; and the quilt when the
+//! stripe is clicked. See [`vector`].
+//!
 //! Links: text that is a whole `http` or `https` address is drawn as a link.
 //! Nothing is fetched (ADR-0029). A link opens in the system browser only on
 //! a click or Enter, and the first time in a run the app asks first
@@ -33,7 +38,7 @@
 //! [`super::popover::Popover`].
 
 mod locator;
-mod vector;
+pub mod vector;
 
 use std::rc::Rc;
 
@@ -44,6 +49,7 @@ use gpui::{
 use relatitor_core::result::{
     self as result, Align, Folded, LinkKind, Map, Node, Path, Point, Relationship, Value,
 };
+use relatitor_core::vectors::VectorData;
 
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, Theme};
@@ -255,9 +261,15 @@ fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme) -> AnyElement {
         }
         Value::Point(p) => point_view(root, p, compact, theme),
         Value::Vector(v) => root
-            .child(vector_view(v, view.variant, theme))
+            .child(vector_view(VectorData::from_vector(v), view.variant, theme))
             .into_any_element(),
-        Value::List(_) | Value::Map(_) => collection_view(root, view, theme),
+        Value::List(_) => match VectorData::from_value(&view.value) {
+            Some(data) => root
+                .child(vector_view(data, view.variant, theme))
+                .into_any_element(),
+            None => collection_view(root, view, theme),
+        },
+        Value::Map(_) => collection_view(root, view, theme),
         Value::Node(node) => graph_view(
             root,
             result::node_caption(node),
@@ -795,6 +807,15 @@ pub fn samples() -> Vec<(&'static str, Value)> {
             Value::Vector(Vector::float32(&[
                 0.12, -0.5, 0.33, 0.9, -0.07, 0.0, 0.41, -0.2,
             ])),
+        ),
+        (
+            "LIST of 8 floats, a vector",
+            Value::List(
+                [0.3, -0.1, 0.0, 0.52, -0.44, 0.08, 0.61, -0.25]
+                    .into_iter()
+                    .map(Value::Float)
+                    .collect(),
+            ),
         ),
         (
             "UUID",

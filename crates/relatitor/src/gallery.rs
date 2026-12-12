@@ -17,6 +17,7 @@
 mod components;
 mod lists;
 mod values;
+mod vectors;
 
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, FontFeatures, FontWeight, IntoElement, Render,
@@ -127,6 +128,11 @@ pub const SECTIONS: &[Section] = &[
         title: "Typed values, compact and expanded",
         render: Draw::Live(values::values),
     },
+    Section {
+        slug: "vectors",
+        title: "Vector pictures",
+        render: Draw::Live(vectors::vectors),
+    },
 ];
 
 /// The index of the section named `slug`.
@@ -151,6 +157,8 @@ pub struct Gallery {
     section: Option<usize>,
     /// The typed values' expanded rows.
     pub values: values::ValuesDemo,
+    /// The vector pictures' sample vectors.
+    pub vectors: vectors::VectorsDemo,
     /// The live components' state.
     pub demo: Demo,
     /// The virtualized list's and table's state.
@@ -166,6 +174,7 @@ impl Gallery {
         Self {
             focus_handle,
             values: values::ValuesDemo::default(),
+            vectors: vectors::VectorsDemo::default(),
             section,
             demo: Demo::new(cx),
             lists: lists::ListsDemo::new(cx),

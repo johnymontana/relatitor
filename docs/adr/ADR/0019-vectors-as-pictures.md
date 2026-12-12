@@ -33,3 +33,4 @@ A 1,536-value embedding printed as numbers tells a reader nothing. Drawn as colo
 
 - Both storage types are supported: `VECTOR<FLOAT32>(n)` and `LIST<FLOAT>`.
 - Similarity is shown on Relate's rebounded cosine scale, where 1.0 is identical and 0.5 is orthogonal.
+- 2026-12-11, built in M1 (issue #32): stripe, quilt, profile, type line, badges and Copy, for both storage types, with colours from the `--dv-*` role tokens. A 1,536-value stripe lays out and paints in about 2.6 ms in a debug build on macOS.
