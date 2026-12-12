@@ -1,59 +1,119 @@
-//! Settings store acceptance tests (issue #7). Every test uses a temporary folder and
-//! the in-memory secrets; none touches the real config folder or keychain.
+//! Settings store acceptance tests (issues #7 and #137, ADR-0051). Every test
+//! builds its store in a temporary folder and uses the in-memory secrets; none
+//! touches the real config folder or keychain.
+//!
+//! Two tests run this test binary again as a child process, to hold or read the
+//! store from another process. The child is chosen by the [`CHILD_ENV`]
+//! variable; without it the child tests do nothing.
 
 use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AppSettings, ColourSlot, DatabasePreferences, DocumentMapping, Lens, MemorySecrets,
-    ModelChoice, ModelProvider, PropertyRef, RootSource, SavedQuery, SecretKey, SecretValue,
-    Secrets, SettingsError, SettingsStore, StoreIdentity, ThemeChoice, default_root,
+    AppSettings, ColourSlot, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome,
+    Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
+    RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery, SecretKey, SecretValue,
+    Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity, ThemeChoice, TimeGrain,
+    default_root,
 };
-use relatitor_core::shell::{Rect, ShellLayout, WindowPlacement};
+use relatitor_core::shell::{Rect, WindowPlacement};
 
-/// Collects warnings so a test can check that one was logged.
-struct CaptureLogger {
-    lines: Mutex<Vec<String>>,
-}
+/// Set on a child process: which helper to run, and the store path.
+const CHILD_ENV: &str = "RELATITOR_SETTINGS_TEST_CHILD";
 
-impl log::Log for CaptureLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            self.lines
-                .lock()
-                .unwrap()
-                .push(format!("{} {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn logger() -> &'static CaptureLogger {
-    static LOGGER: OnceLock<&'static CaptureLogger> = OnceLock::new();
-    LOGGER.get_or_init(|| {
-        let logger: &'static CaptureLogger = Box::leak(Box::new(CaptureLogger {
-            lines: Mutex::new(Vec::new()),
-        }));
-        log::set_logger(logger).expect("no other logger in this test binary");
-        log::set_max_level(log::LevelFilter::Warn);
-        logger
-    })
-}
-
-fn warnings_mentioning(needle: &str) -> Vec<String> {
-    logger()
-        .lines
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|line| line.starts_with("WARN") && line.contains(needle))
-        .cloned()
+fn typed_parameters() -> Vec<SavedParameter> {
+    let values = [
+        ("int", Value::Integer(-42)),
+        ("float", Value::Float(0.1 + 0.2)),
+        ("text", Value::String("O'Brien's \"quote\"".into())),
+        ("flag", Value::Boolean(true)),
+        (
+            "day",
+            Value::Date(Date {
+                year: 2026,
+                month: 12,
+                day: 11,
+            }),
+        ),
+        ("when", sample_datetime()),
+        (
+            "where",
+            Value::Point(Point {
+                srid: 4326,
+                x: -0.1276,
+                y: 51.5072,
+                z: None,
+            }),
+        ),
+        (
+            "list",
+            Value::List(vec![Value::Integer(1), Value::String("two".into())]),
+        ),
+        ("nothing", Value::Null),
+        ("local_time", Value::LocalTime(sample_time())),
+        (
+            "time",
+            Value::Time(Time {
+                time: sample_time(),
+                offset_seconds: -18_000,
+            }),
+        ),
+        (
+            "local_datetime",
+            Value::LocalDateTime(LocalDateTime {
+                date: Date {
+                    year: 1969,
+                    month: 7,
+                    day: 20,
+                },
+                time: sample_time(),
+            }),
+        ),
+        ("bytes", Value::Bytes(vec![0, 255, 39, 34])),
+        (
+            "map",
+            Value::Map(
+                [
+                    ("a".to_owned(), Value::Integer(1)),
+                    ("b'".to_owned(), Value::Float(-2.5)),
+                ]
+                .into(),
+            ),
+        ),
+    ];
+    values
+        .into_iter()
+        .map(|(name, value)| SavedParameter {
+            name: name.into(),
+            value,
+        })
         .collect()
+}
+
+fn sample_time() -> LocalTime {
+    LocalTime {
+        hour: 9,
+        minute: 30,
+        second: 5,
+        nanosecond: 120_000_000,
+    }
+}
+
+fn sample_datetime() -> Value {
+    Value::DateTime(DateTime {
+        date: Date {
+            year: 2026,
+            month: 12,
+            day: 11,
+        },
+        time: sample_time(),
+        offset_seconds: 3600,
+        zone: Some("Europe/Paris".into()),
+    })
 }
 
 fn sample_preferences() -> DatabasePreferences {
@@ -63,28 +123,45 @@ fn sample_preferences() -> DatabasePreferences {
         .assign("Person", ColourSlot::new(0).unwrap());
     prefs
         .label_colours
-        .assign("Place", ColourSlot::new(1).unwrap());
-    prefs
-        .graph_style
-        .labels
-        .entry("Person".into())
-        .or_default()
-        .caption = Some("name".into());
-    prefs
+        .assign("Place", ColourSlot::new(7).unwrap());
+    let person = prefs.graph_style.labels.entry("Person".into()).or_default();
+    person.caption = Some("name".into());
+    person.size_by = Some("age".into());
+    person.colour_by = Some("team".into());
+    let knows = prefs
         .graph_style
         .relationships
         .entry("KNOWS".into())
-        .or_default()
-        .width_by = Some("weight".into());
+        .or_default();
+    knows.width_by = Some("weight".into());
+    knows.caption = Some("since".into());
     prefs.saved_queries.push(SavedQuery {
-        name: "People".into(),
-        statement: "MATCH (p:Person) RETURN p LIMIT $n".into(),
+        name: "O'Brien's \"query\"".into(),
+        statement:
+            "MATCH (p:Person {name: 'it''s'}) WHERE p.note = \"a \\\"b\\\"\" RETURN p LIMIT $n"
+                .into(),
+        parameters: typed_parameters(),
+    });
+    prefs.saved_queries.push(SavedQuery {
+        name: "No parameters".into(),
+        statement: "RETURN 1".into(),
+        parameters: Vec::new(),
     });
     prefs.lenses.last_lens = Some(Lens::Map);
     prefs.lenses.map_point = Some(PropertyRef {
         label: "Place".into(),
         property: "location".into(),
     });
+    prefs.lenses.time_date = Some(PropertyRef {
+        label: "Event".into(),
+        property: "at".into(),
+    });
+    prefs.lenses.time_grain = Some(TimeGrain::Week);
+    prefs.lenses.vectors_property = Some(PropertyRef {
+        label: "Chunk".into(),
+        property: "embedding".into(),
+    });
+    prefs.lenses.vectors_colour_by = Some("topic".into());
     prefs.ai_data.sample_values = true;
     prefs.embedding_model = Some("text-embedding-3-small".into());
     prefs.document_mapping = Some(DocumentMapping {
@@ -97,172 +174,480 @@ fn sample_preferences() -> DatabasePreferences {
     prefs
 }
 
-#[test]
-fn settings_survive_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let store_id = StoreIdentity::new(dir.path().join("news.rl"), Some("store-1".into()));
-
+fn sample_app(dir: &Path) -> AppSettings {
     let mut app = AppSettings {
         theme: ThemeChoice::Dark,
         model: Some(ModelChoice {
             provider: ModelProvider::Anthropic,
             model: "a-model".into(),
         }),
+        history_stores_values: true,
         ..AppSettings::default()
     };
-    app.push_recent(dir.path().join("news.rl"));
-    app.watch_folder(dir.path().join("data"));
+    app.push_recent(dir.join("old.rl"));
+    app.push_recent(dir.join("news.rl"));
+    app.watch_folder(dir.join("data"));
+    app.watch_folder(dir.join("more data"));
     app.default_guardrails.row_limit = 250;
-    let prefs = sample_preferences();
+    app.default_guardrails.timeout_secs = 12;
+    app.default_guardrails.safe_mode = false;
+    app.shell.window = Some(WindowPlacement {
+        bounds: Rect::new(120.5, -64., 1400., 900.),
+        maximized: true,
+    });
+    app.shell.sidebar.width = 260.;
+    app.shell.inspector.collapsed = true;
+    app
+}
 
+fn entry(statement: &str, at_ms: u64) -> HistoryEntry {
+    HistoryEntry {
+        statement: statement.into(),
+        at: UNIX_EPOCH + Duration::from_millis(at_ms),
+        duration: Duration::from_millis(37),
+        rows: Some(3),
+        outcome: HistoryOutcome::Succeeded,
+        parameter_names: vec!["n".into()],
+        parameter_values: Some(vec![SavedParameter {
+            name: "n".into(),
+            value: Value::Integer(5),
+        }]),
+    }
+}
+
+#[test]
+fn every_kind_of_setting_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("news.rl"), Some("store-1".into()));
+    let app = sample_app(dir.path());
+    let prefs = sample_preferences();
+    let failed = HistoryEntry {
+        outcome: HistoryOutcome::Failed {
+            message: "Neo.ClientError: it's \"bad\"".into(),
+        },
+        rows: None,
+        ..entry("RETURN $n / 0", 1_765_000_000_500)
+    };
+    let cancelled = HistoryEntry {
+        outcome: HistoryOutcome::Cancelled,
+        parameter_values: None,
+        parameter_names: Vec::new(),
+        ..entry("MATCH (n) RETURN n", 1_765_000_000_600)
+    };
+    let timed_out = HistoryEntry {
+        outcome: HistoryOutcome::TimedOut,
+        ..entry("MATCH (n)-[*]-(m) RETURN m", 1_765_000_000_700)
+    };
     {
         let store = SettingsStore::at(dir.path());
-        store.save_app(&app).unwrap();
-        store.save_database(&store_id, &prefs).unwrap();
+        store.save_app(&app);
+        store.save_database(&id, &prefs);
+        store.record_history(&id, entry("RETURN $n", 1_765_000_000_000));
+        store.record_history(&id, failed.clone());
+        store.record_history(&id, cancelled.clone());
+        store.record_history(&id, timed_out.clone());
+        store.flush().unwrap();
+        assert_eq!(store.notice(), None);
     }
 
     // A new store over the same folder stands in for the next launch.
     let store = SettingsStore::at(dir.path());
-    let loaded_app = store.load_app().unwrap();
-    assert!(loaded_app.recovered.is_none());
-    assert_eq!(loaded_app.value, app);
-
-    let loaded_prefs = store.load_database(&store_id).unwrap();
-    assert!(loaded_prefs.recovered.is_none());
-    assert_eq!(loaded_prefs.value, prefs);
+    assert_eq!(store.load_app(), app);
+    assert_eq!(store.load_database(&id).unwrap(), prefs);
+    let history = store.history(&id).unwrap();
+    assert_eq!(
+        history,
+        [
+            timed_out,
+            cancelled,
+            failed,
+            entry("RETURN $n", 1_765_000_000_000)
+        ]
+    );
+    assert_eq!(store.notice(), None);
 
     // Another store, or the same path with another id, has its own preferences.
     let other = StoreIdentity::new(dir.path().join("news.rl"), Some("store-2".into()));
     assert_eq!(
-        store.load_database(&other).unwrap().value,
+        store.load_database(&other).unwrap(),
         DatabasePreferences::default()
     );
+    assert!(store.history(&other).unwrap().is_empty());
+
+    // Only the store is in the folder: no JSON.
+    let files = walk(dir.path());
+    assert_eq!(files, [dir.path().join(STORE_FILE)], "{files:?}");
 }
 
 #[test]
-fn window_and_panel_sizes_survive_a_restart() {
+fn saving_again_replaces_and_keeps_history() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = AppSettings::default();
-    app.shell.window = Some(WindowPlacement {
-        bounds: Rect::new(120., 64., 1400., 900.),
-        maximized: false,
-    });
-    app.shell.sidebar.width = 260.;
-    app.shell.inspector.collapsed = true;
-    SettingsStore::at(dir.path()).save_app(&app).unwrap();
-
-    let loaded = SettingsStore::at(dir.path()).load_app().unwrap();
-    assert!(loaded.recovered.is_none());
-    assert_eq!(loaded.value.shell, app.shell);
-}
-
-#[test]
-fn a_settings_file_from_before_the_shell_layout_still_loads() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path());
-    // Written by a build that had no `shell` field, at the same schema version.
-    fs::write(
-        store.app_path(),
-        r#"{"schema_version": 1, "theme": "light", "recents": ["/data/a.rl"]}"#,
-    )
-    .unwrap();
-
-    let loaded = store.load_app().unwrap();
-    assert!(loaded.recovered.is_none(), "the file is not moved aside");
-    assert_eq!(loaded.value.theme, ThemeChoice::Light);
-    assert_eq!(loaded.value.recents.len(), 1);
-    assert_eq!(loaded.value.shell, ShellLayout::default());
-}
-
-#[test]
-fn saved_file_carries_a_schema_version() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path());
-    store.save_app(&AppSettings::default()).unwrap();
-    let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(store.app_path()).unwrap()).unwrap();
-    assert_eq!(json["schema_version"], 1);
-}
-
-#[test]
-fn corrupt_settings_file_is_moved_aside_with_a_warning() {
-    logger();
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path());
-    let path = store.app_path();
-    fs::write(&path, "{ this is not json").unwrap();
-
-    let loaded = store.load_app().unwrap();
-
-    assert_eq!(loaded.value, AppSettings::default());
-    let recovery = loaded.recovered.expect("the corrupt file is reported");
-    assert!(!path.exists(), "the corrupt file is no longer in place");
-    assert_eq!(
-        fs::read_to_string(&recovery.moved_to).unwrap(),
-        "{ this is not json"
-    );
-    let moved_name = recovery.moved_to.file_name().unwrap().to_string_lossy();
-    assert!(
-        moved_name.starts_with("settings.json.corrupt-"),
-        "{moved_name}"
-    );
-    let warnings = warnings_mentioning(&recovery.moved_to.display().to_string());
-    assert_eq!(warnings.len(), 1, "one warning names the moved file");
-
-    // The next save writes a fresh file, and the next load uses it.
-    store.save_app(&AppSettings::default()).unwrap();
-    assert!(store.load_app().unwrap().recovered.is_none());
-}
-
-#[test]
-fn corrupt_database_file_is_moved_aside_with_a_warning() {
-    logger();
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path());
     let id = StoreIdentity::new(dir.path().join("a.rl"), None);
-    let path = store.database_path(&id);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(
-        &path,
-        r#"{"schema_version": 1, "store": {"path": 5}, "preferences": {}}"#,
-    )
-    .unwrap();
+    let store = SettingsStore::at(dir.path());
+    store.save_database(&id, &sample_preferences());
+    store.record_history(&id, entry("RETURN 1", 1));
+    store.flush().unwrap();
 
-    let loaded = store.load_database(&id).unwrap();
+    let mut fewer = DatabasePreferences::default();
+    fewer
+        .label_colours
+        .assign("Person", ColourSlot::new(3).unwrap());
+    store.save_database(&id, &fewer);
+    store.save_app(&AppSettings::default());
+    store.flush().unwrap();
 
-    assert_eq!(loaded.value, DatabasePreferences::default());
-    let recovery = loaded.recovered.expect("the corrupt file is reported");
-    assert!(!path.exists());
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(reopened.load_database(&id).unwrap(), fewer);
+    assert_eq!(reopened.load_app(), AppSettings::default());
+    assert_eq!(reopened.history(&id).unwrap().len(), 1);
+}
+
+#[test]
+fn queued_saves_are_read_back_before_they_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    let prefs = sample_preferences();
+    store.save_database(&id, &prefs);
+    store.record_history(&id, entry("RETURN 1", 1));
+    store.record_history(&id, entry("RETURN 2", 2));
+    assert_eq!(store.load_database(&id).unwrap(), prefs);
+    let history = store.history(&id).unwrap();
+    assert_eq!(history[0].statement, "RETURN 2");
+    assert_eq!(history.len(), 2);
+    store.flush().unwrap();
+    assert_eq!(store.history(&id).unwrap(), history);
+}
+
+#[test]
+fn theme_and_layout_changes_do_not_undo_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    let theme_side = store.clone();
+    theme_side.update_app(|app| app.theme = ThemeChoice::Light);
+    store.update_app(|app| app.shell.sidebar.width = 300.);
+    theme_side.flush().unwrap();
+
+    let loaded = SettingsStore::at(dir.path()).load_app();
+    assert_eq!(loaded.theme, ThemeChoice::Light);
+    assert_eq!(loaded.shell.sidebar.width, 300.);
+}
+
+#[test]
+fn history_is_capped_and_values_need_the_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    assert!(!store.load_app().history_stores_values);
+
+    // Values off (the default): names kept, values dropped.
+    store.record_history(&id, entry("RETURN $n", 1));
+    store.flush().unwrap();
+    let first = &SettingsStore::at(dir.path()).history(&id).unwrap()[0];
+    assert_eq!(first.parameter_names, ["n"]);
+    assert_eq!(first.parameter_values, None);
+
+    // Over the cap, written in two saves: only the newest are kept.
+    store.update_app(|app| app.history_stores_values = true);
+    let total = MAX_HISTORY_PER_DATABASE + 20;
+    for i in 2..=total as u64 {
+        store.record_history(&id, entry(&format!("RETURN {i}"), i));
+        if i == 300 {
+            store.flush().unwrap();
+        }
+    }
+    store.flush().unwrap();
+    let history = SettingsStore::at(dir.path()).history(&id).unwrap();
+    assert_eq!(history.len(), MAX_HISTORY_PER_DATABASE);
+    assert_eq!(history[0].statement, format!("RETURN {total}"));
     assert_eq!(
-        warnings_mentioning(&recovery.moved_to.display().to_string()).len(),
-        1
+        history.last().unwrap().statement,
+        format!("RETURN {}", total - MAX_HISTORY_PER_DATABASE + 1)
+    );
+    assert_eq!(
+        history[0].parameter_values.as_deref(),
+        Some(
+            &[SavedParameter {
+                name: "n".into(),
+                value: Value::Integer(5)
+            }][..]
+        )
     );
 }
 
 #[test]
-fn an_api_key_added_to_the_file_is_never_read_or_written_back() {
+fn quotes_in_names_and_statements_are_values_not_cypher() {
     let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("it's \"here\".rl"), Some("a'b".into()));
     let store = SettingsStore::at(dir.path());
-    fs::write(
-        store.app_path(),
-        r#"{
-            "schema_version": 1,
-            "theme": "light",
-            "api_key": "sk-not-for-files",
-            "model": {"provider": "openai", "model": "m", "api_key": "sk-not-for-files"}
-        }"#,
-    )
-    .unwrap();
+    let mut prefs = DatabasePreferences::default();
+    prefs.saved_queries.push(SavedQuery {
+        name: "O'Brien's \"query\"".into(),
+        statement: "RETURN 'it''s' AS a, \"x\" AS b // '; MATCH (n) DETACH DELETE n".into(),
+        parameters: vec![SavedParameter {
+            name: "who's".into(),
+            value: Value::String("'); DROP".into()),
+        }],
+    });
+    let mut app = AppSettings::default();
+    app.push_recent(dir.path().join("O'Brien's.rl"));
+    store.save_app(&app);
+    store.save_database(&id, &prefs);
+    store.flush().unwrap();
 
-    let loaded = store.load_app().unwrap();
-    assert!(loaded.recovered.is_none());
-    assert_eq!(loaded.value.theme, ThemeChoice::Light);
-    assert!(!format!("{:?}", loaded.value).contains("sk-not-for-files"));
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(reopened.load_database(&id).unwrap(), prefs);
+    assert_eq!(reopened.load_app(), app);
+}
 
-    store.save_app(&loaded.value).unwrap();
-    let written = fs::read_to_string(store.app_path()).unwrap();
-    assert!(!written.contains("sk-not-for-files"), "{written}");
-    assert!(!written.contains("api_key"), "{written}");
+#[test]
+fn a_corrupt_store_is_moved_aside_and_defaults_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let garbage: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    fs::write(&path, &garbage).unwrap();
+
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.load_app(), AppSettings::default());
+    let notice = store.notice().expect("a notice");
+    let SettingsNotice::MovedAside { moved_to, .. } = &notice else {
+        panic!("{notice:?}");
+    };
+    assert!(!notice.saves_disabled());
+    assert_eq!(fs::read(moved_to).unwrap(), garbage);
+    let name = moved_to.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("settings.rl.corrupt-"), "{name}");
+    assert!(notice.message().contains(&*name), "{}", notice.message());
+
+    // Saving starts a new store, which the next launch reads.
+    store.update_app(|app| app.theme = ThemeChoice::Light);
+    store.flush().unwrap();
+    let next = SettingsStore::at(dir.path());
+    assert_eq!(next.load_app().theme, ThemeChoice::Light);
+    assert_eq!(next.notice(), None);
+}
+
+/// Builds a store as another build would, with the engine directly.
+fn write_raw_store(path: &Path, statements: &[&str]) {
+    let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+    let mut conn = db.connect().unwrap();
+    for statement in statements {
+        conn.query(statement).unwrap();
+    }
+}
+
+fn read_raw(path: &Path, statement: &str) -> Vec<Vec<relate::Value>> {
+    let db = relate::Database::open_read_only(path.to_str().unwrap()).unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query(statement).unwrap().rows
+}
+
+#[test]
+fn a_store_from_a_newer_app_is_left_byte_for_byte_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:SettingsSchema {version: 99})",
+            "CREATE (:AppSettings {theme: 'light', some_future_field: 1})",
+        ],
+    );
+    let before = fs::read(&path).unwrap();
+
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.load_app(), AppSettings::default());
+    assert_eq!(
+        store.notice(),
+        Some(SettingsNotice::NewerApp {
+            found: 99,
+            supported: SCHEMA_VERSION
+        })
+    );
+    store.update_app(|app| app.theme = ThemeChoice::Dark);
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    store.save_database(&id, &sample_preferences());
+    store.record_history(&id, entry("RETURN 1", 1));
+    assert!(matches!(
+        store.flush(),
+        Err(SettingsError::Unavailable(SettingsNotice::NewerApp { .. }))
+    ));
+    assert_eq!(
+        store.load_database(&id).unwrap(),
+        DatabasePreferences::default()
+    );
+    drop(store);
+
+    assert_eq!(fs::read(&path).unwrap(), before, "byte for byte");
+    assert_eq!(walk(dir.path()), [path]);
+}
+
+#[test]
+fn a_store_at_an_older_schema_version_is_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    // Version 0: no schema node, as an unversioned store.
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:AppSettings {theme: 'light', row_limit: 77})",
+            "CREATE (:Recent {path: '/data/a.rl', order: 0})",
+        ],
+    );
+
+    let store = SettingsStore::at(dir.path());
+    let app = store.load_app();
+    assert_eq!(store.notice(), None);
+    assert_eq!(app.theme, ThemeChoice::Light);
+    assert_eq!(app.default_guardrails.row_limit, 77);
+    assert_eq!(app.recents, [PathBuf::from("/data/a.rl")]);
+    drop(store);
+
+    let version = read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version");
+    assert_eq!(
+        version,
+        [[relate::Value::Int(SCHEMA_VERSION as i64)]],
+        "migrated to this build's version"
+    );
+}
+
+#[test]
+fn a_save_takes_the_lease_and_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let store = SettingsStore::at(dir.path());
+    store.update_app(|app| app.theme = ThemeChoice::Dark);
+    store.flush().unwrap();
+
+    // After the save, the lease is free: a reader and then a writer open it.
+    assert_eq!(
+        read_raw(&path, "MATCH (a:AppSettings) RETURN a.theme"),
+        [[relate::Value::String("dark".into())]]
+    );
+    drop(relate::Database::open(path.to_str().unwrap()).unwrap());
+
+    // Between saves, a second store reads what the first wrote.
+    let second = SettingsStore::at(dir.path());
+    assert_eq!(second.load_app().theme, ThemeChoice::Dark);
+    store.update_app(|app| app.theme = ThemeChoice::Light);
+    store.flush().unwrap();
+    assert_eq!(
+        SettingsStore::at(dir.path()).load_app().theme,
+        ThemeChoice::Light
+    );
+}
+
+/// Runs this test binary again as a child running `test`, with `mode` and the
+/// store path in [`CHILD_ENV`].
+fn child(test: &str, mode: &str, path: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD_ENV, format!("{mode}|{}", path.display()));
+    command
+}
+
+fn child_request() -> Option<(String, PathBuf)> {
+    let value = std::env::var(CHILD_ENV).ok()?;
+    let (mode, path) = value.split_once('|')?;
+    Some((mode.to_owned(), PathBuf::from(path)))
+}
+
+/// Child helper: reads the store and prints the theme, or holds its writer
+/// lease until standard input closes. Does nothing in a normal run.
+#[test]
+fn child_helper() {
+    let Some((mode, path)) = child_request() else {
+        return;
+    };
+    match mode.as_str() {
+        "read" => {
+            let store = SettingsStore::at(path.parent().unwrap());
+            println!(
+                "CHILD theme={:?} notice={:?}",
+                store.load_app().theme,
+                store.notice()
+            );
+        }
+        "hold" => {
+            let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+            println!("CHILD HELD");
+            std::io::stdout().flush().unwrap();
+            let mut rest = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut rest);
+            drop(db);
+        }
+        other => panic!("unknown child mode {other}"),
+    }
+}
+
+#[test]
+fn another_process_reads_between_saves_and_is_locked_out_while_held() {
+    if child_request().is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let store = SettingsStore::at(dir.path());
+    store.update_app(|app| app.theme = ThemeChoice::Light);
+    store.flush().unwrap();
+
+    // Another process reads the store between saves.
+    let output = child("child_helper", "read", &path).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("CHILD theme=Light notice=None"), "{text}");
+
+    // Another process holds the writer lease: a save retries, then stops, with
+    // the notice, and a new store runs on defaults.
+    let mut holder = child("child_helper", "hold", &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let line = lines.next().expect("the child printed").unwrap();
+        if line.contains("CHILD HELD") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the child did not take the lease"
+        );
+    }
+
+    let started = Instant::now();
+    store.update_app(|app| app.theme = ThemeChoice::Dark);
+    let err = store.flush().unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SettingsError::Unavailable(SettingsNotice::Locked { .. })
+        ),
+        "{err}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "it retried first"
+    );
+    let blocked = SettingsStore::at(dir.path());
+    assert_eq!(blocked.load_app().theme, ThemeChoice::Auto);
+    assert!(matches!(
+        blocked.notice(),
+        Some(SettingsNotice::Locked { .. })
+    ));
+
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    // The store as last saved, before the lease was taken.
+    assert_eq!(
+        SettingsStore::at(dir.path()).load_app().theme,
+        ThemeChoice::Light
+    );
 }
 
 #[test]
@@ -282,12 +667,14 @@ fn api_keys_go_through_secrets_not_settings() {
     secrets
         .set(key, &SecretValue::new("sk-kept-in-the-keychain"))
         .unwrap();
-    store.save_app(&app).unwrap();
+    store.save_app(&app);
+    store.flush().unwrap();
 
     for entry in walk(dir.path()) {
-        let text = fs::read_to_string(&entry).unwrap();
+        let bytes = fs::read(&entry).unwrap();
+        let needle = b"sk-kept-in-the-keychain";
         assert!(
-            !text.contains("sk-kept-in-the-keychain"),
+            !bytes.windows(needle.len()).any(|w| w == needle),
             "{}",
             entry.display()
         );
@@ -300,7 +687,7 @@ fn api_keys_go_through_secrets_not_settings() {
 
 /// What is in a folder: each file's path below it, its size and a hash of its bytes,
 /// in order. `None` when the folder does not exist. Only reads.
-fn snapshot(root: &std::path::Path) -> Option<Vec<(std::path::PathBuf, u64, u64)>> {
+fn snapshot(root: &Path) -> Option<Vec<(PathBuf, u64, u64)>> {
     use std::hash::{DefaultHasher, Hasher};
     if !root.exists() {
         return None;
@@ -335,14 +722,14 @@ fn an_override_folder_is_created_and_holds_everything_saved() {
     let mut app = AppSettings::default();
     app.shell.sidebar.width = 280.;
     app.push_recent(tmp.path().join("news.rl"));
-    store.save_app(&app).unwrap();
+    store.save_app(&app);
     let id = StoreIdentity::new(tmp.path().join("news.rl"), Some("store-1".into()));
-    store.save_database(&id, &sample_preferences()).unwrap();
+    store.save_database(&id, &sample_preferences());
+    store.flush().unwrap();
 
-    assert!(dir.join("settings.json").is_file());
-    assert!(store.database_path(&id).starts_with(&dir));
-    assert!(store.database_path(&id).is_file());
-    let loaded = store.load_app().unwrap().value;
+    assert_eq!(store.store_path(), dir.join(STORE_FILE));
+    assert_eq!(walk(&dir), [dir.join(STORE_FILE)]);
+    let loaded = SettingsStore::at(&dir).load_app();
     assert_eq!(loaded.shell.sidebar.width, 280.);
     assert_eq!(loaded.recents.len(), 1);
 
@@ -372,15 +759,26 @@ fn an_override_from_the_environment_or_a_relative_path_is_created() {
     assert!(!unused.exists());
 
     // A relative path is taken from the current folder.
-    let relative = std::path::Path::new("rel").join("settings");
+    let relative = Path::new("rel").join("settings");
     let (store, _) = SettingsStore::open_with(Some(&relative), None, tmp.path()).unwrap();
     assert_eq!(store.root(), tmp.path().join("rel").join("settings"));
-    store.save_app(&AppSettings::default()).unwrap();
+    // Saving what is already there writes nothing; a change is written.
+    store.save_app(&AppSettings::default());
+    store.flush().unwrap();
+    assert!(
+        !tmp.path()
+            .join("rel")
+            .join("settings")
+            .join(STORE_FILE)
+            .exists()
+    );
+    store.update_app(|app| app.theme = ThemeChoice::Light);
+    store.flush().unwrap();
     assert!(
         tmp.path()
             .join("rel")
             .join("settings")
-            .join("settings.json")
+            .join(STORE_FILE)
             .is_file()
     );
 }
@@ -395,7 +793,7 @@ fn an_override_that_names_a_file_is_refused() {
     assert_eq!(fs::read(&file).unwrap(), b"not a folder");
 }
 
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -405,5 +803,32 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             files.push(path);
         }
     }
+    files.sort();
     files
+}
+
+#[test]
+fn the_clock_is_not_needed_to_order_history() {
+    // Entries recorded in the same millisecond keep the order they were recorded.
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    let now = SystemTime::now();
+    for i in 0..3 {
+        store.record_history(
+            &id,
+            HistoryEntry {
+                at: now,
+                ..entry(&format!("RETURN {i}"), 0)
+            },
+        );
+    }
+    store.flush().unwrap();
+    let statements: Vec<_> = SettingsStore::at(dir.path())
+        .history(&id)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.statement)
+        .collect();
+    assert_eq!(statements, ["RETURN 2", "RETURN 1", "RETURN 0"]);
 }

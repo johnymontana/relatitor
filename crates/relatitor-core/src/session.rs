@@ -85,9 +85,9 @@ impl Session {
         Self::open_any(engine, location, config)
     }
 
-    /// Opens a store holding its writer lease. For edit mode only (ADR-0006,
-    /// ADR-0036), which comes in a later milestone.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Opens a store holding its writer lease. For edit mode (ADR-0006,
+    /// ADR-0036), which comes in a later milestone, and for the app's own
+    /// settings store, which takes the lease briefly for each save (ADR-0051).
     pub(crate) fn open_writer(
         engine: &dyn Engine,
         location: &Location,
@@ -97,12 +97,40 @@ impl Session {
         Self::open_any(engine, location, config)
     }
 
+    /// Creates a single-file `.rl` store that does not exist yet and opens it
+    /// holding its writer lease. [`Session::open_writer`] describes the store
+    /// first, which fails for a missing file; the engine creates the file
+    /// when it opens it for writing. For the settings store only (ADR-0051).
+    pub(crate) fn create_writer(
+        engine: &dyn Engine,
+        path: &std::path::Path,
+        safe_mode: bool,
+    ) -> Result<Self, SessionError> {
+        if path.exists() {
+            return Self::open_writer(engine, &Location::path(path), safe_mode);
+        }
+        let store = Store {
+            location: Location::path(path),
+            form: StoreForm::Bundle,
+            snapshot_format: None,
+            format_version: None,
+            bundle_version: None,
+            engine_version: engine.version().to_owned(),
+        };
+        let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
+        Self::start(engine, store, config)
+    }
+
     fn open_any(
         engine: &dyn Engine,
         location: &Location,
         config: OpenConfig,
     ) -> Result<Self, SessionError> {
         let store = engine.describe(location)?;
+        Self::start(engine, store, config)
+    }
+
+    fn start(engine: &dyn Engine, store: Store, config: OpenConfig) -> Result<Self, SessionError> {
         let opened = engine.open(&store, config)?;
         let (jobs, inbox) = mpsc::channel();
         let state = Arc::new(Mutex::new(WorkerState::default()));
@@ -151,6 +179,29 @@ impl Session {
     pub fn explain(&self, statement: impl Into<String>, params: Params) -> Pending<Explained> {
         let statement = statement.into();
         self.submit(move |engine, _| engine.explain(&statement, &params))
+    }
+
+    /// Runs `statements` in one transaction on the session's thread and
+    /// returns at once: all are committed, or none is. A read-only session
+    /// refuses it with [`SessionError::Unsupported`]. Crate-private: only the
+    /// settings store writes outside edit mode (ADR-0051).
+    pub(crate) fn run_in_transaction(
+        &self,
+        statements: Vec<(String, Params)>,
+        options: RunOptions,
+    ) -> Pending<()> {
+        if self.kind.is_read_only() {
+            let (reply, result) = mpsc::channel();
+            let _ = reply.send(Err(SessionError::Unsupported {
+                message: "a transaction that writes needs a writer session".into(),
+            }));
+            return Pending {
+                result,
+                cancel: CancelToken::new(),
+                done: None,
+            };
+        }
+        self.submit(move |engine, _| engine.run_in_transaction(&statements, &options))
     }
 
     fn submit<T: Send + 'static>(
@@ -378,6 +429,80 @@ mod tests {
             .wait()
             .unwrap();
         assert_eq!(count.rows, [[Value::Integer(1)]]);
+    }
+
+    fn count_things(session: &Session) -> Value {
+        session
+            .run(
+                "MATCH (t:Thing) RETURN count(t) AS n",
+                Params::new(),
+                RunOptions::unguarded(),
+            )
+            .wait()
+            .unwrap()
+            .rows[0][0]
+            .clone()
+    }
+
+    #[test]
+    fn a_transaction_commits_every_statement_or_none() {
+        let session = Session::open_writer(&RelateEngine, &Location::Memory, false).unwrap();
+        let create = |name: &str| {
+            (
+                "CREATE (:Thing {name: $name})".to_owned(),
+                Params::from([("name".to_owned(), Value::String(name.into()))]),
+            )
+        };
+        session
+            .run_in_transaction(vec![create("a"), create("b")], RunOptions::unguarded())
+            .wait()
+            .unwrap();
+        assert_eq!(count_things(&session), Value::Integer(2));
+
+        let failing = ("RETURN 1 / 0 AS boom".to_owned(), Params::new());
+        let err = session
+            .run_in_transaction(vec![create("c"), failing], RunOptions::unguarded())
+            .wait()
+            .unwrap_err();
+        assert!(!matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+        assert_eq!(count_things(&session), Value::Integer(2), "rolled back");
+    }
+
+    #[test]
+    fn a_read_only_session_refuses_a_transaction() {
+        let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+        let err = session
+            .run_in_transaction(
+                vec![("CREATE (:Thing)".to_owned(), Params::new())],
+                RunOptions::unguarded(),
+            )
+            .wait()
+            .unwrap_err();
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_missing_bundle_is_created_by_its_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.rl");
+        assert!(matches!(
+            Session::open_writer(&RelateEngine, &Location::path(&path), false),
+            Err(SessionError::NotFound { .. })
+        ));
+        let session = Session::create_writer(&RelateEngine, &path, false).unwrap();
+        assert_eq!(session.kind(), SessionKind::Writer);
+        session
+            .run_in_transaction(
+                vec![("CREATE (:Thing)".to_owned(), Params::new())],
+                RunOptions::unguarded(),
+            )
+            .wait()
+            .unwrap();
+        drop(session);
+        assert!(path.is_file());
+        let snapshot = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+        assert_eq!(snapshot.store().form, StoreForm::Bundle);
+        assert_eq!(count_things(&snapshot), Value::Integer(1));
     }
 
     #[test]

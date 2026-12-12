@@ -9,7 +9,8 @@ use crate::shell::ShellLayout;
 /// How many recently opened databases are remembered.
 pub const MAX_RECENTS: usize = 20;
 
-/// The app's own settings. Stored in `settings.json` in the platform config folder.
+/// The app's own settings. Stored in the settings store, `settings.rl` in the
+/// settings folder (ADR-0051).
 ///
 /// Nothing here can hold a secret. The model provider and model name are kept, but the
 /// API key lives in the system keychain behind [`Secrets`](super::Secrets) (ADR-0034).
@@ -26,9 +27,11 @@ pub struct AppSettings {
     pub default_guardrails: Guardrails,
     /// The chosen model provider and model, if any. Never the key (ADR-0034).
     pub model: Option<ModelChoice>,
-    /// Where the main window was and how wide its panels are (issue #11). A file
-    /// written before this field existed loads with the default layout.
+    /// Where the main window was and how wide its panels are (issue #11).
     pub shell: ShellLayout,
+    /// Whether query history keeps parameter values as well as their names.
+    /// Off by default: values can be personal data.
+    pub history_stores_values: bool,
 }
 
 impl AppSettings {
@@ -177,46 +180,14 @@ mod tests {
     }
 
     #[test]
-    fn theme_and_provider_names_are_stable() {
-        assert_eq!(
-            serde_json::to_string(&ThemeChoice::Dark).unwrap(),
-            "\"dark\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ModelProvider::OpenAi).unwrap(),
-            "\"openai\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ModelProvider::Anthropic).unwrap(),
-            "\"anthropic\""
-        );
-        for p in [ModelProvider::Anthropic, ModelProvider::OpenAi] {
-            assert_eq!(
-                serde_json::to_string(&p).unwrap(),
-                format!("\"{}\"", p.as_str())
-            );
-        }
+    fn provider_names_are_stable() {
+        // Keychain entries are named after these (ADR-0034).
+        assert_eq!(ModelProvider::Anthropic.as_str(), "anthropic");
+        assert_eq!(ModelProvider::OpenAi.as_str(), "openai");
     }
 
     #[test]
-    fn missing_fields_take_defaults() {
-        let s: AppSettings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
-        assert_eq!(s.theme, ThemeChoice::Light);
-        assert_eq!(s.default_guardrails, Guardrails::default());
-        assert_eq!(s.shell, ShellLayout::default());
-    }
-
-    #[test]
-    fn the_shell_layout_is_kept_beside_the_other_settings() {
-        let s: AppSettings = serde_json::from_str(
-            r#"{"theme": "dark", "shell": {"inspector": {"width": 333, "collapsed": true}}}"#,
-        )
-        .unwrap();
-        assert_eq!(s.theme, ThemeChoice::Dark);
-        assert_eq!(s.shell.inspector.width, 333.);
-        assert!(s.shell.inspector.collapsed);
-        assert_eq!(s.shell.sidebar, ShellLayout::default().sidebar);
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["shell"]["inspector"]["width"], 333.0);
+    fn history_keeps_no_values_by_default() {
+        assert!(!AppSettings::default().history_stores_values);
     }
 }

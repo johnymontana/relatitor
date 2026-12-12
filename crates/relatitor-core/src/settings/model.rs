@@ -1,0 +1,953 @@
+//! The settings graph: every statement the settings store runs, and the
+//! conversions between settings types and statement parameters and rows.
+//!
+//! Every statement is a constant. Values always travel as parameters; no text
+//! is built from a value. The model is described in the module documentation
+//! of [`crate::settings`].
+
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
+use super::database::{
+    AiDataSwitches, ColourSlot, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome,
+    LabelStyle, Lens, LensChoices, PropertyRef, RelationshipStyle, SavedParameter, SavedQuery,
+    StoreIdentity, TimeGrain,
+};
+use crate::result::Value;
+use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
+use crate::shell::{PanelState, Rect, ShellLayout, WindowPlacement};
+
+/// One statement and its parameters.
+pub(super) type Statement = (String, Params);
+
+/// How every settings statement runs: no row limit, no safe mode, and a
+/// timeout long enough for any settings store, so that a fault cannot hang
+/// the writer thread.
+pub(super) fn run_options() -> RunOptions {
+    RunOptions {
+        timeout: Some(Duration::from_secs(30)),
+        row_limit: None,
+        safe_mode: false,
+        namespace: Namespace::Data,
+    }
+}
+
+/// Runs a read and returns its rows.
+pub(super) trait Rows {
+    fn rows(&self, statement: &str, params: Params) -> Result<Vec<Vec<Value>>, SessionError>;
+}
+
+impl Rows for Session {
+    fn rows(&self, statement: &str, params: Params) -> Result<Vec<Vec<Value>>, SessionError> {
+        self.run(statement, params, run_options())
+            .wait()
+            .map(|result| result.rows)
+    }
+}
+
+// --- The schema version -------------------------------------------------------
+
+pub(super) const READ_VERSION: &str = "MATCH (s:SettingsSchema) RETURN s.version AS version";
+pub(super) const SET_VERSION: &str = "MERGE (s:SettingsSchema) SET s.version = $version";
+
+/// The store's schema version: 0 for a store with no schema node, such as a
+/// new one.
+pub(super) fn read_version(session: &dyn Rows) -> Result<u64, SessionError> {
+    let rows = session.rows(READ_VERSION, Params::new())?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| int(row.first()?))
+        .map(|version| u64::try_from(version).unwrap_or(0))
+        .max()
+        .unwrap_or(0))
+}
+
+pub(super) fn set_version(version: u64) -> Statement {
+    statement(
+        SET_VERSION,
+        [(
+            "version",
+            Value::Integer(i64::try_from(version).unwrap_or(i64::MAX)),
+        )],
+    )
+}
+
+// --- App settings -------------------------------------------------------------
+
+const READ_APP: &str = "MATCH (a:AppSettings) RETURN a.theme, a.timeout_secs, a.safe_mode, \
+     a.row_limit, a.model_provider, a.model_name, a.history_stores_values, a.window_x, \
+     a.window_y, a.window_width, a.window_height, a.window_maximized, a.sidebar_width, \
+     a.sidebar_collapsed, a.inspector_width, a.inspector_collapsed LIMIT 1";
+const READ_RECENTS: &str = "MATCH (r:Recent) RETURN r.path ORDER BY r.order";
+const READ_WATCHED: &str = "MATCH (w:WatchedFolder) RETURN w.path ORDER BY w.order";
+
+const DELETE_APP: &str = "MATCH (a:AppSettings) DETACH DELETE a";
+const DELETE_RECENTS: &str = "MATCH (r:Recent) DETACH DELETE r";
+const DELETE_WATCHED: &str = "MATCH (w:WatchedFolder) DETACH DELETE w";
+const CREATE_APP: &str = "CREATE (:AppSettings {theme: $theme, timeout_secs: $timeout_secs, \
+     safe_mode: $safe_mode, row_limit: $row_limit, model_provider: $model_provider, \
+     model_name: $model_name, history_stores_values: $history_stores_values, \
+     window_x: $window_x, window_y: $window_y, window_width: $window_width, \
+     window_height: $window_height, window_maximized: $window_maximized, \
+     sidebar_width: $sidebar_width, sidebar_collapsed: $sidebar_collapsed, \
+     inspector_width: $inspector_width, inspector_collapsed: $inspector_collapsed})";
+const CREATE_RECENTS: &str =
+    "UNWIND $items AS item CREATE (:Recent {path: item.path, order: item.order})";
+const CREATE_WATCHED: &str =
+    "UNWIND $items AS item CREATE (:WatchedFolder {path: item.path, order: item.order})";
+
+/// The app settings in the store, or defaults where nothing was saved.
+pub(super) fn read_app(session: &dyn Rows) -> Result<AppSettings, SessionError> {
+    let mut app = AppSettings::default();
+    if let Some(row) = session.rows(READ_APP, Params::new())?.first() {
+        let at = |i: usize| row.get(i).unwrap_or(&Value::Null);
+        app.theme = text(at(0))
+            .and_then(|name| theme_from_name(&name))
+            .unwrap_or_default();
+        let defaults = Guardrails::default();
+        app.default_guardrails = Guardrails {
+            timeout_secs: int(at(1))
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(defaults.timeout_secs),
+            safe_mode: boolean(at(2)).unwrap_or(defaults.safe_mode),
+            row_limit: int(at(3))
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(defaults.row_limit),
+        };
+        app.model = match (
+            text(at(4)).and_then(|name| provider_from_name(&name)),
+            text(at(5)),
+        ) {
+            (Some(provider), Some(model)) => Some(ModelChoice { provider, model }),
+            _ => None,
+        };
+        app.history_stores_values = boolean(at(6)).unwrap_or(false);
+        let mut shell = ShellLayout::default();
+        if let (Some(x), Some(y), Some(width), Some(height)) =
+            (float(at(7)), float(at(8)), float(at(9)), float(at(10)))
+        {
+            shell.window = Some(WindowPlacement {
+                bounds: Rect::new(x as f32, y as f32, width as f32, height as f32),
+                maximized: boolean(at(11)).unwrap_or(false),
+            });
+        }
+        shell.sidebar = panel(at(12), at(13), shell.sidebar);
+        shell.inspector = panel(at(14), at(15), shell.inspector);
+        app.shell = shell;
+    }
+    app.recents = paths(session.rows(READ_RECENTS, Params::new())?);
+    app.watched_folders = paths(session.rows(READ_WATCHED, Params::new())?);
+    Ok(app)
+}
+
+fn panel(width: &Value, collapsed: &Value, default: PanelState) -> PanelState {
+    PanelState {
+        width: float(width).map_or(default.width, |w| w as f32),
+        collapsed: boolean(collapsed).unwrap_or(default.collapsed),
+    }
+}
+
+fn paths(rows: Vec<Vec<Value>>) -> Vec<PathBuf> {
+    rows.iter()
+        .filter_map(|row| text(row.first()?))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// The statements that replace the app settings in the store.
+pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
+    let window = app.shell.window;
+    let window_value = |part: fn(&WindowPlacement) -> f32| {
+        window.map_or(Value::Null, |w| Value::Float(f64::from(part(&w))))
+    };
+    let (provider, model) = match &app.model {
+        Some(choice) => (
+            Value::String(choice.provider.as_str().into()),
+            Value::String(choice.model.clone()),
+        ),
+        None => (Value::Null, Value::Null),
+    };
+    let guardrails = app.default_guardrails;
+    vec![
+        statement(DELETE_APP, []),
+        statement(DELETE_RECENTS, []),
+        statement(DELETE_WATCHED, []),
+        statement(
+            CREATE_APP,
+            [
+                ("theme", Value::String(theme_name(app.theme).into())),
+                (
+                    "timeout_secs",
+                    Value::Integer(i64::from(guardrails.timeout_secs)),
+                ),
+                ("safe_mode", Value::Boolean(guardrails.safe_mode)),
+                ("row_limit", Value::Integer(i64::from(guardrails.row_limit))),
+                ("model_provider", provider),
+                ("model_name", model),
+                (
+                    "history_stores_values",
+                    Value::Boolean(app.history_stores_values),
+                ),
+                ("window_x", window_value(|w| w.bounds.x)),
+                ("window_y", window_value(|w| w.bounds.y)),
+                ("window_width", window_value(|w| w.bounds.width)),
+                ("window_height", window_value(|w| w.bounds.height)),
+                (
+                    "window_maximized",
+                    window.map_or(Value::Null, |w| Value::Boolean(w.maximized)),
+                ),
+                (
+                    "sidebar_width",
+                    Value::Float(f64::from(app.shell.sidebar.width)),
+                ),
+                (
+                    "sidebar_collapsed",
+                    Value::Boolean(app.shell.sidebar.collapsed),
+                ),
+                (
+                    "inspector_width",
+                    Value::Float(f64::from(app.shell.inspector.width)),
+                ),
+                (
+                    "inspector_collapsed",
+                    Value::Boolean(app.shell.inspector.collapsed),
+                ),
+            ],
+        ),
+        statement(CREATE_RECENTS, [("items", ordered_paths(&app.recents))]),
+        statement(
+            CREATE_WATCHED,
+            [("items", ordered_paths(&app.watched_folders))],
+        ),
+    ]
+}
+
+fn ordered_paths(paths: &[PathBuf]) -> Value {
+    Value::List(
+        paths
+            .iter()
+            .enumerate()
+            .map(|(order, path)| {
+                map([
+                    ("path", path_value(path)),
+                    ("order", Value::Integer(order as i64)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+// --- One database's preferences -----------------------------------------------
+
+const READ_DATABASE: &str = "MATCH (d:Database {key: $key}) RETURN d.path, d.store_id, \
+     d.embedding_model, d.document_label, d.chunk_label, d.chunk_to_document, d.next_chunk, \
+     d.chunk_to_entity LIMIT 1";
+const READ_LABEL_COLOURS: &str =
+    "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR]->(c:LabelColour) RETURN c.label, c.slot";
+const READ_LABEL_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_STYLE]->(s:LabelStyle) \
+     RETURN s.label, s.caption, s.size_by, s.colour_by";
+const READ_RELATIONSHIP_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_RELATIONSHIP_STYLE]->\
+     (s:RelationshipStyle) RETURN s.type, s.caption, s.width_by";
+const READ_SAVED_QUERIES: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->(q:SavedQuery) \
+     RETURN q.order, q.name, q.statement ORDER BY q.order";
+const READ_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
+     (q:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) \
+     RETURN q.order, p.name, p.value_json ORDER BY q.order, p.order";
+const READ_LENSES: &str = "MATCH (:Database {key: $key})-[:HAS_LENSES]->(l:Lenses) \
+     RETURN l.last_lens, l.map_point_label, l.map_point_property, l.time_date_label, \
+     l.time_date_property, l.time_grain, l.vectors_label, l.vectors_property, \
+     l.vectors_colour_by LIMIT 1";
+const READ_AI_DATA: &str = "MATCH (:Database {key: $key})-[:HAS_AI_DATA]->(a:AiData) \
+     RETURN a.sample_values, a.result_rows LIMIT 1";
+
+const MERGE_DATABASE: &str = "MERGE (d:Database {key: $key}) SET d.path = $path, \
+     d.store_id = $store_id";
+const SET_DATABASE_FIELDS: &str = "MATCH (d:Database {key: $key}) SET \
+     d.embedding_model = $embedding_model, d.document_label = $document_label, \
+     d.chunk_label = $chunk_label, d.chunk_to_document = $chunk_to_document, \
+     d.next_chunk = $next_chunk, d.chunk_to_entity = $chunk_to_entity";
+const DELETE_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
+     (:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) DETACH DELETE p";
+const DELETE_PREFERENCES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR|\
+     HAS_LABEL_STYLE|HAS_RELATIONSHIP_STYLE|HAS_SAVED_QUERY|HAS_LENSES|HAS_AI_DATA]->(n) \
+     DETACH DELETE n";
+const CREATE_LABEL_COLOURS: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
+     CREATE (d)-[:HAS_LABEL_COLOUR]->(:LabelColour {label: item.label, slot: item.slot})";
+const CREATE_LABEL_STYLES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
+     CREATE (d)-[:HAS_LABEL_STYLE]->(:LabelStyle {label: item.label, caption: item.caption, \
+     size_by: item.size_by, colour_by: item.colour_by})";
+const CREATE_RELATIONSHIP_STYLES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
+     CREATE (d)-[:HAS_RELATIONSHIP_STYLE]->(:RelationshipStyle {type: item.type, \
+     caption: item.caption, width_by: item.width_by})";
+const CREATE_SAVED_QUERIES: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
+     CREATE (d)-[:HAS_SAVED_QUERY]->(q:SavedQuery {name: item.name, \
+     statement: item.statement, order: item.order}) \
+     WITH q, item UNWIND item.parameters AS parameter \
+     CREATE (q)-[:HAS_PARAMETER]->(:SavedParameter {name: parameter.name, \
+     value_json: parameter.value_json, order: parameter.order})";
+const CREATE_LENSES: &str = "MATCH (d:Database {key: $key}) CREATE (d)-[:HAS_LENSES]->(:Lenses {\
+     last_lens: $last_lens, map_point_label: $map_point_label, \
+     map_point_property: $map_point_property, time_date_label: $time_date_label, \
+     time_date_property: $time_date_property, time_grain: $time_grain, \
+     vectors_label: $vectors_label, vectors_property: $vectors_property, \
+     vectors_colour_by: $vectors_colour_by})";
+const CREATE_AI_DATA: &str = "MATCH (d:Database {key: $key}) CREATE (d)-[:HAS_AI_DATA]->\
+     (:AiData {sample_values: $sample_values, result_rows: $result_rows})";
+
+/// Whether a saved `Database` node belongs to `id`. Two identities can share a
+/// key only through a hash collision; the other store's data is not used.
+fn same_store(id: &StoreIdentity, path: &Value, store_id: &Value) -> bool {
+    text(path).as_deref() == Some(&*id.path.to_string_lossy()) && text(store_id) == id.store_id
+}
+
+/// The preferences saved for `id`, or defaults if none were.
+pub(super) fn read_database(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+) -> Result<DatabasePreferences, SessionError> {
+    let key = || key_params(id);
+    let rows = session.rows(READ_DATABASE, key())?;
+    let Some(row) = rows.first() else {
+        return Ok(DatabasePreferences::default());
+    };
+    let at = |i: usize| row.get(i).unwrap_or(&Value::Null);
+    if !same_store(id, at(0), at(1)) {
+        log::warn!(
+            "settings: saved preferences for key {} belong to another store; using defaults",
+            id.key()
+        );
+        return Ok(DatabasePreferences::default());
+    }
+    let mut prefs = DatabasePreferences {
+        embedding_model: text(at(2)),
+        ..DatabasePreferences::default()
+    };
+    if let (
+        Some(document_label),
+        Some(chunk_label),
+        Some(chunk_to_document),
+        Some(next_chunk),
+        Some(chunk_to_entity),
+    ) = (
+        text(at(3)),
+        text(at(4)),
+        text(at(5)),
+        text(at(6)),
+        text(at(7)),
+    ) {
+        prefs.document_mapping = Some(DocumentMapping {
+            document_label,
+            chunk_label,
+            chunk_to_document,
+            next_chunk,
+            chunk_to_entity,
+        });
+    }
+
+    prefs.label_colours = session
+        .rows(READ_LABEL_COLOURS, key())?
+        .iter()
+        .filter_map(|row| {
+            let label = text(row.first()?)?;
+            let slot = int(row.get(1)?).and_then(|n| u8::try_from(n).ok())?;
+            Some((label, ColourSlot::new(slot)?))
+        })
+        .collect();
+
+    for row in session.rows(READ_LABEL_STYLES, key())? {
+        let Some(label) = row.first().and_then(text) else {
+            continue;
+        };
+        let field = |i: usize| row.get(i).and_then(text);
+        prefs.graph_style.labels.insert(
+            label,
+            LabelStyle {
+                caption: field(1),
+                size_by: field(2),
+                colour_by: field(3),
+            },
+        );
+    }
+    for row in session.rows(READ_RELATIONSHIP_STYLES, key())? {
+        let Some(rel_type) = row.first().and_then(text) else {
+            continue;
+        };
+        let field = |i: usize| row.get(i).and_then(text);
+        prefs.graph_style.relationships.insert(
+            rel_type,
+            RelationshipStyle {
+                caption: field(1),
+                width_by: field(2),
+            },
+        );
+    }
+
+    let mut orders = Vec::new();
+    for row in session.rows(READ_SAVED_QUERIES, key())? {
+        let (Some(order), Some(name), Some(statement)) = (
+            row.first().and_then(int),
+            row.get(1).and_then(text),
+            row.get(2).and_then(text),
+        ) else {
+            continue;
+        };
+        orders.push(order);
+        prefs.saved_queries.push(SavedQuery {
+            name,
+            statement,
+            parameters: Vec::new(),
+        });
+    }
+    for row in session.rows(READ_SAVED_PARAMETERS, key())? {
+        let (Some(order), Some(name), Some(json)) = (
+            row.first().and_then(int),
+            row.get(1).and_then(text),
+            row.get(2).and_then(text),
+        ) else {
+            continue;
+        };
+        let Some(index) = orders.iter().position(|o| *o == order) else {
+            continue;
+        };
+        match serde_json::from_str::<Value>(&json) {
+            Ok(value) => prefs.saved_queries[index]
+                .parameters
+                .push(SavedParameter { name, value }),
+            Err(err) => log::warn!("settings: a saved parameter could not be read: {err}"),
+        }
+    }
+
+    if let Some(row) = session.rows(READ_LENSES, key())?.first() {
+        let field = |i: usize| row.get(i).and_then(text);
+        let property = |label: usize, property: usize| match (field(label), field(property)) {
+            (Some(label), Some(property)) => Some(PropertyRef { label, property }),
+            _ => None,
+        };
+        prefs.lenses = LensChoices {
+            last_lens: field(0).and_then(|name| lens_from_name(&name)),
+            map_point: property(1, 2),
+            time_date: property(3, 4),
+            time_grain: field(5).and_then(|name| grain_from_name(&name)),
+            vectors_property: property(6, 7),
+            vectors_colour_by: field(8),
+        };
+    }
+    if let Some(row) = session.rows(READ_AI_DATA, key())?.first() {
+        prefs.ai_data = AiDataSwitches {
+            sample_values: row.first().and_then(boolean).unwrap_or(false),
+            result_rows: row.get(1).and_then(boolean).unwrap_or(false),
+        };
+    }
+    Ok(prefs)
+}
+
+/// The statements that replace one database's preferences. Its history is
+/// kept.
+pub(super) fn database_statements(
+    id: &StoreIdentity,
+    prefs: &DatabasePreferences,
+) -> Vec<Statement> {
+    let key = || ("key", Value::String(id.key()));
+    let with_items =
+        |text: &str, items: Vec<Value>| statement(text, [key(), ("items", Value::List(items))]);
+    let mapping = prefs.document_mapping.as_ref();
+    let mapping_field =
+        |part: fn(&DocumentMapping) -> &String| optional(mapping.map(|m| part(m).clone()));
+    let lenses = &prefs.lenses;
+    let property = |p: &Option<PropertyRef>, part: fn(&PropertyRef) -> &String| {
+        optional(p.as_ref().map(|p| part(p).clone()))
+    };
+
+    let mut statements = merge_database(id);
+    statements.push(statement(
+        SET_DATABASE_FIELDS,
+        [
+            key(),
+            ("embedding_model", optional(prefs.embedding_model.clone())),
+            ("document_label", mapping_field(|m| &m.document_label)),
+            ("chunk_label", mapping_field(|m| &m.chunk_label)),
+            ("chunk_to_document", mapping_field(|m| &m.chunk_to_document)),
+            ("next_chunk", mapping_field(|m| &m.next_chunk)),
+            ("chunk_to_entity", mapping_field(|m| &m.chunk_to_entity)),
+        ],
+    ));
+    statements.push(statement(DELETE_SAVED_PARAMETERS, [key()]));
+    statements.push(statement(DELETE_PREFERENCES, [key()]));
+    statements.push(with_items(
+        CREATE_LABEL_COLOURS,
+        prefs
+            .label_colours
+            .iter()
+            .map(|(label, slot)| {
+                map([
+                    ("label", Value::String(label.into())),
+                    ("slot", Value::Integer(i64::from(slot.index()))),
+                ])
+            })
+            .collect(),
+    ));
+    statements.push(with_items(
+        CREATE_LABEL_STYLES,
+        prefs
+            .graph_style
+            .labels
+            .iter()
+            .map(|(label, style)| {
+                map([
+                    ("label", Value::String(label.clone())),
+                    ("caption", optional(style.caption.clone())),
+                    ("size_by", optional(style.size_by.clone())),
+                    ("colour_by", optional(style.colour_by.clone())),
+                ])
+            })
+            .collect(),
+    ));
+    statements.push(with_items(
+        CREATE_RELATIONSHIP_STYLES,
+        prefs
+            .graph_style
+            .relationships
+            .iter()
+            .map(|(rel_type, style)| {
+                map([
+                    ("type", Value::String(rel_type.clone())),
+                    ("caption", optional(style.caption.clone())),
+                    ("width_by", optional(style.width_by.clone())),
+                ])
+            })
+            .collect(),
+    ));
+    statements.push(with_items(
+        CREATE_SAVED_QUERIES,
+        prefs
+            .saved_queries
+            .iter()
+            .enumerate()
+            .map(|(order, query)| {
+                let parameters = query
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(order, parameter)| {
+                        map([
+                            ("name", Value::String(parameter.name.clone())),
+                            ("value_json", Value::String(value_json(&parameter.value))),
+                            ("order", Value::Integer(order as i64)),
+                        ])
+                    })
+                    .collect();
+                map([
+                    ("name", Value::String(query.name.clone())),
+                    ("statement", Value::String(query.statement.clone())),
+                    ("order", Value::Integer(order as i64)),
+                    ("parameters", Value::List(parameters)),
+                ])
+            })
+            .collect(),
+    ));
+    statements.push(statement(
+        CREATE_LENSES,
+        [
+            key(),
+            (
+                "last_lens",
+                optional(lenses.last_lens.map(|l| lens_name(l).to_owned())),
+            ),
+            ("map_point_label", property(&lenses.map_point, |p| &p.label)),
+            (
+                "map_point_property",
+                property(&lenses.map_point, |p| &p.property),
+            ),
+            ("time_date_label", property(&lenses.time_date, |p| &p.label)),
+            (
+                "time_date_property",
+                property(&lenses.time_date, |p| &p.property),
+            ),
+            (
+                "time_grain",
+                optional(lenses.time_grain.map(|g| grain_name(g).to_owned())),
+            ),
+            (
+                "vectors_label",
+                property(&lenses.vectors_property, |p| &p.label),
+            ),
+            (
+                "vectors_property",
+                property(&lenses.vectors_property, |p| &p.property),
+            ),
+            (
+                "vectors_colour_by",
+                optional(lenses.vectors_colour_by.clone()),
+            ),
+        ],
+    ));
+    statements.push(statement(
+        CREATE_AI_DATA,
+        [
+            key(),
+            ("sample_values", Value::Boolean(prefs.ai_data.sample_values)),
+            ("result_rows", Value::Boolean(prefs.ai_data.result_rows)),
+        ],
+    ));
+    statements
+}
+
+fn merge_database(id: &StoreIdentity) -> Vec<Statement> {
+    vec![statement(
+        MERGE_DATABASE,
+        [
+            ("key", Value::String(id.key())),
+            ("path", path_value(&id.path)),
+            ("store_id", optional(id.store_id.clone())),
+        ],
+    )]
+}
+
+// --- History ------------------------------------------------------------------
+
+const READ_HISTORY: &str = "MATCH (d:Database {key: $key})-[:HAS_HISTORY]->(h:HistoryEntry) \
+     RETURN d.path, d.store_id, h.statement, h.at_ms, h.duration_ms, h.rows, h.outcome, \
+     h.error, h.parameter_names, h.parameter_values_json ORDER BY h.seq DESC";
+pub(super) const READ_LAST_HISTORY_SEQ: &str = "MATCH (d:Database {key: $key}) \
+     OPTIONAL MATCH (d)-[:HAS_HISTORY]->(h:HistoryEntry) RETURN max(h.seq)";
+const CREATE_HISTORY: &str = "MATCH (d:Database {key: $key}) UNWIND $items AS item \
+     CREATE (d)-[:HAS_HISTORY]->(:HistoryEntry {seq: item.seq, statement: item.statement, \
+     at_ms: item.at_ms, duration_ms: item.duration_ms, rows: item.rows, \
+     outcome: item.outcome, error: item.error, parameter_names: item.parameter_names, \
+     parameter_values_json: item.parameter_values_json})";
+const TRIM_HISTORY: &str = "MATCH (:Database {key: $key})-[:HAS_HISTORY]->(h:HistoryEntry) \
+     WITH h ORDER BY h.seq DESC SKIP $keep DETACH DELETE h";
+
+/// The highest history sequence number saved for `id`, or 0.
+pub(super) fn read_last_history_seq(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+) -> Result<i64, SessionError> {
+    let rows = session.rows(READ_LAST_HISTORY_SEQ, key_params(id))?;
+    Ok(rows.first().and_then(|row| int(row.first()?)).unwrap_or(0))
+}
+
+/// The statements that append `entries` for `id`, numbered from `first_seq`,
+/// and then keep only the newest `keep`.
+pub(super) fn history_statements(
+    id: &StoreIdentity,
+    entries: &[HistoryEntry],
+    first_seq: i64,
+    keep: usize,
+) -> Vec<Statement> {
+    let items = entries
+        .iter()
+        .zip(first_seq..)
+        .map(|(entry, seq)| {
+            let (outcome, error) = outcome_name(&entry.outcome);
+            map([
+                ("seq", Value::Integer(seq)),
+                ("statement", Value::String(entry.statement.clone())),
+                ("at_ms", Value::Integer(millis_since_epoch(entry.at))),
+                (
+                    "duration_ms",
+                    Value::Integer(i64::try_from(entry.duration.as_millis()).unwrap_or(i64::MAX)),
+                ),
+                (
+                    "rows",
+                    entry.rows.map_or(Value::Null, |rows| {
+                        Value::Integer(i64::try_from(rows).unwrap_or(i64::MAX))
+                    }),
+                ),
+                ("outcome", Value::String(outcome.into())),
+                ("error", optional(error)),
+                (
+                    "parameter_names",
+                    Value::List(
+                        entry
+                            .parameter_names
+                            .iter()
+                            .map(|name| Value::String(name.clone()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "parameter_values_json",
+                    entry
+                        .parameter_values
+                        .as_ref()
+                        .map_or(Value::Null, |values| {
+                            Value::String(serde_json::to_string(values).unwrap_or_default())
+                        }),
+                ),
+            ])
+        })
+        .collect();
+    let mut statements = merge_database(id);
+    statements.push(statement(
+        CREATE_HISTORY,
+        [
+            ("key", Value::String(id.key())),
+            ("items", Value::List(items)),
+        ],
+    ));
+    statements.push(statement(
+        TRIM_HISTORY,
+        [
+            ("key", Value::String(id.key())),
+            ("keep", Value::Integer(keep as i64)),
+        ],
+    ));
+    statements
+}
+
+/// The history saved for `id`, newest first.
+pub(super) fn read_history(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+) -> Result<Vec<HistoryEntry>, SessionError> {
+    let mut entries = Vec::new();
+    for row in session.rows(READ_HISTORY, key_params(id))? {
+        let at = |i: usize| row.get(i).unwrap_or(&Value::Null);
+        if !same_store(id, at(0), at(1)) {
+            return Ok(Vec::new());
+        }
+        let Some(statement) = text(at(2)) else {
+            continue;
+        };
+        let outcome = match text(at(6)).as_deref() {
+            Some("failed") => HistoryOutcome::Failed {
+                message: text(at(7)).unwrap_or_default(),
+            },
+            Some("cancelled") => HistoryOutcome::Cancelled,
+            Some("timed_out") => HistoryOutcome::TimedOut,
+            _ => HistoryOutcome::Succeeded,
+        };
+        let parameter_names = match at(8) {
+            Value::List(names) => names.iter().filter_map(text).collect(),
+            _ => Vec::new(),
+        };
+        let parameter_values = text(at(9)).and_then(|json| {
+            serde_json::from_str::<Vec<SavedParameter>>(&json)
+                .map_err(|err| log::warn!("settings: history values could not be read: {err}"))
+                .ok()
+        });
+        entries.push(HistoryEntry {
+            statement,
+            at: time_from_millis(int(at(3)).unwrap_or(0)),
+            duration: Duration::from_millis(int(at(4)).map_or(0, |ms| ms.max(0) as u64)),
+            rows: int(at(5)).and_then(|rows| u64::try_from(rows).ok()),
+            outcome,
+            parameter_names,
+            parameter_values,
+        });
+    }
+    Ok(entries)
+}
+
+// --- Names and values ---------------------------------------------------------
+
+fn statement<const N: usize>(text: &str, params: [(&str, Value); N]) -> Statement {
+    (
+        text.to_owned(),
+        params
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn key_params(id: &StoreIdentity) -> Params {
+    Params::from([("key".to_owned(), Value::String(id.key()))])
+}
+
+fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Map(
+        entries
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn optional(text: Option<String>) -> Value {
+    text.map_or(Value::Null, Value::String)
+}
+
+/// Paths are stored as text. A path that is not valid Unicode is stored with
+/// its invalid parts replaced, so it may not be found again; the engine needs
+/// UTF-8 paths to open a store anyway.
+fn path_value(path: &std::path::Path) -> Value {
+    Value::String(path.to_string_lossy().into_owned())
+}
+
+/// A typed value as JSON that keeps its type, such as `{"DATE": ...}`.
+pub(super) fn value_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+}
+
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Integer(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn float(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float(x) if x.is_finite() => Some(*x),
+        Value::Integer(n) => Some(*n as f64),
+        _ => None,
+    }
+}
+
+fn boolean(value: &Value) -> Option<bool> {
+    match value {
+        Value::Boolean(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn millis_since_epoch(at: SystemTime) -> i64 {
+    match at.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+fn time_from_millis(ms: i64) -> SystemTime {
+    if ms >= 0 {
+        UNIX_EPOCH + Duration::from_millis(ms as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_millis(ms.unsigned_abs())
+    }
+}
+
+fn theme_name(theme: ThemeChoice) -> &'static str {
+    match theme {
+        ThemeChoice::Auto => "auto",
+        ThemeChoice::Dark => "dark",
+        ThemeChoice::Light => "light",
+    }
+}
+
+fn theme_from_name(name: &str) -> Option<ThemeChoice> {
+    [ThemeChoice::Auto, ThemeChoice::Dark, ThemeChoice::Light]
+        .into_iter()
+        .find(|theme| theme_name(*theme) == name)
+}
+
+fn provider_from_name(name: &str) -> Option<ModelProvider> {
+    [ModelProvider::Anthropic, ModelProvider::OpenAi]
+        .into_iter()
+        .find(|provider| provider.as_str() == name)
+}
+
+const LENSES: [Lens; 6] = [
+    Lens::Graph,
+    Lens::Table,
+    Lens::Map,
+    Lens::Time,
+    Lens::Vectors,
+    Lens::Reader,
+];
+
+fn lens_name(lens: Lens) -> &'static str {
+    match lens {
+        Lens::Graph => "graph",
+        Lens::Table => "table",
+        Lens::Map => "map",
+        Lens::Time => "time",
+        Lens::Vectors => "vectors",
+        Lens::Reader => "reader",
+    }
+}
+
+fn lens_from_name(name: &str) -> Option<Lens> {
+    LENSES.into_iter().find(|lens| lens_name(*lens) == name)
+}
+
+const GRAINS: [TimeGrain; 4] = [
+    TimeGrain::Day,
+    TimeGrain::Week,
+    TimeGrain::Month,
+    TimeGrain::Year,
+];
+
+fn grain_name(grain: TimeGrain) -> &'static str {
+    match grain {
+        TimeGrain::Day => "day",
+        TimeGrain::Week => "week",
+        TimeGrain::Month => "month",
+        TimeGrain::Year => "year",
+    }
+}
+
+fn grain_from_name(name: &str) -> Option<TimeGrain> {
+    GRAINS.into_iter().find(|grain| grain_name(*grain) == name)
+}
+
+fn outcome_name(outcome: &HistoryOutcome) -> (&'static str, Option<String>) {
+    match outcome {
+        HistoryOutcome::Succeeded => ("succeeded", None),
+        HistoryOutcome::Failed { message } => ("failed", Some(message.clone())),
+        HistoryOutcome::Cancelled => ("cancelled", None),
+        HistoryOutcome::TimedOut => ("timed_out", None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for theme in [ThemeChoice::Auto, ThemeChoice::Dark, ThemeChoice::Light] {
+            assert_eq!(theme_from_name(theme_name(theme)), Some(theme));
+        }
+        for lens in LENSES {
+            assert_eq!(lens_from_name(lens_name(lens)), Some(lens));
+        }
+        for grain in GRAINS {
+            assert_eq!(grain_from_name(grain_name(grain)), Some(grain));
+        }
+        for provider in [ModelProvider::Anthropic, ModelProvider::OpenAi] {
+            assert_eq!(provider_from_name(provider.as_str()), Some(provider));
+        }
+        assert_eq!(theme_from_name("sepia"), None);
+    }
+
+    #[test]
+    fn times_round_trip_to_the_millisecond() {
+        for ms in [0, 1, 1_765_432_100_123, -86_400_000] {
+            assert_eq!(millis_since_epoch(time_from_millis(ms)), ms);
+        }
+    }
+
+    #[test]
+    fn every_statement_is_a_constant_with_values_as_parameters() {
+        let id = StoreIdentity::new("/data/O'Brien's \"db\".rl", Some("id'1".into()));
+        let mut prefs = DatabasePreferences::default();
+        prefs.saved_queries.push(SavedQuery {
+            name: "O'Brien's \"query\"".into(),
+            statement: "RETURN 'quoted' AS q".into(),
+            parameters: Vec::new(),
+        });
+        let app = AppSettings {
+            recents: vec![PathBuf::from("/data/it's.rl")],
+            ..AppSettings::default()
+        };
+        let statements = app_statements(&app)
+            .into_iter()
+            .chain(database_statements(&id, &prefs))
+            .chain(history_statements(&id, &[], 1, 10));
+        for (text, _) in statements {
+            assert!(!text.contains("O'Brien"), "{text}");
+            assert!(!text.contains("it's"), "{text}");
+            assert!(!text.contains("quoted"), "{text}");
+        }
+    }
+}

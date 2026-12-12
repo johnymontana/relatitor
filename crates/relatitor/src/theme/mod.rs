@@ -147,7 +147,8 @@ impl Global for ThemeSettings {}
 
 /// Sets up the theme global. The choice comes from `session_choice` if given (it is
 /// not saved), otherwise from the app settings in the folder chosen at start
-/// ([`crate::settings_dir`]).
+/// ([`crate::settings_dir`]). This is the first read of the settings store, before
+/// any window opens; a store that cannot be read gives Auto.
 pub fn init(session_choice: Option<ThemeChoice>, cx: &mut App) {
     let store = crate::settings_dir::store(cx);
     if store.is_none() {
@@ -155,13 +156,7 @@ pub fn init(session_choice: Option<ThemeChoice>, cx: &mut App) {
     }
     let saved = store
         .as_ref()
-        .map_or(ThemeChoice::Auto, |store| match store.load_app() {
-            Ok(loaded) => loaded.value.theme,
-            Err(err) => {
-                log::warn!("theme: could not read settings, using Auto: {err}");
-                ThemeChoice::Auto
-            }
-        });
+        .map_or(ThemeChoice::Auto, |store| store.load_app().theme);
     let choice = session_choice.unwrap_or(saved);
     cx.set_global(ThemeSettings(store));
     cx.set_global(ThemeState::new(choice, cx.window_appearance().into()));
@@ -213,23 +208,13 @@ fn pin_window_appearance(choice: ThemeChoice, cx: &App) {
     cx.set_window_appearance(pinned);
 }
 
-/// Writes the choice into the app settings, keeping every other setting as it is
-/// on disk.
+/// Queues the choice for saving in the app settings, keeping every other setting.
+/// The save runs on the settings store's own thread.
 fn save_choice(choice: ThemeChoice, cx: &App) {
     let Some(store) = cx.global::<ThemeSettings>().0.as_ref() else {
         return;
     };
-    let result = store.load_app().and_then(|loaded| {
-        let mut settings = loaded.value;
-        if settings.theme == choice {
-            return Ok(());
-        }
-        settings.theme = choice;
-        store.save_app(&settings)
-    });
-    if let Err(err) = result {
-        log::warn!("theme: could not save the theme choice: {err}");
-    }
+    store.update_app(|settings| settings.theme = choice);
 }
 
 #[cfg(test)]
