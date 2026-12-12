@@ -4,9 +4,10 @@
 //!
 //! ```text
 //! ┌ plan with 2 operators · 1 notification · 3 ms ─────────────────────────┐
-//! │ ProduceResults  2 item(s)        est. 30   │ ⓘ Information            │
-//! │ └ Expand  (b:Company), (a:Person)  ⚠ Warn │ Cartesian product        │
-//! │                                           │ description, remedy      │
+//! │ ProduceResults  2 item(s)                 │ ⓘ Information            │
+//! │ est. 30                                   │ Cartesian product        │
+//! │ └ Expand  (b:Company), (a:Person)  ⚠ Warn │ description, remedy      │
+//! │   est. 30                                 │                          │
 //! └───────────────────────────────────────────┴──────────────────────────┘
 //! ```
 //!
