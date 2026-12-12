@@ -41,3 +41,4 @@ The brand kit holds far more than the app uses: logos in two colours, icons in t
 - This narrows the third point of ADR-0043's decision and the matching consequence of ADR-0014: the files listed here are committed, and every other brand kit file stays out.
 - The logo is never recoloured, and the mascot appears only as 2D artwork (ADR-0014). The mascot is not committed, since the app does not show it yet. Adding it, or any other kit file, needs a new decision.
 - The kit has no app icon PNG larger than 512 px. Bundle sizes it lacks, such as the 1024 px macOS icon, are rendered from the SVG master at build time, without changing the artwork.
+- 2026-12-11, the shell's title bar draws `assets/brand/relate-app-icon.svg` unchanged with `img()`, so it is never recoloured (#11, PR #117). The white logo and the PNG icons are not used by any code yet, and bundle icons are not built (#38).

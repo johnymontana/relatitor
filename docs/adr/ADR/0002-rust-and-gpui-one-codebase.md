@@ -27,3 +27,4 @@ Relatitor is one Rust codebase with its interface in GPUI. The same code builds 
 - No Electron or Tauri shell. Everything except the graph surface is drawn by GPUI.
 - GPUI's platform support sets the pace on each target. macOS is validated first, Windows second, Linux third, web last.
 - The toolchain is pinned (ADR-0003) because GPUI releases track recent Rust.
+- 2026-12-11, CI builds, lints and tests the workspace on macOS, Windows and Linux for every pull request, and no platform is allowed to fail (#2, PR #102). Only macOS hosts the graph surface so far; Windows and Linux build a labelled placeholder in its place.

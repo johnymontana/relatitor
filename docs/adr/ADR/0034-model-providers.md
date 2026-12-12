@@ -26,3 +26,4 @@ The user chooses Anthropic or OpenAI, enters their API key and picks a model. Th
 
 - Without a key every feature that does not need a model still works.
 - The web build needs a different place for the key, which is designed with that build.
+- 2026-12-11, built in the core (#7, PR #106). Keys go only through the `Secrets` trait in `relatitor_core::settings`. `KeychainSecrets` uses the `keyring` crate with service `Relatitor` and account `api-key/<provider>`; `MemorySecrets` is for tests. `SecretValue` has no `Serialize` or `Display` and its `Debug` prints `[redacted]`. No settings type has a key field, and tests check that a key never reaches a settings file. The app settings keep only the provider and the model name. `KeychainSecrets` has not been run against a real keychain on any platform.

@@ -34,3 +34,4 @@ The core talks to Relate in process.
 - Core logic is covered by ordinary `cargo test` runs in CI on all platforms.
 - UI code never builds Cypher strings. It asks the core, which returns parameterized statements.
 - The web build swaps the engine behind a trait in the core.
+- 2026-12-11, built in M0. `crates/relatitor-core/tests/no_ui_dependencies.rs` runs `cargo tree` on the core and fails if gpui, wry, winit or another windowing crate appears in it; it was shown to fail with gpui added (#1, PR #101). The engine sits behind the `Engine` and `EngineSession` traits in `relatitor_core::engine` (#5, PR #112), and results use the engine-free types in `relatitor_core::result` (#6, PR #108). The only Cypher text in the app crate is sample text in the theme gallery.

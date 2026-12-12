@@ -34,3 +34,4 @@ Relate can store an ontology document in a database through four `db.ontology.*`
 - The document follows the Ontology Graph Spec version the engine reports.
 - Version history is local to the device. It does not travel with the database.
 - Saving an ontology is a write and needs the writer lease (ADR-0006).
+- 2026-12-11, the app's sessions open with the ontology preview on (`OpenConfig::ontology_preview`, true by default, in `relatitor_core::session`; #5, PR #112). A test shows that the `system_ontologies` namespace is hidden without it. The `ontology` fixture stores a document at Ontology Graph Spec 1.2.0, the highest Relate v1.6.0 accepts (#4, PR #105). The engine's direct ontology calls are `#[doc(hidden)]`, so the ontology service should use the `db.ontology.*` procedures (#62).

@@ -32,3 +32,4 @@ Phase 2 is tracked as two milestones: lenses and operate first, Ask and ontology
 
 - GitHub milestones M0 to M6 follow this order.
 - Moving an item between phases is a new ADR that supersedes this one.
+- 2026-12-11, the GitHub milestones are M0 Foundations, M1 One database, read-only (phase 1), M2 Lenses and operate and M3 Ask and ontology (phase 2), M4 Editing (phase 3), M5 Fleet (phase 4), and M6 Import, sync, web and more lenses (phase 5). All 16 M0 issues (#1 to #16) are closed.

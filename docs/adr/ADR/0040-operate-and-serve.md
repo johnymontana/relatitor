@@ -32,3 +32,4 @@ The rest of the Relate CLI is serve, clone, import, pull, push and extensions. S
 
 - Serve and "back up and convert" ship early. Import, sync, extensions and limits ship last (ADR-0042).
 - A serve process the app started is stopped when the app quits.
+- 2026-12-11, ADR-0045 records that Relate 1.6.0 publishes no crate for serve, import, Neo4j pull and push, or extensions; only the CLI offers them. How the app reaches them is an open decision for the owner, due before the M2 serve work (#55).

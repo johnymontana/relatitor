@@ -28,3 +28,4 @@ Databases are found through folders the user chooses to watch, plus recently ope
 
 - A database outside every watched folder appears only after it has been opened once.
 - Counts for a database with an active writer come from its last checkpoint.
+- 2026-12-11, M0 built pieces the fleet will use. The app settings keep recents (most recent first, at most 20) and watched folders (#7, PR #106). A store is described cold with `relate_storage::store_info_uri`, with no lock (#5, PR #112). That read gives counts and the catalog only for Parquet stores. For JSON and Markdown codec stores it has neither, and the CLI's `relate info` has the same limit (`docs/architecture.md`, #76, #84).

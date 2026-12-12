@@ -28,3 +28,4 @@ The graph surface spike found that gpui 0.3.0 does not build on Rust 1.97.1. The
 
 - Contributors need no toolchain setup beyond `rustup`.
 - Upgrades are deliberate and are checked against the one part of the app that depends on undocumented behaviour.
+- 2026-12-11, M0 applied the pins. `rust-toolchain.toml` sets 1.100.1. The workspace `Cargo.toml` pins `gpui` and `gpui_platform` to `=0.3.0` and `wry` to `=0.58.2`, and the app crate pins its dev-dependency `gpui_renderer_wgpu` to `=0.3.0`. `crates/relatitor/web/package.json` pins `@neo4j-nvl/base` and `@neo4j-nvl/interaction-handlers` to 2.1.2. The graph surface self-test (`relatitor --selftest`) runs on macOS only and not in CI, because it needs a GUI session, so an upgrade has to run it by hand. It can fail when the window is not the key window (#122).

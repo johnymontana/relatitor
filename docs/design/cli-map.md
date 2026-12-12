@@ -2,12 +2,14 @@
 
 Every action in Relatitor maps to something Relate already does (ADR-0007). This table is that mapping. Verified against Relate v1.6.0.
 
+The milestone column says when a row is planned, not that it is built. No row is a user action yet. M0 built core pieces that some rows will use (read-only sessions, guardrails, `EXPLAIN`, the cold metadata read), but no screen runs them. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version in the title bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check`.
+
 | Relate | In Relatitor | Milestone |
 |---|---|---|
-| `relate info` | Fleet rows and the preview panel: layout, codec, size, counts, index and constraint catalog, all read without opening the store. | M1 |
+| `relate info` | Headline numbers when a database is opened (M1). Fleet rows and the preview panel (M5). Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. | M1, M5 |
 | `relate query · --param · --mode envelope` | The query workspace. The envelope's column types drive typed result tables. | M1 |
 | `EXPLAIN · PROFILE · notifications` | A Plan tab with each notification and its remedy shown beside the query. Also the validation step behind Ask. | M1 |
-| `--read-only[=snapshot|live]` | The default way to open. Live follows another process's commits as they land. | M1 |
+| `--read-only[=snapshot\|live]` | The default way to open. Live follows another process's commits as they land. | M1 |
 | `--safe · --timeout · --max-rows` | Guardrail switches in the query toolbar. | M1 |
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · db.stats.retrieve` | Overview and Schema tabs, property profiles, the findings list. | M1 |
 | `--namespace · SHOW SETTINGS` | Namespace switcher and a settings viewer. | M1 |
@@ -24,3 +26,17 @@ Every action in Relatitor maps to something Relate already does (ADR-0007). This
 | `relate pull · relate push --dry-run` | Sync panel for Neo4j and Aura with the push plan shown before anything is sent. | M6 |
 | `relate run · relate extension` | Extension runner: git-to-graph, fs-to-graph and others build a new database from a source. | M6 |
 | `relate upgrade --check · relate skill check` | Engine version and agent skill status in the status bar. | M6 |
+
+## Rows with no published crate
+
+The app embeds the Relate engine crates (ADR-0005, ADR-0045), and most rows above are reached through them. Relate 1.6.0 publishes no crate for these, so only the `relate` CLI offers them today:
+
+- `relate serve` (Bolt, HTTP, MCP)
+- `relate import` (CSV and Parquet)
+- `relate pull` and `relate push`
+- `relate run` and `relate extension`
+- `relate upgrade --check` and `relate skill check`
+
+How the app reaches the first four is an open decision (ADR-0045, "Not decided here"). No issue for them should start until it is made. The last row has the same gap (`docs/architecture.md`, "Gaps between the Rust API and the CLI").
+
+`--max-rows` is a CLI flag, not an engine option. The app keeps the row limit itself, after the engine has produced every row.

@@ -33,3 +33,4 @@ The Query tab does the job Neo4j Browser does for a server. Design questions wer
 
 - An exploratory query cannot hang the app.
 - Style settings are saved per database, with the label colour assignment (ADR-0017).
+- 2026-12-11, the guardrails exist in the core (#5, PR #112; #7, PR #106). `RunOptions` carries the timeout, row limit, safe mode and namespace. The default guardrails in the app settings are 30 s, safe mode on and 1,000 rows. The design sets the timeout and safe mode but no row limit number; 1,000 was chosen in #7. The engine has no row limit: it produces every row and the app keeps the first ones, so the limit does not bound memory (ADR-0045). Safe mode is fixed when a store is opened, so changing it reopens the store for a read-only session.
