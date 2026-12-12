@@ -242,6 +242,6 @@ Record each result here, as works, does not work, or not checked with the reason
 
 ## Not yet confirmed
 
-- A GPUI popover drawn over the web view on macOS.
+- GPUI popups over the web view on macOS with real input. Drawing order and in-app input routing are confirmed (spike #15, ADR-0011); a real pointer and keyboard, a dragged live resize, hover tooltips over the page and mixed-scale displays are not.
 - The Windows, Linux and web graph surface hosts.
 - The binary format for basemap tiers.
