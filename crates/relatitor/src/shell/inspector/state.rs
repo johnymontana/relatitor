@@ -8,7 +8,10 @@
 //!
 //! While the database showing follows its writer live, the element shown is
 //! read again every [`LIVE_REFRESH`] (issue #248): the engine tells a live
-//! reader nothing when the writer commits, so the inspector asks.
+//! reader nothing when the writer commits, so the inspector asks. A group
+//! whose rows the node's read again does not cover (opened by hand, or paged
+//! past one page) is marked out of date and its rows are read again, to the
+//! end of the last page it read, one group at a time (issue #271).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
@@ -125,6 +128,10 @@ pub struct GroupView {
     pub open: bool,
     /// The neighbours read so far, page by page.
     pub loaded: Vec<Neighbour>,
+    /// A live read again of the node changed what it read and did not cover
+    /// these rows: they may be out of date until they are read again (issue
+    /// #271).
+    pub stale: bool,
 }
 
 impl GroupView {
@@ -145,23 +152,34 @@ pub enum RelRow {
     /// "Show more" under an open group that has more than it has read.
     More(usize),
     /// Why the last page of group `g` could not be read, under its Show more
-    /// row (issue #248).
+    /// row (issue #248); for an out-of-date group, why its rows could not be
+    /// read again, under its [`RelRow::Stale`] row (issue #271).
     MoreError(usize),
+    /// Group `g`'s rows are out of date and are being read again, or wait to
+    /// be (issue #271).
+    Stale(usize),
 }
 
 /// The rows of the relationship list: each group's heading, and for an open
 /// group the neighbours it has read and a Show more row while there are more.
-/// `failed` is the group whose last page failed, if one did: its Show more
-/// row has the error under it.
+/// An open group that is out of date says so under its heading. `failed` is
+/// the group whose last read failed, if one did: the error is under its Show
+/// more row, or under the out-of-date row when it was a read again.
 pub fn relationship_rows(groups: &[GroupView], failed: Option<usize>) -> Vec<RelRow> {
     let mut rows = Vec::new();
     for (g, group) in groups.iter().enumerate() {
         rows.push(RelRow::Header(g));
         if group.open {
+            if group.stale {
+                rows.push(RelRow::Stale(g));
+                if failed == Some(g) {
+                    rows.push(RelRow::MoreError(g));
+                }
+            }
             rows.extend((0..group.loaded.len()).map(|n| RelRow::Neighbour(g, n)));
             if group.remaining() > 0 {
                 rows.push(RelRow::More(g));
-                if failed == Some(g) {
+                if failed == Some(g) && !group.stale {
                     rows.push(RelRow::MoreError(g));
                 }
             }
@@ -198,8 +216,15 @@ pub struct InspectorState {
     pub(super) showing: Option<Selected>,
     pub(super) details: Details,
     pub(super) groups: Vec<GroupView>,
-    /// The group whose next page is being read.
+    /// The group whose next page is being read, or whose rows are being
+    /// read again when `reloading`.
     pub(super) loading_group: Option<usize>,
+    /// The read of `loading_group` reads its rows again, not its next page
+    /// (issue #271).
+    pub(super) reloading: bool,
+    /// The out-of-date groups read again since the node was last read again:
+    /// each is tried once a round, so a failure does not loop (issue #271).
+    reload_tried: HashSet<usize>,
     /// The group whose last page could not be read, and why (issue #248).
     /// Show more clears it and tries again.
     pub(super) page_error: Option<(usize, String)>,
@@ -262,15 +287,27 @@ impl InspectorState {
 
     /// Records how the page read for `loading_group` ended: a page is added
     /// to its group, a failure is kept to show under Show more, and the rows
-    /// already read stay either way.
+    /// already read stay either way. A read again replaces the group's rows
+    /// and it is no longer out of date; when it fails, the group stays out of
+    /// date with its rows (issue #271).
     fn page_ended(&mut self, run: &RunState, page: Option<Vec<Neighbour>>) {
         let g = self.loading_group.take();
+        let reloading = std::mem::take(&mut self.reloading);
         match (page_outcome(run, page), g) {
             (PageOutcome::Loaded(page), Some(g)) => {
                 if let Some(group) = self.groups.get_mut(g) {
-                    group.loaded.extend(page);
+                    if reloading {
+                        group.loaded = page;
+                        let count = usize::try_from(group.group.count).unwrap_or(usize::MAX);
+                        group.loaded.truncate(count);
+                        group.stale = false;
+                    } else {
+                        group.loaded.extend(page);
+                    }
                 }
-                self.page_error = None;
+                if !reloading || self.page_error.as_ref().is_some_and(|(f, _)| *f == g) {
+                    self.page_error = None;
+                }
             }
             (PageOutcome::Failed(why), Some(g)) => self.page_error = Some((g, why)),
             _ => {}
@@ -292,6 +329,7 @@ fn groups_from(details: &NodeDetails) -> Vec<GroupView> {
                 group: group.clone(),
                 open: loaded.is_some(),
                 loaded: loaded.unwrap_or_default(),
+                stale: false,
             }
         })
         .collect()
@@ -445,6 +483,8 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             details,
             groups: Vec::new(),
             loading_group: None,
+            reloading: false,
+            reload_tried: HashSet::new(),
             page_error: None,
             rows: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             many: VirtualListState::fixed(many, px(ROW_HEIGHT)),
@@ -551,23 +591,47 @@ fn refresh_failed(state: &mut InspectorState, why: &str) {
 /// same groups, they keep what is open and the pages read, with the new
 /// counts, and a group that has read only its first page takes the new
 /// first page; otherwise the groups start again.
+///
+/// A group with rows the new read does not cover, because it was opened by
+/// hand or has read more than one page, keeps its rows and is marked out of
+/// date, to be read again ([`reload_next_stale`], issue #271). So is a group
+/// whose next page was being read: that read counted from the old rows, so
+/// it is stopped.
 fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Context<Shell>) {
     if matches!(&state.details, Details::Node(old) if *old == details) {
         return;
     }
     if same_groups(&state.groups, &details.groups) {
+        let reading = state.loading_group;
+        let mut stop = false;
         for (g, view) in state.groups.iter_mut().enumerate() {
             view.group = details.groups[g].clone();
-            if let Some(first) = details.first_pages.get(g)
-                && !view.loaded.is_empty()
-                && view.loaded.len() <= inspect::NEIGHBOUR_PAGE
-            {
-                view.loaded = first.clone();
+            if view.loaded.is_empty() {
+                // Nothing shown yet; a first page being read counts from 0.
+                continue;
             }
+            match details.first_pages.get(g) {
+                Some(first)
+                    if view.loaded.len() <= inspect::NEIGHBOUR_PAGE && reading != Some(g) =>
+                {
+                    view.loaded = first.clone();
+                    view.stale = false;
+                }
+                _ => {
+                    view.stale = true;
+                    stop |= reading == Some(g);
+                }
+            }
+        }
+        if stop {
+            state.loading_group = None;
+            state.reloading = false;
+            state.more.update(cx, |runner, cx| runner.stop(cx));
         }
     } else {
         // A page being read belongs to the old groups.
         if state.loading_group.take().is_some() {
+            state.reloading = false;
             state.more.update(cx, |runner, cx| runner.stop(cx));
         }
         state.groups = groups_from(&details);
@@ -585,10 +649,14 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         (runner.state().clone(), runner.take_result())
     });
     let refreshing = std::mem::take(&mut state.refreshing);
+    let mut reload = false;
     match (result, ended(&run)) {
         (Some(Some(details)), _) if refreshing => {
             state.refresh_warned = false;
             refreshed_node(state, details, cx);
+            // A new round: each out-of-date group is tried again.
+            state.reload_tried.clear();
+            reload = true;
         }
         (Some(Some(details)), _) => {
             state.groups = groups_from(&details);
@@ -599,6 +667,9 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         (None, Some(why)) if refreshing => refresh_failed(state, &why),
         (None, Some(why)) => state.details = Details::Failed(why),
         (None, None) => return,
+    }
+    if reload {
+        reload_next_stale(shell, id, cx);
     }
     cx.notify();
 }
@@ -634,7 +705,80 @@ fn more_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         (runner.state().clone(), runner.take_result())
     });
     state.page_ended(&run, page);
+    reload_next_stale(shell, id, cx);
     cx.notify();
+}
+
+/// Starts reading again the rows of the first out-of-date group not yet
+/// tried this round, when no page is being read (issue
+/// #271). One group at a time: each read's end starts the next.
+fn reload_next_stale(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
+        return;
+    };
+    let Some(state) = shell.inspector.get_mut(id) else {
+        return;
+    };
+    // A read that fails at once (the tests' hook) moves on to the next group.
+    while state.loading_group.is_none() && !state.more.read(cx).is_busy() {
+        let Some(g) = state
+            .groups
+            .iter()
+            .enumerate()
+            .position(|(g, view)| view.stale && !state.reload_tried.contains(&g))
+        else {
+            return;
+        };
+        state.reload_tried.insert(g);
+        start_reload(state, session, g, cx);
+    }
+}
+
+/// How many rows a group that has read `loaded` reads again when it has
+/// `count`: to the end of the last page it read, so a group that grows shows
+/// the new rows that page has room for, and never more than it has (issue
+/// #271).
+pub fn reload_count(loaded: usize, count: u64) -> usize {
+    let pages = loaded.div_ceil(inspect::NEIGHBOUR_PAGE).max(1);
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    (pages * inspect::NEIGHBOUR_PAGE).min(count).max(1)
+}
+
+/// Reads group `g`'s rows again, as many as [`reload_count`] says, in one
+/// read.
+fn start_reload(state: &mut InspectorState, session: &Session, g: usize, cx: &mut Context<Shell>) {
+    let Details::Node(details) = &state.details else {
+        return;
+    };
+    let Some(view) = state.groups.get(g) else {
+        return;
+    };
+    let (node, count, group) = (
+        details.node.id,
+        reload_count(view.loaded.len(), view.group.count),
+        view.group.clone(),
+    );
+    if state.page_error.as_ref().is_some_and(|(f, _)| *f == g) {
+        state.page_error = None;
+    }
+    #[cfg(test)]
+    if let Some(err) = state.fail_next_page.take() {
+        state.loading_group = Some(g);
+        state.reloading = true;
+        state.page_ended(&RunState::Failed(err), None);
+        return;
+    }
+    let options = options(session);
+    let started = state.more.update(cx, |runner, cx| {
+        runner.start(cx, || {
+            inspect::reload_neighbours(session, node, &group, count, options)
+        })
+    });
+    if started.is_ok() {
+        state.loading_group = Some(g);
+        state.reloading = true;
+    }
+    state.set_rows();
 }
 
 impl Shell {
@@ -653,7 +797,17 @@ impl Shell {
         let Some(group) = state.groups.get(g) else {
             return;
         };
-        if state.loading_group.is_some() || group.remaining() == 0 {
+        if state.loading_group.is_some() {
+            return;
+        }
+        // Out of date: the next page would count from rows that may have
+        // moved, so its rows are read again first (issue #271).
+        if group.stale {
+            start_reload(state, session, g, cx);
+            cx.notify();
+            return;
+        }
+        if group.remaining() == 0 {
             return;
         }
         let (node, skip, group) = (details.node.id, group.loaded.len(), group.group.clone());

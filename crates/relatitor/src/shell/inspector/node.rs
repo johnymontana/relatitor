@@ -309,13 +309,34 @@ enum RowData {
         text: String,
         loading: bool,
     },
-    /// Why the last page of group `g` could not be read (issue #248).
-    MoreError { g: usize, why: String },
+    /// Why the last page of group `g` could not be read (issue #248), or,
+    /// when `again`, why its out-of-date rows could not be read again (issue
+    /// #271).
+    MoreError { g: usize, why: String, again: bool },
+    /// Group `g`'s rows are out of date (issue #271).
+    Stale { g: usize, text: String },
 }
 
 /// The words of the line under Show more when a page could not be read.
 pub fn more_error_text(why: &str) -> String {
     format!("Could not read more: {why}")
+}
+
+/// The words of the line under an out-of-date group's row when its rows
+/// could not be read again (issue #271).
+pub fn reload_error_text(why: &str) -> String {
+    format!("Could not read again: {why}")
+}
+
+/// The words of the row under an out-of-date group's heading (issue #271):
+/// while its rows are read again, and after a read again failed, when they
+/// wait for the next.
+pub fn stale_text(reading: bool, failed: bool) -> &'static str {
+    match (reading, failed) {
+        (true, _) => "Out of date · reading again…",
+        (false, true) => "Out of date",
+        (false, false) => "Out of date · waiting to read again",
+    }
 }
 
 fn relationships(
@@ -390,6 +411,11 @@ fn relationships(
                     .as_ref()
                     .map(|(_, why)| why.clone())
                     .unwrap_or_default(),
+                again: groups[g].stale,
+            },
+            RelRow::Stale(g) => RowData::Stale {
+                g,
+                text: stale_text(state.loading_group == Some(g), failed == Some(g)).to_owned(),
             },
         })
         .collect();
@@ -525,9 +551,36 @@ fn relationships(
                     })
                     .into_any_element()
             }
-            RowData::MoreError { g, why } => {
+            RowData::Stale { g, text } => {
                 let g = *g;
-                let text = more_error_text(why);
+                // Words, not colour alone, say the rows may be old.
+                SMALL
+                    .apply(div().id(("inspector-stale", g)))
+                    .debug_selector(move || format!("inspector-stale-{g}"))
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .pl(px(28.))
+                    .pr(px(12.))
+                    .text_color(theme.muted)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
+            RowData::MoreError { g, why, again } => {
+                let g = *g;
+                let text = if *again {
+                    reload_error_text(why)
+                } else {
+                    more_error_text(why)
+                };
                 // A status colour carries an icon and words (ADR-0016). A
                 // long message is cut on the row and shown whole on hover.
                 SMALL

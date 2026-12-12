@@ -168,6 +168,43 @@ fn a_node_with_500_relationships_reads_in_bounded_pages() {
 }
 
 #[test]
+fn reading_loaded_rows_again_gives_the_same_rows_in_one_read() {
+    // Issue #271: a list that has read a page and a half reads the same rows
+    // again, in one read, in the order paging gives.
+    let (_dir, session) = hub_session();
+    let id = hub_id(&session);
+    let details = inspect::load_node(&session, id, safe())
+        .wait()
+        .unwrap()
+        .unwrap();
+    let links = &details.groups[0];
+    let ids = |rows: &[inspect::Neighbour]| -> Vec<i64> {
+        rows.iter().map(|n| n.relationship.id).collect()
+    };
+    let mut paged = inspect::load_neighbours(&session, id, links, 0, safe())
+        .wait()
+        .unwrap();
+    let second = inspect::load_neighbours(&session, id, links, NEIGHBOUR_PAGE, safe())
+        .wait()
+        .unwrap();
+    paged.extend(second.into_iter().take(25));
+    assert_eq!(paged.len(), 75);
+    let again = inspect::reload_neighbours(&session, id, links, 75, safe())
+        .wait()
+        .expect("read the rows again");
+    assert_eq!(ids(&again), ids(&paged));
+    // More than the group has gives what it has; none still reads one.
+    let all = inspect::reload_neighbours(&session, id, links, LINKS + 10, safe())
+        .wait()
+        .unwrap();
+    assert_eq!(all.len(), LINKS);
+    let one = inspect::reload_neighbours(&session, id, links, 0, safe())
+        .wait()
+        .unwrap();
+    assert_eq!(ids(&one), ids(&paged[..1]));
+}
+
+#[test]
 fn a_relationship_comes_with_its_ends() {
     let (_dir, session) = hub_session();
     let id = hub_id(&session);
