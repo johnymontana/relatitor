@@ -455,3 +455,98 @@ fn a_param_row_gives_its_value_back() {
         );
     }
 }
+
+/// A read-only snapshot of a store with one `Person`, built in a temporary
+/// folder with the embedded engine.
+fn one_person() -> (tempfile::TempDir, crate::session::Session) {
+    use crate::engine::RelateEngine;
+    use crate::session::{Location, RunOptions, Session};
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("people.rl");
+    let writer = Session::create_writer(&RelateEngine, &path, false).expect("create the store");
+    let params: Params = [("name".to_owned(), Value::String("Ada".into()))].into();
+    writer
+        .run_in_transaction(
+            vec![("CREATE (:Person {name: $name})".to_owned(), params)],
+            RunOptions::unguarded(),
+        )
+        .wait()
+        .expect("write a person");
+    drop(writer);
+    let session =
+        Session::open_snapshot(&RelateEngine, &Location::path(&path)).expect("open the snapshot");
+    (dir, session)
+}
+
+/// Sends `statement` as the Query tab does, with the default guardrails and
+/// `namespace`.
+fn in_namespace(
+    session: &crate::session::Session,
+    statement: &str,
+    kind: RunKind,
+    namespace: Namespace,
+) -> Result<QueryOutput, crate::session::SessionError> {
+    let mut options = QueryGuardrails::default().run_options(session.safe_mode());
+    options.namespace = namespace;
+    let request = QueryRequest {
+        statement: statement.into(),
+        params: Params::new(),
+        kind,
+        options,
+    };
+    start(session, &request).wait()
+}
+
+fn warns_unknown_label(output: &QueryOutput) -> bool {
+    let QueryOutput::Plan(explained) = output else {
+        panic!("expected a plan, got {output:?}");
+    };
+    explained
+        .notifications
+        .iter()
+        .any(|n| n.code.ends_with("UnknownLabelWarning"))
+}
+
+/// Issue #192: Explain plans in the namespace the options name, as Run runs
+/// in it. Relate 1.6.0 refuses `MATCH` in the system namespace, so a label
+/// the data namespace holds is planned there with no warning, and the same
+/// statement is refused in the system namespace with the error Run gives.
+#[test]
+fn explain_plans_in_the_namespace_run_uses() {
+    let (_dir, session) = one_person();
+    let statement = "MATCH (n:Person) RETURN count(n) AS n";
+
+    // A fresh session's connection is in the data namespace, so the system
+    // namespace has to be applied before planning.
+    let explained = in_namespace(&session, statement, RunKind::Explain, Namespace::System)
+        .expect_err("the system namespace has no graph to plan against");
+    let ran = in_namespace(&session, statement, RunKind::Run, Namespace::System)
+        .expect_err("the system namespace has no graph to run against");
+    assert_eq!(
+        explained, ran,
+        "Run and Explain agree on the system namespace"
+    );
+
+    // The last statement ran in the system namespace; Explain in the data
+    // namespace switches back and plans with `Person` known.
+    let planned = in_namespace(&session, statement, RunKind::Explain, Namespace::Data)
+        .expect("explain plans in the data namespace");
+    assert!(!warns_unknown_label(&planned), "{planned:?}");
+    let Ok(QueryOutput::Rows(rows)) =
+        in_namespace(&session, statement, RunKind::Run, Namespace::Data)
+    else {
+        panic!("run counts in the data namespace");
+    };
+    assert_eq!(rows.rows, [[Value::Integer(1)]]);
+
+    // A label the data namespace does not hold warns, so the absence of the
+    // warning above is `Person` being found there.
+    let unknown = in_namespace(
+        &session,
+        "MATCH (n:Nobody) RETURN count(n) AS n",
+        RunKind::Explain,
+        Namespace::Data,
+    )
+    .expect("explain plans an unknown label");
+    assert!(warns_unknown_label(&unknown), "{unknown:?}");
+}

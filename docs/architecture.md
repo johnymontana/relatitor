@@ -131,7 +131,7 @@ API entry points:
 | `Store` | Location (path or memory), form (directory, `.rl`, memory, Markdown vault), snapshot format, the Parquet manifest's format version, the `.rl` superblock version and the engine version. Read with `relate_storage::store_info_uri`, without a lock |
 | `SessionKind` | `Snapshot` (the default), `Live` (directory stores only) and `Writer`. `Session::open` refuses `Writer`; edit mode will open it (ADR-0006) |
 | `run(statement, params, options)` | `RunOptions` carries timeout, row limit, safe mode and namespace. Values travel only as `Params` |
-| `explain(statement, params)` | `Connection::classify`: plan, notifications and read or write, nothing run, writes planned on a read-only store |
+| `explain(statement, params, namespace)` | `Connection::classify`: plan, notifications and read or write, nothing run, writes planned on a read-only store. Planned in the namespace given, the one `run` would use with the same `RunOptions`; `Session::explain` plans in the data namespace and `Session::explain_in` names another |
 | Threads | Each session has its own thread. `run` and `explain` return a `Pending` at once, to poll, wait on or cancel. Dropping the session cancels its running statement, refuses queued ones and releases the store before `drop` returns |
 | Ontology preview | On for the app's sessions (ADR-0035) |
 

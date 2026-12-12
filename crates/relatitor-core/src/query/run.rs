@@ -41,7 +41,8 @@ pub fn check(request: &QueryRequest) -> Result<(), MissingParameters> {
 }
 
 /// Sends `request` to `session` and returns at once. Run and Profile run the
-/// statement with the request's options; Explain plans it without running it.
+/// statement with the request's options; Explain plans it without running it,
+/// in the namespace the options name, so Run and Explain agree on it.
 /// The caller passes [`Session::safe_mode`] in the options, so the store is
 /// not opened again.
 pub fn start(session: &Session, request: &QueryRequest) -> Pending<QueryOutput> {
@@ -59,8 +60,11 @@ pub fn start(session: &Session, request: &QueryRequest) -> Pending<QueryOutput> 
                 .run(&profiled(&statement), &params, &options, cancel)
                 .map(QueryOutput::Rows)
         }),
-        RunKind::Explain => session
-            .submit(move |engine, _| engine.explain(&statement, &params).map(QueryOutput::Plan)),
+        RunKind::Explain => session.submit(move |engine, _| {
+            engine
+                .explain(&statement, &params, options.namespace)
+                .map(QueryOutput::Plan)
+        }),
     }
 }
 
