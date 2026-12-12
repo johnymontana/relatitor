@@ -90,6 +90,30 @@ impl SelectedElements {
     pub fn contains(&self, selected: &Selected) -> bool {
         self.items.contains(selected)
     }
+
+    /// The elements `model` still shows, in the same order (issue #320): a
+    /// node or a relationship whose id it holds, a label that one of its
+    /// nodes carries, and a type that one of its relationships has. A new
+    /// result keeps only these selected, so the inspector never shows an
+    /// element that is no longer on screen. The label and type tests are
+    /// those of the legend (`result_view::label_selection`).
+    pub fn kept_in(&self, model: &GraphModel) -> SelectedElements {
+        let shown = |selected: &&Selected| match selected {
+            Selected::Node(id) => model.node(id).is_some(),
+            Selected::Relationship(id) => model.relationship(id).is_some(),
+            Selected::Label(label) => model
+                .nodes()
+                .iter()
+                .any(|n| n.labels.iter().any(|l| l == label)),
+            Selected::RelationshipType(rel_type) => model
+                .relationships()
+                .iter()
+                .any(|r| &r.rel_type == rel_type),
+        };
+        Self {
+            items: self.items.iter().filter(shown).cloned().collect(),
+        }
+    }
 }
 
 impl From<Option<Selected>> for SelectedElements {
@@ -289,6 +313,72 @@ mod tests {
             mirror_all(&nothing, &model),
             Some(GraphSelection::default())
         );
+    }
+
+    fn rel(id: &str) -> Selected {
+        Selected::Relationship(id.into())
+    }
+
+    #[test]
+    fn kept_when_the_node_is_in_the_new_graph() {
+        let selected = SelectedElements::one(node("p"));
+        assert_eq!(selected.kept_in(&schema_graph()), selected);
+    }
+
+    #[test]
+    fn cleared_when_the_node_is_not() {
+        let selected = SelectedElements::one(node("gone"));
+        assert!(selected.kept_in(&schema_graph()).is_empty());
+    }
+
+    #[test]
+    fn a_relationship_is_kept_or_cleared_by_id() {
+        let model = schema_graph();
+        let kept = SelectedElements::one(rel("w2"));
+        assert_eq!(kept.kept_in(&model), kept);
+        assert!(SelectedElements::one(rel("w9")).kept_in(&model).is_empty());
+        // A node id is not a relationship id.
+        assert!(SelectedElements::one(rel("p")).kept_in(&model).is_empty());
+    }
+
+    #[test]
+    fn several_selected_keep_those_present_in_order() {
+        let selected =
+            SelectedElements::from_items([node("x"), rel("k1"), node("c"), rel("r0"), node("p")]);
+        assert_eq!(
+            selected.kept_in(&schema_graph()).items(),
+            [rel("k1"), node("c"), node("p")]
+        );
+    }
+
+    #[test]
+    fn a_label_is_kept_while_a_node_carries_it() {
+        let model = schema_graph();
+        let person = SelectedElements::one(Selected::Label("Person".into()));
+        assert_eq!(person.kept_in(&model), person);
+        let city = SelectedElements::one(Selected::Label("City".into()));
+        assert!(city.kept_in(&model).is_empty());
+    }
+
+    #[test]
+    fn a_type_is_kept_while_a_relationship_has_it() {
+        let model = schema_graph();
+        let knows = SelectedElements::one(Selected::RelationshipType("KNOWS".into()));
+        assert_eq!(knows.kept_in(&model), knows);
+        let likes = SelectedElements::one(Selected::RelationshipType("LIKES".into()));
+        assert!(likes.kept_in(&model).is_empty());
+    }
+
+    #[test]
+    fn an_empty_graph_keeps_nothing() {
+        let selected = SelectedElements::from_items([
+            node("p"),
+            rel("w1"),
+            Selected::Label("Person".into()),
+            Selected::RelationshipType("KNOWS".into()),
+        ]);
+        assert!(selected.kept_in(&GraphModel::new()).is_empty());
+        assert!(SelectedElements::none().kept_in(&schema_graph()).is_empty());
     }
 
     #[test]

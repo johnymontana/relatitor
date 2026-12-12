@@ -15,7 +15,8 @@
 //! on the page comes back through `Shell::on_page_event`; the legend, the
 //! search and other views (the Table) set `db.selection()`, and [`prepare`]
 //! brings the graph in step with it before every frame
-//! (`result_view::mirror`).
+//! (`result_view::mirror`). A new result keeps only the selected elements
+//! the graph as drawn still shows (`SelectedElements::kept_in`, issue #320).
 //!
 //! Tools act only while the surface holds the Query graph, since the surface
 //! is shared with the Overview (ADR-0047).
@@ -232,9 +233,17 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let full_counts = (model.nodes().len(), model.relationships().len());
     let model = visible(&model, exploration);
     let search = view.search.clone();
+    // The selection keeps only what the graph as drawn still shows (issue
+    // #320); for the same elements that is all of it.
+    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        let shown = db.selected_elements().kept_in(&model);
+        if &shown != db.selected_elements() {
+            db.select_many(shown);
+        }
+    }
     // The same elements keep the graph and the search text, so the count is
-    // worked out again against the new captions; the selection is left as it
-    // is. Any other result clears the text: it was typed for another graph.
+    // worked out again against the new captions; the selection was kept
+    // above. Any other result clears the text: it was typed for another graph.
     let matches = if same {
         let text = search
             .as_ref()

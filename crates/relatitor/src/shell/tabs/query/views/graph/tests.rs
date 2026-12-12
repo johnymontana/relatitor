@@ -17,7 +17,7 @@ use relatitor_core::graph::{GraphModel, NodePosition, Selection};
 use relatitor_core::query::RunKind;
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, OpenState, Selected, ShellLayout,
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, Selected, SelectedElements, ShellLayout,
 };
 
 use super::super::ResultView;
@@ -319,6 +319,205 @@ fn the_same_elements_again_keep_the_model(cx: &mut TestAppContext) {
     let other = query_graph(&shell, id, cx);
     assert_eq!(other.relationships().len(), 5);
     assert!(other.nodes().iter().all(|n| n.pinned.is_none()));
+}
+
+const PEOPLE: &str = "MATCH (p:Person) RETURN p LIMIT 30";
+const COMPANIES: &str = "MATCH (c:Company) RETURN c LIMIT 5";
+
+fn selected_elements(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> SelectedElements {
+    shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().selected_elements().clone()
+    })
+}
+
+fn select_many(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    elements: SelectedElements,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, _| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .select_many(elements);
+    });
+    redraw(shell, cx);
+}
+
+#[gpui::test]
+fn a_different_result_clears_a_selection_it_does_not_show(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let person = first_with_label(&query_graph(&shell, id, cx), "Person");
+    select_on_page(&shell, id, Selection::of_nodes([person.clone()]), cx);
+    assert_eq!(selection(&shell, id, cx), Some(Selected::Node(person)));
+
+    // Companies only: the person is gone, so is the selection (issue #320).
+    run(&shell, id, COMPANIES, RunKind::Run, cx);
+    assert_eq!(selection(&shell, id, cx), None);
+    assert!(selected_elements(&shell, id, cx).is_empty());
+    assert!(query_graph(&shell, id, cx).selection().is_empty());
+}
+
+#[gpui::test]
+fn a_result_that_still_shows_the_element_keeps_it(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let person = first_with_label(&query_graph(&shell, id, cx), "Person");
+    select_on_page(&shell, id, Selection::of_nodes([person.clone()]), cx);
+
+    // The same statement again: the node comes back, and stays selected.
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Node(person.clone()))
+    );
+    assert_eq!(
+        query_graph(&shell, id, cx).selection(),
+        &Selection::of_nodes([person.clone()])
+    );
+
+    // A different result that holds the node keeps it too.
+    run(&shell, id, PEOPLE, RunKind::Run, cx);
+    let model = query_graph(&shell, id, cx);
+    assert_eq!(model.nodes().len(), 30, "every person");
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Node(person.clone()))
+    );
+    assert_eq!(model.selection(), &Selection::of_nodes([person]));
+}
+
+#[gpui::test]
+fn several_selected_keep_those_the_new_result_shows(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let model = query_graph(&shell, id, cx);
+    let person = first_with_label(&model, "Person");
+    let company = first_with_label(&model, "Company");
+    let works_at = model.relationships()[0].id.clone();
+    select_many(
+        &shell,
+        id,
+        SelectedElements::from_items([
+            Selected::Relationship(works_at),
+            Selected::Node(company),
+            Selected::Node(person.clone()),
+        ]),
+        cx,
+    );
+
+    // People only: the person stays; the company and the relationship go.
+    run(&shell, id, PEOPLE, RunKind::Run, cx);
+    assert_eq!(
+        selected_elements(&shell, id, cx),
+        SelectedElements::one(Selected::Node(person.clone()))
+    );
+    assert_eq!(
+        query_graph(&shell, id, cx).selection(),
+        &Selection::of_nodes([person])
+    );
+}
+
+#[gpui::test]
+fn a_label_or_type_stays_selected_while_the_new_result_shows_it(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+
+    // The legend chip selects the label; a result of people keeps it.
+    shell.update(cx, |s, cx| s.toggle_graph_label(id, "Person", cx));
+    redraw(&shell, cx);
+    run(&shell, id, PEOPLE, RunKind::Run, cx);
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Label("Person".into()))
+    );
+    assert_eq!(query_graph(&shell, id, cx).selection().nodes.len(), 30);
+
+    // A result with no person clears it.
+    run(&shell, id, COMPANIES, RunKind::Run, cx);
+    assert_eq!(selection(&shell, id, cx), None);
+    assert!(query_graph(&shell, id, cx).selection().is_empty());
+
+    // A type: kept by a result with its relationships, cleared by one without.
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    shell.update(cx, |s, cx| {
+        super::show_selection(
+            s,
+            id,
+            Some(Selected::RelationshipType("WORKS_AT".into())),
+            cx,
+        )
+    });
+    run(
+        &shell,
+        id,
+        "MATCH p=(:Person)-[:WORKS_AT]->(:Company) RETURN p LIMIT 3",
+        RunKind::Run,
+        cx,
+    );
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::RelationshipType("WORKS_AT".into()))
+    );
+    assert_eq!(
+        query_graph(&shell, id, cx).selection().relationships.len(),
+        3
+    );
+    run(&shell, id, PEOPLE, RunKind::Run, cx);
+    assert_eq!(selection(&shell, id, cx), None);
+}
+
+#[gpui::test]
+fn exploring_is_not_a_different_result(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let person = first_with_label(&query_graph(&shell, id, cx), "Person");
+    select_on_page(&shell, id, Selection::of_nodes([person.clone()]), cx);
+    let want = Some(Selected::Node(person));
+
+    shell.update(cx, |s, cx| s.expand_selected(id, cx));
+    settle_expansion(&shell, id, cx);
+    assert_eq!(selection(&shell, id, cx), want, "after expanding");
+
+    shell.update(cx, |s, cx| s.toggle_label_hidden(id, "Company", cx));
+    redraw(&shell, cx);
+    assert_eq!(selection(&shell, id, cx), want, "after hiding a label");
+
+    shell.update(cx, |s, cx| s.set_graph_layout(id, Layout::Hierarchical, cx));
+    shell.update(cx, |s, cx| s.relayout_graph(id, cx));
+    redraw(&shell, cx);
+    assert_eq!(selection(&shell, id, cx), want, "after a layout change");
+
+    shell.update(cx, |s, cx| s.reset_graph_view(id, cx));
+    redraw(&shell, cx);
+    assert_eq!(selection(&shell, id, cx), want, "after Reset view");
 }
 
 #[gpui::test]
