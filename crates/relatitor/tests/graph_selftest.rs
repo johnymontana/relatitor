@@ -25,6 +25,8 @@
 
 use std::process::Command;
 
+use relatitor_core::graph::bridge::BRIDGE_VERSION;
+
 /// The app's exit code when the screen is locked or the session is not on the
 /// console (`exit::LOCKED` in `src/graph/selftest.rs`).
 const LOCKED: i32 = 12;
@@ -53,10 +55,11 @@ fn skipped(code: i32) -> bool {
 fn assert_passed(code: i32, stdout: &str) {
     assert_eq!(code, 0, "exit code\n{stdout}");
     assert!(stdout.lines().any(|l| l == "SELFTEST PASS"), "{stdout}");
+    let ready = format!("SELFTEST ready version={BRIDGE_VERSION} ");
+    assert!(stdout.contains(&ready), "missing {ready:?} in\n{stdout}");
     for stage in [
         "SELFTEST preflight session=",
         "SELFTEST preflight key window ok (start) ",
-        "SELFTEST ready version=2 ",
         "SELFTEST rendered nodes=500 rels=1000 ",
         "SELFTEST ack setSelection ok",
         "SELFTEST rx nodeClick ",
