@@ -1,5 +1,5 @@
 // Builds the graph surface page into dist/: index.html and nvl-bundle.js.
-// crates/relatitor/build.rs embeds both files in the app (macOS).
+// crates/relatitor/build.rs embeds both files in the app (macOS and Windows).
 //
 //   npm ci && npm run build
 //

@@ -1,8 +1,9 @@
 # Build, test and lint the workspace on macOS, Windows and Linux (issue #2).
 #
 # One job per platform, so a pull request shows one check per platform. The macOS
-# job first builds the graph surface web bundle and runs its npm test. Then each
-# job runs the same steps, in the same order as the commands in AGENTS.md:
+# and Windows jobs first build the graph surface web bundle, which the app embeds
+# there, and run its npm test. Then each job runs the same steps, in the same order
+# as the commands in AGENTS.md:
 #
 #   cargo fmt --all --check
 #   cargo clippy --workspace --all-targets -- -D warnings
@@ -78,8 +79,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # GPUI needs X11, Wayland, xkbcommon, Vulkan, fontconfig, freetype and ALSA
-      # headers. GTK 3 and WebKitGTK 4.1 are not installed: wry is a macOS-only
-      # dependency so far and nothing built here uses them. The Linux graph surface
+      # headers. GTK 3 and WebKitGTK 4.1 are not installed: wry is a macOS and
+      # Windows dependency so far and nothing built here uses them. The Linux graph surface
       # host (issue #75) adds libgtk-3-dev and libwebkit2gtk-4.1-dev back (ADR-0008).
       - name: Install Linux system packages
         if: runner.os == 'Linux'
@@ -127,10 +128,12 @@ jobs:
             cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
 
       # The graph surface web bundle (NVL, pinned by package-lock.json) is embedded in
-      # the app on macOS and is not committed (ADR-0008). Windows and Linux do not
-      # host the graph surface yet, build a placeholder, and need no bundle.
+      # the app on macOS and Windows and is not committed (ADR-0008). Windows hosts it
+      # in a WebView2 child window (issue #37), built and tested here, never run.
+      # Linux does not host the graph surface yet, builds a placeholder, and needs
+      # no bundle.
       - name: Install Node
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -138,7 +141,7 @@ jobs:
           cache-dependency-path: crates/relatitor/web/package-lock.json
 
       - name: Build the graph surface web bundle
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
         working-directory: crates/relatitor/web
         run: npm ci && npm run build
 
@@ -147,7 +150,7 @@ jobs:
       # Rust writes against it. Rust's half is crates/relatitor/tests/bridge_schema.rs,
       # which runs with the tests on every platform.
       - name: Check the graph page's bridge schema
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
         working-directory: crates/relatitor/web
         run: npm test
 

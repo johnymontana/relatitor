@@ -148,10 +148,10 @@ pub fn tally(findings: &[Finding]) -> (usize, usize, usize) {
     (count(Some(true)), count(Some(false)), count(None))
 }
 
-/// Runs the probe. Only macOS hosts the graph surface, so elsewhere it fails at once.
+/// Runs the probe. It drives the macOS host only, so elsewhere it fails at once.
 #[cfg(not(target_os = "macos"))]
 pub fn run(_: ProbeOptions, _: &mut gpui::App) {
-    println!("PROBE FAIL the graph surface is hosted on macOS only so far (ADR-0008, ADR-0011)");
+    println!("PROBE FAIL the popup probe runs on macOS only so far (ADR-0011; Windows is #330)");
     std::process::exit(1);
 }
 

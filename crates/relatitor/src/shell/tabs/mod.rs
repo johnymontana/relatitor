@@ -224,19 +224,25 @@ fn not_built(tab: DatabaseTab) -> AnyElement {
 }
 
 /// The database's graph surface showing `tab`'s graph, if the database showing
-/// has one with nodes in it; otherwise `empty`.
+/// has one with nodes in it; otherwise `empty`. A surface drawn here is recorded
+/// for the frame, so that the shell can hide the ones it leaves out
+/// ([`super::GraphSurfaces::end_frame`]).
 fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement) -> AnyElement {
     let surface = shell.route().workspace().active().and_then(|db| {
         let has_nodes = db.graph(tab).is_some_and(|model| !model.nodes().is_empty());
         let surface = shell.surfaces.get(db.id())?;
-        (has_nodes && shell.surfaces.tab_of(db.id()) == Some(tab)).then(|| surface.clone())
+        (has_nodes && shell.surfaces.tab_of(db.id()) == Some(tab))
+            .then(|| (db.id(), surface.clone()))
     });
     match surface {
-        Some(surface) => div()
-            .debug_selector(|| "graph-slot".into())
-            .size_full()
-            .child(surface)
-            .into_any_element(),
+        Some((id, surface)) => {
+            shell.surfaces.mark_drawn(id);
+            div()
+                .debug_selector(|| "graph-slot".into())
+                .size_full()
+                .child(surface)
+                .into_any_element()
+        }
         None => empty(),
     }
 }
