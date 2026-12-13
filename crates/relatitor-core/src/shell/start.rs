@@ -173,6 +173,14 @@ pub enum StartWord {
     TimeSelect { from: Date, to: Date },
     /// `show-cypher`: opens Explore's Show Cypher.
     ShowCypher,
+    /// `map-property:<Label>.<property>`: the Map lens shows that label's
+    /// point property, as its picker does, and waits for the places
+    /// (issue #49).
+    MapProperty { label: String, property: String },
+    /// `map-select:<n>`: selects the node of the n-th place of the Map lens,
+    /// heaviest first from 0, as a click on its dot does, once the places are
+    /// read.
+    MapSelect(usize),
 }
 
 /// A result view a start word shows.
@@ -412,6 +420,12 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             "read-write" => Ok(StartWord::ServeStart(ServeMode::ReadWrite)),
             _ => Err("serve-start takes read-only or read-write".to_owned()),
         },
+        "map-property" => parse_map_property(value),
+        "map-select" => value
+            .trim()
+            .parse::<usize>()
+            .map(StartWord::MapSelect)
+            .map_err(|_| "map-select needs a place number from 0: map-select:<n>".to_owned()),
         "lens" => lens_from_word(value)
             .map(StartWord::Lens)
             .ok_or_else(|| "the lens is not graph, table, map, time, vectors or reader".to_owned()),
@@ -504,6 +518,19 @@ fn parse_serve_port(value: &str) -> Result<StartWord, String> {
         .parse::<u16>()
         .map_err(|_| "the port is not a number from 1 to 65535".to_owned())?;
     Ok(StartWord::ServePort { surface, port })
+}
+
+fn parse_map_property(value: &str) -> Result<StartWord, String> {
+    let reason = "map-property needs a label and a property: map-property:<Label>.<property>";
+    let (label, property) = value.split_once('.').ok_or_else(|| reason.to_owned())?;
+    let (label, property) = (label.trim(), property.trim());
+    if label.is_empty() || property.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Ok(StartWord::MapProperty {
+        label: label.to_owned(),
+        property: property.to_owned(),
+    })
 }
 
 fn parse_filter_text(value: &str) -> Result<StartWord, String> {
@@ -657,6 +684,8 @@ impl fmt::Display for StartWord {
             Self::TimeSelect { from, to } if from == to => write!(f, "time-select:{from}"),
             Self::TimeSelect { from, to } => write!(f, "time-select:{from}:{to}"),
             Self::ShowCypher => f.write_str("show-cypher"),
+            Self::MapProperty { label, property } => write!(f, "map-property:{label}.{property}"),
+            Self::MapSelect(at) => write!(f, "map-select:{at}"),
         }
     }
 }

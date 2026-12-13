@@ -412,6 +412,113 @@ fn culling_keeps_only_what_is_in_view(cx: &mut TestAppContext) {
     assert!(land > 3 && land * 4 < all, "{land} of {all}");
 }
 
+/// Issue #49: hovering and clicking a dot of a Dots layer tells the owner
+/// which dot; a drag is not a click.
+#[gpui::test]
+fn hover_and_click_name_the_dot_under_the_pointer(cx: &mut TestAppContext) {
+    use super::overlay::Dot;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (map, cx) = open(cx);
+    let dot = |at: LonLat, radius: f32| Dot {
+        at,
+        radius,
+        faded: false,
+        selected: false,
+    };
+    let small = LonLat::new(MADRID.lon + 0.15, MADRID.lat);
+    map.update(cx, |map, cx| {
+        map.set_overlays(
+            vec![OverlayLayer::new(
+                "places",
+                // A large dot at Madrid with a small one beside it, on top.
+                OverlayShape::Dots(vec![dot(MADRID, 14.), dot(small, 4.), dot(LISBON, 6.)]),
+                OverlayColour::LabelSlot(0),
+            )],
+            cx,
+        );
+        map.fit(IBERIA, cx);
+    });
+    cx.run_until_parked();
+    let events: Rc<RefCell<Vec<MapEvent>>> = Rc::default();
+    let seen = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&map, move |_, event: &MapEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+    });
+    let v = viewport(&map, cx);
+    let at_small = window_point(&map, v.lonlat_to_screen(small), cx);
+    let at_lisbon = window_point(&map, v.lonlat_to_screen(LISBON), cx);
+    let at_madrid_edge =
+        window_point(&map, v.lonlat_to_screen(MADRID), cx) - point(px(10.), px(0.));
+    let away = window_point(&map, v.lonlat_to_screen(LonLat::new(0., 37.)), cx);
+
+    // Hover: the small dot inside the large one is on top.
+    cx.simulate_mouse_move(at_small, None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        map.read_with(cx, |m, _| m.hovered().cloned()),
+        Some(("places".into(), 1))
+    );
+    cx.simulate_mouse_move(at_madrid_edge, None, Modifiers::none());
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        [
+            MapEvent::Hover(Some(("places".into(), 1))),
+            MapEvent::Hover(Some(("places".into(), 0))),
+            MapEvent::Hover(None),
+        ]
+    );
+    events.borrow_mut().clear();
+
+    // Click: on Lisbon's dot, then on the sea.
+    cx.simulate_click(at_lisbon, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(away, Modifiers::none());
+    cx.run_until_parked();
+    let clicks: Vec<MapEvent> = events
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, MapEvent::Click(_)))
+        .cloned()
+        .collect();
+    assert_eq!(
+        clicks,
+        [
+            MapEvent::Click(Some(("places".into(), 2))),
+            MapEvent::Click(None)
+        ]
+    );
+    events.borrow_mut().clear();
+
+    // A drag that starts on a dot pans and is not a click.
+    let before = viewport(&map, cx);
+    cx.simulate_mouse_down(at_lisbon, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        at_lisbon + point(px(40.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        at_lisbon + point(px(40.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_ne!(viewport(&map, cx), before);
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, MapEvent::Click(_))),
+        "{:?}",
+        events.borrow()
+    );
+}
+
 #[test]
 fn the_graticule_closes_up_as_the_map_zooms_in() {
     assert_eq!(graticule_step(0.), 30.);

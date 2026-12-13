@@ -1,0 +1,140 @@
+//! The Map lens's side panel: the compiled statement of the places, with
+//! Copy, the count of places in view, and the top places by weight, each of
+//! which selects its node.
+
+use gpui::{AnyElement, ClipboardItem, Context, div, prelude::*, px};
+use relatitor_core::explore::map::{TOP_PLACES, count_in, top_places, weight_words};
+use relatitor_core::result::group_thousands;
+use relatitor_core::shell::DatabaseId;
+
+use super::super::filter_bar::highlighted_lines;
+use super::{MapLens, visible_box};
+use crate::icons::Icon;
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::typography::{MONO, SMALL};
+use crate::ui::button::Button;
+use crate::ui::list_row::ListRow;
+use crate::ui::section_caption::SectionCaption;
+
+/// The panel's width.
+const WIDTH: f32 = 300.;
+
+pub fn side_panel(
+    id: DatabaseId,
+    lens: &MapLens,
+    selected: Option<&str>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let mut panel = div()
+        .id("explore-map-side")
+        .debug_selector(|| "explore-map-side".into())
+        .w(px(WIDTH))
+        .flex_none()
+        .h_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(12.))
+        .border_l_1()
+        .border_color(theme.line)
+        .bg(theme.ground);
+    let Some(points) = lens.points() else {
+        return panel
+            .child(
+                SMALL
+                    .apply(div())
+                    .text_color(theme.muted)
+                    .child("The places are being read."),
+            )
+            .into_any_element();
+    };
+    let statement = points.statement.statement.clone();
+    let lines = highlighted_lines(&statement, theme);
+    let in_view = count_in(&points.places, &visible_box(lens, cx));
+    let whole = points.places.iter().all(|p| p.weight.fract() == 0.);
+    let top: Vec<AnyElement> = top_places(&points.places, TOP_PLACES)
+        .into_iter()
+        .map(|place| {
+            let at = points
+                .places
+                .iter()
+                .position(|p| p.id == place.id)
+                .unwrap_or_default();
+            // Whole weights show as the row's count; others in its words.
+            let row = if whole && place.weight >= 0. {
+                ListRow::new(("explore-map-top", at), place.caption.clone())
+                    .count(place.weight as u64)
+            } else {
+                ListRow::new(
+                    ("explore-map-top", at),
+                    format!("{} · {}", place.caption, weight_words(place.weight)),
+                )
+            };
+            row.selected(selected == Some(place.id.as_str()))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.select_map_place(id, at, cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+    let top_heading = match top.len() {
+        0 => "No places".to_owned(),
+        _ => "Top places".to_owned(),
+    };
+    panel = panel
+        .child(
+            SectionCaption::new("Statement").end(
+                div().debug_selector(|| "explore-map-copy".into()).child(
+                    Button::new("explore-map-copy", "Copy")
+                        .icon(Icon::Copy)
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(statement.clone()));
+                        }),
+                ),
+            ),
+        )
+        .child(
+            MONO.apply(div())
+                .id("explore-map-statement")
+                .debug_selector(|| "explore-map-statement".into())
+                // One line each, scrolled sideways: the panel is narrow.
+                .whitespace_nowrap()
+                .overflow_x_scroll()
+                .flex()
+                .flex_col()
+                .p(px(8.))
+                .rounded(px(5.))
+                .bg(theme.deep)
+                .border_1()
+                .border_color(theme.line)
+                .children(lines),
+        )
+        .child(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "explore-map-in-view".into())
+                .text_color(theme.text)
+                .child(in_view_words(in_view)),
+        )
+        .child(SectionCaption::new(top_heading))
+        .child(
+            div()
+                .debug_selector(|| "explore-map-top".into())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(top),
+        );
+    panel.into_any_element()
+}
+
+/// "8 places in view".
+pub fn in_view_words(n: usize) -> String {
+    match n {
+        1 => "1 place in view".to_owned(),
+        n => format!("{} places in view", group_thousands(n)),
+    }
+}

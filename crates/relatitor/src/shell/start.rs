@@ -874,7 +874,83 @@ async fn run_word(
             }
             outcome
         }
+        StartWord::MapProperty { label, property } => {
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            let checked = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.explore_profile_settled(id))
+            })
+            .await;
+            if !checked {
+                return Outcome::TimedOut;
+            }
+            let chosen = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if !shell.select_lens(id, relatitor_core::settings::Lens::Map, cx) {
+                    return Err("the data does not support the Map lens");
+                }
+                shell.set_map_property(id, label, property, cx)
+            });
+            if !matches!(chosen, Outcome::Done) {
+                return chosen;
+            }
+            map_settled(this, cx).await
+        }
+        StartWord::MapSelect(at) => {
+            let at = *at;
+            let settled = map_settled(this, cx).await;
+            if !matches!(settled, Outcome::Done) {
+                return settled;
+            }
+            let mut words = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell
+                    .select_map_place(id, at, cx)
+                    .ok_or("the Map lens has fewer places")?;
+                words = shell.map_places(id).get(at).map(|p| p.caption.clone());
+                Ok(())
+            });
+            if let Some(words) = words {
+                eprintln!("relatitor: start: map: selected {words}");
+            }
+            outcome
+        }
     }
+}
+
+/// Waits until the Map lens of the database showing has read its places,
+/// then prints what its bar says.
+async fn map_settled(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
+    let showing = update(this, cx, |shell, _, _| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        match shell.explore_frame(id).map(|f| f.lens) {
+            Some(relatitor_core::settings::Lens::Map) => Ok(()),
+            _ => Err("the Map lens is not showing"),
+        }
+    });
+    if !matches!(showing, Outcome::Done) {
+        return showing;
+    }
+    let settled = until(this, cx, |shell, _, cx| {
+        shell
+            .open_showing()
+            .is_none_or(|id| shell.map_settled(id, cx))
+    })
+    .await;
+    if !settled {
+        return Outcome::TimedOut;
+    }
+    if let Ok(Some(words)) = this.read_with(cx, |shell, _| {
+        shell.open_showing().and_then(|id| shell.map_summary(id))
+    }) {
+        eprintln!("relatitor: start: map: {words}");
+    }
+    Outcome::Done
 }
 
 /// The word `serve-start`: starts serving the database showing, then waits

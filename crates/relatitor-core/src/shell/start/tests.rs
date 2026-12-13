@@ -822,3 +822,41 @@ fn time_words_read_and_print_as_they_read() {
         );
     }
 }
+
+#[test]
+fn map_words_read_and_print_as_they_read() {
+    let read = words("lens:map,map-property:City.location,map-select:0,map-select: 12");
+    assert_eq!(
+        read,
+        vec![
+            StartWord::Lens(Lens::Map),
+            StartWord::MapProperty {
+                label: "City".into(),
+                property: "location".into(),
+            },
+            StartWord::MapSelect(0),
+            StartWord::MapSelect(12),
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in [
+        "map-property:City",
+        "map-property:.location",
+        "map-property:City.",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "map-property needs a label and a property: map-property:<Label>.<property>",
+            "{bad}"
+        );
+    }
+    for bad in ["map-select:", "map-select:-1", "map-select:first"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "map-select needs a place number from 0: map-select:<n>",
+            "{bad}"
+        );
+    }
+}

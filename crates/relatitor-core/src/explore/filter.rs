@@ -46,6 +46,14 @@
 //! #337). The counts are made
 //! over every node that matches, not a sample; the statement timeout bounds
 //! the work (ADR-0048).
+//!
+//! # Places (issue #49)
+//!
+//! [`Output::Places`] keeps the nodes whose point is WGS-84, its SRIDs a
+//! parameter, and orders them by a weight: the degree, `COUNT { (n)--() }`,
+//! or a numeric property read with `n[$weightProperty]`. Ties go by element
+//! id, so the same store always gives the same places. [`Output::PointsBySrid`]
+//! counts every point by SRID, so the lens can say how many it cannot draw.
 
 use std::fmt;
 
@@ -158,7 +166,41 @@ pub enum Output {
     /// `count`, most first, at most `limit` values. Nodes without the
     /// property count under a null value.
     CountsByProperty { property: String, limit: usize },
+    /// The places of the Map lens (issue #49): the nodes whose point
+    /// `property` is a WGS-84 point (SRID 4326 or 4979, passed as the
+    /// parameter `$srids`), in columns `n`, `place` and `weight`, the
+    /// heaviest first, ties by element id, at most `limit` of them. The
+    /// weight is the node's degree or a numeric property, 0 when the node
+    /// has none.
+    Places {
+        property: String,
+        weight: PlaceWeight,
+        limit: usize,
+    },
+    /// How many nodes have a point in `property`, by SRID, in columns `srid`
+    /// and `count`, by SRID, at most [`SRID_GROUPS`] groups: the total the
+    /// Map lens can draw and the points it cannot (issue #49).
+    PointsBySrid { property: String },
 }
+
+/// What sizes a place on the map (issue #49).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PlaceWeight {
+    /// How many relationships the node has, in either direction.
+    Degree,
+    /// A numeric property of the node.
+    Property(String),
+}
+
+/// The SRIDs the Map lens draws: WGS-84, in two and three dimensions.
+pub const MAP_SRIDS: [i32; 2] = [
+    crate::result::Point::SRID_WGS84,
+    crate::result::Point::SRID_WGS84_3D,
+];
+
+/// The most SRID groups [`Output::PointsBySrid`] returns. Relate 1.6.0 knows
+/// four, so this bounds the statement for safe mode and cuts nothing.
+pub const SRID_GROUPS: usize = 16;
 
 /// A unit of time that dates are grouped by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -449,6 +491,44 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
             lines.push("WITH n[$groupProperty] AS value".into());
             lines.push("RETURN value, count(*) AS count".into());
             lines.push("ORDER BY count DESC, value LIMIT $limit".into());
+        }
+        Output::Places {
+            property,
+            weight,
+            limit,
+        } => {
+            params.insert("placeProperty".into(), property_value(property)?);
+            params.insert(
+                "srids".into(),
+                Value::List(
+                    MAP_SRIDS
+                        .iter()
+                        .map(|s| Value::Integer(i64::from(*s)))
+                        .collect(),
+                ),
+            );
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("WITH n, n[$placeProperty] AS place".into());
+            lines.push("WHERE place IS NOT NULL AND place.srid IN $srids".into());
+            match weight {
+                PlaceWeight::Degree => {
+                    lines.push("WITH n, place, COUNT { (n)--() } AS weight".into());
+                }
+                PlaceWeight::Property(name) => {
+                    params.insert("weightProperty".into(), property_value(name)?);
+                    lines.push("WITH n, place, coalesce(n[$weightProperty], 0) AS weight".into());
+                }
+            }
+            lines.push("RETURN n, place, weight".into());
+            lines.push("ORDER BY weight DESC, elementId(n) LIMIT $limit".into());
+        }
+        Output::PointsBySrid { property } => {
+            params.insert("placeProperty".into(), property_value(property)?);
+            params.insert("limit".into(), limit_value(SRID_GROUPS));
+            lines.push("WITH n[$placeProperty] AS place".into());
+            lines.push("WHERE place IS NOT NULL".into());
+            lines.push("RETURN place.srid AS srid, count(*) AS count".into());
+            lines.push("ORDER BY srid LIMIT $limit".into());
         }
     }
 

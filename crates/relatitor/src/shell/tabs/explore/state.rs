@@ -29,6 +29,7 @@ use relatitor_core::session::{RunOptions, Session, SessionError, SessionKind};
 use relatitor_core::settings::{Guardrails, Lens};
 use relatitor_core::shell::{DatabaseId, PreferencesState};
 
+use super::map;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
 
@@ -85,6 +86,7 @@ pub struct ExploreTab {
     pub(super) time: super::time::TimeLens,
     /// The saved lens has been shown, or passed over as not offered.
     pub(super) restored: bool,
+    pub(super) map: map::MapLens,
     pub(super) popover: Option<ExplorePopover>,
     /// The Graph lens: its sample and the read that fills it (issue #337).
     pub(super) graph: super::graph::GraphLens,
@@ -129,6 +131,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             checking: false,
             time: super::time::TimeLens::new(id, cx),
             restored: false,
+            map: map::MapLens::new(id, cx),
             popover: None,
             graph: super::graph::GraphLens::new(id, cx),
             table: super::table::TableLens::new(id, cx),
