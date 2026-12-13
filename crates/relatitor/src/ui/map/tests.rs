@@ -701,3 +701,47 @@ fn lines_and_the_search_tools_share_the_map(cx: &mut TestAppContext) {
     // The line is still drawn with the new area.
     assert_eq!(map.read_with(cx, |m, _| m.overlays().len()), 1);
 }
+
+#[test]
+fn the_label_halo_goes_round_at_its_radius() {
+    let radius = 1.2_f32;
+    let offsets = basemap::halo_offsets(radius);
+    for (n, o) in offsets.iter().enumerate() {
+        let (x, y) = (f32::from(o.x), f32::from(o.y));
+        assert!(
+            ((x * x + y * y).sqrt() - radius).abs() < 1e-3,
+            "offset {n} at {o:?} is not {radius} away"
+        );
+        for p in &offsets[n + 1..] {
+            assert!(
+                (f32::from(p.x) - x).abs() > 1e-3 || (f32::from(p.y) - y).abs() > 1e-3,
+                "{o:?} is repeated"
+            );
+        }
+    }
+    // Every direction is covered: the copies balance about the origin.
+    let (sx, sy) = offsets.iter().fold((0., 0.), |(sx, sy), o| {
+        (sx + f32::from(o.x), sy + f32::from(o.y))
+    });
+    assert!(sx.abs() < 1e-3 && sy.abs() < 1e-3, "{sx}, {sy}");
+}
+
+#[gpui::test]
+fn the_halo_colour_does_not_move_the_labels(cx: &mut TestAppContext) {
+    let (map, cx) = open(cx);
+    for (centre, zoom) in [(LonLat::new(0., 20.), 1.), (LonLat::new(-3.7, 40.4), 6.5)] {
+        map.update(cx, |m, cx| m.set_view(centre, zoom, cx));
+        cx.update(|_, cx| theme::set_choice_unsaved(ThemeChoice::Dark, cx));
+        settle_basemap(&map, cx);
+        let dark = map.read_with(cx, |m, _| m.painted_labels());
+        assert!(!dark.is_empty(), "no labels at zoom {zoom}");
+        cx.update(|_, cx| theme::set_choice_unsaved(ThemeChoice::Light, cx));
+        map.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let light = map.read_with(cx, |m, _| m.painted_labels());
+        assert_eq!(
+            dark, light,
+            "the labels moved with the theme at zoom {zoom}"
+        );
+    }
+}
