@@ -5768,6 +5768,7 @@ dependencies = [
  "chrono-tz",
  "directories",
  "keyring",
+ "libc",
  "log",
  "relate",
  "relate-model",
@@ -5775,6 +5776,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]

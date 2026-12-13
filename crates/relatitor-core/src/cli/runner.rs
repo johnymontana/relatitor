@@ -14,7 +14,7 @@ use super::process::{POLL, spawn, stop_children};
 use super::supervisor::{ChildId, Supervisor};
 use super::version::{CliStatus, check};
 
-/// How long a run that overran its timeout is given to end on SIGTERM before it
+/// How long a run that overran its timeout is given to end cleanly before it
 /// is killed.
 const TIMEOUT_GRACE: Duration = Duration::from_secs(1);
 
@@ -179,7 +179,7 @@ pub(crate) fn run_command(
 ) -> Result<CliOutput, CliError> {
     let redactor = command.redactor();
     log::debug!("relate CLI: running {}", command.shown());
-    let mut child = spawn(&mut command.to_std(program))
+    let mut child = spawn(command.to_std(program))
         .map_err(|err| CliError::Spawn(redactor.redact(&err.to_string())))?;
     // Read both pipes on their own threads, so a child that fills one while the
     // other is waited on cannot stall.

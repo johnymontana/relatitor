@@ -17,14 +17,19 @@
 //!   replace the subprocess later. [`SystemCli`] runs the installed CLI with a
 //!   timeout and reads only machine output (`--json`, `--mode envelope`).
 //! - [`Supervisor`] owns long-running children such as `relate serve`. It stops
-//!   them when asked and when it is dropped: gracefully with SIGTERM where the
-//!   platform allows, then by force.
+//!   them when asked and when it is dropped: gracefully where the platform allows
+//!   (SIGTERM on Unix, Ctrl+Break on Windows with a shared console), then by force.
+//! - Every child, the runner's and the supervisor's, ends when the app dies, even
+//!   by a crash: the parent-death signal on Linux, a watchdog process on macOS, a
+//!   Job Object on Windows (issue #358). [`clean_stop_available`] says whether a
+//!   clean stop can be asked here.
 //!
 //! Output the CLI writes is passed on only after every secret of the command is
 //! replaced with `<redacted>`. The runner logs the shown command, never the
 //! child's environment.
 
 mod command;
+mod guard;
 mod locate;
 mod process;
 mod runner;
@@ -32,6 +37,7 @@ mod supervisor;
 mod version;
 
 pub use command::{ChildEnv, CliCommand, NEO4J_VARIABLES, Neo4jCredential, REDACTED, neo4j_env};
+pub use guard::clean_stop_available;
 pub use locate::{executable_name, find_relate, find_relate_in};
 pub use runner::{CliError, CliOutput, CliRunner, SystemCli};
 pub use supervisor::{ChildId, ExitInfo, SHORT_GRACE, Supervisor};

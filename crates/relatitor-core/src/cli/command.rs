@@ -268,14 +268,8 @@ impl CliCommand {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW: a console program started from the app opens no
-            // console window of its own.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        // The Windows creation flags (its own process group, and no console window
+        // of its own) are set where it is spawned, by the guard in `guard.rs`.
         command
     }
 }

@@ -1,15 +1,37 @@
 //! Spawning and stopping `relate` child processes, shared by the runner and the
-//! supervisor.
+//! supervisor. Every child is tied to the app's life by the guard (`super::guard`):
+//! it ends when the app dies, however the app ends.
 
 use std::io;
 use std::process::{Child, Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Spawns `command`. A program that is still open for writing elsewhere (Linux:
-/// `ETXTBSY`, as while a `relate` upgrade writes it, or a copy another thread's
-/// fork briefly holds) is tried again a few times before the error is returned.
-pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
+use super::guard;
+
+/// Spawns `command`, tied to the app's life (see `super::guard`).
+///
+/// On Linux the spawn happens on one process-wide thread that lives as long as the
+/// app, because the parent-death signal follows the thread that forked the child:
+/// a child started on a short-lived thread would be signalled when that thread
+/// ended.
+pub(crate) fn spawn(command: Command) -> io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    {
+        spawner::spawn(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        spawn_here(command)
+    }
+}
+
+/// Spawns `command` on this thread. A program that is still open for writing
+/// elsewhere (Linux: `ETXTBSY`, as while a `relate` upgrade writes it, or a copy
+/// another thread's fork briefly holds) is tried again a few times before the error
+/// is returned.
+fn spawn_here(mut command: Command) -> io::Result<Child> {
+    guard::prepare(&mut command);
     let mut tries = 0;
     loop {
         match command.spawn() {
@@ -17,8 +39,52 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
                 tries += 1;
                 thread::sleep(Duration::from_millis(50));
             }
-            result => return result,
+            Err(err) => return Err(err),
+            Ok(child) => {
+                guard::after_spawn(&child);
+                return Ok(child);
+            }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod spawner {
+    use std::io;
+    use std::process::{Child, Command};
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{Sender, channel};
+    use std::thread;
+
+    type Request = (Command, Sender<io::Result<Child>>);
+
+    /// Spawns `command` on the spawner thread, or on this thread if the spawner
+    /// could not be started.
+    pub(super) fn spawn(command: Command) -> io::Result<Child> {
+        static SPAWNER: OnceLock<Option<Sender<Request>>> = OnceLock::new();
+        let spawner = SPAWNER.get_or_init(|| {
+            let (requests, incoming) = channel::<Request>();
+            thread::Builder::new()
+                .name("relate-cli-spawner".to_owned())
+                .spawn(move || {
+                    for (command, reply) in incoming {
+                        let _ = reply.send(super::spawn_here(command));
+                    }
+                })
+                .map_err(|err| log::warn!("relate CLI: no spawner thread: {err}"))
+                .ok()
+                .map(|_| requests)
+        });
+        let Some(spawner) = spawner else {
+            return super::spawn_here(command);
+        };
+        let (reply, result) = channel();
+        if let Err(returned) = spawner.send((command, reply)) {
+            return super::spawn_here(returned.0.0);
+        }
+        result
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other("the spawner thread ended")))
     }
 }
 
@@ -26,24 +92,23 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
 pub(crate) const POLL: Duration = Duration::from_millis(20);
 
 /// Stops every child in `children` and reaps it. Each that is still running is
-/// asked to end (SIGTERM on Unix) and given up to `grace` in all; any still running
-/// then is killed. Returns each child's exit status, in order, when it could be read.
+/// asked to end cleanly and given up to `grace` in all; any still running then is
+/// killed. Returns each child's exit status, in order, when it could be read.
 ///
-/// On Windows there is no graceful stop: `Child::kill` is `TerminateProcess`, and
-/// it is used at once. A clean stop there would need the child in its own console
-/// process group (to send it Ctrl+Break) or a Job Object, which the core cannot
-/// reach without a new dependency.
+/// The clean stop is SIGTERM on Unix, sent with `kill(2)`. On Windows it is
+/// Ctrl+Break to the child's own process group, where the app's console is shared;
+/// with no shared console the child is ended with `TerminateProcess` at once.
 pub(crate) fn stop_children(children: &mut [Child], grace: Duration) -> Vec<Option<ExitStatus>> {
     let mut statuses: Vec<Option<ExitStatus>> = children
         .iter_mut()
         .map(|child| child.try_wait().ok().flatten())
         .collect();
 
-    if cfg!(unix) && !grace.is_zero() {
+    if !grace.is_zero() {
         let mut asked = false;
         for (child, status) in children.iter().zip(&statuses) {
             if status.is_none() {
-                asked |= terminate(child);
+                asked |= guard::request_stop(child);
             }
         }
         if asked {
@@ -69,26 +134,4 @@ pub(crate) fn stop_children(children: &mut [Child], grace: Duration) -> Vec<Opti
         }
     }
     statuses
-}
-
-/// Sends SIGTERM to `child` with the system `kill` command, the pid its own
-/// argument. The child is not reaped yet, so its pid cannot belong to another
-/// process. Returns whether the signal was sent.
-#[cfg(unix)]
-fn terminate(child: &Child) -> bool {
-    use std::process::Stdio;
-    Command::new("kill")
-        .arg("-TERM")
-        .arg(child.id().to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn terminate(_child: &Child) -> bool {
-    false
 }

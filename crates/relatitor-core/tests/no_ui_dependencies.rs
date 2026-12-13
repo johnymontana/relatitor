@@ -127,6 +127,8 @@ fn matcher_allows_unrelated_crates() {
         "taos",
         "objc2",
         "windows-sys",
+        "windows",
+        "libc",
     ] {
         assert!(!is_forbidden(name), "{name} should be allowed");
     }
