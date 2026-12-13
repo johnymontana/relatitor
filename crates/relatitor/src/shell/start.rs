@@ -26,7 +26,10 @@
 //! secrets kept in memory) and waits until it answers, and `serve-stop` stops
 //! it. `lens:`, `filter-label:`, `filter-text:` and `show-cypher` drive the
 //! Explore tab's lens row and filter bar; `show-cypher` prints the statement's
-//! first line and how many parameters it has (issue #42). On macOS
+//! first line and how many parameters it has (issue #42). `scroll:` scrolls
+//! the tab showing until one of its panels is in view, once the panels have
+//! their content, so a capture can see panels below the fold (issue #392).
+//! On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
@@ -56,6 +59,8 @@ enum Outcome {
     Done,
     TimedOut,
     Skipped(&'static str),
+    /// Skipped, with a reason made for this step.
+    SkippedBecause(String),
 }
 
 impl std::fmt::Display for Outcome {
@@ -64,6 +69,7 @@ impl std::fmt::Display for Outcome {
             Self::Done => f.write_str("done"),
             Self::TimedOut => f.write_str("timed out"),
             Self::Skipped(why) => write!(f, "skipped, {why}"),
+            Self::SkippedBecause(why) => write!(f, "skipped, {why}"),
         }
     }
 }
@@ -561,6 +567,7 @@ async fn run_word(
             cx.background_executor().timer(*wait).await;
             Outcome::Done
         }
+        StartWord::Scroll(panel) => scroll_to(this, cx, panel).await,
         StartWord::Backup(target) => {
             let mut started = None;
             let outcome = update(this, cx, |shell, _, cx| {
@@ -775,6 +782,94 @@ async fn serve_start(
         eprintln!("relatitor: start: serve: {words}");
     }
     settled.into()
+}
+
+/// The word `scroll:`: once the panels of the tab showing have their
+/// content and have been drawn with it, scrolls the tab so panel `name` is in
+/// view, then waits for the frame that shows it (issue #392).
+async fn scroll_to(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, name: &str) -> Outcome {
+    let shown = update(this, cx, |shell, _, _| {
+        shell.open_showing().ok_or(NO_DATABASE).map(|_| ())
+    });
+    if !matches!(shown, Outcome::Done) {
+        return shown;
+    }
+    let settled = until(this, cx, |shell, _, cx| {
+        shell
+            .open_showing()
+            .is_none_or(|id| shell.panels_settled(id, cx))
+    })
+    .await;
+    if !settled {
+        return Outcome::TimedOut;
+    }
+    // A frame drawn after the panels settled, so their places are final.
+    if !next_frame(this, cx).await {
+        return Outcome::TimedOut;
+    }
+    match this.update(cx, |shell, cx| shell.scroll_to_panel(name, cx)) {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => return Outcome::SkippedBecause(why),
+        Err(_) => return Outcome::Skipped("the window is gone"),
+    }
+    next_frame(this, cx).await.into()
+}
+
+/// Asks for a frame and waits until the panels of the tab showing have been
+/// drawn on it. True at once on a tab that has no panels to scroll to.
+async fn next_frame(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    let Ok(before) = this.update(cx, |shell, cx| {
+        cx.notify();
+        shell.panel_frames()
+    }) else {
+        return false;
+    };
+    until(this, cx, |shell, _, cx| {
+        let drawn = shell.panel_frames().is_none_or(|n| Some(n) != before);
+        if !drawn {
+            cx.notify();
+        }
+        drawn
+    })
+    .await
+}
+
+impl Shell {
+    /// Debug aid for the start word `scroll:` (issue #392): scrolls the tab
+    /// showing so its panel `name` is in view on the next frame. The names are
+    /// each tab's own; a tab with none, or a name the tab does not have, is an
+    /// error in words. One arm per tab that has panels to scroll to.
+    pub(crate) fn scroll_to_panel(
+        &mut self,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match self.route.tab() {
+            DatabaseTab::Operate => self.scroll_operate_to(name, cx),
+            tab => Err(format!(
+                "the {} tab has no panel named {name}; it has none to scroll to",
+                tab.title()
+            )),
+        }
+    }
+
+    /// Whether the panels of the tab showing for database `id` that could
+    /// move the others have their content.
+    fn panels_settled(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+        match self.route.tab() {
+            DatabaseTab::Operate => self.operate_panels_settled(id, cx),
+            _ => true,
+        }
+    }
+
+    /// How many frames have drawn the panels of the tab showing; `None` on a
+    /// tab with no panels to scroll to.
+    fn panel_frames(&self) -> Option<u64> {
+        match self.route.tab() {
+            DatabaseTab::Operate => Some(self.operate_frames()),
+            _ => None,
+        }
+    }
 }
 
 /// Shows the Explore tab of the database showing, and waits until it has

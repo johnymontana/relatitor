@@ -64,6 +64,8 @@ pub struct OperateTabs {
     by_database: HashMap<DatabaseId, BackupPanel>,
     /// The Limits and durability panel of every open database (issue #232).
     pub engine_settings: super::engine_settings::EngineSettingsPanels,
+    /// The tab's scroll position and where its panels are (issue #392).
+    pub scroll: super::OperateScroll,
 }
 
 impl OperateTabs {
