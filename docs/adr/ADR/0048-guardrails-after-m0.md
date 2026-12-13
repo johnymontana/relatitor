@@ -52,3 +52,4 @@ The owner decided on 2026-12-11, after M0. This ADR amends ADR-0031 in part: it 
 - 2026-12-12, the owner confirmed the timeout pill's presets (10 s, 30 s, 1 min, 5 min) and its range of 1 s to 1 h with zero and empty refused, so the timeout is always on (issue #156).
 - 2026-12-12, only the pill changed is saved for a database; the others follow the defaults, also when the defaults change later (owner decision, issue #156; issue #321). The timeout still cannot be removed: a saved timeout that is zero or cannot be read follows the default.
 - 2026-12-12, built: the app crate cannot run a statement with no timeout. `RunOptions::unguarded()` is test-only inside the core, so the app cannot call it, and a test in the app crate (`tests/guarded_run_options.rs`) fails if its non-test code writes `timeout: None` (issue #195).
+- 2026-12-12, safe mode also applies to Explain in Relate 1.6.0: an unbounded read cannot be planned under it (see ADR-0031, #218).

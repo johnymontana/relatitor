@@ -926,6 +926,52 @@ fn every_notice_carries_an_icon_and_words() {
     );
 }
 
+/// Issue #218: Relate 1.6.0 will not plan a read with no `LIMIT` under safe
+/// mode, so a refused Explain says that planning needs a `LIMIT`. Run and
+/// Profile keep the words they had. Built from the typed rejection, never
+/// from the engine's message (ADR-0045).
+#[test]
+fn explain_under_safe_mode_says_explain_needs_a_limit() {
+    let refused = SessionError::Rejected {
+        reason: relatitor_core::session::Rejection::SafeMode,
+        code: None,
+        message: "SafeModeViolation: x".into(),
+        span: None,
+    };
+
+    let explain = messages::notice_for_failure(&refused, RunKind::Explain);
+    assert_eq!(explain.text, messages::EXPLAIN_SAFE_MODE_TEXT);
+    assert_eq!(
+        explain.text,
+        "Safe mode will not plan a read without a LIMIT: add a LIMIT, or turn safe mode off."
+    );
+    assert_eq!(explain.icon, Icon::Shield);
+    assert_eq!(explain.tone, ui::pill::PillTone::Warning);
+    assert_eq!(explain.detail.as_deref(), Some("SafeModeViolation: x"));
+
+    for kind in [RunKind::Run, RunKind::Profile] {
+        let notice = messages::notice_for_failure(&refused, kind);
+        assert_eq!(notice, messages::notice_for_error(&refused), "{kind:?}");
+        assert_eq!(
+            notice.text,
+            "Safe mode refused this statement: add a LIMIT, or turn safe mode off."
+        );
+        assert_eq!(notice.detail.as_deref(), Some("SafeModeViolation: x"));
+    }
+
+    // Any other failure of an Explain reads as it did.
+    let read_only = SessionError::Rejected {
+        reason: relatitor_core::session::Rejection::ReadOnly,
+        code: None,
+        message: "x".into(),
+        span: None,
+    };
+    assert_eq!(
+        messages::notice_for_failure(&read_only, RunKind::Explain),
+        messages::notice_for_error(&read_only)
+    );
+}
+
 #[test]
 fn the_default_view_follows_the_result() {
     let explained = QueryResult {

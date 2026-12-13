@@ -540,7 +540,10 @@ impl Shell {
                 (
                     None,
                     None,
-                    Some(messages::notice_for_error(&failure.error)),
+                    Some(messages::notice_for_failure(
+                        &failure.error,
+                        failure.request.kind,
+                    )),
                     syntax,
                 )
             }

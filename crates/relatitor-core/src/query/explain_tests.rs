@@ -6,7 +6,9 @@
 use super::*;
 use crate::engine::RelateEngine;
 use crate::result::Value;
-use crate::session::{Location, OpenConfig, Params, RunOptions, Session, SessionKind};
+use crate::session::{
+    Location, OpenConfig, Params, Rejection, RunOptions, Session, SessionError, SessionKind,
+};
 
 const WRITE: &str = "CREATE (:Planned {x: 1})";
 
@@ -192,5 +194,102 @@ fn the_engine_remedies_read_as_words_or_a_statement() {
     assert_eq!(
         missing.remedy_statement(),
         Some("CREATE INDEX relate_Person__name FOR (n:Person) ON (n.name)")
+    );
+}
+
+/// [`CARTESIAN`] with no `LIMIT`: a read safe mode cannot bound.
+const UNBOUNDED: &str = "MATCH (a:Person), (b:Company) RETURN a, b";
+
+/// A store the embedded engine writes in `dir`, with a few `:Person` and
+/// `:Company` nodes, opened as a read-only snapshot with safe mode as given.
+fn people_and_companies(dir: &std::path::Path, safe_mode: bool) -> Session {
+    let path = dir.join("safe-mode.rl");
+    if !path.exists() {
+        let writer = Session::create_writer(&RelateEngine, &path, false).unwrap();
+        writer
+            .run_in_transaction(
+                vec![(
+                    "CREATE (:Person {name: 'Ada'}), (:Person {name: 'Alan'}), \
+                     (:Company {name: 'Acme'}), (:Company {name: 'Initech'})"
+                        .to_owned(),
+                    Params::new(),
+                )],
+                guarded(),
+            )
+            .wait()
+            .unwrap();
+    }
+    Session::open(
+        &RelateEngine,
+        &Location::path(&path),
+        OpenConfig::new(SessionKind::Snapshot).with_safe_mode(safe_mode),
+    )
+    .unwrap()
+}
+
+/// Explain of `statement` with the session's own safe mode, as the app sends
+/// it, so the store is not opened again.
+fn explain_as_session(session: &Session, statement: &str) -> QueryRequest {
+    QueryRequest {
+        options: RunOptions {
+            safe_mode: session.safe_mode(),
+            ..RunOptions::default()
+        },
+        ..explain(statement)
+    }
+}
+
+/// In Relate 1.6.0 safe mode, the app's default, refuses even to plan an
+/// unbounded read (#218, ADR-0031). Matched on the typed rejection, never on
+/// the engine's words (ADR-0045).
+#[test]
+fn explain_under_safe_mode_refuses_an_unbounded_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = people_and_companies(dir.path(), true);
+    assert!(reader.safe_mode());
+
+    match start(&reader, &explain_as_session(&reader, UNBOUNDED)).wait() {
+        Err(SessionError::Rejected {
+            reason: Rejection::SafeMode,
+            ..
+        }) => {}
+        other => panic!("safe mode refuses to plan an unbounded read: {other:?}"),
+    }
+}
+
+/// The same read plans with a `LIMIT`, or with safe mode off; and planning a
+/// write is allowed under safe mode, on a read-only store.
+#[test]
+fn explain_plans_an_unbounded_read_with_a_limit_or_safe_mode_off() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let safe = people_and_companies(dir.path(), true);
+    let limited = format!("{UNBOUNDED} LIMIT 10");
+    let output = start(&safe, &explain_as_session(&safe, &limited))
+        .wait()
+        .expect("with a LIMIT, safe mode plans the read");
+    assert!(output.plan().is_some_and(|p| p.operators().count() > 0));
+    assert!(output.rows().is_none());
+
+    let output = start(&safe, &explain_as_session(&safe, WRITE))
+        .wait()
+        .expect("safe mode plans a write on a read-only store");
+    assert!(output.plan().is_some_and(|p| p.operators().count() > 0));
+    drop(safe);
+
+    let reader = people_and_companies(dir.path(), false);
+    assert!(!reader.safe_mode());
+    assert_eq!(planned(&reader), Value::Integer(0), "Explain wrote nothing");
+    let output = start(&reader, &explain_as_session(&reader, UNBOUNDED))
+        .wait()
+        .expect("with safe mode off, the unbounded read plans");
+    assert!(output.plan().is_some_and(|p| p.operators().count() > 0));
+    assert!(
+        output
+            .notifications()
+            .iter()
+            .any(|n| n.code.ends_with("CartesianProduct")),
+        "the plan's notifications come back: {:?}",
+        output.notifications()
     );
 }

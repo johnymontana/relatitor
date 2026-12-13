@@ -6,7 +6,7 @@
 //! notice. Every notice carries an icon as well as its colour.
 
 use gpui::{IntoElement, div, prelude::*, px};
-use relatitor_core::query::{MissingParameters, ParamError, duration_text};
+use relatitor_core::query::{MissingParameters, ParamError, RunKind, duration_text};
 use relatitor_core::session::{Rejection, SessionError};
 
 use crate::icons::{Icon, icon};
@@ -38,6 +38,29 @@ impl QueryNotice {
     fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+}
+
+/// The notice for an Explain that safe mode refused. Relate 1.6.0 will not
+/// even plan a read with no `LIMIT` under safe mode (#218, ADR-0031).
+pub const EXPLAIN_SAFE_MODE_TEXT: &str =
+    "Safe mode will not plan a read without a LIMIT: add a LIMIT, or turn safe mode off.";
+
+/// The notice for a statement of `kind` that did not complete. An Explain
+/// that safe mode refused says that planning needs a `LIMIT`; every other
+/// failure reads as [`notice_for_error`] says.
+pub fn notice_for_failure(err: &SessionError, kind: RunKind) -> QueryNotice {
+    match (kind, err) {
+        (
+            RunKind::Explain,
+            SessionError::Rejected {
+                reason: Rejection::SafeMode,
+                message,
+                ..
+            },
+        ) => QueryNotice::new(Icon::Shield, PillTone::Warning, EXPLAIN_SAFE_MODE_TEXT)
+            .detail(message.clone()),
+        _ => notice_for_error(err),
     }
 }
 
