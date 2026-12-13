@@ -1,0 +1,848 @@
+use super::*;
+use crate::catalog::{CatalogSource, Count, IndexEntry};
+use crate::result::{Date, DateTime, LocalDateTime, LocalTime};
+
+fn s(text: &str) -> Value {
+    Value::String(text.into())
+}
+
+fn date(year: i64, month: u8, day: u8) -> Value {
+    Value::Date(Date { year, month, day })
+}
+
+fn params(entries: &[(&str, Value)]) -> Params {
+    entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+fn nodes() -> Output {
+    Output::Nodes { limit: 100 }
+}
+
+fn a_box() -> AreaFilter {
+    AreaFilter::Box {
+        property: "location".into(),
+        west: -30.0,
+        south: 30.0,
+        east: 40.0,
+        north: 70.0,
+    }
+}
+
+fn a_radius() -> AreaFilter {
+    AreaFilter::Radius {
+        property: "location".into(),
+        longitude: -9.0,
+        latitude: 38.5,
+        metres: 50_000.0,
+    }
+}
+
+fn a_range() -> DateRange {
+    DateRange {
+        property: "on".into(),
+        from: date(2024, 1, 1),
+        to: date(2025, 1, 1),
+    }
+}
+
+fn contains(text: &str) -> TextMatch {
+    TextMatch {
+        text: text.into(),
+        property: Some("summary".into()),
+        index: None,
+    }
+}
+
+fn equals() -> PropertyEquals {
+    PropertyEquals {
+        property: "year".into(),
+        value: Value::Integer(2024),
+    }
+}
+
+const BOX: &str = "point.withinBBox(n[$areaProperty], \
+                   point({longitude: $west, latitude: $south}), \
+                   point({longitude: $east, latitude: $north}))";
+
+fn box_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("areaProperty", s("location")),
+        ("west", Value::Float(-30.0)),
+        ("south", Value::Float(30.0)),
+        ("east", Value::Float(40.0)),
+        ("north", Value::Float(70.0)),
+    ]
+}
+
+#[test]
+fn a_label_alone_matches_every_node() {
+    let compiled = compile(&Filter::label("Event"), &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Event`)\nRETURN n LIMIT $limit"
+    );
+    assert_eq!(compiled.params, params(&[("limit", Value::Integer(100))]));
+    assert_eq!(compiled.second_step, None);
+}
+
+#[test]
+fn a_box_uses_within_bbox_with_float_parameters() {
+    let filter = Filter {
+        area: Some(a_box()),
+        ..Filter::label("Place")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        format!("MATCH (n:`Place`)\nWHERE {BOX}\nRETURN n LIMIT $limit")
+    );
+    let mut expected = box_params();
+    expected.push(("limit", Value::Integer(100)));
+    assert_eq!(compiled.params, params(&expected));
+    assert_eq!(compiled.second_step, None);
+}
+
+#[test]
+fn a_radius_uses_distance() {
+    let filter = Filter {
+        area: Some(a_radius()),
+        ..Filter::label("Place")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Place`)\n\
+         WHERE point.distance(n[$areaProperty], \
+         point({longitude: $longitude, latitude: $latitude})) <= $metres\n\
+         RETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("areaProperty", s("location")),
+            ("longitude", Value::Float(-9.0)),
+            ("latitude", Value::Float(38.5)),
+            ("metres", Value::Float(50_000.0)),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+}
+
+#[test]
+fn a_date_range_is_half_open() {
+    let filter = Filter {
+        dates: Some(a_range()),
+        ..Filter::label("Event")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Event`)\n\
+         WHERE n[$dateProperty] >= $from\n  AND n[$dateProperty] < $to\n\
+         RETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("dateProperty", s("on")),
+            ("from", date(2024, 1, 1)),
+            ("to", date(2025, 1, 1)),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+}
+
+#[test]
+fn date_ranges_take_local_and_zoned_date_times() {
+    let time = LocalTime {
+        hour: 9,
+        minute: 0,
+        second: 0,
+        nanosecond: 0,
+    };
+    let local = |year| {
+        Value::LocalDateTime(LocalDateTime {
+            date: Date {
+                year,
+                month: 1,
+                day: 1,
+            },
+            time,
+        })
+    };
+    let zoned = |year| {
+        Value::DateTime(DateTime {
+            date: Date {
+                year,
+                month: 1,
+                day: 1,
+            },
+            time,
+            offset_seconds: 3600,
+            zone: None,
+        })
+    };
+    for (from, to) in [(local(2024), local(2025)), (zoned(2024), zoned(2025))] {
+        let filter = Filter {
+            dates: Some(DateRange {
+                property: "startsAt".into(),
+                from: from.clone(),
+                to: to.clone(),
+            }),
+            ..Filter::label("Event")
+        };
+        let compiled = compile(&filter, &nodes()).unwrap();
+        assert_eq!(compiled.params["from"], from);
+        assert_eq!(compiled.params["to"], to);
+    }
+}
+
+#[test]
+fn a_date_range_needs_two_dates_of_one_kind() {
+    for (from, to) in [
+        (s("2024-01-01"), date(2025, 1, 1)),
+        (date(2024, 1, 1), Value::Integer(2025)),
+        (date(2024, 1, 1), Value::Null),
+        (
+            date(2024, 1, 1),
+            Value::LocalDateTime(LocalDateTime {
+                date: Date {
+                    year: 2025,
+                    month: 1,
+                    day: 1,
+                },
+                time: LocalTime {
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    nanosecond: 0,
+                },
+            }),
+        ),
+    ] {
+        let filter = Filter {
+            dates: Some(DateRange {
+                property: "on".into(),
+                from,
+                to,
+            }),
+            ..Filter::label("Event")
+        };
+        assert_eq!(compile(&filter, &nodes()), Err(FilterError::NotDates));
+    }
+}
+
+#[test]
+fn text_without_an_index_uses_contains_ignoring_case() {
+    let filter = Filter {
+        text: Some(contains("Event 1.")),
+        ..Filter::label("Event")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Event`)\n\
+         WHERE toLower(toString(n[$textProperty])) CONTAINS toLower($text)\n\
+         RETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("textProperty", s("summary")),
+            ("text", s("Event 1.")),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+}
+
+#[test]
+fn text_with_an_index_starts_from_the_index() {
+    let filter = Filter {
+        text: Some(TextMatch {
+            text: "apples".into(),
+            property: Some("text".into()),
+            index: Some("item_text".into()),
+        }),
+        ..Filter::label("Item")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "CALL db.index.fulltext.queryNodes($textIndex, $text) YIELD node AS n\n\
+         WHERE n:`Item`\n\
+         RETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("textIndex", s("item_text")),
+            ("text", s("apples")),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+}
+
+#[test]
+fn text_needs_text_and_a_property_or_an_index() {
+    let empty = Filter {
+        text: Some(contains("")),
+        ..Filter::label("Event")
+    };
+    assert_eq!(compile(&empty, &nodes()), Err(FilterError::NoText));
+    let nowhere = Filter {
+        text: Some(TextMatch {
+            text: "x".into(),
+            property: None,
+            index: None,
+        }),
+        ..Filter::label("Event")
+    };
+    assert_eq!(
+        compile(&nowhere, &nodes()),
+        Err(FilterError::NoTextProperty)
+    );
+}
+
+#[test]
+fn an_equality_compares_a_property_with_a_parameter() {
+    let filter = Filter {
+        equals: Some(equals()),
+        ..Filter::label("Event")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Event`)\nWHERE n[$equalsProperty] = $equalsValue\nRETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("equalsProperty", s("year")),
+            ("equalsValue", Value::Integer(2024)),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+}
+
+#[test]
+fn nothing_equals_null() {
+    let filter = Filter {
+        equals: Some(PropertyEquals {
+            property: "year".into(),
+            value: Value::Null,
+        }),
+        ..Filter::label("Event")
+    };
+    assert_eq!(compile(&filter, &nodes()), Err(FilterError::NullValue));
+}
+
+#[test]
+fn counts_by_grain_truncate_dates_into_buckets() {
+    let output = Output::CountsByGrain {
+        property: "on".into(),
+        grain: Grain::Month,
+        limit: 500,
+    };
+    let compiled = compile(&Filter::label("Event"), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Event`)\n\
+         WITH date.truncate($grain, n[$grainProperty]) AS bucket\n\
+         WHERE bucket IS NOT NULL\n\
+         RETURN bucket, count(*) AS count\n\
+         ORDER BY bucket LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("grain", s("month")),
+            ("grainProperty", s("on")),
+            ("limit", Value::Integer(500)),
+        ])
+    );
+}
+
+#[test]
+fn each_grain_names_its_unit() {
+    let units: Vec<_> = [Grain::Day, Grain::Week, Grain::Month, Grain::Year]
+        .into_iter()
+        .map(Grain::unit)
+        .collect();
+    assert_eq!(units, ["day", "week", "month", "year"]);
+}
+
+#[test]
+fn counts_by_property_group_by_value() {
+    let output = Output::CountsByProperty {
+        property: "country".into(),
+        limit: 25,
+    };
+    let compiled = compile(&Filter::label("Place"), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Place`)\n\
+         WITH n[$groupProperty] AS value\n\
+         RETURN value, count(*) AS count\n\
+         ORDER BY count DESC, value LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("groupProperty", s("country")),
+            ("limit", Value::Integer(25))
+        ])
+    );
+}
+
+const ALL_CONDITIONS: &str = "WHERE point.withinBBox(n[$areaProperty], \
+     point({longitude: $west, latitude: $south}), \
+     point({longitude: $east, latitude: $north}))\n  \
+     AND n[$dateProperty] >= $from\n  \
+     AND n[$dateProperty] < $to\n  \
+     AND toLower(toString(n[$textProperty])) CONTAINS toLower($text)\n  \
+     AND n[$equalsProperty] = $equalsValue";
+
+fn everything() -> Filter {
+    Filter {
+        label: "Event".into(),
+        area: Some(a_box()),
+        dates: Some(a_range()),
+        text: Some(contains("meeting")),
+        equals: Some(equals()),
+    }
+}
+
+fn everything_params() -> Vec<(&'static str, Value)> {
+    let mut all = box_params();
+    all.extend([
+        ("dateProperty", s("on")),
+        ("from", date(2024, 1, 1)),
+        ("to", date(2025, 1, 1)),
+        ("textProperty", s("summary")),
+        ("text", s("meeting")),
+        ("equalsProperty", s("year")),
+        ("equalsValue", Value::Integer(2024)),
+    ]);
+    all
+}
+
+#[test]
+fn every_filter_combines_with_nodes() {
+    let compiled = compile(&everything(), &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        format!("MATCH (n:`Event`)\n{ALL_CONDITIONS}\nRETURN n LIMIT $limit")
+    );
+    let mut expected = everything_params();
+    expected.push(("limit", Value::Integer(100)));
+    assert_eq!(compiled.params, params(&expected));
+}
+
+#[test]
+fn every_filter_combines_with_counts_by_grain() {
+    let output = Output::CountsByGrain {
+        property: "on".into(),
+        grain: Grain::Week,
+        limit: 60,
+    };
+    let compiled = compile(&everything(), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        format!(
+            "MATCH (n:`Event`)\n{ALL_CONDITIONS}\n\
+             WITH date.truncate($grain, n[$grainProperty]) AS bucket\n\
+             WHERE bucket IS NOT NULL\n\
+             RETURN bucket, count(*) AS count\n\
+             ORDER BY bucket LIMIT $limit"
+        )
+    );
+    let mut expected = everything_params();
+    expected.extend([
+        ("grain", s("week")),
+        ("grainProperty", s("on")),
+        ("limit", Value::Integer(60)),
+    ]);
+    assert_eq!(compiled.params, params(&expected));
+}
+
+#[test]
+fn every_filter_combines_with_counts_by_property() {
+    let output = Output::CountsByProperty {
+        property: "code".into(),
+        limit: 10,
+    };
+    let compiled = compile(&everything(), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        format!(
+            "MATCH (n:`Event`)\n{ALL_CONDITIONS}\n\
+             WITH n[$groupProperty] AS value\n\
+             RETURN value, count(*) AS count\n\
+             ORDER BY count DESC, value LIMIT $limit"
+        )
+    );
+    let mut expected = everything_params();
+    expected.extend([("groupProperty", s("code")), ("limit", Value::Integer(10))]);
+    assert_eq!(compiled.params, params(&expected));
+}
+
+#[test]
+fn an_indexed_text_match_combines_with_the_other_filters() {
+    let filter = Filter {
+        area: Some(a_radius()),
+        text: Some(TextMatch {
+            text: "apples".into(),
+            property: None,
+            index: Some("item_text".into()),
+        }),
+        equals: Some(PropertyEquals {
+            property: "group".into(),
+            value: s("red"),
+        }),
+        ..Filter::label("Item")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "CALL db.index.fulltext.queryNodes($textIndex, $text) YIELD node AS n\n\
+         WHERE n:`Item`\n  \
+         AND point.distance(n[$areaProperty], \
+         point({longitude: $longitude, latitude: $latitude})) <= $metres\n  \
+         AND n[$equalsProperty] = $equalsValue\n\
+         RETURN n LIMIT $limit"
+    );
+    assert!(!compiled.params.contains_key("textProperty"));
+}
+
+/// Every value is distinctive, and none of them may appear in the text.
+#[test]
+fn no_value_appears_in_the_statement() {
+    let distinctive = [
+        Filter {
+            label: "Event".into(),
+            area: Some(AreaFilter::Box {
+                property: "zebra-7731-area".into(),
+                west: 12.3456,
+                south: -45.6789,
+                east: 98.7654,
+                north: 54.3219,
+            }),
+            dates: Some(DateRange {
+                property: "zebra-7731-date".into(),
+                from: date(1999, 12, 31),
+                to: date(2087, 11, 29),
+            }),
+            text: Some(TextMatch {
+                text: "zebra-7731-text".into(),
+                property: Some("zebra-7731-prop".into()),
+                index: None,
+            }),
+            equals: Some(PropertyEquals {
+                property: "zebra-7731-eq".into(),
+                value: s("zebra-7731-value"),
+            }),
+        },
+        Filter {
+            label: "Event".into(),
+            area: Some(AreaFilter::Radius {
+                property: "zebra-7731-area".into(),
+                longitude: 12.3456,
+                latitude: -45.6789,
+                metres: 8642.97531,
+            }),
+            dates: None,
+            text: Some(TextMatch {
+                text: "zebra-7731-text".into(),
+                property: None,
+                index: Some("zebra-7731-index".into()),
+            }),
+            equals: Some(PropertyEquals {
+                property: "zebra-7731-eq".into(),
+                value: Value::Integer(97_531),
+            }),
+        },
+        Filter {
+            area: Some(AreaFilter::Polygon {
+                property: "zebra-7731-area".into(),
+                ring: vec![(12.3456, -45.6789), (98.7654, 54.3219), (33.1357, 11.2468)],
+            }),
+            ..Filter::label("Event")
+        },
+    ];
+    let outputs = [
+        Output::Nodes { limit: 4321 },
+        Output::CountsByGrain {
+            property: "zebra-7731-grain".into(),
+            grain: Grain::Month,
+            limit: 4321,
+        },
+        Output::CountsByProperty {
+            property: "zebra-7731-group".into(),
+            limit: 4321,
+        },
+    ];
+    let forbidden = [
+        "zebra", "7731", "12.3456", "45.6789", "98.7654", "54.3219", "33.1357", "11.2468", "8642",
+        "97531", "1999", "2087", "4321", "month",
+    ];
+    let mut compiled_any = 0;
+    for filter in &distinctive {
+        for output in &outputs {
+            let Ok(compiled) = compile(filter, output) else {
+                assert!(matches!(filter.area, Some(AreaFilter::Polygon { .. })));
+                continue;
+            };
+            compiled_any += 1;
+            for word in forbidden {
+                assert!(
+                    !compiled.statement.contains(word),
+                    "{word} is in the statement:\n{}",
+                    compiled.statement
+                );
+            }
+            // Every parameter the statement names is in the map, and the
+            // other way round.
+            for name in compiled.params.keys() {
+                assert!(
+                    compiled.statement.contains(&format!("${name}")),
+                    "${name} is not used:\n{}",
+                    compiled.statement
+                );
+            }
+        }
+    }
+    assert_eq!(compiled_any, 7);
+}
+
+#[test]
+fn a_label_with_a_backtick_and_a_space_is_quoted() {
+    let compiled = compile(&Filter::label("Odd `Label"), &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Odd ``Label`)\nRETURN n LIMIT $limit"
+    );
+    let indexed = Filter {
+        text: Some(TextMatch {
+            text: "x".into(),
+            property: None,
+            index: Some("idx".into()),
+        }),
+        ..Filter::label("Odd `Label")
+    };
+    let compiled = compile(&indexed, &nodes()).unwrap();
+    assert!(compiled.statement.contains("WHERE n:`Odd ``Label`\n"));
+}
+
+#[test]
+fn a_polygon_gives_its_bounding_box_and_a_second_step() {
+    let ring = vec![(-10.0, 35.0), (5.0, 60.0), (20.0, 40.0), (0.0, 30.0)];
+    let filter = Filter {
+        area: Some(AreaFilter::Polygon {
+            property: "location".into(),
+            ring: ring.clone(),
+        }),
+        ..Filter::label("Place")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        format!("MATCH (n:`Place`)\nWHERE {BOX}\nRETURN n LIMIT $limit")
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("areaProperty", s("location")),
+            ("west", Value::Float(-10.0)),
+            ("south", Value::Float(30.0)),
+            ("east", Value::Float(20.0)),
+            ("north", Value::Float(60.0)),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+    assert_eq!(
+        compiled.second_step,
+        Some(SecondStep::PointInPolygon { ring })
+    );
+}
+
+#[test]
+fn a_polygon_needs_three_points_and_returns_only_nodes() {
+    let polygon = |ring: Vec<(f64, f64)>| Filter {
+        area: Some(AreaFilter::Polygon {
+            property: "location".into(),
+            ring,
+        }),
+        ..Filter::label("Place")
+    };
+    assert_eq!(
+        compile(&polygon(vec![(0.0, 0.0), (1.0, 1.0)]), &nodes()),
+        Err(FilterError::EmptyPolygon)
+    );
+    let triangle = polygon(vec![(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)]);
+    for output in [
+        Output::CountsByGrain {
+            property: "on".into(),
+            grain: Grain::Day,
+            limit: 10,
+        },
+        Output::CountsByProperty {
+            property: "country".into(),
+            limit: 10,
+        },
+    ] {
+        assert_eq!(
+            compile(&triangle, &output),
+            Err(FilterError::PolygonNeedsNodes)
+        );
+    }
+}
+
+#[test]
+fn a_box_across_the_antimeridian_is_refused() {
+    let filter = Filter {
+        area: Some(AreaFilter::Box {
+            property: "location".into(),
+            west: 170.0,
+            south: -50.0,
+            east: -170.0,
+            north: -10.0,
+        }),
+        ..Filter::label("Place")
+    };
+    assert_eq!(
+        compile(&filter, &nodes()),
+        Err(FilterError::CrossesAntimeridian)
+    );
+}
+
+#[test]
+fn coordinates_must_be_finite_and_in_range() {
+    let boxed = |west, south, east, north| Filter {
+        area: Some(AreaFilter::Box {
+            property: "location".into(),
+            west,
+            south,
+            east,
+            north,
+        }),
+        ..Filter::label("Place")
+    };
+    let radius = |longitude, latitude, metres| Filter {
+        area: Some(AreaFilter::Radius {
+            property: "location".into(),
+            longitude,
+            latitude,
+            metres,
+        }),
+        ..Filter::label("Place")
+    };
+    let cases = [
+        (boxed(f64::NAN, 0.0, 1.0, 1.0), FilterError::NotFinite),
+        (boxed(0.0, 0.0, f64::INFINITY, 1.0), FilterError::NotFinite),
+        (boxed(-181.0, 0.0, 1.0, 1.0), FilterError::OutOfRange),
+        (boxed(0.0, -91.0, 1.0, 1.0), FilterError::OutOfRange),
+        (boxed(0.0, 10.0, 1.0, 5.0), FilterError::OutOfRange),
+        (radius(0.0, 0.0, f64::NAN), FilterError::NotFinite),
+        (radius(0.0, 0.0, -1.0), FilterError::OutOfRange),
+        (radius(0.0, 95.0, 1.0), FilterError::OutOfRange),
+        (radius(f64::NEG_INFINITY, 0.0, 1.0), FilterError::NotFinite),
+    ];
+    for (filter, error) in cases {
+        assert_eq!(compile(&filter, &nodes()), Err(error), "{filter:?}");
+    }
+    let ring = Filter {
+        area: Some(AreaFilter::Polygon {
+            property: "location".into(),
+            ring: vec![(0.0, 0.0), (1.0, f64::NAN), (2.0, 0.0)],
+        }),
+        ..Filter::label("Place")
+    };
+    assert_eq!(compile(&ring, &nodes()), Err(FilterError::NotFinite));
+}
+
+#[test]
+fn names_must_not_be_empty() {
+    assert_eq!(
+        compile(&Filter::label(""), &nodes()),
+        Err(FilterError::NoLabel)
+    );
+    let filter = Filter {
+        equals: Some(PropertyEquals {
+            property: String::new(),
+            value: Value::Integer(1),
+        }),
+        ..Filter::label("Event")
+    };
+    assert_eq!(compile(&filter, &nodes()), Err(FilterError::NoProperty));
+    let output = Output::CountsByProperty {
+        property: String::new(),
+        limit: 1,
+    };
+    assert_eq!(
+        compile(&Filter::label("Event"), &output),
+        Err(FilterError::NoProperty)
+    );
+}
+
+#[test]
+fn compiling_twice_gives_the_same_text() {
+    let first = compile(&everything(), &nodes()).unwrap();
+    let second = compile(&everything(), &nodes()).unwrap();
+    assert_eq!(first, second);
+}
+
+fn index(name: &str, kind: IndexKind, label: &str, properties: &[&str]) -> IndexEntry {
+    IndexEntry {
+        name: name.into(),
+        kind,
+        entity: EntityKind::Node,
+        labels_or_types: vec![label.into()],
+        properties: properties.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn the_fulltext_index_comes_from_the_catalog() {
+    let mut on_relationships = index("rel_text", IndexKind::Fulltext, "Item", &["text"]);
+    on_relationships.entity = EntityKind::Relationship;
+    let catalog = Catalog {
+        source: CatalogSource::Open,
+        nodes: Count::Known(0),
+        relationships: Count::Known(0),
+        labels: Vec::new(),
+        relationship_types: Vec::new(),
+        indexes: vec![
+            index("a_range", IndexKind::Range, "Item", &["text"]),
+            index("b_text", IndexKind::Fulltext, "Item", &["name", "text"]),
+            index("c_text", IndexKind::Fulltext, "Item", &["summary"]),
+            index("d_other", IndexKind::Fulltext, "Other", &["text"]),
+            on_relationships,
+        ],
+        constraints: Vec::new(),
+    };
+    assert_eq!(
+        fulltext_index_for(&catalog, "Item", None).as_deref(),
+        Some("b_text")
+    );
+    assert_eq!(
+        fulltext_index_for(&catalog, "Item", Some("text")).as_deref(),
+        Some("b_text")
+    );
+    assert_eq!(
+        fulltext_index_for(&catalog, "Item", Some("summary")).as_deref(),
+        Some("c_text")
+    );
+    assert_eq!(fulltext_index_for(&catalog, "Item", Some("id")), None);
+    assert_eq!(fulltext_index_for(&catalog, "Missing", None), None);
+}
+
+#[test]
+fn errors_read_as_sentences() {
+    assert_eq!(
+        FilterError::CrossesAntimeridian.to_string(),
+        "the box crosses the antimeridian"
+    );
+}
