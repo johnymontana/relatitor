@@ -742,3 +742,223 @@ fn closing_the_database_drops_the_lenses(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.workspace().get(id).is_none()));
     assert!(runner.upgrade().is_none(), "the runner went with the lens");
 }
+
+/// The node ids of the Explore graph of `id`.
+fn explore_node_ids(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .map(|m| m.nodes().iter().map(|n| n.id.clone()).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// The element id of a `label` node of `id` whose id is not among `not`,
+/// read through the database's session with parameters.
+fn node_outside(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    label: &str,
+    not: &[String],
+    cx: &mut VisualTestContext,
+) -> String {
+    use relatitor_core::result::Value;
+    use relatitor_core::session::{Params, RunOptions};
+
+    let ids: Vec<Value> = not
+        .iter()
+        .map(|n| Value::Integer(n.parse().expect("an engine id")))
+        .collect();
+    let mut params = Params::new();
+    params.insert("ids".into(), Value::List(ids));
+    params.insert("label".into(), Value::String(label.to_owned()));
+    let rows = shell.read_with(cx, |s, _| {
+        let session = s.workspace().get(id).and_then(|db| db.session()).unwrap();
+        session
+            .run(
+                "MATCH (n) WHERE $label IN labels(n) AND NOT id(n) IN $ids RETURN n LIMIT 1",
+                params,
+                RunOptions::background(session.safe_mode()),
+            )
+            .wait()
+            .expect("the read runs")
+    });
+    match rows.rows.first().and_then(|row| row.first()) {
+        Some(Value::Node(node)) => node.id.to_string(),
+        other => panic!("no {label} node outside the sample: {other:?}"),
+    }
+}
+
+/// The tab, the lens, the filter's label and the selection of `id`.
+fn after_hit(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (
+    DatabaseTab,
+    Lens,
+    Option<String>,
+    Option<relatitor_core::shell::Selected>,
+) {
+    shell.read_with(cx, |s, _| {
+        let frame = s.explore_frame(id).unwrap();
+        (
+            s.route().tab(),
+            frame.lens,
+            frame.filter.as_ref().map(|f| f.label.clone()),
+            s.workspace().get(id).and_then(|db| db.selection().cloned()),
+        )
+    })
+}
+
+fn graph_added(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, _| s.explore_graph_added(id))
+}
+
+/// Issue #420: a search hit whose node is not in the Graph lens's first
+/// sample shows on the lens, added to the sample, selected, and in the
+/// inspector.
+#[gpui::test]
+fn a_search_hit_outside_the_sample_shows_on_the_graph_lens(cx: &mut TestAppContext) {
+    use relatitor_core::shell::Selected;
+
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let sample = explore_node_ids(&shell, id, cx);
+    assert_eq!(sample.len(), 1_000);
+    assert!(!graph_added(&shell, id, cx));
+    let node = node_outside(&shell, id, "Member", &sample, cx);
+
+    // Chosen while another tab shows.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    assert_eq!(
+        after_hit(&shell, id, cx),
+        (
+            DatabaseTab::Explore,
+            Lens::Graph,
+            Some("Member".to_owned()),
+            Some(Selected::Node(node.clone()))
+        )
+    );
+    let shown = explore_node_ids(&shell, id, cx);
+    assert!(shown.contains(&node), "the hit is on the graph");
+    assert_eq!(shown.len(), 1_001);
+    assert!(graph_added(&shell, id, cx));
+    assert_eq!(
+        graph_counts(&shell, id, cx).map(|c| (c.nodes, c.total)),
+        Some((1_000, Some(2_000)))
+    );
+    // The lens marks it once the sample arrives.
+    settle(&shell, cx, "the graph marks the hit", |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .is_some_and(|m| m.selection().nodes == [node.clone()])
+    });
+    // The inspector shows the node.
+    let started = Instant::now();
+    while !drawn("inspector-node", cx) {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the inspector did not show the node"
+        );
+        cx.executor().advance_clock(POLL_INTERVAL);
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The cap line says the node was added.
+    assert!(drawn("explore-graph-cap", cx));
+}
+
+/// Issue #420: a hit the sample already holds adds nothing: no read by id.
+#[gpui::test]
+fn a_search_hit_inside_the_sample_adds_nothing(cx: &mut TestAppContext) {
+    use relatitor_core::shell::Selected;
+
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let node = explore_node_ids(&shell, id, cx)[3].clone();
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    assert_eq!(
+        after_hit(&shell, id, cx).3,
+        Some(Selected::Node(node.clone()))
+    );
+    assert!(!graph_added(&shell, id, cx));
+    let shown = explore_node_ids(&shell, id, cx);
+    assert_eq!(shown.len(), 1_000);
+    assert!(shown.contains(&node));
+}
+
+/// Issue #420: a hit under another label switches the filter's label, which
+/// drops the other conditions; choosing another label drops the hit again.
+#[gpui::test]
+fn a_search_hit_on_another_label_switches_the_label(cx: &mut TestAppContext) {
+    use relatitor_core::shell::Selected;
+
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    shell
+        .update(cx, |s, cx| s.set_explore_text(id, "name", "o", cx))
+        .unwrap();
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle_lens(&shell, id, cx, "the City page");
+    let node = node_outside(&shell, id, "Member", &[], cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample with the hit");
+    assert_eq!(
+        after_hit(&shell, id, cx),
+        (
+            DatabaseTab::Explore,
+            Lens::Graph,
+            Some("Member".to_owned()),
+            Some(Selected::Node(node.clone()))
+        )
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone()),
+        Some(Filter::label("Member")),
+        "the City conditions are dropped"
+    );
+    assert!(explore_node_ids(&shell, id, cx).contains(&node));
+
+    // The person's own label choice wins: the hit is no longer kept.
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle_lens(&shell, id, cx, "the City sample");
+    let ran = shell.read_with(cx, |s, _| {
+        s.explore.get(id).unwrap().graph.ran_for().cloned().unwrap()
+    });
+    assert_eq!(
+        ran,
+        relatitor_core::explore::graph::graph_query(&Filter::label("City")).unwrap()
+    );
+    assert!(!graph_added(&shell, id, cx));
+    assert_eq!(explore_nodes(&shell, id, cx), 12);
+    // Back on Member, the hit stays dropped.
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample again");
+    assert!(!graph_added(&shell, id, cx));
+}

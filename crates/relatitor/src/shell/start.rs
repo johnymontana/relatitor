@@ -947,7 +947,57 @@ async fn run_word(
             }
             outcome
         }
+        StartWord::SearchHit(n) => search_hit(this, cx, *n).await,
     }
+}
+
+/// The word `search-hit:<n>`: chooses the n-th node hit, in the order the
+/// palette lists them, of the last `search:`, as Enter does, then waits
+/// until the Explore tab's Graph lens has read for it and prints where the
+/// node is.
+async fn search_hit(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, n: usize) -> Outcome {
+    let mut chosen = None;
+    let outcome = update(this, cx, |shell, window, cx| {
+        let nodes = shell.palette().node_search();
+        let db = nodes
+            .shown_db()
+            .ok_or("no search has ended: use search: first")?;
+        let hit = nodes
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                super::palette::NodeRow::Hit { hit } => nodes.hit(*hit),
+                _ => None,
+            })
+            .nth(n)
+            .ok_or("the search has fewer hits")?;
+        let (node, label, caption) = (hit.element_id(), hit.label.clone(), hit.caption.clone());
+        shell.close_palette(window, cx);
+        shell.open_search_hit(db, &node, &label, cx);
+        chosen = Some((db, node, label, caption));
+        Ok(())
+    });
+    let Some((db, node, label, caption)) = chosen else {
+        return outcome;
+    };
+    let shown = until(this, cx, |shell, _, cx| {
+        shell.explore_lens_settled(db, cx)
+            && shell
+                .route
+                .workspace()
+                .get(db)
+                .and_then(|d| d.graph(DatabaseTab::Explore))
+                .is_some_and(|m| m.nodes().iter().any(|n| n.id == node))
+    })
+    .await;
+    if !shown {
+        return Outcome::TimedOut;
+    }
+    if let Ok(added) = this.read_with(cx, |shell, _| shell.explore_graph_added(db)) {
+        let place = if added { "added" } else { "in sample" };
+        eprintln!("relatitor: start: search hit: {label} {caption} on the Graph lens ({place})");
+    }
+    Outcome::Done
 }
 
 /// Waits until the Map lens of the database showing has read its places,

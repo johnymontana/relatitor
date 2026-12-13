@@ -14,19 +14,29 @@
 //! through `record_page_selection`, and each frame the lens brings the graph
 //! in step with what is selected (`mirror_all`), so a row picked in the
 //! Table lens or the inspector shows here.
+//!
+//! A search hit of the palette opens here (issue #420,
+//! [`Shell::show_node_on_graph_lens`]): the filter's label becomes the hit's
+//! label, the hit's node is kept in the sample while that label is chosen
+//! (the core reads it by its id when the sample does not hold it), and the
+//! node is selected, so the inspector shows it. The cap line then says the
+//! node was added.
 
 use std::time::SystemTime;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
 };
+use relatitor_core::explore::filter::{Filter, FilterError};
 use relatitor_core::explore::graph::{
-    GRAPH_REL_LIMIT, GraphSample, LensQuery, cap_words, graph_query, sample_graph,
+    GRAPH_REL_LIMIT, GraphSample, LensQuery, graph_query, graph_query_with, include_words,
+    sample_graph,
 };
 use relatitor_core::graph::result_view::{graph_of, mirror_all};
+use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{self, group_thousands};
 use relatitor_core::settings::{LabelColours, Lens};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, PreferencesState};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, PreferencesState, Selected};
 
 use super::super::query::views::graph::{
     FitGraph, ToggleSelectMode, ZOOM_STEP, ZoomIn, ZoomOut, graph_tools, restyle_in_place,
@@ -51,10 +61,16 @@ pub struct GraphLens {
     coloured_for: Option<LabelColours>,
     /// What the last sample drew, and how many nodes match in all.
     counts: Option<Counts>,
+    /// A node that must be in the sample while the filter's label is this
+    /// label: a search hit's label and engine id (issue #420).
+    include: Option<(String, i64)>,
+    /// The last sample added the node to include: it was not in the sample.
+    added: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-/// What a sample drew.
+/// What a sample drew. `nodes` counts the filter's sample, not a node added
+/// to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
     pub nodes: usize,
@@ -79,8 +95,21 @@ impl GraphLens {
             elements: None,
             coloured_for: None,
             counts: None,
+            include: None,
+            added: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The query the lens reads for `filter`: its sample, with the node to
+    /// include while the filter's label is the one it was chosen under.
+    pub(crate) fn query_for(&self, filter: &Filter) -> Result<LensQuery, FilterError> {
+        let include = self
+            .include
+            .as_ref()
+            .filter(|(label, _)| *label == filter.label)
+            .map(|(_, id)| *id);
+        graph_query_with(filter, include)
     }
 
     /// The query the lens last started.
@@ -113,13 +142,24 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some((Some(filter), snapshot)) = super::lens_input(shell, id, Lens::Graph) else {
         return;
     };
-    let Ok(query) = graph_query(&filter) else {
+    let Some(tab) = shell.explore.get_mut(id) else {
+        return;
+    };
+    // Another label chosen drops the node to include: the person's own
+    // label choice is never overridden.
+    if tab
+        .graph
+        .include
+        .as_ref()
+        .is_some_and(|(label, _)| *label != filter.label)
+    {
+        tab.graph.include = None;
+    }
+    let Ok(query) = tab.graph.query_for(&filter) else {
         return;
     };
     let key = (query, snapshot);
-    let Some(lens) = shell.explore.get(id).map(|tab| &tab.graph) else {
-        return;
-    };
+    let lens = &tab.graph;
     if lens.ran_for.as_ref() != Some(&key) {
         let runner = lens.runner.clone();
         if runner.read(cx).is_busy() {
@@ -166,10 +206,11 @@ fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let mut elements = sample.nodes.graph();
     elements.relationships = sample.relationships.graph().relationships;
     tab.graph.counts = Some(Counts {
-        nodes: sample.shown(),
+        nodes: sample.sampled(),
         relationships: elements.relationships.len(),
         total: sample.total,
     });
+    tab.graph.added = sample.added;
     let Some(db) = shell.route.workspace().get(id) else {
         return;
     };
@@ -235,16 +276,17 @@ pub(super) fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context
     }
 }
 
-/// The line under the graph when the sample was cut: how many nodes are
-/// drawn of how many match, and the relationships when they were cut too.
-pub fn cap_line(counts: &Counts) -> Option<String> {
-    let nodes = cap_words(counts.nodes, counts.total);
+/// The line under the graph when the sample was cut, or a chosen node was
+/// `added` to it: how many nodes are drawn of how many match, the node
+/// added, and the relationships when they were cut too.
+pub fn cap_line(counts: &Counts, added: bool) -> Option<String> {
+    let nodes = include_words(counts.nodes, counts.total, added);
     let rels_cut = counts.relationships >= GRAPH_REL_LIMIT;
     if nodes.is_none() && !rels_cut {
         return None;
     }
     let mut line = match nodes {
-        Some(words) => format!("Showing {words} nodes"),
+        Some(words) => format!("Showing {words}"),
         None => format!("Showing all {} nodes", group_thousands(counts.nodes)),
     };
     if rels_cut {
@@ -283,13 +325,14 @@ fn empty(shell: &Shell, id: DatabaseId, cx: &gpui::App) -> AnyElement {
             EmptyState::new(Icon::Warning, "The sample could not be read").message(reason),
         );
     }
+    let added = lens.is_some_and(|l| l.added);
     match lens.and_then(|l| l.counts) {
-        Some(c) if c.nodes > 0 => super::lens_empty(
+        Some(c) if c.nodes > 0 || added => super::lens_empty(
             "explore-graph-no-surface",
             EmptyState::new(Icon::Graph, "The graph cannot be drawn here").message(format!(
                 "{} and {}. The graph surface is not available in this window; the Table \
                  lens shows the nodes.",
-                count(c.nodes, "node", "nodes"),
+                count(c.nodes + usize::from(added), "node", "nodes"),
                 count(c.relationships, "relationship", "relationships"),
             )),
         ),
@@ -327,9 +370,9 @@ pub(super) fn render(
     let cap = shell
         .explore
         .get(id)
-        .and_then(|tab| tab.graph.counts)
+        .and_then(|tab| tab.graph.counts.map(|c| (c, tab.graph.added)))
         .filter(|_| has_nodes)
-        .and_then(|c| cap_line(&c));
+        .and_then(|(c, added)| cap_line(&c, added));
     let graph = super::super::graph_or(shell, DatabaseTab::Explore, || empty(shell, id, cx));
     div()
         .id("explore-graph-lens")
@@ -375,6 +418,45 @@ pub(super) fn render(
         .into_any_element()
 }
 
+impl Shell {
+    /// Shows node `node`, listed under `label`, on the Explore tab's Graph
+    /// lens of database `id` (issue #420): shows the database and the tab,
+    /// picks the Graph lens, sets the filter's label to `label` when it
+    /// differs (which drops the other conditions, as the label pill does),
+    /// keeps the node in the sample while that label is chosen, and selects
+    /// it, so the inspector shows it and the lens marks it once the sample
+    /// arrives.
+    ///
+    /// Provisional: whether a hit should change the filter's label is an
+    /// open question for the owner (issue #324, item 41).
+    pub(crate) fn show_node_on_graph_lens(
+        &mut self,
+        id: DatabaseId,
+        node: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_database(id, cx);
+        self.navigate(cx, |route| route.show_database());
+        self.select_tab(DatabaseTab::Explore, cx);
+        super::state::ensure(self, id, cx);
+        // The Graph lens is always offered.
+        self.select_lens(id, Lens::Graph, cx);
+        self.set_explore_label(id, label, cx);
+        if let Some(tab) = self.explore.get_mut(id) {
+            tab.graph.include = parse_element_id(node).map(|n| (label.to_owned(), n));
+        }
+        self.select_result_element(id, Some(Selected::Node(node.to_owned())), cx);
+        cx.notify();
+    }
+
+    /// Whether the Graph lens's last sample of `id` added the node to
+    /// include, because the sample did not hold it.
+    pub(crate) fn explore_graph_added(&self, id: DatabaseId) -> bool {
+        self.explore.get(id).is_some_and(|tab| tab.graph.added)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,7 +470,7 @@ mod tests {
             total: Some(3_965),
         };
         assert_eq!(
-            cap_line(&cut).as_deref(),
+            cap_line(&cut, false).as_deref(),
             Some(
                 "Showing 1,000 of 3,965 nodes. Narrow the filter, or page through every \
                  node in the Table lens."
@@ -399,21 +481,48 @@ mod tests {
             relationships: 14,
             total: Some(12),
         };
-        assert_eq!(cap_line(&whole), None);
+        assert_eq!(cap_line(&whole, false), None);
         let rels = Counts {
             nodes: 12,
             relationships: GRAPH_REL_LIMIT,
             total: Some(12),
         };
         assert!(
-            cap_line(&rels)
+            cap_line(&rels, false)
                 .unwrap()
                 .starts_with("Showing all 12 nodes and the first 5,000 relationships")
         );
         // Never framed as protection (ADR-0048).
-        let line = cap_line(&cut).unwrap().to_lowercase();
+        let line = cap_line(&cut, false).unwrap().to_lowercase();
         for word in ["protect", "safe", "limit"] {
             assert!(!line.contains(word), "{word}");
         }
+    }
+
+    #[test]
+    fn the_cap_line_says_a_chosen_node_was_added() {
+        let cut = Counts {
+            nodes: GRAPH_SAMPLE,
+            relationships: 1_200,
+            total: Some(2_000),
+        };
+        assert_eq!(
+            cap_line(&cut, true).as_deref(),
+            Some(
+                "Showing 1,000 of 2,000 nodes and the node you chose. Narrow the filter, or \
+                 page through every node in the Table lens."
+            )
+        );
+        // Nothing cut, yet a node added (it did not match the conditions).
+        let whole = Counts {
+            nodes: 12,
+            relationships: 14,
+            total: Some(12),
+        };
+        assert!(
+            cap_line(&whole, true)
+                .unwrap()
+                .starts_with("Showing all 12 nodes and the node you chose.")
+        );
     }
 }

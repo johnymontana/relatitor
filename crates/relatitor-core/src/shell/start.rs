@@ -184,6 +184,10 @@ pub enum StartWord {
     /// `inspector-open-query`: Open in Query for the node or relationship the
     /// inspector shows, as its button does, and runs nothing (issue #243).
     InspectorOpenQuery,
+    /// `search-hit:<n>`: chooses the n-th node hit, from 0, of the palette's
+    /// last search, as Enter does, and waits until it shows on the Explore
+    /// tab's Graph lens (issue #420).
+    SearchHit(usize),
 }
 
 /// A result view a start word shows.
@@ -460,6 +464,11 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .map(StartWord::TimeGrain)
             .ok_or_else(|| "the grain is not day, week, month or year".to_owned()),
         "time-select" => parse_time_select(value),
+        "search-hit" => value
+            .trim()
+            .parse::<usize>()
+            .map(StartWord::SearchHit)
+            .map_err(|_| "search-hit needs a hit number from 0: search-hit:<n>".to_owned()),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -691,6 +700,7 @@ impl fmt::Display for StartWord {
             Self::MapProperty { label, property } => write!(f, "map-property:{label}.{property}"),
             Self::MapSelect(at) => write!(f, "map-select:{at}"),
             Self::InspectorOpenQuery => f.write_str("inspector-open-query"),
+            Self::SearchHit(n) => write!(f, "search-hit:{n}"),
         }
     }
 }

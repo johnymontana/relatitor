@@ -880,3 +880,26 @@ fn inspector_open_query_reads_and_prints_as_it_reads() {
         "it takes no value"
     );
 }
+
+#[test]
+fn search_hit_reads_and_prints_as_it_reads() {
+    let read = words("search:Member 1999,search-hit:0,SEARCH-HIT: 3");
+    assert_eq!(
+        read,
+        vec![
+            StartWord::Search("Member 1999".into()),
+            StartWord::SearchHit(0),
+            StartWord::SearchHit(3),
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in ["search-hit:", "search-hit:-1", "search-hit:first"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "search-hit needs a hit number from 0: search-hit:<n>",
+            "{bad}"
+        );
+    }
+}
