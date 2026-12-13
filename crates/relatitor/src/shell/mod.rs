@@ -465,7 +465,8 @@ impl Shell {
     }
 
     /// Makes, or reloads, the graph surface of the database showing when the tab
-    /// showing has a graph with nodes, before the tab is drawn.
+    /// showing draws a graph with nodes (`OpenDatabase::draws_graph`: on the
+    /// Explore tab only its Graph lens does), before the tab is drawn.
     fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route.scope() != Scope::Database {
             return;
@@ -473,6 +474,9 @@ impl Shell {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
+        if !db.draws_graph() {
+            return;
+        }
         let tab = db.tab();
         let Some(model) = db.graph(tab) else {
             return;

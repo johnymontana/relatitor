@@ -27,8 +27,9 @@
 //! spatial predicates Relate 1.6.0 has. A polygon compiles to its bounding
 //! box and is marked with [`SecondStep::PointInPolygon`]: the app tests each
 //! returned point against the ring (ADR-0023; the test itself comes with
-//! polygon search in M6). A polygon works only with [`Output::Nodes`], since
-//! counts made in the engine would count the whole box.
+//! polygon search in M6). A polygon works only with [`Output::Nodes`] and
+//! [`Output::Page`], since counts made in the engine would count the whole
+//! box.
 //!
 //! A box whose west edge is east of its east edge crosses the antimeridian.
 //! It is refused with [`FilterError::CrossesAntimeridian`]: splitting it into
@@ -39,7 +40,10 @@
 //!
 //! Every statement ends in a `LIMIT`, so it passes safe mode. Relate 1.6.0
 //! refuses a grouped count (`RETURN value, count(*)`) without one, so both
-//! count outputs carry a limit on the number of groups. The counts are made
+//! count outputs carry a limit on the number of groups, and [`Output::Count`]
+//! a `LIMIT 1` on its one row. [`Output::Page`] orders by `id(n)` before its
+//! `SKIP` and `LIMIT`, so the pages of one snapshot never overlap (issue
+//! #337). The counts are made
 //! over every node that matches, not a sample; the statement timeout bounds
 //! the work (ADR-0048).
 
@@ -136,6 +140,11 @@ pub struct PropertyEquals {
 pub enum Output {
     /// The nodes, at most `limit` of them, in column `n`.
     Nodes { limit: usize },
+    /// How many nodes match, in column `count`: one row.
+    Count,
+    /// One page of the nodes, in column `n`: at most `limit` of them after
+    /// the first `skip`, in engine id order, so pages do not overlap.
+    Page { skip: usize, limit: usize },
     /// How many nodes fall in each `grain` of a date property, in columns
     /// `bucket` (the first day of each grain, a date) and `count`, oldest
     /// first, at most `limit` buckets. Nodes without the property are left
@@ -344,7 +353,7 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
                 );
             }
             AreaFilter::Polygon { property, ring } => {
-                if !matches!(output, Output::Nodes { .. }) {
+                if !matches!(output, Output::Nodes { .. } | Output::Page { .. }) {
                     return Err(FilterError::PolygonNeedsNodes);
                 }
                 let (west, south, east, north) = ring_bounds(ring)?;
@@ -412,6 +421,14 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
         Output::Nodes { limit } => {
             params.insert("limit".into(), limit_value(*limit));
             lines.push("RETURN n LIMIT $limit".into());
+        }
+        Output::Count => {
+            lines.push("RETURN count(*) AS count LIMIT 1".into());
+        }
+        Output::Page { skip, limit } => {
+            params.insert("skip".into(), limit_value(*skip));
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("RETURN n ORDER BY id(n) SKIP $skip LIMIT $limit".into());
         }
         Output::CountsByGrain {
             property,

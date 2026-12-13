@@ -98,10 +98,14 @@ impl Drop for Scratch {
 /// A copy of fixture `name` in a new temporary folder, and a settings folder
 /// beside it, kept until the returned guard is dropped.
 fn copy_of(name: &str) -> Option<(Scratch, PathBuf, PathBuf)> {
+    // Tests run in parallel, and the clock can give two of them the same
+    // time: the counter keeps their folders apart.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let from = fixture(name)?;
     let dir = std::env::temp_dir().join(format!(
-        "relatitor-explore-{name}-{}-{}",
+        "relatitor-explore-{name}-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
@@ -470,4 +474,269 @@ fn closing_the_database_drops_the_explore_state(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, _| s.explore.get(id).is_none()));
+}
+
+/// Waits until the lens showing has read for the filter as it is.
+fn settle_lens(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext, what: &str) {
+    settle(shell, cx, what, |s, cx| s.explore_lens_settled(id, cx));
+}
+
+fn graph_counts(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<super::graph::Counts> {
+    shell.read_with(cx, |s, _| s.explore.get(id).and_then(|t| t.graph.counts()))
+}
+
+fn table_page_at(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<super::table::PageAt> {
+    shell.read_with(cx, |s, _| s.explore.get(id).and_then(|t| t.table.page()))
+}
+
+fn explore_nodes(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .map_or(0, |m| m.nodes().len())
+    })
+}
+
+/// The id of the node in row `n` of the Table lens's page.
+fn table_node(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    n: usize,
+    cx: &mut VisualTestContext,
+) -> String {
+    shell.read_with(cx, |s, cx| {
+        s.explore
+            .get(id)
+            .and_then(|t| t.table.table())
+            .and_then(|t| t.read(cx).node_id_at(n))
+            .expect("the page has that row")
+    })
+}
+
+/// Issue #337: with no label, each lens says to choose one.
+#[gpui::test]
+fn with_no_label_the_lenses_ask_for_one(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    assert!(drawn("explore-choose-label", cx));
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    cx.run_until_parked();
+    assert!(drawn("explore-choose-label", cx));
+    assert!(!drawn("explore-lens-placeholder", cx));
+    // Map is not built here: its placeholder shows.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
+    cx.run_until_parked();
+    assert!(drawn("explore-lens-placeholder", cx));
+}
+
+/// Acceptance: a filter set in one lens is active in the others. The label
+/// set on the Graph lens is what the Table lens reads when it shows.
+#[gpui::test]
+fn a_filter_set_on_the_graph_lens_is_active_in_the_table_lens(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    assert_eq!(lens_of(&shell, id, cx), Lens::Graph);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle_lens(&shell, id, cx, "the City sample");
+    assert_eq!(
+        graph_counts(&shell, id, cx),
+        Some(super::graph::Counts {
+            nodes: 12,
+            relationships: 14,
+            total: Some(12),
+        })
+    );
+    assert_eq!(explore_nodes(&shell, id, cx), 12);
+    // Every node shown, so no cap line; no surface here, so its empty state.
+    assert!(!drawn("explore-graph-cap", cx));
+    assert!(drawn("explore-graph-no-surface", cx));
+    assert!(shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().draws_graph()));
+
+    // The Table lens draws no graph surface.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    assert!(!shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().draws_graph()));
+    settle_lens(&shell, id, cx, "the City page");
+    let filter = shell.read_with(cx, |s, _| {
+        s.explore_frame(id).unwrap().filter.clone().unwrap()
+    });
+    assert_eq!(filter, Filter::label("City"));
+    let ran = shell.read_with(cx, |s, _| {
+        s.explore.get(id).unwrap().table.ran_for().cloned().unwrap()
+    });
+    assert_eq!(
+        ran,
+        relatitor_core::explore::graph::table_query(&filter, 0).unwrap()
+    );
+    assert_eq!(
+        table_page_at(&shell, id, cx),
+        Some(super::table::PageAt {
+            skip: 0,
+            shown: 12,
+            total: Some(12),
+        })
+    );
+    assert!(drawn("result-table", cx));
+    assert!(drawn("explore-table-pager", cx));
+
+    // A condition set while the table shows is active on the graph next time.
+    shell
+        .update(cx, |s, cx| s.set_explore_text(id, "name", "o", cx))
+        .unwrap();
+    settle_lens(&shell, id, cx, "the narrowed page");
+    let narrowed = table_page_at(&shell, id, cx).unwrap();
+    assert!(narrowed.shown < 12 && narrowed.shown > 0, "{narrowed:?}");
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+    settle_lens(&shell, id, cx, "the narrowed sample");
+    assert_eq!(
+        graph_counts(&shell, id, cx).map(|c| c.nodes),
+        Some(narrowed.shown)
+    );
+}
+
+/// Changing the filter re-reads the lens showing; a cut sample says so.
+#[gpui::test]
+fn changing_the_filter_rereads_the_lens_showing(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let counts = graph_counts(&shell, id, cx).unwrap();
+    assert_eq!(counts.nodes, 1_000);
+    assert_eq!(counts.total, Some(2_000));
+    assert!(drawn("explore-graph-cap", cx));
+
+    shell
+        .update(cx, |s, cx| s.set_explore_text(id, "name", "member 1", cx))
+        .unwrap();
+    settle_lens(&shell, id, cx, "the narrowed sample");
+    // Member 1, 10 to 19, 100 to 199 and 1000 to 1999.
+    assert_eq!(graph_counts(&shell, id, cx).unwrap().total, Some(1_111));
+
+    // The table pages through all of them.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle_lens(&shell, id, cx, "the first page");
+    assert_eq!(
+        table_page_at(&shell, id, cx),
+        Some(super::table::PageAt {
+            skip: 0,
+            shown: 1_000,
+            total: Some(1_111),
+        })
+    );
+    assert!(!shell.update(cx, |s, cx| s.explore_table_page(id, false, cx)));
+    assert!(shell.update(cx, |s, cx| s.explore_table_page(id, true, cx)));
+    settle_lens(&shell, id, cx, "the second page");
+    assert_eq!(
+        table_page_at(&shell, id, cx),
+        Some(super::table::PageAt {
+            skip: 1_000,
+            shown: 111,
+            total: Some(1_111),
+        })
+    );
+    assert!(!shell.update(cx, |s, cx| s.explore_table_page(id, true, cx)));
+    // A new filter starts at the first page again.
+    shell.update(cx, |s, cx| s.clear_explore_filter(id, cx));
+    settle_lens(&shell, id, cx, "the cleared page");
+    assert_eq!(table_page_at(&shell, id, cx).map(|p| p.skip), Some(0));
+}
+
+/// One selection: a chip click in the table selects the node for the
+/// inspector; a selection made on the graph highlights its row; and the
+/// graph selects what was selected in the table.
+#[gpui::test]
+fn the_lenses_share_one_selection(cx: &mut TestAppContext) {
+    use relatitor_core::graph::Selection;
+    use relatitor_core::shell::Selected;
+
+    use crate::shell::tabs::query::views::table::TableSelection;
+
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle_lens(&shell, id, cx, "the City sample");
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle_lens(&shell, id, cx, "the City page");
+    cx.run_until_parked();
+
+    // The first row's node chip selects that node, for the inspector.
+    click("chip-0-0", cx);
+    let first = table_node(&shell, id, 0, cx);
+    let selected = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).and_then(|db| db.selection().cloned())
+    });
+    assert_eq!(selected, Some(Selected::Node(first)));
+
+    // Selected on the graph, as a click on the page records it: the table
+    // highlights that node's row.
+    let third = table_node(&shell, id, 2, cx);
+    shell.update(cx, |s, cx| {
+        s.record_page_selection(id, DatabaseTab::Explore, Selection::of_nodes([third]), cx)
+    });
+    settle(&shell, cx, "the row highlighted", |s, cx| {
+        s.explore
+            .get(id)
+            .and_then(|t| t.table.table())
+            .is_some_and(|t| {
+                matches!(t.read(cx).selection(), TableSelection::Rows { rows, .. } if rows.contains(&2))
+            })
+    });
+
+    // Selected in the table (the start word does what a chip click does):
+    // the Graph lens selects it.
+    shell
+        .update(cx, |s, cx| s.select_lens_node(id, 1, cx))
+        .unwrap();
+    let second = table_node(&shell, id, 1, cx);
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+    settle(&shell, cx, "the graph mirrors the selection", |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .is_some_and(|m| m.selection().nodes == [second.clone()])
+    });
+}
+
+/// Closing the database drops both lenses with the tab's state, and the
+/// Explore graph with the database.
+#[gpui::test]
+fn closing_the_database_drops_the_lenses(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle_lens(&shell, id, cx, "the City sample");
+    let runner = shell
+        .read_with(cx, |s, _| {
+            s.explore.get(id).map(|t| t.graph.runner().downgrade())
+        })
+        .expect("the lens has a runner");
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.explore.get(id).is_none()));
+    assert!(shell.read_with(cx, |s, _| s.workspace().get(id).is_none()));
+    assert!(runner.upgrade().is_none(), "the runner went with the lens");
 }

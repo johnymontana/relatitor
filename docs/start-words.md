@@ -69,6 +69,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `filter-label:<Label>` shows the Explore tab and sets the filter's label, as the label pill does, once the catalog lists it
 - `filter-text:<property>:<text>` keeps the nodes whose property contains the text, for checking the chips; it needs a label first
 - `show-cypher` shows the Explore tab, opens Show Cypher and prints `relatitor: start: show cypher: ` and the statement's first line with its number of parameters, or why there is none
+- `lens-select:<n>` waits until the Graph or Table lens showing has read, then selects its `n`-th node, from 0 (the sample's order, or the page's row), as a click on it does (issue #337)
 
 ## Operate
 

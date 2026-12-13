@@ -855,3 +855,29 @@ fn a_statement_returning_nodes_fills_the_table_view(cx: &mut TestAppContext) {
             .is_none()
     );
 }
+
+/// Issue #337: a selection made elsewhere highlights the rows of its nodes,
+/// without taking the focus; none of them here selects nothing.
+#[gpui::test]
+fn select_rows_of_highlights_the_rows_of_the_nodes(cx: &mut TestAppContext) {
+    let (_harness, table, _id, cx) = show(cx, people());
+    table.update(cx, |t, cx| t.select_rows_of(&["2".into(), "4".into()], cx));
+    assert_eq!(
+        table.read_with(cx, |t, _| t.selection().clone()),
+        TableSelection::Rows {
+            rows: BTreeSet::from([1, 3]),
+            anchor: 1,
+        }
+    );
+    let focused = cx.update(|window, cx| table.read(cx).focus.is_focused(window));
+    assert!(!focused, "the focus stays where it was");
+    assert_eq!(
+        table.read_with(cx, |t, _| t.node_id_at(2)),
+        Some("3".into())
+    );
+    table.update(cx, |t, cx| t.select_rows_of(&["99".into()], cx));
+    assert_eq!(
+        table.read_with(cx, |t, _| t.selection().clone()),
+        TableSelection::None
+    );
+}

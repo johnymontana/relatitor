@@ -53,7 +53,7 @@ use relatitor_core::result::table::{
     SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order, to_tsv,
     tsv_header,
 };
-use relatitor_core::result::{ColumnType, ResultSet, group_thousands};
+use relatitor_core::result::{ColumnType, ResultSet, Value, group_thousands};
 use relatitor_core::shell::{DatabaseId, ResultSlot, Selected};
 
 use crate::icons::{Icon, icon};
@@ -190,6 +190,53 @@ impl ResultTable {
             self.slots = slots;
             cx.notify();
         }
+    }
+
+    /// Highlights the rows that hold one of `node_ids` in a node cell, as a
+    /// row selection, without taking the focus: a selection made elsewhere
+    /// (the graph, the map, the inspector) shows in the table (issue #337).
+    /// With none of them here, nothing is selected.
+    pub fn select_rows_of(&mut self, node_ids: &[String], cx: &mut Context<Self>) {
+        let rows: BTreeSet<usize> = self
+            .result
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, values)| {
+                values.iter().any(|value| match value {
+                    Value::Node(node) => node_ids.iter().any(|id| *id == node.id.to_string()),
+                    _ => false,
+                })
+            })
+            .map(|(row, _)| row)
+            .collect();
+        let next = match rows.first().copied() {
+            Some(anchor) => TableSelection::Rows { rows, anchor },
+            None => TableSelection::None,
+        };
+        if next != self.selection {
+            self.selection = next;
+            cx.notify();
+        }
+    }
+
+    /// The id of the first node in the `n`-th row shown, from 0.
+    pub fn node_id_at(&self, n: usize) -> Option<String> {
+        let row = *self.order.get(n)?;
+        self.result
+            .rows
+            .get(row)?
+            .iter()
+            .find_map(|value| match value {
+                Value::Node(node) => Some(node.id.to_string()),
+                _ => None,
+            })
+    }
+
+    /// What is selected in the table.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
+    pub fn selection(&self) -> &TableSelection {
+        &self.selection
     }
 
     /// The slots the chips are coloured from.

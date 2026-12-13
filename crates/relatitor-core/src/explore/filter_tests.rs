@@ -397,6 +397,66 @@ fn counts_by_property_group_by_value() {
     );
 }
 
+#[test]
+fn a_count_returns_one_row_and_still_ends_in_a_limit() {
+    let compiled = compile(&Filter::label("Place"), &Output::Count).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Place`)\n\
+         RETURN count(*) AS count LIMIT 1"
+    );
+    assert!(compiled.params.is_empty());
+    // With conditions, the count counts what they keep.
+    let compiled = compile(&everything(), &Output::Count).unwrap();
+    assert!(compiled.statement.contains(ALL_CONDITIONS));
+    assert!(
+        compiled
+            .statement
+            .ends_with("RETURN count(*) AS count LIMIT 1")
+    );
+    assert_eq!(compiled.params, params(&everything_params()));
+}
+
+#[test]
+fn a_page_orders_by_id_and_skips_with_parameters() {
+    let output = Output::Page {
+        skip: 2_000,
+        limit: 1_000,
+    };
+    let compiled = compile(&Filter::label("Place"), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Place`)\n\
+         RETURN n ORDER BY id(n) SKIP $skip LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("skip", Value::Integer(2_000)),
+            ("limit", Value::Integer(1_000))
+        ])
+    );
+    assert!(!compiled.statement.contains("2000"));
+    assert!(!compiled.statement.contains("1000"));
+}
+
+#[test]
+fn a_polygon_pages_but_does_not_count() {
+    let triangle = Filter {
+        area: Some(AreaFilter::Polygon {
+            property: "location".into(),
+            ring: vec![(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)],
+        }),
+        ..Filter::label("Place")
+    };
+    assert_eq!(
+        compile(&triangle, &Output::Count),
+        Err(FilterError::PolygonNeedsNodes)
+    );
+    let page = compile(&triangle, &Output::Page { skip: 0, limit: 10 }).unwrap();
+    assert!(page.second_step.is_some());
+}
+
 const ALL_CONDITIONS: &str = "WHERE point.withinBBox(n[$areaProperty], \
      point({longitude: $west, latitude: $south}), \
      point({longitude: $east, latitude: $north}))\n  \

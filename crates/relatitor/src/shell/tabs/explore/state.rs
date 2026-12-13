@@ -4,7 +4,8 @@
 //! The frame itself (the lens showing and the shared filter) is in the core,
 //! on `OpenDatabase::explore`; this keeps only what the view needs besides:
 //! the runner that reads the profile, the store state last checked, which
-//! popover is open, and the focus handle the tab's actions are reached from.
+//! popover is open, the Graph and Table lenses' reads and what they show
+//! (issue #337), and the focus handle the tab's actions are reached from.
 //!
 //! The profile is read once per [`ProfileKey`]: the session's snapshot time
 //! and kind, and the store's checkpoint. The checkpoint is read from the
@@ -83,6 +84,10 @@ pub struct ExploreTab {
     /// The saved lens has been shown, or passed over as not offered.
     pub(super) restored: bool,
     pub(super) popover: Option<ExplorePopover>,
+    /// The Graph lens: its sample and the read that fills it (issue #337).
+    pub(super) graph: super::graph::GraphLens,
+    /// The Table lens: its page and the read that fills it (issue #337).
+    pub(super) table: super::table::TableLens,
     pub(super) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -122,6 +127,8 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             checking: false,
             restored: false,
             popover: None,
+            graph: super::graph::GraphLens::new(id, cx),
+            table: super::table::TableLens::new(id, cx),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         },
