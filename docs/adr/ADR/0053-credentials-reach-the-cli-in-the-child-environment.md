@@ -66,3 +66,4 @@ Alternatives rejected:
 - The copied command is not runnable as it stands: the user supplies the password, which is the point.
 - Open: moving to standard input or a file descriptor if Relate offers it.
 - 2026-12-12, accepted by the owner, together with ADR-0052, including the check of CLI output for the password.
+- 2026-12-12, built in `relatitor_core::cli` (#55): `Neo4jCredential` holds the password as a `SecretValue`, `neo4j_env` sets or removes the four variables and removes `NEO4J_USER`, every command removes them unless a credential sets them, and `SecretValue::expose` is called in one place, where the child process is built. The shown command names `NEO4J_PASSWORD=<password>`; output, errors and log lines are redacted. The stub-CLI test runs on macOS, Windows and Linux.

@@ -99,7 +99,8 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 | Part | Where | State |
 |---|---|---|
-| Operate tab | `relatitor/src/shell/tabs/operate.rs` | Not built (#55 the `relate` CLI runner, #332 Serve, #56 Back up and convert, #232 engine settings viewer). The tab is an empty state; its provider, `register_actions`, registers no action yet |
+| CLI runner | `relatitor-core/src/cli/`; `relatitor-core/tests/cli.rs`, `tests/stub/relate_stub.rs` | Issue #55. Runs the installed `relate` CLI as a subprocess (ADR-0046): `find_relate` searches `PATH`, `version::check` compares `relate --version --json` with `ENGINE_VERSION` and reports a missing CLI or another version as a `CliStatus` without refusing, `CliCommand` passes each value as its own argument with an explicit child environment (the `NEO4J_*` variables removed unless a credential sets them, ADR-0053), and `SystemCli` runs it under a timeout and gives redacted output. A `Supervisor` owns long-running children and ends them when stopped and when dropped. Tested against a stub CLI built as the `relatitor-relate-stub` binary target. No screen uses it yet |
+| Operate tab | `relatitor/src/shell/tabs/operate.rs` | Not built (#332 Serve, #56 Back up and convert, #232 engine settings viewer). The tab is an empty state; its provider, `register_actions`, registers no action yet |
 
 ### Windows host
 
@@ -152,6 +153,7 @@ A `--settings-dir` override and the `RELATITOR_SETTINGS_DIR` environment variabl
 | Type profiler | Finds points, dates, vectors, image links, text that reads as a date, and the document shape |
 | Filter compiler | Area, time and text filters to one parameterized statement |
 | Projection | Principal components over a label's vectors, cached per property |
+| CLI runner | The installed `relate` CLI as a subprocess, for features with no published crate (`cli/`, ADR-0046): finds it on `PATH`, compares `relate --version --json` with `ENGINE_VERSION` and reports a missing CLI or another version, runs commands with each value its own argument and an explicit child environment, and reads only machine output. A credential reaches the child only in its environment; the shown command names the variable, and output is redacted (ADR-0053). A supervisor owns long-running children and ends them when stopped and when dropped: SIGTERM then a kill on Unix, a kill on Windows. Not yet used by a screen (Serve is #332) |
 | Settings | App settings and per-database data in a single-file Relate store in the platform config folder (ADR-0051). API keys go to the system keychain through `Secrets` (ADR-0034) |
 
 ### Engine
