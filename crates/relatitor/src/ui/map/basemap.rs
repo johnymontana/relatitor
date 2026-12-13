@@ -51,6 +51,11 @@ const LABEL_LINE: f32 = 1.3;
 const DOT_RADIUS: f32 = 2.;
 /// The gap between a place's dot and its name.
 const DOT_GAP: f32 = 3.;
+/// How far a label's halo reaches past its glyphs, in logical pixels. The
+/// brief draws labels (`.m-clab`) with `paint-order: stroke` and a 2.4 px
+/// round-joined stroke in `--m-land`; a stroke is centred on the outline, so
+/// half of it, 1.2 px, shows outside the fill.
+const HALO_RADIUS: f32 = 1.2;
 /// The least room between two labels, and between a label and the data.
 const LABEL_PADDING: f64 = 3.;
 /// At most this many labels are considered in a frame, most important first,
@@ -305,6 +310,24 @@ fn label_width(
     w
 }
 
+/// Where a label's halo copies go around its origin: the four cardinal and
+/// the four diagonal directions, each `radius` away. Painted in the land
+/// colour under the text, they stand in for the brief's round-joined stroke.
+pub fn halo_offsets(radius: f32) -> [gpui::Point<Pixels>; 8] {
+    let d = radius * std::f32::consts::FRAC_1_SQRT_2;
+    [
+        (radius, 0.),
+        (d, d),
+        (0., radius),
+        (-d, d),
+        (-radius, 0.),
+        (-d, -d),
+        (0., -radius),
+        (d, -d),
+    ]
+    .map(|(x, y)| point(px(x), px(y)))
+}
+
 /// A label that was placed, for the tests.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedLabel {
@@ -406,13 +429,32 @@ pub fn paint_labels(
                 c.anchor[0] + f64::from(DOT_RADIUS * 2. + DOT_GAP),
             )
         };
+        // The halo first: the name in the land colour, shaped once and painted
+        // at each offset, so it reads over roads and borders; then the name.
+        let font = label_font(country);
+        let halo = window.text_system().shape_line(
+            text.clone(),
+            px(text_size),
+            &[run(&text, font.clone(), theme.m_land)],
+            None,
+        );
         let shaped = window.text_system().shape_line(
             text.clone(),
             px(text_size),
-            &[run(&text, label_font(country), colour)],
+            &[run(&text, font, colour)],
             None,
         );
         let origin = to_window([text_left, c.anchor[1]], bounds);
+        for offset in halo_offsets(HALO_RADIUS) {
+            let _ = halo.paint(
+                origin + offset,
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
         let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
         out.push(PlacedLabel {
             name: label.name.clone(),
