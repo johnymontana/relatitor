@@ -41,10 +41,12 @@
 //!                                              size, neutral})        size, neutral: version 2
 //!   -[:HAS_RELATIONSHIP_STYLE]-> (:RelationshipStyle {type, caption, width_by, width})
 //!                                                                     width: version 2
-//!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, statement, order, keeps_values})
+//!   -[:HAS_SAVED_QUERY]->        (:SavedQuery {name, description, statement, order,
+//!                                              keeps_values})
 //!                                  -[:HAS_PARAMETER]-> (:SavedParameter {name, value_json, order})
 //!                                  keeps_values absent reads as true; value_json absent
-//!                                  when keeps_values is false (issue #273)
+//!                                  when keeps_values is false (issue #273); description
+//!                                  version 5 (issue #54), absent reads as ""
 //!   -[:HAS_LENSES]->             (:Lenses {last_lens, map_point_label, map_point_property,
 //!                                          time_date_label, time_date_property, time_grain,
 //!                                          vectors_label, vectors_property, vectors_colour_by})
@@ -56,6 +58,10 @@
 //!   -[:HAS_HISTORY]->            (:HistoryEntry {seq, statement, at_ms, duration_ms, rows,
 //!                                                outcome, error, parameter_names,
 //!                                                parameter_values_json})
+//! (:LibraryQuery {name, description, statement, order, keeps_values})
+//!   -[:HAS_PARAMETER]->          (:SavedParameter {name, value_json, order})
+//!                                  version 5 (issue #54): the library of saved queries,
+//!                                  kept for every database; values kept as a SavedQuery's
 //! ```
 //!
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and
@@ -66,7 +72,9 @@
 //! replaces its owned nodes in one transaction and keeps its history and its
 //! guardrails. The guardrails are saved on their own, a small write that
 //! replaces only the `QueryGuardrails` node (issue #276); it holds only the
-//! pills changed for that database (issue #321). History
+//! pills changed for that database (issue #321). The library of saved queries
+//! is saved whole, one replace of every `LibraryQuery` node, and the last
+//! save wins (issue #54). History
 //! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
 //! parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when

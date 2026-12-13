@@ -58,6 +58,8 @@ Each word has a line below, under its area; words the text describes together sh
 - `popover:rows`
 - `safe-mode:on` and `safe-mode:off` set safe mode as its popover does, opening the store again, and wait
 - `similar` runs Find similar for the node the inspector shows, once the catalog lists its vector index, with the first index and the default count, and waits for the search to end (issue #52)
+- `library-copy:<name>` copies the saved statement of that name, in the database showing, to the library, once the library and the database's saved statements are read; when it is refused it is skipped and the Library section says why (issue #54)
+- `library-run:<name>` runs the library query of that name on the database showing, checked with `EXPLAIN` first, waits for the check and any run to end, and prints `relatitor: start: library check: clean`, `warnings: <codes>`, `cannot check` or `failed`; a warning or cannot check leaves the card showing and runs nothing (issue #54)
 
 ## Explore
 

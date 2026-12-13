@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity,
+    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
+    StoreIdentity,
 };
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
@@ -498,6 +499,43 @@ impl SettingsStore {
         }
         entries.truncate(MAX_HISTORY_PER_DATABASE);
         Ok(entries)
+    }
+
+    /// The library of saved queries, kept for every database (issue #54), in
+    /// order; empty when none were saved. Reads the store each time, from a
+    /// short read-only snapshot; call it off the UI thread. A library queued
+    /// and not written yet is returned as queued.
+    pub fn load_library(&self) -> Result<Vec<SavedQuery>, SettingsError> {
+        self.ensure_loaded();
+        let shared = &self.inner.shared;
+        let _file = lock(&shared.file);
+        {
+            let state = lock(&shared.state);
+            if let Some(library) = &state.pending.library {
+                return Ok(library.clone());
+            }
+            if !state.readable {
+                return Ok(Vec::new());
+            }
+        }
+        if !shared.store_path().exists() {
+            return Ok(Vec::new());
+        }
+        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+        model::read_library(&session).map_err(SettingsError::Engine)
+    }
+
+    /// Queues a save of the whole library, which replaces the one saved. The
+    /// library is one field and the last save wins: two windows that change
+    /// it each save their own list (issue #54). A query's parameter values
+    /// are written only when it keeps them, as a database's saved queries'.
+    pub fn save_library(&self, queries: &[SavedQuery]) {
+        self.ensure_loaded();
+        let mut state = lock(&self.inner.shared.state);
+        if state.saves_allowed() {
+            state.pending.library = Some(queries.to_vec());
+            self.queue(state);
+        }
     }
 
     /// Waits until every save queued so far is written, or given up. For quit

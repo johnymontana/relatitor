@@ -1,7 +1,8 @@
 //! The settings store's writer thread.
 //!
 //! Saves are queued as a [`Batch`]: the latest app settings, the latest
-//! preferences per database, the latest guardrails per database, the databases whose history was cleared, and
+//! preferences per database, the latest guardrails per database, the latest
+//! library of saved queries (issue #54), the databases whose history was cleared, and
 //! history entries in the order they were recorded. A clear drops the entries
 //! queued for that database before it, and is written before the entries
 //! queued after it. The thread takes everything queued, opens the store with its
@@ -19,7 +20,8 @@ use std::collections::BTreeMap;
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity,
+    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
+    StoreIdentity,
 };
 use super::merge::{merge_app, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
@@ -57,6 +59,9 @@ pub(super) struct Batch {
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
     pub cleared: BTreeMap<String, StoreIdentity>,
+    /// The whole library of saved queries, latest wins (issue #54). Written
+    /// as one replace.
+    pub library: Option<Vec<SavedQuery>>,
 }
 
 impl Batch {
@@ -66,6 +71,7 @@ impl Batch {
             && self.guardrails.is_empty()
             && self.history.is_empty()
             && self.cleared.is_empty()
+            && self.library.is_none()
     }
 
     /// Queues the removal of `id`'s history, and drops its entries queued so
@@ -173,6 +179,9 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
             last + 1,
             MAX_HISTORY_PER_DATABASE,
         ));
+    }
+    if let Some(library) = &batch.library {
+        statements.extend(model::replace_library(library));
     }
     session
         .run_in_transaction(statements, model::run_options())

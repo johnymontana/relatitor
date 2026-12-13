@@ -190,6 +190,8 @@ pub struct Shell {
     status: status_bar::StatusBar,
     /// Recently opened stores, most recent first (`open.rs`, ADR-0037).
     recents: Vec<PathBuf>,
+    /// The library of saved queries, kept for every database (issue #54).
+    library: tabs::query::sidebar::library::LibraryState,
     /// The Query tab of each open database (issue #23).
     query: tabs::QueryTabs,
     /// The inspector of each open database (issue #31).
@@ -258,6 +260,7 @@ impl Shell {
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
+            library: tabs::query::sidebar::library::LibraryState::default(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
             similar: inspector::SimilarStates::new(),

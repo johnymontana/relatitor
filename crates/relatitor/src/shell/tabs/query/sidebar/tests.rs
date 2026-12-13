@@ -38,10 +38,10 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const PEOPLE: usize = 30;
 
 /// A temporary folder, removed when dropped.
-struct TempFolder(PathBuf);
+pub(super) struct TempFolder(PathBuf);
 
 impl TempFolder {
-    fn new(what: &str) -> Self {
+    pub(super) fn new(what: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
@@ -52,7 +52,7 @@ impl TempFolder {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -65,7 +65,7 @@ impl Drop for TempFolder {
 
 /// A directory store: `:Person` nodes with `name` and `age`, two `:My Label`
 /// nodes, `:KNOWS` between people and one `:Tick`s` relationship.
-fn small_store() -> (TempFolder, PathBuf) {
+pub(super) fn small_store() -> (TempFolder, PathBuf) {
     let dir = TempFolder::new("db");
     let path = dir.path().join("people");
     let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
@@ -90,14 +90,14 @@ fn small_store() -> (TempFolder, PathBuf) {
     (dir, path)
 }
 
-fn open_shell<'a>(
+pub(super) fn open_shell<'a>(
     settings: Option<&SettingsStore>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     open_shell_in(ThemeChoice::Dark, settings, cx)
 }
 
-fn open_shell_in<'a>(
+pub(super) fn open_shell_in<'a>(
     choice: ThemeChoice,
     settings: Option<&SettingsStore>,
     cx: &'a mut TestAppContext,
@@ -124,7 +124,7 @@ fn open_shell_in<'a>(
 }
 
 /// Advances the test clock and real time until `until` holds.
-fn settle(
+pub(super) fn settle(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -147,7 +147,11 @@ fn settle(
 
 /// Opens `path` on the Query tab and waits for its catalog and its saved
 /// statements to be read.
-fn open_query(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+pub(super) fn open_query(
+    shell: &Entity<Shell>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
     let id = shell.update(cx, |s, cx| {
         s.open_database(DatabaseRef::from_path(path), cx)
     });
@@ -207,31 +211,40 @@ fn type_index(
         .unwrap_or_else(|| panic!("type {name} is listed"))
 }
 
-fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(super) fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
 }
 
 /// Where the element with debug selector `selector` was drawn, if it was.
-fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+pub(super) fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     // The test context takes a selector that lives for the whole test run.
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
     cx.debug_bounds(selector)
 }
 
-fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestContext) {
+pub(super) fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestContext) {
     let at = bounds(selector, cx).unwrap_or_else(|| panic!("{selector} is drawn"));
     cx.simulate_click(at.center(), modifiers);
     cx.run_until_parked();
 }
 
-fn editor_text(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> String {
+pub(super) fn editor_text(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> String {
     shell.read_with(cx, |s, cx| {
         s.query.get(id).unwrap().editor.read(cx).text().to_owned()
     })
 }
 
-fn set_editor(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+pub(super) fn set_editor(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
     shell.update(cx, |s, cx| {
         let editor = s.query.get(id).unwrap().editor.clone();
         editor.update(cx, |e, cx| e.set_text(text, cx));
@@ -259,7 +272,7 @@ fn count_of(
     }
 }
 
-fn saved_queries(
+pub(super) fn saved_queries(
     shell: &Entity<Shell>,
     id: DatabaseId,
     cx: &mut VisualTestContext,
@@ -276,11 +289,16 @@ fn param_rows(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext)
     shell.read_with(cx, |s, cx| s.query.get(id).unwrap().params.to_rows(cx))
 }
 
-fn is_idle(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
+pub(super) fn is_idle(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
     shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
 }
 
-fn type_name(shell: &Entity<Shell>, id: DatabaseId, name: &str, cx: &mut VisualTestContext) {
+pub(super) fn type_name(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    name: &str,
+    cx: &mut VisualTestContext,
+) {
     shell.update(cx, |s, cx| {
         let input = s.query.get(id).unwrap().sidebar.name_input.clone();
         input.update(cx, |i, cx| i.set_text(name, cx));
@@ -568,6 +586,7 @@ fn save_rename_and_delete_a_statement(cx: &mut TestAppContext) {
         saved_queries(&shell, id, cx),
         [SavedQuery {
             name: "Adults".into(),
+            description: String::new(),
             statement: statement.into(),
             parameters: vec![SavedParameter {
                 name: "min".into(),
@@ -791,6 +810,7 @@ fn keep_parameter_values_off_saves_names_that_load_empty(cx: &mut TestAppContext
         saved_queries(&shell, id, cx),
         [SavedQuery {
             name: "By token".into(),
+            description: String::new(),
             statement: statement.into(),
             parameters: Vec::new(),
             keeps_values: false,
@@ -991,6 +1011,7 @@ fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
             |prefs| {
                 prefs.saved_queries.push(SavedQuery {
                     name: "Older".into(),
+                    description: String::new(),
                     statement: "MATCH (p:Person) WHERE p.age = $age RETURN p".into(),
                     parameters: vec![SavedParameter {
                         name: "age".into(),
@@ -1044,6 +1065,7 @@ fn a_saved_date_loads_as_a_date_row_and_runs_as_a_date(
     let id = open_query(&shell, &path, cx);
     let saved = SavedQuery {
         name: "When".into(),
+        description: String::new(),
         statement: "RETURN $d AS d".into(),
         parameters: vec![SavedParameter {
             name: "d".into(),

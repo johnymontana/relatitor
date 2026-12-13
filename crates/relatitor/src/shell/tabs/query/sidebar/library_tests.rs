@@ -1,0 +1,544 @@
+//! The Library section, headless (issue #54). No graph surface is made, so
+//! these run on every platform in CI. Settings are in a temporary folder,
+//! never the real one. The check's tests use copies of the `basic` and
+//! `typed` fixtures, and skip with a message when they are not built
+//! (`RELATITOR_REQUIRE_FIXTURES=1` makes that a failure).
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use relatitor_core::query::library::{CheckOutcome, export_json};
+use relatitor_core::query::{QueryOutput, RunKind};
+use relatitor_core::result::Value;
+use relatitor_core::session::{Params, Rejection, SessionError};
+use relatitor_core::settings::{SavedParameter, SavedQuery, SettingsStore, ThemeChoice};
+use relatitor_core::shell::{DatabaseId, ResultSlot};
+
+use super::library::{CheckPhase, EXPORT_VALUES_NOTE, LibraryState};
+use super::tests::{
+    TempFolder, click, editor_text, is_idle, open_query, open_shell, open_shell_in, redraw,
+    saved_queries, settle, small_store, type_name,
+};
+use crate::shell::Shell;
+use crate::shell::registry::{MapsTo, registry};
+
+const PEOPLE: &str = "MATCH (p:Person) RETURN p LIMIT 5";
+
+/// A built fixture in `fixtures/out`, or `None`, with a message, when it is
+/// not built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Copies of the `basic` and `typed` fixtures' `.rl` files in `dir`.
+fn basic_and_typed(dir: &TempFolder) -> Option<(PathBuf, PathBuf)> {
+    let copy = |name: &str| -> Option<PathBuf> {
+        let from = fixture(&format!("{name}.rl"))?;
+        let to = dir.path().join(format!("{name}.rl"));
+        std::fs::copy(&from, &to).expect("the fixture copies");
+        Some(to)
+    };
+    Some((copy("basic")?, copy("typed")?))
+}
+
+fn library(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<SavedQuery> {
+    shell.read_with(cx, |s, _| s.library().queries.clone())
+}
+
+fn library_loaded(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the library loaded", |s, _| s.library().loaded);
+}
+
+fn notice(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, _| {
+        s.library().notice.as_ref().map(|n| n.text.clone())
+    })
+}
+
+/// Saves `statement` in database `id` under `name` through the sidebar's
+/// Save button and name field, as a person does.
+fn save_as(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    statement: &str,
+    name: &str,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, statement.into(), Params::new(), cx)
+    });
+    redraw(shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    type_name(shell, id, name, cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    redraw(shell, cx);
+}
+
+fn check_phase(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<CheckPhase> {
+    shell.read_with(cx, |s, _| {
+        s.library().check.as_ref().map(|c| c.phase.clone())
+    })
+}
+
+fn result(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> ResultSlot {
+    shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone())
+}
+
+fn checked(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the check ended", |s, _| {
+        !s.library().is_checking()
+    });
+}
+
+#[gpui::test]
+fn a_query_saved_in_one_database_shows_in_the_library_when_another_is_open(
+    cx: &mut TestAppContext,
+) {
+    let (_a_dir, a) = small_store();
+    let (_b_dir, b) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let a_id = open_query(&shell, &a, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, a_id, PEOPLE, "People", cx);
+    assert_eq!(saved_queries(&shell, a_id, cx).len(), 1);
+
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+    assert_eq!(library(&shell, cx)[0].name, "People");
+    assert_eq!(saved_queries(&shell, a_id, cx).len(), 1, "a copy keeps it");
+
+    // Another database: its own list is empty, the library has the query.
+    let b_id = open_query(&shell, &b, cx);
+    assert_ne!(a_id, b_id);
+    redraw(&shell, cx);
+    assert!(saved_queries(&shell, b_id, cx).is_empty());
+    assert!(cx.debug_bounds("library-section").is_some());
+    assert!(cx.debug_bounds("library-row-0").is_some());
+    assert_eq!(library(&shell, cx)[0].statement, PEOPLE);
+
+    // A click loads it and runs nothing.
+    click("library-row-0", Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, b_id, cx), PEOPLE);
+    assert!(is_idle(&shell, b_id, cx));
+    assert_eq!(result(&shell, b_id, cx), ResultSlot::Empty);
+
+    // Copy to this database puts it in B's own list.
+    click("library-copy-to-database-0", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, b_id, cx).len(), 1);
+    assert_eq!(saved_queries(&shell, b_id, cx)[0].name, "People");
+}
+
+/// Acceptance: running a library query on a database that lacks its label
+/// shows the engine's notification before anything runs, and runs it only
+/// with Run anyway.
+fn a_missing_label_warns_before_it_runs(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let dir = TempFolder::new("library-fixtures");
+    let Some((basic, typed)) = basic_and_typed(&dir) else {
+        return;
+    };
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let basic_id = open_query(&shell, &basic, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, basic_id, PEOPLE, "people", cx);
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+
+    // Where it was saved, the check is clean and it runs at once.
+    redraw(&shell, cx);
+    click("library-run-0", Modifiers::none(), cx);
+    checked(&shell, cx);
+    settle(&shell, cx, "it ran on basic", |s, cx| {
+        !s.query.get(basic_id).unwrap().is_busy(cx)
+            && matches!(
+                s.workspace().get(basic_id).unwrap().result(),
+                ResultSlot::Ready(_)
+            )
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.library().last_check.clone()),
+        Some(CheckOutcome::Clean)
+    );
+    let ResultSlot::Ready(ran) = result(&shell, basic_id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(ran.request.kind, RunKind::Run);
+    assert_eq!(ran.request.statement, PEOPLE);
+
+    // On typed, which has no Person, the engine warns and nothing runs.
+    let typed_id = open_query(&shell, &typed, cx);
+    redraw(&shell, cx);
+    click("library-run-0", Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, typed_id, cx), PEOPLE, "loaded");
+    checked(&shell, cx);
+    let Some(CheckPhase::Warnings(warnings)) = check_phase(&shell, cx) else {
+        panic!("a warning, not {:?}", check_phase(&shell, cx));
+    };
+    assert!(
+        warnings[0].code.ends_with("UnknownLabelWarning"),
+        "{warnings:?}"
+    );
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-check").is_some());
+    assert!(cx.debug_bounds("library-check-warnings").is_some());
+    assert!(cx.debug_bounds("library-check-warning-0").is_some());
+    assert!(cx.debug_bounds("library-run-anyway").is_some());
+    assert!(is_idle(&shell, typed_id, cx));
+    assert_eq!(
+        result(&shell, typed_id, cx),
+        ResultSlot::Empty,
+        "it has not run"
+    );
+    assert!(shell.read_with(cx, |s, _| {
+        s.query.get(typed_id).unwrap().last_request.is_none()
+    }));
+
+    // Run anyway runs it, through the tab's own Run.
+    click("library-run-anyway", Modifiers::none(), cx);
+    settle(&shell, cx, "it ran on typed", |s, cx| {
+        !s.query.get(typed_id).unwrap().is_busy(cx)
+            && !matches!(
+                s.workspace().get(typed_id).unwrap().result(),
+                ResultSlot::Empty
+            )
+    });
+    let ResultSlot::Ready(ran) = result(&shell, typed_id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(ran.request.kind, RunKind::Run);
+    let QueryOutput::Rows(rows) = &ran.output else {
+        panic!("rows");
+    };
+    assert!(rows.rows.is_empty(), "no Person in typed");
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-check").is_none(), "the card goes");
+}
+
+#[gpui::test]
+fn a_missing_label_warns_before_it_runs_in_dark(cx: &mut TestAppContext) {
+    a_missing_label_warns_before_it_runs(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_missing_label_warns_before_it_runs_in_light(cx: &mut TestAppContext) {
+    a_missing_label_warns_before_it_runs(ThemeChoice::Light, cx);
+}
+
+#[gpui::test]
+fn cancel_on_the_warning_card_runs_nothing(cx: &mut TestAppContext) {
+    let dir = TempFolder::new("library-fixtures");
+    let Some((basic, typed)) = basic_and_typed(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(None, cx);
+    let basic_id = open_query(&shell, &basic, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, basic_id, PEOPLE, "people", cx);
+    click("saved-move-to-library-0", Modifiers::none(), cx);
+    let typed_id = open_query(&shell, &typed, cx);
+    redraw(&shell, cx);
+    click("library-run-0", Modifiers::none(), cx);
+    checked(&shell, cx);
+    assert!(matches!(
+        check_phase(&shell, cx),
+        Some(CheckPhase::Warnings(_))
+    ));
+    redraw(&shell, cx);
+    click("library-check-cancel", Modifiers::none(), cx);
+    assert!(check_phase(&shell, cx).is_none());
+    assert!(is_idle(&shell, typed_id, cx));
+    assert_eq!(result(&shell, typed_id, cx), ResultSlot::Empty);
+}
+
+#[gpui::test]
+fn safe_mode_refusing_the_check_says_it_cannot_check(cx: &mut TestAppContext) {
+    let dir = TempFolder::new("library-fixtures");
+    let Some((basic, typed)) = basic_and_typed(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(None, cx);
+    let basic_id = open_query(&shell, &basic, cx);
+    library_loaded(&shell, cx);
+    let unbounded = "MATCH (p:Person) RETURN p";
+    save_as(&shell, basic_id, unbounded, "everyone", cx);
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+
+    let typed_id = open_query(&shell, &typed, cx);
+    assert!(shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(typed_id)
+            .and_then(|db| db.session())
+            .is_some_and(|session| session.safe_mode())
+    }));
+    redraw(&shell, cx);
+    click("library-run-0", Modifiers::none(), cx);
+    checked(&shell, cx);
+    assert_eq!(check_phase(&shell, cx), Some(CheckPhase::CannotCheck));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.library().last_check.clone()),
+        Some(CheckOutcome::CannotCheckSafeMode)
+    );
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-check-cannot").is_some());
+    assert_eq!(
+        result(&shell, typed_id, cx),
+        ResultSlot::Empty,
+        "nothing ran"
+    );
+
+    // Run anyway sends it as it is; safe mode refuses the run itself.
+    click("library-run-anyway", Modifiers::none(), cx);
+    settle(&shell, cx, "the run ended", |s, cx| {
+        !s.query.get(typed_id).unwrap().is_busy(cx)
+            && !matches!(
+                s.workspace().get(typed_id).unwrap().result(),
+                ResultSlot::Empty
+            )
+    });
+    let ResultSlot::Failed(failure) = result(&shell, typed_id, cx) else {
+        panic!("safe mode refuses the run");
+    };
+    assert_eq!(failure.request.kind, RunKind::Run);
+    assert!(matches!(
+        failure.error,
+        SessionError::Rejected {
+            reason: Rejection::SafeMode,
+            ..
+        }
+    ));
+}
+
+#[gpui::test]
+fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    save_as(&shell, id, "RETURN 1 AS one", "One", cx);
+
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+    // Again: the library has the name, so nothing changes, and it says why.
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+    assert_eq!(
+        notice(&shell, cx).as_deref(),
+        Some("The library already has a query with this name. Rename one of them first.")
+    );
+    click("saved-move-to-library-0", Modifiers::none(), cx);
+    assert_eq!(
+        saved_queries(&shell, id, cx).len(),
+        2,
+        "a refused move keeps it"
+    );
+
+    // Moving One takes it out of the database's list.
+    click("saved-move-to-library-1", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 1);
+    assert_eq!(library(&shell, cx).len(), 2);
+    assert_eq!(library(&shell, cx)[1].name, "One");
+    assert_eq!(
+        notice(&shell, cx).as_deref(),
+        Some("Moved One to the library.")
+    );
+
+    // Copying People back is refused: the database has it.
+    redraw(&shell, cx);
+    click("library-copy-to-database-0", Modifiers::none(), cx);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 1);
+    assert!(
+        notice(&shell, cx)
+            .unwrap()
+            .starts_with("This database already has")
+    );
+
+    // Delete asks first.
+    click("library-delete-1", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-confirm-delete").is_some());
+    assert_eq!(library(&shell, cx).len(), 2);
+    click("library-delete-confirm", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+
+    // Rename with a description, through the name field.
+    redraw(&shell, cx);
+    click("library-rename-0", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("saved-description-field").is_some());
+    type_name(&shell, id, "Five people", cx);
+    shell.update(cx, |s, cx| {
+        let input = s.query.get(id).unwrap().sidebar.description_input.clone();
+        input.update(cx, |i, cx| i.set_text("A sample of five", cx));
+    });
+    click("saved-name-submit", Modifiers::none(), cx);
+    assert_eq!(library(&shell, cx)[0].name, "Five people");
+    assert_eq!(library(&shell, cx)[0].description, "A sample of five");
+}
+
+#[gpui::test]
+fn the_library_survives_a_restart(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    let statement = "MATCH (p:Person) WHERE p.age > $min RETURN p LIMIT 5";
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            statement.into(),
+            Params::from([("min".to_owned(), Value::Integer(20))]),
+            cx,
+        )
+    });
+    redraw(&shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    type_name(&shell, id, "Adults", cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert!(
+        cx.debug_bounds("library-export-values-note").is_some(),
+        "{EXPORT_VALUES_NOTE}"
+    );
+    let kept = library(&shell, cx);
+    assert_eq!(
+        kept[0].parameters,
+        [SavedParameter {
+            name: "min".into(),
+            value: Value::Integer(20),
+        }]
+    );
+    settings.flush().unwrap();
+
+    // A new store on the same folder, as the next run opens it.
+    let again = SettingsStore::at(settings_dir.path());
+    assert_eq!(again.load_library().unwrap(), kept);
+}
+
+#[gpui::test]
+fn the_library_loads_from_the_settings_store(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let kept = vec![SavedQuery {
+        name: "Kept".into(),
+        description: "From an earlier run".into(),
+        statement: PEOPLE.into(),
+        parameters: Vec::new(),
+        keeps_values: true,
+        parameter_names: Vec::new(),
+    }];
+    settings.save_library(&kept);
+    settings.flush().unwrap();
+    let (shell, cx) = open_shell(Some(&SettingsStore::at(settings_dir.path())), cx);
+    open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    assert_eq!(library(&shell, cx), kept);
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-row-0").is_some());
+}
+
+#[gpui::test]
+fn import_adds_renames_and_reports_and_runs_nothing(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    click("saved-copy-to-library-0", Modifiers::none(), cx);
+
+    let file = export_json(&[
+        SavedQuery {
+            name: "people".into(),
+            description: String::new(),
+            statement: "MATCH (p:Person) RETURN p.name LIMIT 3".into(),
+            parameters: Vec::new(),
+            keeps_values: true,
+            parameter_names: Vec::new(),
+        },
+        SavedQuery {
+            name: "Names".into(),
+            description: "Only names".into(),
+            statement: "RETURN $token AS t".into(),
+            parameters: Vec::new(),
+            keeps_values: false,
+            parameter_names: vec!["token".into()],
+        },
+    ]);
+    shell.update(cx, |s, cx| s.import_library_bytes(file.as_bytes(), cx));
+    let names: Vec<String> = library(&shell, cx).into_iter().map(|q| q.name).collect();
+    assert_eq!(names, ["People", "people (2)", "Names"]);
+    let words = notice(&shell, cx).unwrap();
+    assert!(words.starts_with("2 queries were added to the library; nothing was run."));
+    assert!(words.contains("people is kept as people (2)"));
+    assert!(is_idle(&shell, id, cx));
+    assert_eq!(result(&shell, id, cx), ResultSlot::Empty);
+
+    // A file of another kind adds nothing and says why.
+    shell.update(cx, |s, cx| {
+        s.import_library_bytes(b"{\"format\": \"other\"}", cx)
+    });
+    assert_eq!(library(&shell, cx).len(), 3);
+    assert!(
+        notice(&shell, cx)
+            .unwrap()
+            .contains("not a Relatitor query library")
+    );
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("library-notice").is_some());
+}
+
+#[gpui::test]
+fn without_a_settings_store_the_library_starts_empty(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    assert!(library(&shell, cx).is_empty());
+    assert!(shell.read_with(cx, |s, _| s.library().ready()));
+    let _: &LibraryState = &LibraryState::default();
+}
+
+#[test]
+fn the_library_actions_are_registered_with_no_shortcut() {
+    let registry = registry();
+    for id in [
+        "library.import",
+        "library.export",
+        "library.export_cypher",
+        "library.copy_to_database",
+        "saved_query.copy_to_library",
+        "saved_query.move_to_library",
+    ] {
+        let entry = registry.get(id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(entry.maps_to, MapsTo::AppOnly, "{id}");
+        assert!(entry.shortcuts.is_empty(), "{id}");
+    }
+    let run = registry.get("library.run").unwrap();
+    assert_eq!(run.maps_to, MapsTo::Relate("EXPLAIN, then relate query"));
+    assert!(run.shortcuts.is_empty());
+}
