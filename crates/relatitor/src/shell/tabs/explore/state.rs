@@ -70,6 +70,12 @@ pub enum ExplorePopover {
     Cypher,
     /// The date control's picker (issue #44).
     Dates,
+    /// The Add control's menu: Text, Equals, Date and Area (issue #396).
+    AddCondition,
+    /// The Add control's Text step.
+    AddText,
+    /// The Add control's Equals step.
+    AddEquals,
 }
 
 /// One database's Explore tab.
@@ -98,6 +104,9 @@ pub struct ExploreTab {
     /// The date pickers: the filter bar's popover and the Time lens's panel
     /// (issue #44).
     pub(super) dates: super::dates::DatesPopover,
+    /// The filter bar's Add control: its field, the property picked and the
+    /// value choices (issue #396).
+    pub(super) add: super::conditions::AddCondition,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,6 +151,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             table: super::table::TableLens::new(id, cx),
             focus: cx.focus_handle(),
             dates: super::dates::DatesPopover::new(id, cx),
+            add: super::conditions::AddCondition::new(id, cx),
             _subscriptions: subscriptions,
         },
     );

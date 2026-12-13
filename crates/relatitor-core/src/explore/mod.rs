@@ -37,6 +37,7 @@
 
 pub mod area;
 pub mod calendar;
+pub mod conditions;
 pub mod document;
 pub mod filter;
 pub mod frame;
