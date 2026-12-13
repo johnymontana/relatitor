@@ -22,6 +22,18 @@
 //! pointer ([`MapEvent::Hover`]) and which was clicked ([`MapEvent::Click`]),
 //! with the core's hit test. A press that moves less than [`CLICK_SLOP`]
 //! before the button comes up is a click, not a drag.
+//!
+//! Search areas (issue #50, ADR-0023): with the Box or Circle tool
+//! ([`MapView::set_tool`]) a press-drag draws a box from corner to corner, or
+//! a circle from its centre, instead of panning. The area shown
+//! ([`MapView::set_area`]) is drawn with the selection treatment and a light
+//! wash, with small square handles: a drag that starts on a corner, an edge or
+//! a circle's radius handle resizes it, and with a drawing tool a drag inside
+//! it moves it. When the button comes up the view tells its owner the new
+//! shape ([`MapEvent::AreaChanged`]); Escape, bound in the [`CONTEXT`] key
+//! context only (ADR-0010), drops a drawing under way
+//! ([`MapEvent::AreaCancelled`]). The geometry is the core's
+//! ([`relatitor_core::explore::area`]); the view builds no Cypher.
 
 pub mod basemap;
 pub mod overlay;
@@ -30,13 +42,19 @@ pub mod tiers;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, DispatchPhase, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, Render, ScrollEvent,
-    SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, BorderStyle, Bounds, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
+    Point, Render, ScrollEvent, SharedString, Window, actions, canvas, div, fill, point,
+    prelude::*, px, quad, size,
 };
 use relatitor_core::basemap::geometry::{ZoomGeometry, frame};
-use relatitor_core::basemap::projection::{GeoBox, LonLat, MAX_LATITUDE, WorldPoint, project};
+use relatitor_core::basemap::projection::{
+    GeoBox, LonLat, MAX_LATITUDE, WorldPoint, project, unproject,
+};
 use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
+use relatitor_core::explore::area::{
+    self, HANDLE_SIZE, Handle, Shape, box_from_drag, circle_from, drag_handle, hit_handle,
+};
 use relatitor_core::explore::map::hit;
 
 use crate::icons::Icon;
@@ -44,7 +62,10 @@ use crate::theme::{ActiveTheme, Theme, with_alpha};
 
 use super::button::Button;
 use basemap::BasemapState;
-use overlay::{OverlayLayer, dots_on_screen, occupied_rects, overlays_box, paint_layer};
+use overlay::{
+    OverlayColour, OverlayLayer, OverlayShape, dots_on_screen, occupied_rects, overlays_box,
+    paint_layer,
+};
 
 /// The view's size before it is first laid out.
 const DEFAULT_SIZE: (f64, f64) = (640., 360.);
@@ -60,6 +81,52 @@ pub const CLICK_SLOP: f32 = 3.;
 /// A dot of a Dots layer: the layer's id and the dot's index in it.
 pub type DotRef = (SharedString, usize);
 
+/// The key context of the map view: Escape cancels a drawing in it only.
+pub const CONTEXT: &str = "MapView";
+
+/// The id of the search area's own layer.
+pub const AREA_LAYER: &str = "search-area";
+
+actions!(
+    map,
+    [
+        /// Drop the box or circle being drawn or dragged.
+        CancelDrawing,
+    ]
+);
+
+/// Escape, in the map's context (ADR-0010).
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![KeyBinding::new("escape", CancelDrawing, Some(CONTEXT))]
+}
+
+/// What a press-drag on the map does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapTool {
+    /// Pans; a click selects. The area's corner, edge and radius handles
+    /// still resize it.
+    #[default]
+    Select,
+    /// Draws a box from corner to corner.
+    Box,
+    /// Draws a circle from its centre.
+    Circle,
+}
+
+/// A shape being drawn or dragged, until the button comes up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drawing {
+    /// A new shape from the press, in world coordinates (x not wrapped, so a
+    /// drag over the antimeridian is seen).
+    New { from: WorldPoint },
+    /// A handle of the shape shown when the press came, from where.
+    Handle {
+        handle: Handle,
+        original: Shape,
+        from: LonLat,
+    },
+}
+
 /// What the map tells its owner about the dots under the pointer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MapEvent {
@@ -67,6 +134,11 @@ pub enum MapEvent {
     Hover(Option<DotRef>),
     /// A click that was not a drag, on a dot or on none.
     Click(Option<DotRef>),
+    /// A box or circle was drawn, moved or resized: the shape when the button
+    /// came up (issue #50).
+    AreaChanged(Shape),
+    /// Escape dropped the shape being drawn or dragged; the area is as it was.
+    AreaCancelled,
 }
 
 impl gpui::EventEmitter<MapEvent> for MapView {}
@@ -91,6 +163,16 @@ pub struct MapView {
     hovered: Option<DotRef>,
     /// Where the map was last painted, in window coordinates.
     bounds: Option<Bounds<Pixels>>,
+    /// What a press-drag does.
+    tool: MapTool,
+    /// The search area shown, with a drawing under way in place of the one
+    /// set.
+    area: Option<Shape>,
+    /// The area the owner set, to go back to when a drawing is cancelled.
+    set_area: Option<Shape>,
+    /// The shape being drawn or dragged.
+    drawing: Option<Drawing>,
+    focus: FocusHandle,
     /// The point markers' centres at the last paint, for tests.
     #[cfg(test)]
     painted_points: Rc<std::cell::RefCell<Vec<Point<Pixels>>>>,
@@ -103,7 +185,7 @@ pub struct MapView {
 
 impl MapView {
     /// A map showing the whole world, with no overlays.
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             viewport: Viewport::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1),
             sized: false,
@@ -115,6 +197,11 @@ impl MapView {
             press: None,
             hovered: None,
             bounds: None,
+            tool: MapTool::Select,
+            area: None,
+            set_area: None,
+            drawing: None,
+            focus: cx.focus_handle(),
             #[cfg(test)]
             painted_points: Rc::default(),
             #[cfg(test)]
@@ -241,6 +328,138 @@ impl MapView {
         self.press = Some(position);
     }
 
+    /// What a press-drag does now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn tool(&self) -> MapTool {
+        self.tool
+    }
+
+    /// Sets what a press-drag does. A drawing under way is dropped.
+    pub fn set_tool(&mut self, tool: MapTool, cx: &mut Context<Self>) {
+        if self.tool != tool {
+            self.tool = tool;
+            self.drawing = None;
+            self.area = self.set_area;
+            cx.notify();
+        }
+    }
+
+    /// The search area shown: the one set, or the shape being drawn.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn area(&self) -> Option<Shape> {
+        self.area
+    }
+
+    /// Whether a shape is being drawn or dragged.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
+    /// Shows `area` as the search area, or none. A drawing under way keeps
+    /// its shape until it ends.
+    pub fn set_area(&mut self, area: Option<Shape>, cx: &mut Context<Self>) {
+        if self.set_area == area {
+            return;
+        }
+        self.set_area = area;
+        if self.drawing.is_none() {
+            self.area = area;
+        }
+        cx.notify();
+    }
+
+    /// A press at `position` with the left button: starts dragging a handle
+    /// of the area, drawing a new shape, or panning.
+    fn pressed(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_drag(position);
+        let at = self.local(position);
+        let handle = self
+            .area
+            .and_then(|shape| hit_handle(&shape, &self.viewport, at))
+            .filter(|h| self.tool != MapTool::Select || *h != Handle::Move);
+        self.drawing = match (handle, self.area) {
+            (Some(handle), Some(original)) => Some(Drawing::Handle {
+                handle,
+                original,
+                from: self.viewport.screen_to_lonlat(at),
+            }),
+            _ if self.tool != MapTool::Select => Some(Drawing::New {
+                from: self.viewport.screen_to_world(at),
+            }),
+            _ => None,
+        };
+        if self.drawing.is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The shape a drawing gives with the pointer at `at`, in view pixels.
+    fn drawn_shape(&self, drawing: Drawing, at: ScreenPoint) -> Option<Shape> {
+        match drawing {
+            Drawing::New { from } => {
+                let start = unproject(from);
+                let to = unproject(self.viewport.screen_to_world(at));
+                match self.tool {
+                    MapTool::Box => Some(Shape::Box(box_from_drag(start, to))),
+                    MapTool::Circle => Some(circle_from(start, to)),
+                    MapTool::Select => None,
+                }
+            }
+            Drawing::Handle {
+                handle,
+                original,
+                from,
+            } => Some(drag_handle(
+                &original,
+                handle,
+                from,
+                self.viewport.screen_to_lonlat(at),
+            )),
+        }
+    }
+
+    /// The pointer moved with a drawing under way: the shape follows it.
+    fn draw_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drawing) = self.drawing else { return };
+        let at = self.local(position);
+        if let Some(shape) = self.drawn_shape(drawing, at) {
+            self.area = Some(shape);
+            cx.notify();
+        }
+    }
+
+    /// The button came up with a drawing under way: a drag gives the owner
+    /// the new shape; a press that hardly moved changes nothing.
+    fn finish_drawing(&mut self, position: Point<Pixels>, moved: bool, cx: &mut Context<Self>) {
+        let Some(drawing) = self.drawing.take() else {
+            return;
+        };
+        let shape = moved
+            .then(|| self.drawn_shape(drawing, self.local(position)))
+            .flatten();
+        match shape {
+            Some(shape) => {
+                self.area = Some(shape);
+                cx.emit(MapEvent::AreaChanged(shape));
+            }
+            None => self.area = self.set_area,
+        }
+        cx.notify();
+    }
+
+    /// Escape: drops the drawing under way, if any, and shows the area set.
+    pub fn cancel_drawing(&mut self, cx: &mut Context<Self>) {
+        if self.drawing.take().is_some() {
+            self.drag = None;
+            self.press = None;
+            self.area = self.set_area;
+            cx.emit(MapEvent::AreaCancelled);
+            cx.notify();
+        }
+    }
+
     /// The dot under the pointer.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn hovered(&self) -> Option<&DotRef> {
@@ -265,7 +484,7 @@ impl MapView {
     /// The pointer moved: unless the map is being dragged, tells the owner
     /// when it moved onto another dot or off every dot.
     fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.drag.is_some() && event.dragging() {
+        if (self.drag.is_some() || self.drawing.is_some()) && event.dragging() {
             return;
         }
         let over = self.dot_at(event.position);
@@ -280,11 +499,15 @@ impl MapView {
     fn released(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.end_drag();
         let Some(pressed) = self.press.take() else {
+            // A drawing cancelled by Escape ends here.
+            self.drawing = None;
             return;
         };
         let moved = position - pressed;
         let slop = px(CLICK_SLOP);
-        if moved.x.abs() <= slop && moved.y.abs() <= slop {
+        let click = moved.x.abs() <= slop && moved.y.abs() <= slop;
+        self.finish_drawing(position, !click, cx);
+        if click {
             cx.emit(MapEvent::Click(self.dot_at(position)));
         }
     }
@@ -293,6 +516,11 @@ impl MapView {
         let Some(last) = self.drag else { return };
         if !event.dragging() {
             self.drag = None;
+            return;
+        }
+        if self.drawing.is_some() {
+            self.drag = Some(event.position);
+            self.draw_to(event.position, cx);
             return;
         }
         let delta = event.position - last;
@@ -343,6 +571,43 @@ impl MapView {
     #[cfg(test)]
     pub fn painted_scale(&self) -> Option<String> {
         self.painted_scale.borrow().clone()
+    }
+}
+
+/// The overlay layer a search area is drawn as: the selection colour with a
+/// light wash and a dashed outline.
+pub fn area_layer(shape: Shape) -> OverlayLayer {
+    let shape = match shape {
+        Shape::Box(bbox) => OverlayShape::SearchBox(bbox),
+        Shape::Circle { centre, metres } => OverlayShape::SearchCircle { centre, metres },
+    };
+    OverlayLayer::new(AREA_LAYER, shape, OverlayColour::Selection)
+}
+
+/// Paints the handles of `shape`: small squares in the selection colour with
+/// a ring in the ground colour, on every copy of the world that shows them.
+fn paint_handles(
+    shape: &Shape,
+    viewport: &Viewport,
+    bounds: Bounds<Pixels>,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let half = HANDLE_SIZE / 2.;
+    let side = px(HANDLE_SIZE as f32);
+    for (_, at) in area::handles(shape, viewport) {
+        for offset in viewport.copy_offsets(at.x - half, at.x + half) {
+            let corner =
+                bounds.origin + point(px((at.x + offset - half) as f32), px((at.y - half) as f32));
+            window.paint_quad(quad(
+                Bounds::new(corner, size(side, side)),
+                px(1.),
+                theme.select,
+                px(1.),
+                theme.ground,
+                BorderStyle::Solid,
+            ));
+        }
     }
 }
 
@@ -409,6 +674,7 @@ impl Render for MapView {
         let theme = cx.theme().clone();
         let entity: Entity<MapView> = cx.entity();
         let overlays = self.overlays.clone();
+        let area = self.area;
         let widths = self.basemap.widths();
         #[cfg(test)]
         let (painted, painted_labels, painted_scale) = (
@@ -443,9 +709,15 @@ impl Render for MapView {
                             &frame, &occupied, &widths, bounds, &theme, window, cx,
                         )
                     });
+                    if let Some(layer) = area.map(area_layer) {
+                        paint_layer(&layer, &viewport, bounds, &theme, window);
+                    }
                     let mut centres = Vec::new();
                     for layer in overlays.iter() {
                         centres.extend(paint_layer(layer, &viewport, bounds, &theme, window));
+                    }
+                    if let Some(shape) = area {
+                        paint_handles(&shape, &viewport, bounds, &theme, window);
                     }
                     let scale = basemap::paint_furniture(&viewport, bounds, &theme, window, cx);
                     #[cfg(test)]
@@ -505,16 +777,23 @@ impl Render for MapView {
             .child(button("map-zoom-out", Icon::ZoomOut, "Zoom out", Some(-1.)))
             .child(button("map-fit", Icon::Fit, "Fit", None));
         let pointing = self.hovered.is_some();
+        let drawing_tool = self.tool != MapTool::Select;
         div()
             .id("map")
+            .track_focus(&self.focus)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|map, _: &CancelDrawing, _, cx| map.cancel_drawing(cx)))
             .relative()
             .size_full()
             .overflow_hidden()
-            .when(pointing, |map| map.cursor_pointer())
-            .when(!pointing, |map| map.cursor_grab())
+            .when(drawing_tool, |map| map.cursor_crosshair())
+            .when(!drawing_tool && pointing, |map| map.cursor_pointer())
+            .when(!drawing_tool && !pointing, |map| map.cursor_grab())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|map, event: &MouseDownEvent, _, _| map.start_drag(event.position)),
+                cx.listener(|map, event: &MouseDownEvent, window, cx| {
+                    map.pressed(event.position, window, cx)
+                }),
             )
             .on_scroll(cx.listener(|map, event: &ScrollEvent, _, cx| map.scroll(event, cx)))
             .on_pinch(cx.listener(|map, event: &PinchEvent, _, cx| map.pinch(event, cx)))

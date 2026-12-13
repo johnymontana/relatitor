@@ -205,6 +205,46 @@ pub enum StartWord {
         from: Date,
         to: Date,
     },
+    /// `map-tool:<select|box|circle>`: what a press-drag on the Map lens
+    /// does, as its tool buttons set it (issue #50).
+    MapTool(StartMapTool),
+    /// `map-box:<west>:<south>:<east>:<north>`: a search box on the Map lens,
+    /// through the same path as a finished drag; west east of east crosses
+    /// the antimeridian (issue #50).
+    MapBox {
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    },
+    /// `map-circle:<lon>:<lat>:<metres>`: a search circle on the Map lens,
+    /// through the same path as a finished drag (issue #50).
+    MapCircle {
+        longitude: f64,
+        latitude: f64,
+        metres: f64,
+    },
+    /// `map-clear-area`: removes the shared filter's area, as Clear area does.
+    MapClearArea,
+}
+
+/// A Map lens tool a start word picks (issue #50).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartMapTool {
+    Select,
+    Box,
+    Circle,
+}
+
+impl StartMapTool {
+    /// The tool's word: `select`, `box` or `circle`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Select => "select",
+            Self::Box => "box",
+            Self::Circle => "circle",
+        }
+    }
 }
 
 /// A result view a start word shows.
@@ -376,6 +416,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "inspector-open-query" => Some(StartWord::InspectorOpenQuery),
         "time-gap" => Some(StartWord::TimeGap),
         "date-picker" => Some(StartWord::DatePicker),
+        "map-clear-area" => Some(StartWord::MapClearArea),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -489,8 +530,44 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .map(StartWord::SearchHit)
             .map_err(|_| "search-hit needs a hit number from 0: search-hit:<n>".to_owned()),
         "date-pick" => parse_date_pick(value),
+        "map-tool" => match value.to_ascii_lowercase().as_str() {
+            "select" => Ok(StartWord::MapTool(StartMapTool::Select)),
+            "box" => Ok(StartWord::MapTool(StartMapTool::Box)),
+            "circle" => Ok(StartWord::MapTool(StartMapTool::Circle)),
+            _ => Err("map-tool takes select, box or circle".to_owned()),
+        },
+        "map-box" => match numbers::<4>(value) {
+            Some([west, south, east, north]) => Ok(StartWord::MapBox {
+                west,
+                south,
+                east,
+                north,
+            }),
+            None => {
+                Err("map-box needs four numbers: map-box:<west>:<south>:<east>:<north>".to_owned())
+            }
+        },
+        "map-circle" => match numbers::<3>(value) {
+            Some([longitude, latitude, metres]) => Ok(StartWord::MapCircle {
+                longitude,
+                latitude,
+                metres,
+            }),
+            None => {
+                Err("map-circle needs three numbers: map-circle:<lon>:<lat>:<metres>".to_owned())
+            }
+        },
         _ => Err("not a start word".to_owned()),
     }
+}
+
+/// `N` finite numbers separated by `:`, or `None`.
+fn numbers<const N: usize>(value: &str) -> Option<[f64; N]> {
+    let parts: Vec<f64> = value
+        .split(':')
+        .map(|part| part.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
 }
 
 fn non_empty<'a>(value: &'a str, reason: &str) -> Result<&'a str, String> {
@@ -739,6 +816,19 @@ impl fmt::Display for StartWord {
             Self::DatePick { mode, from, to } => {
                 write!(f, "date-pick:{}:{from}:{to}", mode.word())
             }
+            Self::MapTool(tool) => write!(f, "map-tool:{}", tool.word()),
+            Self::MapBox {
+                west,
+                south,
+                east,
+                north,
+            } => write!(f, "map-box:{west}:{south}:{east}:{north}"),
+            Self::MapCircle {
+                longitude,
+                latitude,
+                metres,
+            } => write!(f, "map-circle:{longitude}:{latitude}:{metres}"),
+            Self::MapClearArea => f.write_str("map-clear-area"),
         }
     }
 }

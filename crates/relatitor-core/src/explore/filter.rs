@@ -31,10 +31,13 @@
 //! [`Output::Page`], since counts made in the engine would count the whole
 //! box.
 //!
-//! A box whose west edge is east of its east edge crosses the antimeridian.
-//! It is refused with [`FilterError::CrossesAntimeridian`]: splitting it into
-//! two boxes is issue #50. A polygon's box is taken from its vertices, so a
-//! polygon drawn across the antimeridian is not detected here either.
+//! A box whose west edge is east of its east edge crosses the antimeridian
+//! (issue #50). It is split there into two boxes joined by `OR`: one from
+//! `$west` to `$eastEdge` and one from `$westEdge` to `$east`, the two edges
+//! the parameters 180.0 and -180.0, so no value is written into the text.
+//! Relate 1.6.0 accepts a longitude of exactly ±180 in `point.withinBBox`.
+//! A polygon's box is taken from its vertices, so a polygon drawn across the
+//! antimeridian is not detected here.
 //!
 //! # Safe mode
 //!
@@ -89,8 +92,9 @@ impl Filter {
 /// An area on a point property, in WGS-84 degrees.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AreaFilter {
-    /// The points inside a box. `west` must not be east of `east`: a box
-    /// across the antimeridian is refused (issue #50 splits it).
+    /// The points inside a box. When `west` is east of `east` the box crosses
+    /// the antimeridian: it runs east from `west` past 180° to `east`, and
+    /// compiles to two boxes, one each side (issue #50).
     Box {
         property: String,
         west: f64,
@@ -250,9 +254,6 @@ pub enum FilterError {
     NoLabel,
     /// A property name is empty.
     NoProperty,
-    /// A box's west edge is east of its east edge. Splitting it in two at
-    /// the antimeridian is issue #50.
-    CrossesAntimeridian,
     /// A polygon has fewer than three vertices.
     EmptyPolygon,
     /// A coordinate or the radius is not a finite number.
@@ -280,7 +281,6 @@ impl fmt::Display for FilterError {
         f.write_str(match self {
             Self::NoLabel => "the filter names no label",
             Self::NoProperty => "a property name is empty",
-            Self::CrossesAntimeridian => "the box crosses the antimeridian",
             Self::EmptyPolygon => "the polygon has fewer than three points",
             Self::NotFinite => "a coordinate or the radius is not a number",
             Self::OutOfRange => "a coordinate or the radius is out of range",
@@ -539,7 +539,14 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
     })
 }
 
-/// Adds a box condition on `property`. The box has been checked.
+/// The longitudes a box across the antimeridian is split at, passed as the
+/// parameters `$eastEdge` and `$westEdge`.
+pub const ANTIMERIDIAN_EAST: f64 = 180.0;
+pub const ANTIMERIDIAN_WEST: f64 = -180.0;
+
+/// Adds a box condition on `property`. The box has been checked. A box whose
+/// west edge is east of its east edge is split at the antimeridian into two
+/// boxes joined by `OR`.
 fn push_box(
     params: &mut Params,
     conditions: &mut Vec<String>,
@@ -554,6 +561,20 @@ fn push_box(
     params.insert("south".into(), Value::Float(south));
     params.insert("east".into(), Value::Float(east));
     params.insert("north".into(), Value::Float(north));
+    if west > east {
+        params.insert("eastEdge".into(), Value::Float(ANTIMERIDIAN_EAST));
+        params.insert("westEdge".into(), Value::Float(ANTIMERIDIAN_WEST));
+        conditions.push(
+            "(point.withinBBox(n[$areaProperty], \
+             point({longitude: $west, latitude: $south}), \
+             point({longitude: $eastEdge, latitude: $north})) \
+             OR point.withinBBox(n[$areaProperty], \
+             point({longitude: $westEdge, latitude: $south}), \
+             point({longitude: $east, latitude: $north})))"
+                .into(),
+        );
+        return Ok(());
+    }
     conditions.push(
         "point.withinBBox(n[$areaProperty], \
          point({longitude: $west, latitude: $south}), \
@@ -578,9 +599,6 @@ fn check_box(west: f64, south: f64, east: f64, north: f64) -> Result<(), FilterE
     check_point(east, north)?;
     if south > north {
         return Err(FilterError::OutOfRange);
-    }
-    if west > east {
-        return Err(FilterError::CrossesAntimeridian);
     }
     Ok(())
 }

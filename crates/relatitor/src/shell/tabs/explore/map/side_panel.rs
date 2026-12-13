@@ -1,15 +1,18 @@
 //! The Map lens's side panel: the compiled statement of the places, with
 //! Copy, the count of places in view, and the top places by weight, each of
-//! which selects its node.
+//! which selects its node. With a search area (issue #50) it also shows the
+//! count in the area, how long the read took and which engine predicate ran.
 
 use gpui::{AnyElement, ClipboardItem, Context, div, prelude::*, px};
-use relatitor_core::explore::map::{TOP_PLACES, count_in, top_places, weight_words};
+use relatitor_core::explore::area::engine_words;
+use relatitor_core::explore::filter::AreaFilter;
+use relatitor_core::explore::map::{Place, TOP_PLACES, count_in, top_places, weight_words};
 use relatitor_core::result::group_thousands;
 use relatitor_core::shell::DatabaseId;
 
 use super::super::filter_bar::highlighted_lines;
 use super::{MapLens, visible_box};
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::typography::{MONO, SMALL};
@@ -24,6 +27,7 @@ pub fn side_panel(
     id: DatabaseId,
     lens: &MapLens,
     selected: Option<&str>,
+    area: Option<&AreaFilter>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -112,6 +116,35 @@ pub fn side_panel(
                 .border_color(theme.line)
                 .children(lines),
         )
+        .children(area.map(|area| {
+            let n = in_area(&points.places);
+            let took = lens
+                .took
+                .map(|t| format!(" · {} ms", t.as_millis()))
+                .unwrap_or_default();
+            div()
+                .debug_selector(|| "explore-map-area".into())
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "explore-map-in-area".into())
+                        .text_color(theme.text)
+                        .child(format!("{} in the area{took}", place_count_words(n))),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "explore-map-engine".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(theme.muted)
+                        .child(icon(Icon::Info).size(px(12.)))
+                        .child(SMALL.apply(div()).child(engine_words(area))),
+                )
+        }))
         .child(
             SMALL
                 .apply(div())
@@ -136,5 +169,19 @@ pub fn in_view_words(n: usize) -> String {
     match n {
         1 => "1 place in view".to_owned(),
         n => format!("{} places in view", group_thousands(n)),
+    }
+}
+
+/// How many of `places` pass the filter: with a search area, the places in
+/// it.
+pub fn in_area(places: &[Place]) -> usize {
+    places.iter().filter(|p| p.in_filter).count()
+}
+
+/// "1 place", "3 places".
+pub fn place_count_words(n: usize) -> String {
+    match n {
+        1 => "1 place".to_owned(),
+        n => format!("{} places", group_thousands(n)),
     }
 }

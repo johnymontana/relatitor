@@ -27,8 +27,8 @@ pub use route::{
 };
 pub use selection::{SelectedElements, selected_from_page};
 pub use start::{
-    MAX_START_WAIT, StartError, StartLayout, StartPopover, StartSelect, StartView, StartWord,
-    parse_start,
+    MAX_START_WAIT, StartError, StartLayout, StartMapTool, StartPopover, StartSelect, StartView,
+    StartWord, parse_start,
 };
 pub use viewports::{Viewport, Viewports};
 pub use workspace::{

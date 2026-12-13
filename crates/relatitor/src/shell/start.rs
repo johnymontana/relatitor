@@ -1052,6 +1052,45 @@ async fn run_word(
             }
             Outcome::Done
         }
+        StartWord::MapTool(tool) => {
+            let tool = match tool {
+                relatitor_core::shell::StartMapTool::Select => crate::ui::map::MapTool::Select,
+                relatitor_core::shell::StartMapTool::Box => crate::ui::map::MapTool::Box,
+                relatitor_core::shell::StartMapTool::Circle => crate::ui::map::MapTool::Circle,
+            };
+            let settled = map_settled(this, cx).await;
+            if !matches!(settled, Outcome::Done) {
+                return settled;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.set_map_tool(id, tool, cx);
+                Ok(())
+            })
+        }
+        StartWord::MapBox {
+            west,
+            south,
+            east,
+            north,
+        } => {
+            let shape = relatitor_core::explore::area::Shape::Box(
+                relatitor_core::basemap::projection::GeoBox::new(*west, *south, *east, *north),
+            );
+            map_area(this, cx, Some(shape)).await
+        }
+        StartWord::MapCircle {
+            longitude,
+            latitude,
+            metres,
+        } => {
+            let shape = relatitor_core::explore::area::Shape::Circle {
+                centre: relatitor_core::basemap::projection::LonLat::new(*longitude, *latitude),
+                metres: *metres,
+            };
+            map_area(this, cx, Some(shape)).await
+        }
+        StartWord::MapClearArea => map_area(this, cx, None).await,
     }
 }
 
@@ -1100,6 +1139,51 @@ async fn search_hit(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, n: us
     if let Ok(added) = this.read_with(cx, |shell, _| shell.explore_graph_added(db)) {
         let place = if added { "added" } else { "in sample" };
         eprintln!("relatitor: start: search hit: {label} {caption} on the Graph lens ({place})");
+    }
+    Outcome::Done
+}
+
+/// The words `map-box`, `map-circle` and `map-clear-area`: once the Map lens
+/// has read its places, sets the area as a finished drag does (or clears it,
+/// as Clear area does), waits for the places of the new filter and prints
+/// `relatitor: start: map: area: <n> places, <ms> ms`.
+async fn map_area(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    shape: Option<relatitor_core::explore::area::Shape>,
+) -> Outcome {
+    let settled = map_settled(this, cx).await;
+    if !matches!(settled, Outcome::Done) {
+        return settled;
+    }
+    let set = update(this, cx, |shell, _, cx| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        match shape {
+            Some(shape) => shell.map_area_changed(id, shape, cx),
+            None => {
+                shell.clear_map_area(id, cx);
+                Ok(())
+            }
+        }
+    });
+    if !matches!(set, Outcome::Done) {
+        return set;
+    }
+    let read = until(this, cx, |shell, _, cx| {
+        shell
+            .open_showing()
+            .is_none_or(|id| shell.map_area_settled(id, cx))
+    })
+    .await;
+    if !read {
+        return Outcome::TimedOut;
+    }
+    if let Ok(Some(words)) = this.read_with(cx, |shell, _| {
+        shell
+            .open_showing()
+            .and_then(|id| shell.map_area_summary(id))
+    }) {
+        eprintln!("relatitor: start: map: area: {words}");
     }
     Outcome::Done
 }

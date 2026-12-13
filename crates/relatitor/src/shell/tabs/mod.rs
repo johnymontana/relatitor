@@ -16,6 +16,7 @@ mod overview;
 pub(super) mod query;
 mod schema;
 pub(super) use explore::{ExploreTabs, register_actions as register_explore_actions};
+pub(super) use explore::{on_map_actions, register_map_actions};
 pub(super) use operate::{
     BackUp as OperateBackUp, OperateTabs, Serve as OperateServe, ServePanels,
     register_actions as register_operate_actions,

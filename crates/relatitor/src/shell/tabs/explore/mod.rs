@@ -58,6 +58,7 @@ use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope, Selected};
 
 pub use lens_row::lens_icon;
+pub use map::{on_actions as on_map_actions, register_actions as register_map_actions};
 pub use state::{ExplorePopover, ExploreTabs};
 
 use crate::query_runner::RunState;
