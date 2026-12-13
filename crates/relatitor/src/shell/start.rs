@@ -1091,6 +1091,46 @@ async fn run_word(
             map_area(this, cx, Some(shape)).await
         }
         StartWord::MapClearArea => map_area(this, cx, None).await,
+        StartWord::MapLines(at) => {
+            let at = *at;
+            let settled = map_settled(this, cx).await;
+            if !matches!(settled, Outcome::Done) {
+                return settled;
+            }
+            let read = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.map_line_paths_read(id))
+            })
+            .await;
+            if !read {
+                return Outcome::TimedOut;
+            }
+            let chosen = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.choose_map_lines(id, at, cx).map(|_| ())
+            });
+            if !matches!(chosen, Outcome::Done) {
+                return chosen;
+            }
+            let drawn = until(this, cx, |shell, _, cx| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.map_lines_settled(id, cx))
+            })
+            .await;
+            if !drawn {
+                return Outcome::TimedOut;
+            }
+            if let Ok(Some(words)) = this.read_with(cx, |shell, _| {
+                shell
+                    .open_showing()
+                    .and_then(|id| shell.map_lines_summary(id))
+            }) {
+                eprintln!("relatitor: start: map: lines: {words}");
+            }
+            Outcome::Done
+        }
     }
 }
 

@@ -160,7 +160,8 @@ pub fn side_panel(
                 .flex_col()
                 .gap(px(2.))
                 .children(top),
-        );
+        )
+        .children(super::lines::panel(lens, theme, cx));
     panel.into_any_element()
 }
 

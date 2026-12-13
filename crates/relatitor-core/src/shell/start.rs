@@ -226,6 +226,9 @@ pub enum StartWord {
     },
     /// `map-clear-area`: removes the shared filter's area, as Clear area does.
     MapClearArea,
+    /// `map-lines:<n>`: the Map lens draws lines for the n-th path its Lines
+    /// picker lists, from 0, and waits for the pairs (issue #51).
+    MapLines(usize),
 }
 
 /// A Map lens tool a start word picks (issue #50).
@@ -557,6 +560,11 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
                 Err("map-circle needs three numbers: map-circle:<lon>:<lat>:<metres>".to_owned())
             }
         },
+        "map-lines" => value
+            .trim()
+            .parse::<usize>()
+            .map(StartWord::MapLines)
+            .map_err(|_| "map-lines needs a path number from 0: map-lines:<n>".to_owned()),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -829,6 +837,7 @@ impl fmt::Display for StartWord {
                 metres,
             } => write!(f, "map-circle:{longitude}:{latitude}:{metres}"),
             Self::MapClearArea => f.write_str("map-clear-area"),
+            Self::MapLines(at) => write!(f, "map-lines:{at}"),
         }
     }
 }

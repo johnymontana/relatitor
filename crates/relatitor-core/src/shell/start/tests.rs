@@ -1026,3 +1026,19 @@ fn map_area_words_read_and_print_as_they_read() {
         );
     }
 }
+
+#[test]
+fn map_lines_reads_and_prints_as_it_reads() {
+    let read = words("map-lines:0,map-lines: 3");
+    assert_eq!(read, vec![StartWord::MapLines(0), StartWord::MapLines(3)]);
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in ["map-lines:", "map-lines:-1", "map-lines:road"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "map-lines needs a path number from 0: map-lines:<n>",
+            "{bad}"
+        );
+    }
+}

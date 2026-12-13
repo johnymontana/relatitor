@@ -12,12 +12,18 @@
 //! ground colour so overlapping dots stay apart. A faded dot is drawn at
 //! [`FADED_ALPHA`]; a selected one is painted last, with the selection ring
 //! (ADR-0018).
+//!
+//! Arcs (issue #51) are lines between places: each a quadratic curve that
+//! bends to the right of its direction, from its start to its end
+//! ([`bend_control`]), so direction reads without arrowheads, with its own
+//! width. Their screen positions are worked out again at every paint.
 
 use gpui::{
     BorderStyle, Bounds, PathBuilder, Pixels, Rgba, SharedString, Window, point, px, quad, size,
 };
 use relatitor_core::basemap::projection::{GeoBox, LonLat, circle_ring};
 use relatitor_core::basemap::viewport::{ScreenPoint, Viewport};
+use relatitor_core::explore::lines::{ARC_SEGMENTS, arc_points};
 use relatitor_core::explore::map::paint_order;
 
 use crate::theme::{Theme, with_alpha};
@@ -72,7 +78,22 @@ pub enum OverlayShape {
     SearchCircle { centre: LonLat, metres: f64 },
     /// A dot at each place, each with its own radius (issue #49).
     Dots(Vec<Dot>),
+    /// A curved line between each pair of places, each with its own width,
+    /// bending to the right of its direction (issue #51).
+    Arcs(Vec<ArcLine>),
 }
+
+/// One line of an [`OverlayShape::Arcs`] layer: from a place to a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcLine {
+    pub from: LonLat,
+    pub to: LonLat,
+    /// In logical pixels.
+    pub width: f32,
+}
+
+/// How strongly an arc is drawn, so crossing lines stay apart.
+const ARC_ALPHA: f32 = 0.85;
 
 impl OverlayShape {
     /// Every position the shape covers, for fitting the view to it.
@@ -87,6 +108,7 @@ impl OverlayShape {
                 circle_ring(*centre, *metres, CIRCLE_SEGMENTS)
             }
             OverlayShape::Dots(dots) => dots.iter().map(|d| d.at).collect(),
+            OverlayShape::Arcs(arcs) => arcs.iter().flat_map(|a| [a.from, a.to]).collect(),
         }
     }
 }
@@ -324,8 +346,85 @@ pub fn paint_layer(
                 }
             }
         }
+        OverlayShape::Arcs(arcs) => {
+            let colour = with_alpha(colour, ARC_ALPHA);
+            for arc in arcs {
+                let points = arc_on_screen(arc, viewport);
+                for offset in offsets(viewport, &points) {
+                    stroke(
+                        &points, offset, false, arc.width, None, colour, bounds, window,
+                    );
+                }
+            }
+        }
     }
     centres
+}
+
+/// One arc as screen points: the curve from its start to its end, the short
+/// way round the world, as [`arc_points`] bends it.
+fn arc_on_screen(arc: &ArcLine, viewport: &Viewport) -> Vec<ScreenPoint> {
+    let ends = viewport.path_to_screen(&[arc.from, arc.to]);
+    let (Some(from), Some(to)) = (ends.first(), ends.get(1)) else {
+        return Vec::new();
+    };
+    arc_points((from.x, from.y), (to.x, to.y), ARC_SEGMENTS)
+        .into_iter()
+        .map(|(x, y)| ScreenPoint::new(x, y))
+        .collect()
+}
+
+/// An arc on screen: its layer's index, its index in the layer, its points
+/// in view pixels and its width.
+pub type ArcOnScreen = (usize, usize, Vec<(f64, f64)>, f32);
+
+/// Every arc of the Arcs layers in `layers` on screen, in view pixels, as
+/// `(layer, arc, points, width)`, one entry for each copy of the world that
+/// shows it, in the order they are painted. For the hit test.
+pub fn arcs_on_screen(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<ArcOnScreen> {
+    let mut out = Vec::new();
+    for (l, layer) in layers.iter().enumerate() {
+        let OverlayShape::Arcs(arcs) = &layer.shape else {
+            continue;
+        };
+        for (i, arc) in arcs.iter().enumerate() {
+            let points = arc_on_screen(arc, viewport);
+            for offset in offsets(viewport, &points) {
+                let shifted = points.iter().map(|p| (p.x + offset, p.y)).collect();
+                out.push((l, i, shifted, arc.width));
+            }
+        }
+    }
+    out
+}
+
+/// An arc's start, control point and end, in view pixels.
+#[cfg(test)]
+pub type ArcCurve = ((f64, f64), (f64, f64), (f64, f64));
+
+/// The start, control point and end of every arc of `layers`, in view
+/// pixels, on the copy of the world nearest the centre: the curve each is
+/// painted with. For the tests that tell direction from the bend.
+#[cfg(test)]
+pub fn arc_controls(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<ArcCurve> {
+    let mut out = Vec::new();
+    for layer in layers {
+        let OverlayShape::Arcs(arcs) = &layer.shape else {
+            continue;
+        };
+        for arc in arcs {
+            let ends = viewport.path_to_screen(&[arc.from, arc.to]);
+            if let (Some(from), Some(to)) = (ends.first(), ends.get(1)) {
+                let (from, to) = ((from.x, from.y), (to.x, to.y));
+                out.push((
+                    from,
+                    relatitor_core::explore::lines::bend_control(from, to),
+                    to,
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// The selection ring around a dot of `radius` at `centre`: the selection
@@ -540,5 +639,48 @@ mod tests {
         assert_eq!(order, [1, 0, 2]);
         let b = overlays_box(&layers).unwrap();
         assert!(b.west <= -9.1 && b.east >= 2.2);
+    }
+
+    #[test]
+    fn arcs_run_between_their_places_and_bend_right() {
+        let (lisbon, madrid) = (LonLat::new(-9.14, 38.72), LonLat::new(-3.70, 40.42));
+        let layers = vec![OverlayLayer::new(
+            "lines",
+            OverlayShape::Arcs(vec![
+                ArcLine {
+                    from: lisbon,
+                    to: madrid,
+                    width: 2.,
+                },
+                ArcLine {
+                    from: madrid,
+                    to: lisbon,
+                    width: 5.,
+                },
+            ]),
+            OverlayColour::LabelSlot(0),
+        )];
+        let b = overlays_box(&layers).unwrap();
+        assert!(b.west <= -9.14 && b.east >= -3.70, "{b:?}");
+        // Arcs are large and translucent: labels may sit over them.
+        let mut v = Viewport::new(640., 360.);
+        v.fit(GeoBox::new(-10., 36., 4., 44.), 20.);
+        assert!(occupied_rects(&layers, &v).is_empty());
+        let on_screen = arcs_on_screen(&layers, &v);
+        assert_eq!(on_screen.len(), 2);
+        let (s_lisbon, s_madrid) = (v.lonlat_to_screen(lisbon), v.lonlat_to_screen(madrid));
+        let (_, _, first, width) = &on_screen[0];
+        assert_eq!(*width, 2.);
+        assert_eq!(first.len(), ARC_SEGMENTS + 1);
+        let close =
+            |a: (f64, f64), b: ScreenPoint| (a.0 - b.x).abs() < 1e-6 && (a.1 - b.y).abs() < 1e-6;
+        assert!(close(first[0], s_lisbon) && close(first[ARC_SEGMENTS], s_madrid));
+        // The two directions bow to opposite sides of the chord.
+        let controls = arc_controls(&layers, &v);
+        let side = |(a, c, b): ((f64, f64), (f64, f64), (f64, f64))| {
+            (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+        };
+        assert!(side(controls[0]) > 0. && side(controls[1]) > 0.);
+        assert!((controls[0].1.1 - controls[1].1.1).abs() > 1.);
     }
 }

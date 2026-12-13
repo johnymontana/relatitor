@@ -29,6 +29,9 @@
 //!   keys, the half-open range it sets, and the summary under the grid.
 //! - [`area`]: the Map lens's search areas (issue #50): a drawn box or circle,
 //!   its handles and drags, and the shared filter's area it becomes.
+//! - [`lines`]: lines between places on the Map lens (issue #51): candidate
+//!   paths from the schema, the bounded statement of the pairs they join,
+//!   the bend that shows direction, widths and the hit test.
 //!
 //! The other lenses' state comes later.
 
@@ -38,6 +41,7 @@ pub mod document;
 pub mod filter;
 pub mod frame;
 pub mod graph;
+pub mod lines;
 pub mod map;
 pub mod profile;
 pub mod state;

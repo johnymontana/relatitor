@@ -188,8 +188,12 @@ fn dot_position(
 #[test]
 fn the_words_of_the_bar_and_panel() {
     assert_eq!(
-        basemap_words(4.25),
-        "Zoom 4.2 · Shading later · Lines later"
+        basemap_words(4.25, false),
+        "Zoom 4.2 · Shading later · Lines off"
+    );
+    assert_eq!(
+        basemap_words(6., true),
+        "Zoom 6.0 · Shading later · Lines on"
     );
     assert_eq!(in_view_words(1), "1 place in view");
     assert_eq!(in_view_words(1_200), "1,200 places in view");
@@ -663,4 +667,239 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
     cx.dispatch_action(super::MapClearArea);
     cx.run_until_parked();
     assert_eq!(frame_area(&shell, id, cx), None);
+}
+
+/// Opens the `lens` Map lens and waits until its Lines picker has read the
+/// schema.
+fn open_lines(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = open_map(shell, path, cx);
+    settle(shell, cx, "the schema's paths", |s, _| {
+        s.map_line_paths_read(id)
+    });
+    id
+}
+
+/// Picks the path whose words are `words` and waits for its lines.
+fn pick_lines(shell: &Entity<Shell>, id: DatabaseId, words: &str, cx: &mut VisualTestContext) {
+    let paths = shell
+        .read_with(cx, |s, _| s.map_line_paths(id))
+        .expect("the paths are read");
+    let at = paths
+        .iter()
+        .position(|p| p.words() == words)
+        .unwrap_or_else(|| panic!("no {words}"));
+    shell.update(cx, |s, cx| {
+        s.choose_map_lines(id, at, cx).expect("a path");
+    });
+    settle(shell, cx, "the lines", |s, cx| s.map_lines_settled(id, cx));
+}
+
+/// The arcs painted last: start, control point and end, in window pixels.
+fn painted_arcs(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    n: usize,
+    cx: &mut VisualTestContext,
+) -> Vec<crate::ui::map::ArcControl> {
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).expect("a map");
+    settle(shell, cx, "the arcs painted", |_, cx| {
+        map.read(cx).painted_arcs().len() == n
+    });
+    map.read_with(cx, |m, _| m.painted_arcs())
+}
+
+/// The cross product of the chord from `a` to `b` and the line from `a` to
+/// `c`: with y down, positive when `c` is right of the way from `a` to `b`.
+fn cross(
+    a: gpui::Point<gpui::Pixels>,
+    b: gpui::Point<gpui::Pixels>,
+    c: gpui::Point<gpui::Pixels>,
+) -> f32 {
+    let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
+    dx * f32::from(c.y - a.y) - dy * f32::from(c.x - a.x)
+}
+
+/// Acceptance (issue #51): on the `lens` fixture the ROAD path draws one line
+/// per pair of cities a road joins, with the right ends; every line bends to
+/// the right of its direction, so the reverse path bends the other way; the
+/// picker offers only paths the schema has; hover on a line names both
+/// places and the count, and a click lists the paths behind it.
+#[gpui::test]
+fn lens_road_lines_join_the_cities_and_bend_one_way(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_lines(&shell, &path, cx);
+    // The picker: only the schema's patterns, City -ROAD-> City and
+    // Record -ABOUT-> City, in either direction; never Member or Hub.
+    let offered = shell
+        .read_with(cx, |s, _| s.map_line_paths(id))
+        .expect("the paths are read");
+    assert_eq!(offered[0].words(), "City -ROAD-> City");
+    assert!(offered.len() <= relatitor_core::explore::lines::MAX_CANDIDATES);
+    let known = [("City", "ROAD", "City"), ("Record", "ABOUT", "City")];
+    for candidate in &offered {
+        assert_eq!(candidate.to(), "City", "{}", candidate.words());
+        let mut at = candidate.from.clone();
+        for step in &candidate.steps {
+            let (from, to) = if step.forward {
+                (at.as_str(), step.to.as_str())
+            } else {
+                (step.to.as_str(), at.as_str())
+            };
+            assert!(
+                known.contains(&(from, step.rel_type.as_str(), to)),
+                "{} is not in the schema",
+                candidate.words()
+            );
+            at = step.to.clone();
+        }
+    }
+    assert!(drawn("explore-map-lines-pill", cx));
+
+    pick_lines(&shell, id, "City -ROAD-> City", cx);
+    let pairs = shell.read_with(cx, |s, _| s.map_line_pairs(id));
+    // Fourteen roads; Madrid to Gridtown ends on a Cartesian point.
+    assert_eq!(pairs.len(), 13);
+    let found = places(&shell, id, cx);
+    let at = |id: &str| found.iter().find(|p| p.id == id).map(|p| p.at);
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+    settle(&shell, cx, "the lines layer", |_, cx| {
+        map.read(cx)
+            .overlays()
+            .iter()
+            .any(|l| l.id.as_ref() == super::lines::LINES_LAYER)
+    });
+    let layers = map.read_with(cx, |m, _| m.overlays().to_vec());
+    let ids: Vec<&str> = layers.iter().map(|l| l.id.as_ref()).collect();
+    // The lines under the dots, the ends' markers over them.
+    assert_eq!(
+        ids,
+        [
+            super::lines::LINES_LAYER,
+            PLACES_LAYER,
+            super::lines::LINE_STARTS_LAYER,
+            super::lines::LINE_ENDS_LAYER
+        ]
+    );
+    assert_eq!(layers[0].colour, OverlayColour::LabelSlot(0));
+    assert_eq!(layers[2].colour, OverlayColour::LabelSlot(0));
+    assert_eq!(layers[3].colour, OverlayColour::LabelSlot(1));
+    let OverlayShape::Arcs(arcs) = &layers[0].shape else {
+        panic!("not arcs: {:?}", layers[0].shape);
+    };
+    assert_eq!(arcs.len(), 13);
+    for (arc, pair) in arcs.iter().zip(&pairs) {
+        assert_eq!(Some(arc.from), at(&pair.from_id));
+        assert_eq!(Some(arc.to), at(&pair.to_id));
+        // One road each, so every line is the widest.
+        assert_eq!(arc.width, relatitor_core::explore::lines::MAX_LINE);
+    }
+    assert!(drawn("explore-map-lines", cx));
+    assert!(drawn("explore-map-lines-count", cx));
+
+    // Direction from the bend: every control point is right of its chord.
+    let forward = painted_arcs(&shell, id, 13, cx);
+    for (from, control, to) in &forward {
+        assert!(
+            cross(*from, *to, *control) > 0.,
+            "{from:?} {control:?} {to:?}"
+        );
+    }
+
+    // Hover on a line: a point on one curve away from every dot.
+    let (line, mid) = forward
+        .iter()
+        .enumerate()
+        .find_map(|(i, (a, c, b))| {
+            let mid = point(
+                a.x * 0.25 + c.x * 0.5 + b.x * 0.25,
+                a.y * 0.25 + c.y * 0.5 + b.y * 0.25,
+            );
+            let over = map.read_with(cx, |m, _| m.dot_at(mid));
+            (over == Some((super::lines::LINES_LAYER.into(), i))).then_some((i, mid))
+        })
+        .expect("a line with its middle clear of the dots");
+    cx.simulate_mouse_move(mid, None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        map.read_with(cx, |m, _| m.hovered().cloned()),
+        Some((super::lines::LINES_LAYER.into(), line))
+    );
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.map_line_hovered(id)),
+        Some(line)
+    );
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn("explore-map-line-tooltip", cx));
+
+    // A click lists the path behind the line: one road.
+    cx.simulate_click(mid, Modifiers::none());
+    settle(&shell, cx, "the paths behind the line", |s, _| {
+        matches!(s.map_line_path_list(id), Some(Ok(_)))
+    });
+    let listed = shell
+        .read_with(cx, |s, _| s.map_line_path_list(id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].contains(" -ROAD-> "), "{listed:?}");
+    assert!(drawn("explore-map-line-paths", cx));
+
+    // The reverse path: the same pairs, each the other way round, so each
+    // line bends to the other side of the same chord.
+    pick_lines(&shell, id, "City <-ROAD- City", cx);
+    assert_eq!(shell.read_with(cx, |s, _| s.map_line_pairs(id)).len(), 13);
+    settle(&shell, cx, "the reversed arcs", |_, cx| {
+        let now = map.read(cx).painted_arcs();
+        now.len() == 13 && now != forward
+    });
+    let back = map.read_with(cx, |m, _| m.painted_arcs());
+    for (from, control, to) in &forward {
+        let reversed = back
+            .iter()
+            .find(|(f, _, t)| f == to && t == from)
+            .expect("the same pair, reversed");
+        // Seen along the forward chord, the reversed line bends left.
+        assert!(cross(*from, *to, reversed.1) < 0.);
+        assert!(cross(*from, *to, *control) > 0.);
+    }
+
+    // No lines: the layers go.
+    shell.update(cx, |s, cx| s.set_map_lines(id, None, cx));
+    settle(&shell, cx, "the lines cleared", |_, cx| {
+        map.read(cx).overlays().len() == 1
+    });
+}
+
+/// The path through Record on the `lens` fixture, in the light theme: each
+/// record is about one city, so it pairs no two places; the panel says so.
+#[gpui::test]
+fn lens_lines_through_records_pair_nothing(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_lines(&shell, &path, cx);
+    pick_lines(&shell, id, "City <-ABOUT- Record -ABOUT-> City", cx);
+    assert!(shell.read_with(cx, |s, _| s.map_line_pairs(id)).is_empty());
+    assert_eq!(
+        shell
+            .read_with(cx, |s, _| s.map_lines_summary(id))
+            .as_deref(),
+        Some("City <-ABOUT- Record -ABOUT-> City: 0 pairs")
+    );
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn("explore-map-lines-count", cx));
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+    assert_eq!(map.read_with(cx, |m, _| m.overlays().len()), 1);
+    // The picker opens over the map.
+    shell.update(cx, |s, cx| {
+        s.toggle_map_popover(id, super::MapPopover::Lines, cx)
+    });
+    cx.run_until_parked();
+    assert!(drawn("explore-map-lines-list", cx));
 }
