@@ -4,7 +4,8 @@
 //! extensions, or the upgrade and skill checks, so the app runs the installed
 //! `relate` CLI for them. This module is the one place that does:
 //!
-//! - [`find_relate`] looks for the CLI on `PATH`, and [`check`] compares its
+//! - [`find_relate`] looks for the CLI on `PATH`, then in the usual install
+//!   folders ([`install_dirs`]), and [`check`] compares its
 //!   `relate --version --json` with [`ENGINE_VERSION`](crate::engine::ENGINE_VERSION).
 //!   The result is a [`CliStatus`] the interface shows; a missing CLI or another
 //!   version is reported, never refused here.
@@ -38,7 +39,9 @@ mod version;
 
 pub use command::{ChildEnv, CliCommand, NEO4J_VARIABLES, Neo4jCredential, REDACTED, neo4j_env};
 pub use guard::clean_stop_available;
-pub use locate::{executable_name, find_relate, find_relate_in};
+pub use locate::{
+    executable_name, find_relate, find_relate_in, find_relate_with, install_dirs, install_dirs_for,
+};
 pub use runner::{CliError, CliOutput, CliRunner, SystemCli};
 pub use supervisor::{ChildId, ExitInfo, SHORT_GRACE, Supervisor};
 pub use version::{CliStatus, VERSION_TIMEOUT, check, parse_version};

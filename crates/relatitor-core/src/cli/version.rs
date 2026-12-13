@@ -27,7 +27,7 @@ struct VersionJson {
 pub enum CliStatus {
     /// The CLI is installed and its version is the engine's.
     Ready { program: PathBuf, version: String },
-    /// No `relate` was found on `PATH`.
+    /// No `relate` was found on `PATH` or in the usual install folders.
     Missing,
     /// The CLI is installed, but its version is not the engine's.
     Mismatch {
@@ -52,7 +52,8 @@ impl CliStatus {
                 format!("relate {version} is installed at {}.", program.display())
             }
             Self::Missing => format!(
-                "The relate CLI was not found on PATH. Serve, import, pull and push \
+                "The relate CLI was not found on PATH or in the usual install folders. \
+                 Serve, import, pull and push \
                  need relate {ENGINE_VERSION} installed."
             ),
             Self::Mismatch {

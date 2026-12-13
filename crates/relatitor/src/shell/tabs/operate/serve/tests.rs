@@ -88,7 +88,7 @@ impl Fake {
 }
 
 impl ServeProcess for Fake {
-    fn start(&self, _program: &Path, cmd: &CliCommand) -> Result<ChildId, CliError> {
+    fn start(&self, program: &Path, cmd: &CliCommand) -> Result<ChildId, CliError> {
         let args: Vec<String> = cmd
             .arguments()
             .iter()
@@ -101,7 +101,7 @@ impl ServeProcess for Fake {
             .map(|port| TcpListener::bind(("127.0.0.1", port)).expect("a free loopback port"))
             .collect();
         let id = ChildId::from_raw(self.next.fetch_add(1, Ordering::Relaxed));
-        self.shown.lock().unwrap().push(cmd.shown());
+        self.shown.lock().unwrap().push(cmd.shown_as(program));
         self.children.lock().unwrap().push(FakeChild {
             id,
             env_names: cmd.child_env().set_names().map(str::to_owned).collect(),
@@ -480,7 +480,7 @@ fn read_only_serving_starts_answers_and_stops(cx: &mut TestAppContext) {
     assert!(args.iter().all(|a| !a.contains(credential.expose())));
     let shown = fake.shown.lock().unwrap().remove(0);
     assert!(
-        shown.starts_with("RELATE_AUTH=<secret> relate serve"),
+        shown.starts_with("RELATE_AUTH=<secret> /fake/relate serve"),
         "{shown}"
     );
     assert!(!shown.contains(credential.expose()));
@@ -752,8 +752,18 @@ fn the_shown_command_names_the_variable_not_a_value() {
     let mut plan = relatitor_core::serve::ServePlan::new("/data/movies");
     plan.mcp = Some(7475);
     assert_eq!(
-        shown_command(&plan),
+        shown_command(&plan, None),
         "RELATE_AUTH=<secret> relate serve --database /data/movies --host 127.0.0.1 \
          --mcp 7475 --read-only"
+    );
+}
+
+#[test]
+fn the_shown_command_names_the_program_found() {
+    let plan = relatitor_core::serve::ServePlan::new("/data/movies");
+    let shown = shown_command(&plan, Some(Path::new("/opt/homebrew/bin/relate")));
+    assert!(
+        shown.starts_with("RELATE_AUTH=<secret> /opt/homebrew/bin/relate serve"),
+        "{shown}"
     );
 }

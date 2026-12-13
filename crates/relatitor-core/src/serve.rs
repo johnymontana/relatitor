@@ -466,7 +466,8 @@ pub fn cli_program(status: &CliStatus) -> Option<&Path> {
     }
 }
 
-/// The CLI on `PATH`, checked against the engine's version. Runs
+/// The CLI on `PATH` or in the usual install folders
+/// ([`find_relate`](crate::cli::find_relate)), checked against the engine's version. Runs
 /// `relate --version --json`, so call it off the UI thread.
 pub fn find_and_check() -> CliStatus {
     match crate::cli::find_relate() {

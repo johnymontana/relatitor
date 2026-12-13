@@ -230,6 +230,17 @@ impl CliCommand {
     /// Variables removed are not shown. Quoting is for display only; the command
     /// runs with no shell.
     pub fn shown(&self) -> String {
+        self.shown_with("relate")
+    }
+
+    /// [`shown`](Self::shown) with the full path of `program`, the CLI found,
+    /// in place of the word `relate`, so the screen says which CLI runs.
+    pub fn shown_as(&self, program: &Path) -> String {
+        self.shown_with(&shell_quote(&program.to_string_lossy()))
+    }
+
+    /// The shown command with `program`, already quoted, as its program.
+    fn shown_with(&self, program: &str) -> String {
         let mut parts = Vec::new();
         for (name, value) in &self.env.set {
             let value = match value {
@@ -239,7 +250,7 @@ impl CliCommand {
             };
             parts.push(format!("{name}={value}"));
         }
-        parts.push("relate".to_owned());
+        parts.push(program.to_owned());
         parts.extend(
             self.args
                 .iter()
@@ -452,5 +463,25 @@ mod tests {
         assert_eq!(shell_quote("/tmp/a.rl"), "/tmp/a.rl");
         assert_eq!(shell_quote("a;b"), "'a;b'");
         assert_eq!(shell_quote("$HOME"), "'$HOME'");
+    }
+
+    #[test]
+    fn shown_as_writes_the_program_path() {
+        let mut env = ChildEnv::new();
+        env.set_secret("RELATE_TOKEN", SecretValue::new("tok-123"));
+        let command = CliCommand::new()
+            .arg("serve")
+            .arg("--oops=tok-123")
+            .env(&env);
+        assert_eq!(
+            command.shown_as(Path::new("/opt/homebrew/bin/relate")),
+            "RELATE_TOKEN=<secret> /opt/homebrew/bin/relate serve --oops=<redacted>"
+        );
+        assert_eq!(
+            command.shown_as(Path::new("/opt/My Tools/relate")),
+            "RELATE_TOKEN=<secret> '/opt/My Tools/relate' serve --oops=<redacted>"
+        );
+        assert!(!command.shown_as(Path::new("relate")).contains("tok-123"));
+        assert_eq!(command.shown_as(Path::new("relate")), command.shown());
     }
 }
