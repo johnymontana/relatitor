@@ -107,6 +107,27 @@ pub fn overlays_box(layers: &[OverlayLayer]) -> Option<GeoBox> {
     GeoBox::around(layers.iter().flat_map(|layer| layer.shape.extent()))
 }
 
+/// The boxes, in view pixels, that the basemap's labels must keep off: every
+/// point marker of every layer, on every copy of the world that shows it.
+/// Lines, areas and search shapes are large and drawn translucent, so labels
+/// may sit over them.
+pub fn occupied_rects(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<[f64; 4]> {
+    let r = f64::from(POINT_RADIUS) + 1.5;
+    let mut out = Vec::new();
+    for layer in layers {
+        if let OverlayShape::Points(points) = &layer.shape {
+            for &p in points {
+                let s = viewport.lonlat_to_screen(p);
+                for offset in viewport.copy_offsets(s.x - r, s.x + r) {
+                    let x = s.x + offset;
+                    out.push([x - r, s.y - r, x + r, s.y + r]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Paints `layer` in the view at `bounds`, every copy of the world that shows
 /// it. Returns the centres of the point markers painted on the copy nearest
 /// the centre, in window coordinates, for tests.
@@ -328,5 +349,31 @@ mod tests {
         assert!(b.west < -9.1 - 0.9 && b.east >= 2.2, "{b:?}");
         assert!(b.south < 38.7 - 0.8 && b.north >= 41.4, "{b:?}");
         assert!(overlays_box(&[]).is_none());
+    }
+
+    #[test]
+    fn point_markers_occupy_their_boxes() {
+        let layers = vec![
+            OverlayLayer::new(
+                "cities",
+                OverlayShape::Points(vec![LonLat::new(-3.7, 40.4)]),
+                OverlayColour::LabelSlot(0),
+            ),
+            OverlayLayer::new(
+                "route",
+                OverlayShape::Line(vec![LonLat::new(-9., 38.), LonLat::new(2., 41.)]),
+                OverlayColour::LabelSlot(1),
+            ),
+        ];
+        let mut v = Viewport::new(640., 360.);
+        v.fit(GeoBox::new(-10., 36., 4., 44.), 20.);
+        let rects = occupied_rects(&layers, &v);
+        assert_eq!(rects.len(), 1);
+        let s = v.lonlat_to_screen(LonLat::new(-3.7, 40.4));
+        let r = rects[0];
+        assert!(
+            r[0] < s.x && r[2] > s.x && r[1] < s.y && r[3] > s.y,
+            "{r:?}"
+        );
     }
 }

@@ -7,16 +7,19 @@
 //! only turns events into viewport calls and paints. The view keeps its centre
 //! when it is resized.
 //!
-//! What is drawn, bottom to top: the sea (`--m-sea`), an optional backdrop the
-//! owner paints (the gallery paints a coarse land mask as a stand-in), a
-//! graticule (`--m-b2`), then the overlays. The Natural Earth layers are not
-//! drawn yet: tiers, culling, labels, the scale bar and the credit are issue
-//! #333.
+//! What is drawn, bottom to top: the sea (`--m-sea`) and a graticule
+//! (`--m-b2`), the Natural Earth basemap for the zoom ([`basemap`], issue
+//! #333: land, lakes, rivers, borders, roads, place dots and labels), the
+//! overlays, then the scale bar and the credit. The tiers are embedded in the
+//! binary ([`tiers`]) and decoded off the UI thread; until the tier a zoom
+//! needs has loaded, a coarser one is drawn, or only the sea and graticule.
 //!
 //! Pinch: gpui 0.3.0 delivers a trackpad pinch on macOS as a `PinchEvent`
 //! (from `magnifyWithEvent:`), and the map zooms about the pinch's centre.
 
+pub mod basemap;
 pub mod overlay;
+pub mod tiers;
 
 use std::rc::Rc;
 
@@ -25,14 +28,16 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, Render, ScrollEvent,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
+use relatitor_core::basemap::geometry::{ZoomGeometry, frame};
 use relatitor_core::basemap::projection::{GeoBox, LonLat, MAX_LATITUDE, WorldPoint, project};
-use relatitor_core::basemap::viewport::{ScreenPoint, Viewport};
+use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
 
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
 use super::button::Button;
-use overlay::{OverlayLayer, overlays_box, paint_layer};
+use basemap::BasemapState;
+use overlay::{OverlayLayer, occupied_rects, overlays_box, paint_layer};
 
 /// The view's size before it is first laid out.
 const DEFAULT_SIZE: (f64, f64) = (640., 360.);
@@ -42,10 +47,6 @@ pub const FIT_PADDING: f64 = 24.;
 const ZOOM_PER_PIXEL: f64 = 0.01;
 /// The height of a line of scrolling, for wheels that report lines.
 const SCROLL_LINE: f32 = 25.;
-
-/// Paints under the graticule and the overlays, over the sea. The gallery uses
-/// it for a stand-in backdrop; the basemap's layers arrive with issue #333.
-pub type BackdropPainter = Rc<dyn Fn(&Viewport, Bounds<Pixels>, &Theme, &mut Window)>;
 
 /// The map element's state: the viewport, the overlays and the drag.
 pub struct MapView {
@@ -57,7 +58,8 @@ pub struct MapView {
     /// What the Fit button shows; the overlays' box, or the world, if unset.
     fit_box: Option<GeoBox>,
     overlays: Rc<Vec<OverlayLayer>>,
-    backdrop: Option<BackdropPainter>,
+    /// The basemap's geometry and what is being built.
+    basemap: BasemapState,
     /// The pointer's last position while the map is being dragged.
     drag: Option<Point<Pixels>>,
     /// Where the map was last painted, in window coordinates.
@@ -65,6 +67,11 @@ pub struct MapView {
     /// The point markers' centres at the last paint, for tests.
     #[cfg(test)]
     painted_points: Rc<std::cell::RefCell<Vec<Point<Pixels>>>>,
+    /// The basemap labels and the scale bar at the last paint, for tests.
+    #[cfg(test)]
+    painted_labels: Rc<std::cell::RefCell<Vec<basemap::PlacedLabel>>>,
+    #[cfg(test)]
+    painted_scale: Rc<std::cell::RefCell<Option<String>>>,
 }
 
 impl MapView {
@@ -76,11 +83,15 @@ impl MapView {
             pending_fit: None,
             fit_box: None,
             overlays: Rc::new(Vec::new()),
-            backdrop: None,
+            basemap: BasemapState::default(),
             drag: None,
             bounds: None,
             #[cfg(test)]
             painted_points: Rc::default(),
+            #[cfg(test)]
+            painted_labels: Rc::default(),
+            #[cfg(test)]
+            painted_scale: Rc::default(),
         }
     }
 
@@ -107,10 +118,32 @@ impl MapView {
         &self.overlays
     }
 
-    /// Sets what paints between the sea and the graticule.
-    pub fn set_backdrop(&mut self, backdrop: Option<BackdropPainter>, cx: &mut Context<Self>) {
-        self.backdrop = backdrop;
+    /// Shows `centre` at `zoom` (clamped to the viewport's range), as a
+    /// scripted view change does. Before layout the view waits for its size,
+    /// as [`MapView::fit`] does.
+    pub fn set_view(&mut self, centre: LonLat, zoom: f64, cx: &mut Context<Self>) {
+        let point = GeoBox::new(centre.lon, centre.lat, centre.lon, centre.lat);
+        if self.sized {
+            // A box with no size fits at the largest zoom, centred on it.
+            self.viewport.fit(point, 0.);
+            self.viewport.zoom_by_step(zoom - MAX_ZOOM);
+        } else {
+            self.pending_fit = Some(point);
+        }
         cx.notify();
+    }
+
+    /// Whether the basemap drawn is the tier and zoom the view wants, rather
+    /// than a coarser or older one shown while it loads.
+    pub fn basemap_ready(&self) -> bool {
+        self.basemap.is_ready(&self.viewport)
+    }
+
+    /// The basemap geometry drawn now, if any.
+    // Used by the tests and the gallery's readout.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn basemap_geometry(&self) -> Option<std::sync::Arc<ZoomGeometry>> {
+        self.basemap.geometry()
     }
 
     /// Sets the box the Fit button shows. `None` fits the overlays, or the
@@ -221,6 +254,18 @@ impl MapView {
     pub fn painted_points(&self) -> Vec<Point<Pixels>> {
         self.painted_points.borrow().clone()
     }
+
+    /// The basemap labels placed at the last paint.
+    #[cfg(test)]
+    pub fn painted_labels(&self) -> Vec<basemap::PlacedLabel> {
+        self.painted_labels.borrow().clone()
+    }
+
+    /// The scale bar's label at the last paint.
+    #[cfg(test)]
+    pub fn painted_scale(&self) -> Option<String> {
+        self.painted_scale.borrow().clone()
+    }
 }
 
 /// The graticule's spacing in degrees at `zoom`: wider apart zoomed out.
@@ -233,18 +278,9 @@ pub fn graticule_step(zoom: f64) -> f64 {
     }
 }
 
-/// Paints the sea, the backdrop and the graticule.
-fn paint_ground(
-    viewport: &Viewport,
-    bounds: Bounds<Pixels>,
-    theme: &Theme,
-    backdrop: Option<&BackdropPainter>,
-    window: &mut Window,
-) {
+/// Paints the sea and the graticule, under the land.
+fn paint_ground(viewport: &Viewport, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     window.paint_quad(fill(bounds, theme.m_sea));
-    if let Some(backdrop) = backdrop {
-        backdrop(viewport, bounds, theme, window);
-    }
     let step = graticule_step(viewport.zoom());
     let line = theme.m_b2;
     // Meridians: the world point's x is not wrapped, so every copy of the
@@ -295,34 +331,53 @@ impl Render for MapView {
         let theme = cx.theme().clone();
         let entity: Entity<MapView> = cx.entity();
         let overlays = self.overlays.clone();
-        let backdrop = self.backdrop.clone();
+        let widths = self.basemap.widths();
         #[cfg(test)]
-        let painted = self.painted_points.clone();
+        let (painted, painted_labels, painted_scale) = (
+            self.painted_points.clone(),
+            self.painted_labels.clone(),
+            self.painted_scale.clone(),
+        );
         let paint_theme = theme.clone();
         let map = canvas(
             {
                 let entity = entity.clone();
                 move |bounds, _window: &mut Window, cx: &mut App| {
-                    entity.update(cx, |map, _| {
+                    entity.update(cx, |map, cx| {
                         map.set_bounds(bounds);
-                        map.viewport
+                        basemap::prepare(map, cx);
+                        (map.viewport, map.basemap.geometry())
                     })
                 }
             },
-            move |bounds, viewport: Viewport, window, _cx| {
+            move |bounds,
+                  (viewport, geometry): (Viewport, Option<std::sync::Arc<ZoomGeometry>>),
+                  window,
+                  cx| {
                 let theme = paint_theme;
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                    paint_ground(&viewport, bounds, &theme, backdrop.as_ref(), window);
+                    paint_ground(&viewport, bounds, &theme, window);
+                    let labels = geometry.as_deref().map(|geometry| {
+                        let frame = frame(geometry, &viewport);
+                        basemap::paint_layers(&frame, bounds, &theme, window);
+                        let occupied = occupied_rects(&overlays, &viewport);
+                        basemap::paint_labels(
+                            &frame, &occupied, &widths, bounds, &theme, window, cx,
+                        )
+                    });
                     let mut centres = Vec::new();
                     for layer in overlays.iter() {
                         centres.extend(paint_layer(layer, &viewport, bounds, &theme, window));
                     }
+                    let scale = basemap::paint_furniture(&viewport, bounds, &theme, window, cx);
                     #[cfg(test)]
                     {
                         *painted.borrow_mut() = centres;
+                        *painted_labels.borrow_mut() = labels.unwrap_or_default();
+                        *painted_scale.borrow_mut() = scale.map(|s| s.label);
                     }
                     #[cfg(not(test))]
-                    let _ = centres;
+                    let _ = (centres, labels, scale);
                 });
                 // Follow a drag outside the map too, until the button comes up.
                 let weak = entity.downgrade();
