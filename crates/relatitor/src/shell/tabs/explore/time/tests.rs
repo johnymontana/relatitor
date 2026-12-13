@@ -10,16 +10,20 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::explore::PropertyKind;
-use relatitor_core::explore::time::{TimeGrain, Weekday, day_range};
+use relatitor_core::explore::time::{
+    MonthCount, TimeGrain, Weekday, day_range, gap_words, weekday_counts,
+};
 use relatitor_core::result::{Date, Value};
 use relatitor_core::settings::{Lens, ThemeChoice};
 use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
 
-use super::bars::bar_selector;
+use super::bars::{bar_fill, bar_selector};
+use super::gap::{callout_colours, show_words};
 use super::heatmap::{band_colour, cell_colour, cell_selector, selected_selector};
+use super::months::{FADED, month_fill, month_fills, month_selector};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
-use crate::theme::{self, Theme};
+use crate::theme::{self, ActiveTheme, Theme, with_alpha};
 use crate::ui;
 
 /// How long a test waits in real time before it gives up.
@@ -186,7 +190,8 @@ fn drawn(cx: &mut VisualTestContext, of: String) -> bool {
 }
 
 /// Opens the `typed` copy on the Time lens, filtered to `Event`, and waits
-/// until the days of `year` are read for `Event.on`.
+/// until the days of `year` and the months of the whole range are read for
+/// `Event.on`.
 fn open_time(
     shell: &Entity<Shell>,
     path: &Path,
@@ -218,9 +223,12 @@ fn open_time(
             .expect("Event.on is a date property");
         s.set_time_year(id, year, cx);
     });
-    settle(shell, cx, "the days", |s, cx| {
-        s.time_lens(id)
-            .is_some_and(|l| !l.is_busy(cx) && l.state.days().is_some_and(|days| days.year == year))
+    settle(shell, cx, "the days and the months", |s, cx| {
+        s.time_lens(id).is_some_and(|l| {
+            !l.is_busy(cx)
+                && l.state.days().is_some_and(|days| days.year == year)
+                && l.state.months().is_some()
+        })
     });
     id
 }
@@ -452,4 +460,146 @@ fn no_label_shows_why(cx: &mut TestAppContext) {
     });
     assert_eq!(label.as_deref(), Some("Event"));
     assert!(drawn(cx, "explore-time-heatmap".into()));
+}
+
+/// Issue #45, acceptance 1: the `typed` fixture's gap, no events from July
+/// to October 2024, produces the callout; Show moves to 2024 at the Month
+/// grain. The all-months chart has a bar for every month from January 2024
+/// to December 2025, the year in view at full strength, and the weekday bars
+/// add up to the year's count.
+#[gpui::test]
+fn typed_draws_the_gap_callout_the_months_and_the_weekdays(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_time(&shell, &path, 2025, cx);
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    // The callout.
+    let gaps = shell.read_with(cx, |s, _| s.time_gaps(id)).unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!((gaps[0].first, gaps[0].last), ((2024, 7), (2024, 10)));
+    assert_eq!(
+        gap_words(&gaps[0]),
+        "No nodes from Jul to Oct 2024, against 1 a month before and after"
+    );
+    assert_eq!(show_words(&gaps[0]), "Show Jul 2024");
+    assert!(drawn(cx, "explore-time-gap".into()));
+    assert!(drawn(cx, "explore-time-gap-show".into()));
+
+    // The months: 24 bars, January 2024 to December 2025.
+    assert!(drawn(cx, "explore-time-months".into()));
+    let months = shell.read_with(cx, |s, _| {
+        s.time_lens(id)
+            .unwrap()
+            .state
+            .months()
+            .unwrap()
+            .as_ref()
+            .clone()
+    });
+    let theme = Theme::dark();
+    let fills = month_fills(&theme, &months, Some(2025));
+    assert_eq!(fills.len(), 24);
+    assert_eq!((fills[0].0.year, fills[0].0.month), (2024, 1));
+    assert_eq!((fills[23].0.year, fills[23].0.month), (2025, 12));
+    for (month, fill) in &fills {
+        assert!(drawn(cx, month_selector(month)), "{month:?}");
+        let expected = if month.year == 2025 {
+            theme.h3
+        } else {
+            with_alpha(theme.h3, FADED)
+        };
+        assert_eq!(*fill, expected, "{month:?}");
+    }
+    let outside = MonthCount {
+        year: 2023,
+        month: 12,
+        count: 0,
+    };
+    assert!(!drawn(cx, month_selector(&outside)));
+
+    // The weekdays: seven bars that add up to 2025's count.
+    assert!(drawn(cx, "explore-time-weekdays".into()));
+    for at in 0..7 {
+        assert!(drawn(cx, bar_selector("weekday", at)), "weekday {at}");
+    }
+    let (sum, total) = shell.read_with(cx, |s, _| {
+        let lens = s.time_lens(id).unwrap();
+        let days = lens.state.days().unwrap();
+        let counts = weekday_counts(days, lens.first_weekday());
+        (counts.iter().map(|(_, c)| c).sum::<u64>(), days.total())
+    });
+    assert_eq!((sum, total), (12, 12));
+    // A weekday is not a period: clicking its bar selects nothing.
+    let at = bounds(cx, bar_selector("weekday", 0)).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(dates_of(&shell, id, cx), None);
+
+    // Show moves to the gap's year at the Month grain, and leaves the
+    // shared filter alone.
+    let at = bounds(cx, "explore-time-gap-show".into()).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    let (year, grain) = shell.read_with(cx, |s, _| {
+        let state = &s.time_lens(id).unwrap().state;
+        (state.year_shown(), state.grain)
+    });
+    assert_eq!((year, grain), (Some(2024), TimeGrain::Month));
+    assert_eq!(dates_of(&shell, id, cx), None);
+}
+
+/// Clicking a month of the all-months chart shows its year and selects its
+/// days.
+#[gpui::test]
+fn clicking_a_month_shows_its_year_and_selects_it(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2025, cx);
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let march = MonthCount {
+        year: 2024,
+        month: 3,
+        count: 1,
+    };
+    let at = bounds(cx, month_selector(&march)).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(d(2024, 3, 1)), Value::Date(d(2024, 4, 1))))
+    );
+    let year = shell.read_with(cx, |s, _| s.time_lens(id).unwrap().state.year_shown());
+    assert_eq!(year, Some(2024));
+}
+
+/// Issue #45, acceptance 2: the charts and the callout read their colours
+/// from the theme's tokens, in both themes.
+#[gpui::test]
+fn the_new_charts_read_their_colours_from_tokens(cx: &mut TestAppContext) {
+    for (choice, expected) in [
+        (ThemeChoice::Dark, Theme::dark()),
+        (ThemeChoice::Light, Theme::light()),
+    ] {
+        let active = cx.update(|cx| {
+            theme::init_for_tests(choice, cx);
+            cx.theme().clone()
+        });
+        assert_eq!(active, expected, "{choice:?}");
+        assert_eq!(month_fill(&active, true), expected.h3);
+        assert_eq!(month_fill(&active, false), with_alpha(expected.h3, FADED));
+        assert!(month_fill(&active, false).a < expected.h3.a);
+        assert_eq!(bar_fill(&active), expected.h3);
+        assert_eq!(
+            callout_colours(&active),
+            (expected.warn, expected.raised, expected.line)
+        );
+    }
+    assert_ne!(Theme::dark().h3, Theme::light().h3);
 }

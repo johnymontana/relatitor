@@ -948,6 +948,38 @@ async fn run_word(
             outcome
         }
         StartWord::SearchHit(n) => search_hit(this, cx, *n).await,
+        StartWord::TimeGap => {
+            // The months come after the years and the days of the year shown.
+            let read = until(this, cx, |shell, _, _| {
+                shell.open_showing().is_none_or(|id| {
+                    shell.time_gaps(id).is_some()
+                        || shell
+                            .time_lens(id)
+                            .is_none_or(|lens| lens.state.failure().is_some())
+                })
+            })
+            .await;
+            if !read {
+                return Outcome::TimedOut;
+            }
+            let mut words = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if shell.time_gaps(id).is_none() {
+                    return Err("the Time lens has not read its months");
+                }
+                words = Some(
+                    shell
+                        .time_show_gap(id, cx)
+                        .map_or_else(|| "no gap".to_owned(), |w| format!("gap: {w}")),
+                );
+                Ok(())
+            });
+            if let Some(words) = words {
+                eprintln!("relatitor: start: time: {words}");
+            }
+            outcome
+        }
     }
 }
 
