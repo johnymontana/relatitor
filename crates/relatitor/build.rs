@@ -1,10 +1,17 @@
-//! Reads the NVL version and checks that the graph surface web bundle has been
-//! built.
+//! Reads the NVL version and the build's commit, and checks that the graph surface
+//! web bundle has been built.
 //!
 //! On every platform it reads the NVL version pinned in `web/package.json` and
 //! passes it to the app as `RELATITOR_NVL_VERSION`, for the About section
 //! (`src/shell/about.rs`, issue #38). The two NVL packages must have the same
 //! version.
+//!
+//! On every platform it also passes the short commit of the checkout to the app as
+//! `RELATITOR_BUILD_COMMIT` (issue #461), for About's Build row: seven characters,
+//! with `-dirty` when a tracked file has changes, or `unknown` when `git` or the
+//! repository is missing; the build never fails on it (`build/commit.rs`). It
+//! re-runs when the checked-out commit changes, watching the files git names, so
+//! that a git worktree, where `.git` is a file, is followed too.
 //!
 //! On macOS and Windows the app embeds `web/dist/index.html` and
 //! `web/dist/nvl-bundle.js` with `include_bytes!` (see `src/graph/assets.rs`). They
@@ -13,6 +20,9 @@
 //! needs no bundle.
 
 use std::path::Path;
+
+#[path = "build/commit.rs"]
+mod commit;
 
 const BUNDLE: [&str; 2] = ["web/dist/index.html", "web/dist/nvl-bundle.js"];
 
@@ -26,6 +36,14 @@ fn main() {
     let nvl = nvl_version();
     println!("cargo:rerun-if-changed={PACKAGE_JSON}");
     println!("cargo:rustc-env=RELATITOR_NVL_VERSION={nvl}");
+
+    // Also before the early return: About's Build row, on every platform.
+    let git = commit::read(Path::new("."), None);
+    for path in &git.watch {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    println!("cargo:rerun-if-changed=build/commit.rs");
+    println!("cargo:rustc-env=RELATITOR_BUILD_COMMIT={}", git.commit);
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if !hosts_graph_page(&target_os) {
