@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::engine::RelateEngine;
-use crate::session::Location;
+use crate::session::{DEFAULT_TIMEOUT, Location, Namespace};
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
@@ -316,20 +316,22 @@ fn a_catalog_becomes_a_source() {
 
 #[test]
 fn routine_loads_keep_the_timeout_and_safe_mode() {
-    let options = routine_options(RunOptions {
+    let options = RunOptions {
         timeout: None,
         row_limit: Some(10),
         safe_mode: true,
         namespace: Namespace::System,
-    });
+    }
+    .as_background();
     assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
     assert_eq!(options.row_limit, None);
     assert!(options.safe_mode);
     assert_eq!(options.namespace, Namespace::Data);
-    let kept = routine_options(RunOptions {
+    let kept = RunOptions {
         timeout: Some(Duration::from_secs(5)),
         ..RunOptions::default()
-    });
+    }
+    .as_background();
     assert_eq!(kept.timeout, Some(Duration::from_secs(5)));
 }
 

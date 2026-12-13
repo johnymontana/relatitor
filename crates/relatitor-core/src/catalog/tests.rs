@@ -2,7 +2,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::load::{self, catalog_options, load_with};
+use super::load::{self, load_with};
 use super::*;
 use crate::engine::RelateEngine;
 use crate::result::{Column, ColumnType, QueryKind, ResultSet, Timings, Value};
@@ -149,17 +149,18 @@ fn a_failed_statement_leaves_no_catalog() {
 
 #[test]
 fn catalog_statements_have_a_timeout_and_no_row_limit() {
-    let options = catalog_options(RunOptions::unguarded());
+    let options = RunOptions::unguarded().as_background();
     assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
     assert_eq!(options.row_limit, None);
     assert!(!options.safe_mode, "the caller's safe mode is kept");
     assert_eq!(options.namespace, Namespace::Data);
 
-    let options = catalog_options(RunOptions {
+    let options = RunOptions {
         timeout: Some(Duration::from_secs(5)),
         namespace: Namespace::System,
         ..RunOptions::default()
-    });
+    }
+    .as_background();
     assert_eq!(options.timeout, Some(Duration::from_secs(5)));
     assert_eq!(options.row_limit, None);
     assert!(options.safe_mode);

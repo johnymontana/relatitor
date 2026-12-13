@@ -691,6 +691,21 @@ fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode(cx: &mut Tes
     );
     assert_eq!(options.row_limit, None);
     assert_eq!(options.safe_mode, safe, "the session's own setting");
+    assert_eq!(options.namespace, relatitor_core::session::Namespace::Data);
+
+    // A timeout set in Settings is kept.
+    let options = shell.read_with(cx, |s, _| {
+        let session = s.workspace().get(id).unwrap().session().unwrap();
+        profile_run_options(
+            session,
+            &Guardrails {
+                timeout_secs: 60,
+                ..Guardrails::default()
+            },
+        )
+    });
+    assert_eq!(options.timeout, Some(std::time::Duration::from_secs(60)));
+    assert_eq!(options.row_limit, None);
 }
 
 #[test]

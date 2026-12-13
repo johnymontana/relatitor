@@ -300,8 +300,8 @@ fn which_statements_run_follows_the_types_seen() {
 }
 
 #[test]
-fn profile_options_always_carry_a_timeout_and_no_row_limit() {
-    let options = profile_options(RunOptions::unguarded());
+fn profiles_always_run_with_a_timeout_and_no_row_limit() {
+    let options = RunOptions::unguarded().as_background();
     assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
     assert_eq!(options.row_limit, None);
     assert!(!options.safe_mode);
@@ -312,7 +312,7 @@ fn profile_options_always_carry_a_timeout_and_no_row_limit() {
         safe_mode: true,
         namespace: crate::session::Namespace::System,
     };
-    let options = profile_options(given);
+    let options = given.as_background();
     assert_eq!(options.timeout, Some(std::time::Duration::from_secs(5)));
     assert_eq!(options.row_limit, None);
     assert!(options.safe_mode);

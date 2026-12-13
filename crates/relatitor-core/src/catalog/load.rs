@@ -15,12 +15,12 @@ use crate::cypher::quote_name;
 use crate::engine::EngineSession;
 use crate::result::{ResultSet, Value};
 use crate::session::{
-    CancelToken, Namespace, Params, Pending, Rejection, RunOptions, Session, SessionError,
+    CancelToken, DEFAULT_TIMEOUT, Params, Pending, Rejection, RunOptions, Session, SessionError,
 };
 
-/// The timeout of each catalog statement when the caller's options have none.
-/// The timeout is always on (ADR-0048).
-pub const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
+/// The timeout of each catalog statement when the caller's options have none:
+/// the same as [`DEFAULT_TIMEOUT`]. The timeout is always on (ADR-0048).
+pub const CATALOG_TIMEOUT: Duration = DEFAULT_TIMEOUT;
 
 pub(super) const LABELS: &str = "CALL db.labels()";
 pub(super) const RELATIONSHIP_TYPES: &str = "CALL db.relationshipTypes()";
@@ -44,17 +44,6 @@ pub(super) fn type_count(relationship_type: &str) -> String {
     )
 }
 
-/// The options every catalog statement runs with: the caller's safe mode,
-/// no row limit, a timeout always, the data namespace.
-pub(super) fn catalog_options(options: RunOptions) -> RunOptions {
-    RunOptions {
-        timeout: options.timeout.or(Some(CATALOG_TIMEOUT)),
-        row_limit: None,
-        safe_mode: options.safe_mode,
-        namespace: Namespace::Data,
-    }
-}
-
 /// [`Catalog::load`], calling `on_step` with the number of each statement
 /// (from 0) after it returns. Tests use it to cancel part way.
 pub(crate) fn load_with(
@@ -62,7 +51,7 @@ pub(crate) fn load_with(
     options: RunOptions,
     on_step: impl Fn(usize) + Send + 'static,
 ) -> Pending<Catalog> {
-    let options = catalog_options(options);
+    let options = options.as_background();
     session.submit(move |engine, cancel| {
         let mut runner = Runner {
             engine,

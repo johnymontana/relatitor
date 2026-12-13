@@ -30,7 +30,6 @@ use relatitor_core::query::show::{
     self, EngineSetting, NamespaceChoice, NamespaceEntry, ShowCommand,
 };
 use relatitor_core::session::{Params, RunOptions, SessionError};
-use relatitor_core::settings::Guardrails;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 pub use settings_viewer::settings_section;
@@ -133,10 +132,7 @@ impl NamespaceState {
             cx.observe(&search, |_, _, cx| cx.notify()),
         ];
         if let Some(session) = db.session() {
-            let options = RunOptions {
-                safe_mode: session.safe_mode(),
-                ..RunOptions::from(&Guardrails::default())
-            };
+            let options = RunOptions::background(session.safe_mode());
             let refused = runner.update(cx, |runner, cx| {
                 runner.start(cx, || show::load(session, options))
             });

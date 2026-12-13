@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::load::catalog_options;
 use crate::result::{ResultSet, Value};
 use crate::session::{Params, Pending, RunOptions, Session, SessionError};
 
@@ -87,7 +86,7 @@ pub fn schema_patterns(result: &ResultSet) -> Result<Vec<SchemaPattern>, Session
 /// thread. Returns at once. Runs with the catalog's options: the caller's
 /// safe mode, no row limit, a timeout always (ADR-0048), the data namespace.
 pub fn load_schema_patterns(session: &Session, options: RunOptions) -> Pending<Vec<SchemaPattern>> {
-    let options = catalog_options(options);
+    let options = options.as_background();
     session.submit(move |engine, cancel| {
         let result = engine.run(SCHEMA_VISUALIZATION, &Params::new(), &options, cancel)?;
         schema_patterns(&result)
