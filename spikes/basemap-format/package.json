@@ -1,0 +1,14 @@
+{
+  "name": "relatitor-basemap-format-spike",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Spike for issue #46: basemap tier format and topology-aware simplification. Not part of the app.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "spike": "scripts/run-all.sh"
+  },
+  "devDependencies": {
+    "mapshaper": "0.8.22"
+  }
+}

@@ -1,0 +1,6 @@
+# Natural Earth downloads (untrusted data, never committed)
+source/
+# Generated tiers and measurements
+out/
+node_modules/
+target/
