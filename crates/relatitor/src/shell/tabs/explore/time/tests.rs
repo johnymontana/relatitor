@@ -603,3 +603,105 @@ fn the_new_charts_read_their_colours_from_tokens(cx: &mut TestAppContext) {
     }
     assert_ne!(Theme::dark().h3, Theme::light().h3);
 }
+
+/// Loads `shown` into the Query tab of `id`, as Open in Query does, runs it,
+/// and returns its rows.
+fn run_in_query(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    shown: &relatitor_core::explore::filter::CompiledFilter,
+    cx: &mut VisualTestContext,
+) -> Vec<Vec<Value>> {
+    use relatitor_core::shell::ResultSlot;
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, shown.statement.clone(), shown.params.clone(), cx);
+        s.run_query(id, relatitor_core::query::RunKind::Run, cx);
+    });
+    settle(shell, cx, "the Query run", |s, cx| {
+        !s.query.get(id).is_some_and(|q| q.is_busy(cx))
+            && !matches!(
+                s.workspace().get(id).map(|db| db.result()),
+                None | Some(ResultSlot::Empty)
+            )
+    });
+    shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
+        ResultSlot::Ready(result) => {
+            assert_eq!(result.request.statement, shown.statement);
+            result.output.rows().expect("rows").rows.clone()
+        }
+        other => panic!("the run did not complete: {other:?}"),
+    })
+}
+
+/// Issue #410: on the Time lens, Show Cypher shows the day statement of the
+/// year shown, with its parameters, and Open in Query runs it with the same
+/// counts as the heatmap.
+#[gpui::test]
+fn show_cypher_shows_the_day_statement_and_query_counts_the_same(cx: &mut TestAppContext) {
+    use relatitor_core::explore::time::{day_counts, lens_filter, year_statement};
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    let (property, frame_filter, days) = shell.read_with(cx, |s, _| {
+        let state = &s.time_lens(id).unwrap().state;
+        (
+            state.property.clone().unwrap(),
+            s.explore_frame(id).unwrap().filter.clone(),
+            state.days().unwrap().as_ref().clone(),
+        )
+    });
+    assert_eq!(property.name(), "Event.on");
+    let expected = year_statement(
+        &lens_filter(frame_filter.as_ref(), &property),
+        "on",
+        &PropertyKind::Date,
+        2024,
+    )
+    .unwrap();
+    let shown = shell
+        .update(cx, |s, cx| s.open_show_cypher(id, cx))
+        .expect("a label is chosen")
+        .expect("it compiles");
+    assert_eq!(shown, expected);
+    cx.run_until_parked();
+    assert!(drawn(cx, "explore-cypher-statement".into()));
+    assert!(drawn(cx, "explore-cypher-params".into()));
+
+    let rows = run_in_query(&shell, id, &shown, cx);
+    let counted = day_counts(2024, &rows);
+    assert_eq!(counted, days);
+    assert_eq!(counted.total(), 8);
+    assert_eq!(rows.len(), days.by_day.len());
+}
+
+/// With the Year grain, Show Cypher shows the years statement, and Open in
+/// Query counts the same years.
+#[gpui::test]
+fn show_cypher_by_year_shows_the_years_statement(cx: &mut TestAppContext) {
+    use relatitor_core::explore::time::{lens_filter, year_counts, years_statement};
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    shell.update(cx, |s, cx| s.set_time_grain(id, TimeGrain::Year, cx));
+    cx.run_until_parked();
+    let (property, frame_filter, years) = shell.read_with(cx, |s, _| {
+        let state = &s.time_lens(id).unwrap().state;
+        (
+            state.property.clone().unwrap(),
+            s.explore_frame(id).unwrap().filter.clone(),
+            state.years().unwrap().as_ref().clone(),
+        )
+    });
+    let expected = years_statement(&lens_filter(frame_filter.as_ref(), &property), "on").unwrap();
+    let shown = shell
+        .update(cx, |s, cx| s.open_show_cypher(id, cx))
+        .expect("a label is chosen")
+        .expect("it compiles");
+    assert_eq!(shown, expected);
+    let rows = run_in_query(&shell, id, &shown, cx);
+    assert_eq!(year_counts(&rows), years);
+}
