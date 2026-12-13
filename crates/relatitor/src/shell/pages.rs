@@ -44,6 +44,10 @@ pub fn mode_look(mode: Mode) -> (Icon, PillTone) {
     }
 }
 
+/// The second pill beside the mode pill while the database is served
+/// read-write (ADR-0054).
+pub const SERVED_READ_WRITE: &str = "Served read-write";
+
 /// The mode pill's tooltip when a click switches the mode: only a directory
 /// store can follow its writer live.
 pub fn mode_toggle_tip(mode: Mode) -> &'static str {
@@ -121,6 +125,23 @@ fn database_header(
             };
             this.child(div().debug_selector(|| "mode-pill".into()).child(pill))
         })
+        // A database served read-write by a child the app started: that child
+        // holds the writer lease while the app follows it live (ADR-0054).
+        .when(
+            route
+                .workspace()
+                .active_id()
+                .is_some_and(|id| shell.serve.served_read_write(id)),
+            |this| {
+                this.child(
+                    div().debug_selector(|| "served-read-write".into()).child(
+                        Pill::new("served-read-write", SERVED_READ_WRITE)
+                            .icon(Icon::Server)
+                            .tone(PillTone::Warning),
+                    ),
+                )
+            },
+        )
         .child(div().flex_1())
         .when(route.has_sidebar(), |this| {
             this.child(

@@ -1,32 +1,34 @@
 //! The Operate tab: the rest of the Relate CLI as panels, each naming the
 //! command it runs (`docs/design/screens.md`, "H. Operate"; ADR-0040).
 //!
+//! - **Serve** (issue #332, [`serve`]): built, through the installed `relate`
+//!   CLI, read-only and read-write, on 127.0.0.1 only.
 //! - **Back up and convert** (issue #56, [`backup`]): built, on the embedded
 //!   engine's clone.
-//! - **Serve** (#332): not built yet; a card says so.
 //!
 //! The panels belong to the database showing. Its panel state is made when
-//! the tab is first drawn, or when the action `operate.back_up` shows it.
+//! the tab is first drawn, or when the action `operate.back_up` or
+//! `operate.serve` shows it.
 
 mod backup;
+mod serve;
 
 use gpui::{AnyElement, Context, Focusable as _, Window, actions, div, prelude::*, px};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
 pub use backup::OperateTabs;
+pub use serve::ServePanels;
 
-use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
-use crate::theme::ActiveTheme;
-use crate::typography::SMALL;
-use crate::ui::section_caption::SectionCaption;
 
 actions!(
     operate,
     [
         /// Show the Back up and convert panel of the database showing.
         BackUp,
+        /// Show the Serve panel of the database showing.
+        Serve,
     ]
 );
 
@@ -40,6 +42,13 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Back up or convert the database",
         ActionScope::Database,
         MapsTo::Relate("relate clone"),
+    ))?;
+    // Shows the Serve panel; serving starts only from its Start button.
+    r.register(ActionEntry::new::<Serve>(
+        "operate.serve",
+        "Serve the database",
+        ActionScope::Database,
+        MapsTo::Relate("relate serve"),
     ))?;
     Ok(())
 }
@@ -115,39 +124,16 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     };
     let id = db.id();
     // The panel is made on the first frame that shows it, outside the draw.
-    if shell.operate.get(id).is_none() {
+    if shell.operate.get(id).is_none() || shell.serve.get(id).is_none() {
         let entity = cx.entity();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |shell, cx| {
                 backup::ensure(shell, id, cx);
+                serve::ensure(shell, id, cx);
                 cx.notify();
             });
         });
     }
-    let theme = cx.theme().clone();
-    let serve = div()
-        .debug_selector(|| "operate-serve".into())
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .p(px(16.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.line)
-        .child(SectionCaption::new("Serve"))
-        .child(
-            SMALL
-                .apply(div())
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_color(theme.muted)
-                .child(icon(Icon::Server).size(px(14.)))
-                .child(
-                    "Not built yet: serving this database over Bolt, HTTP and MCP \
-                     (relate serve) arrives with issue #332.",
-                ),
-        );
     div()
         .id("operate")
         .debug_selector(|| "operate".into())
@@ -160,8 +146,8 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .gap(px(16.))
                 .p(px(16.))
                 .max_w(px(960.))
-                .child(backup::panel(shell, id, cx))
-                .child(serve),
+                .child(serve::panel(shell, id, cx))
+                .child(backup::panel(shell, id, cx)),
         )
         .into_any_element()
 }

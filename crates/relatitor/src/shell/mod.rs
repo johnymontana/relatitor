@@ -184,6 +184,8 @@ pub struct Shell {
     schema: tabs::SchemaTabs,
     /// The Back up and convert panel of each open database (issue #56).
     operate: tabs::OperateTabs,
+    /// The Serve panel of each open database, and the serve children (issue #332).
+    serve: tabs::ServePanels,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -231,6 +233,8 @@ impl Shell {
                 this.schedule_save(cx);
             }),
             cx.on_app_quit(|this, cx| {
+                // Every serve child the app started ends with it (ADR-0040).
+                this.serve.stop_all();
                 this.save_now();
                 // Saves run on the settings store's thread; wait for them so the
                 // last layout is on disk before the process ends.
@@ -253,6 +257,7 @@ impl Shell {
             overview: tabs::OverviewTabs::new(),
             schema: tabs::SchemaTabs::new(),
             operate: tabs::OperateTabs::new(),
+            serve: tabs::ServePanels::new(),
             persist: Persist {
                 store,
                 pending: None,
@@ -386,6 +391,7 @@ impl Shell {
         self.overview.drop_for(id);
         self.schema.drop_for(id);
         self.operate.drop_for(id);
+        self.serve.drop_for(id);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
         let Some(session) = self.route.workspace_mut().begin_close(id) else {

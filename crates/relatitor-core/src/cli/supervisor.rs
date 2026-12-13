@@ -24,6 +24,14 @@ const KEPT_LINES: usize = 1000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChildId(u64);
 
+impl ChildId {
+    /// An id made by hand, for a stand-in that is not a supervisor, such as a
+    /// test's fake [`ServeProcess`](crate::serve::ServeProcess).
+    pub fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// How a stopped child ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitInfo {

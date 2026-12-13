@@ -68,6 +68,9 @@ None yet.
 ## Operate
 
 - `backup:<path>` shows the Operate tab of the database showing, backs it up to that path as the Back up and convert panel's Back up button does, waits for the copy to end and prints `relatitor: start: backup: ` and what it found (the rest of the word is the path; an existing path is refused and nothing is written)
+- `serve:<bolt|http|mcp>:<port>` shows the Operate tab and turns that surface of the Serve panel on, with that port (issue #332)
+- `serve-start` starts serving the database showing read-only, as the Serve panel's Start button does, waits until every port answers or it fails, and prints `relatitor: start: serve: running on 127.0.0.1:<ports>` or why not; `serve-start:read-write` serves read-write, the word standing in for the confirmation. It runs only with `RELATITOR_SECRETS=memory`, so a start word never touches the keychain, and it never prints the credential
+- `serve-stop` stops serving the database showing, waits and prints how it ended
 
 ## Elsewhere
 

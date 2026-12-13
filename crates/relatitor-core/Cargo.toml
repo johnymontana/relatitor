@@ -39,12 +39,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 libc = "0.2"
 
 # Windows: the Job Object that ends every child with the app, and Ctrl+Break to the
-# child's own process group for a clean stop. Already in the lock file through
-# other crates.
+# child's own process group for a clean stop; the system's random generator for
+# the serve credential (issue #332). Already in the lock file through other crates.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_System_Console",
@@ -53,10 +54,11 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 tempfile = "3"
 
-# A stand-in for the `relate` CLI, built by cargo for tests/cli.rs, so the runner
-# and supervisor are tested in CI on every platform with no `relate` installed. A
-# target, not a dependency. Std, serde_json, and libc or windows for its signal
-# handler; it opens no socket.
+# A stand-in for the `relate` CLI, built by cargo for tests/cli.rs and
+# tests/serve.rs, so the runner, the supervisor and serving are tested in CI on
+# every platform with no `relate` installed. A target, not a dependency. Std,
+# serde_json, and libc or windows for its signal handler. Only its `serve-listen`
+# mode opens sockets, on 127.0.0.1 alone (ADR-0040).
 [[bin]]
 name = "relatitor-relate-stub"
 path = "tests/stub/relate_stub.rs"

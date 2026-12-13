@@ -238,6 +238,12 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 shell.show_back_up(window, cx)
             }),
         )
+        // Shows the Operate tab's Serve panel from anywhere (#332).
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::OperateServe, window, cx| {
+                shell.show_serve(window, cx)
+            }),
+        )
 }
 
 /// The search field in the title bar, and under it, while open, the palette.

@@ -18,6 +18,7 @@ pub mod inspect;
 pub mod operate;
 pub mod query;
 pub mod result;
+pub mod serve;
 pub mod session;
 pub mod settings;
 pub mod shell;

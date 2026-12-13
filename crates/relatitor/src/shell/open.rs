@@ -196,9 +196,36 @@ impl Shell {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
-        let id = db.id();
+        let (id, mode) = (db.id(), toggled(db.mode()));
+        self.switch_mode(id, mode, cx);
+    }
+
+    /// Switches database `id` to following its writer live, if it is open, its
+    /// store is a directory and it does not follow it already. Serving
+    /// read-write does this once the server answers (ADR-0054). Returns
+    /// whether a switch began.
+    pub(crate) fn follow_live(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+        let can = self.route.workspace().get(id).is_some_and(|db| {
+            db.state() == &OpenState::Open
+                && db.mode() != Mode::ReadOnlyLive
+                && db
+                    .session()
+                    .is_some_and(|session| session.store().form == StoreForm::Directory)
+        });
+        if can {
+            self.switch_mode(id, Mode::ReadOnlyLive, cx);
+        }
+        can
+    }
+
+    /// Opens a new session of database `id` in `mode` off the UI thread and
+    /// swaps it in; until it has, the old one stays. If it cannot open, the
+    /// old session stays and the status bar says why.
+    fn switch_mode(&mut self, id: DatabaseId, mode: Mode, cx: &mut Context<Self>) {
+        let Some(db) = self.route.workspace().get(id) else {
+            return;
+        };
         let database = db.database().clone();
-        let mode = toggled(db.mode());
         // The new session keeps the safe mode the old one had.
         let safe_mode = db.session().is_none_or(Session::safe_mode);
         let opening = cx.background_spawn(async move {

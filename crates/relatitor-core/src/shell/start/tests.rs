@@ -509,6 +509,50 @@ fn backup_takes_the_rest_of_its_word_as_the_path() {
 }
 
 #[test]
+fn serve_words_set_ports_start_and_stop() {
+    use crate::serve::{ServeMode, Surface};
+    assert_eq!(
+        words("operate,serve:http:7474,SERVE:Bolt:7687,serve-start,serve-stop"),
+        vec![
+            StartWord::Tab(DatabaseTab::Operate),
+            StartWord::ServePort {
+                surface: Surface::Http,
+                port: 7474
+            },
+            StartWord::ServePort {
+                surface: Surface::Bolt,
+                port: 7687
+            },
+            StartWord::ServeStart(ServeMode::ReadOnly),
+            StartWord::ServeStop,
+        ]
+    );
+    assert_eq!(
+        words("serve-start:read-write"),
+        vec![StartWord::ServeStart(ServeMode::ReadWrite)]
+    );
+    for bad in [
+        "serve:grpc:1",
+        "serve:http",
+        "serve:http:70000",
+        "serve-start:maybe",
+    ] {
+        assert_eq!(errors(bad).len(), 1, "{bad}");
+    }
+    for word in [
+        StartWord::ServePort {
+            surface: Surface::Mcp,
+            port: 7475,
+        },
+        StartWord::ServeStart(ServeMode::ReadOnly),
+        StartWord::ServeStart(ServeMode::ReadWrite),
+        StartWord::ServeStop,
+    ] {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+}
+
+#[test]
 fn similar_runs_find_similar_and_prints_as_it_reads() {
     assert_eq!(
         words("query,select:node:0,SIMILAR"),
