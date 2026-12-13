@@ -182,6 +182,8 @@ pub struct Shell {
     /// The Overview tab of each open database (issue #18).
     overview: tabs::OverviewTabs,
     schema: tabs::SchemaTabs,
+    /// The Explore tab of each open database (issue #42).
+    explore: tabs::ExploreTabs,
     /// The Back up and convert panel of each open database (issue #56).
     operate: tabs::OperateTabs,
     /// The Serve panel of each open database, and the serve children (issue #332).
@@ -256,6 +258,7 @@ impl Shell {
             surfaces: GraphSurfaces::new(surfaces),
             overview: tabs::OverviewTabs::new(),
             schema: tabs::SchemaTabs::new(),
+            explore: tabs::ExploreTabs::new(),
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
             persist: Persist {
@@ -390,6 +393,7 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
+        self.explore.drop_for(id);
         self.operate.drop_for(id);
         self.serve.drop_for(id);
         self.inspector.drop_for(id);

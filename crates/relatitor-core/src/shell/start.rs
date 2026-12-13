@@ -22,9 +22,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::DatabaseTab;
+use crate::explore::frame::{lens_from_word, lens_word};
 use crate::query::RunKind;
 use crate::serve::{ServeMode, Surface};
-use crate::settings::ThemeChoice;
+use crate::settings::{Lens, ThemeChoice};
 
 /// The longest `wait:` a start word may ask for.
 pub const MAX_START_WAIT: Duration = Duration::from_secs(60);
@@ -125,6 +126,18 @@ pub enum StartWord {
     /// first vector index and the default count, as its button does, then
     /// waits for the search to end (issue #52).
     Similar,
+    /// `lens:graph`, `lens:table`, `lens:map`, `lens:time`, `lens:vectors` or
+    /// `lens:reader`: shows the Explore tab of the database showing on that
+    /// lens, as its tab does, once the data is checked (issue #42).
+    Lens(Lens),
+    /// `filter-label:<Label>`: the Explore filter takes that label, as its
+    /// label pill does.
+    FilterLabel(String),
+    /// `filter-text:<property>:<text>`: the Explore filter keeps the nodes
+    /// whose property contains the text, for checking its chips.
+    FilterText { property: String, text: String },
+    /// `show-cypher`: opens Explore's Show Cypher.
+    ShowCypher,
 }
 
 /// A result view a start word shows.
@@ -291,6 +304,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "similar" => Some(StartWord::Similar),
         "serve-start" => Some(StartWord::ServeStart(ServeMode::ReadOnly)),
         "serve-stop" => Some(StartWord::ServeStop),
+        "show-cypher" => Some(StartWord::ShowCypher),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -357,6 +371,13 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             "read-write" => Ok(StartWord::ServeStart(ServeMode::ReadWrite)),
             _ => Err("serve-start takes read-only or read-write".to_owned()),
         },
+        "lens" => lens_from_word(value)
+            .map(StartWord::Lens)
+            .ok_or_else(|| "the lens is not graph, table, map, time, vectors or reader".to_owned()),
+        "filter-label" => {
+            non_empty(value, "the label is empty").map(|l| StartWord::FilterLabel(l.to_owned()))
+        }
+        "filter-text" => parse_filter_text(value),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -404,6 +425,19 @@ fn parse_serve_port(value: &str) -> Result<StartWord, String> {
         .parse::<u16>()
         .map_err(|_| "the port is not a number from 1 to 65535".to_owned())?;
     Ok(StartWord::ServePort { surface, port })
+}
+
+fn parse_filter_text(value: &str) -> Result<StartWord, String> {
+    let reason = "filter-text needs a property and a text: filter-text:<property>:<text>";
+    let (property, text) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let (property, text) = (property.trim(), text.trim());
+    if property.is_empty() || text.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Ok(StartWord::FilterText {
+        property: property.to_owned(),
+        text: text.to_owned(),
+    })
 }
 
 fn parse_select(value: &str) -> Result<StartSelect, String> {
@@ -498,6 +532,10 @@ impl fmt::Display for StartWord {
             Self::ServeStart(ServeMode::ReadWrite) => f.write_str("serve-start:read-write"),
             Self::ServeStop => f.write_str("serve-stop"),
             Self::Similar => f.write_str("similar"),
+            Self::Lens(lens) => write!(f, "lens:{}", lens_word(*lens)),
+            Self::FilterLabel(label) => write!(f, "filter-label:{label}"),
+            Self::FilterText { property, text } => write!(f, "filter-text:{property}:{text}"),
+            Self::ShowCypher => f.write_str("show-cypher"),
         }
     }
 }

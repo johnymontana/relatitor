@@ -1,0 +1,302 @@
+//! The Explore tab's state for each open database, and how its type profile
+//! is read.
+//!
+//! The frame itself (the lens showing and the shared filter) is in the core,
+//! on `OpenDatabase::explore`; this keeps only what the view needs besides:
+//! the runner that reads the profile, the store state last checked, which
+//! popover is open, and the focus handle the tab's actions are reached from.
+//!
+//! The profile is read once per [`ProfileKey`]: the session's snapshot time
+//! and kind, and the store's checkpoint. The checkpoint is read from the
+//! store's metadata off the UI thread, when the session changes and at most
+//! every [`KEY_RECHECK`] while the tab draws, so a live store that
+//! checkpointed is profiled again. The profile runs on the tab's own
+//! [`QueryRunner`], with the default guardrails' timeout and the session's
+//! own safe mode, so it never reopens a snapshot (ADR-0048).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription};
+use relatitor_core::catalog::CatalogState;
+use relatitor_core::engine::{Engine, RelateEngine};
+use relatitor_core::explore::frame::{
+    Availability, Restore, availability_for, fallback_lens, restore_lens,
+};
+use relatitor_core::explore::{ProfileKey, TypeProfile, profile_types};
+use relatitor_core::session::{RunOptions, Session, SessionError, SessionKind};
+use relatitor_core::settings::{Guardrails, Lens};
+use relatitor_core::shell::{DatabaseId, PreferencesState};
+
+use crate::query_runner::{QueryRunner, RunEvent, RunState};
+use crate::shell::Shell;
+
+/// How often, at most, the store's checkpoint is read again while the tab
+/// draws.
+pub const KEY_RECHECK: Duration = Duration::from_secs(5);
+
+/// The Explore tab of every open database, by id.
+#[derive(Default)]
+pub struct ExploreTabs {
+    by_database: HashMap<DatabaseId, ExploreTab>,
+}
+
+impl ExploreTabs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: DatabaseId) -> Option<&ExploreTab> {
+        self.by_database.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: DatabaseId) -> Option<&mut ExploreTab> {
+        self.by_database.get_mut(&id)
+    }
+
+    /// Forgets the Explore tab of `id`. Dropping its runner cancels a profile
+    /// that is still running.
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.by_database.remove(&id);
+    }
+}
+
+/// Which popover of the filter bar is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplorePopover {
+    Label,
+    Cypher,
+}
+
+/// One database's Explore tab.
+pub struct ExploreTab {
+    pub(super) runner: Entity<QueryRunner<TypeProfile>>,
+    /// The key the running profile is for.
+    pub(super) profiling_for: Option<ProfileKey>,
+    /// The store state as last checked; `None` before the first check.
+    pub(super) key: Option<ProfileKey>,
+    /// The session the key was checked for: its snapshot time and kind.
+    checked_for: Option<(SystemTime, SessionKind)>,
+    checked_at: Option<Instant>,
+    /// A checkpoint read is in flight.
+    checking: bool,
+    /// The saved lens has been shown, or passed over as not offered.
+    pub(super) restored: bool,
+    pub(super) popover: Option<ExplorePopover>,
+    pub(super) focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The options the profile runs with: a background read with the session's
+/// own safe mode and no row limit, since each profile statement bounds its
+/// own rows, and the timeout of the default guardrails in Settings.
+pub fn profile_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
+    RunOptions {
+        timeout: Some(defaults.timeout()),
+        ..RunOptions::background(session.safe_mode())
+    }
+}
+
+/// Makes the Explore tab of `id` if it has none.
+pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    if shell.explore.get(id).is_some() {
+        return;
+    }
+    let runner = cx.new(|_| QueryRunner::<TypeProfile>::new());
+    let subscriptions = vec![
+        cx.observe(&runner, |_, _, cx| cx.notify()),
+        cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
+            if *event == RunEvent::Done {
+                profile_done(shell, id, cx);
+            }
+        }),
+    ];
+    shell.explore.by_database.insert(
+        id,
+        ExploreTab {
+            runner,
+            profiling_for: None,
+            key: None,
+            checked_for: None,
+            checked_at: None,
+            checking: false,
+            restored: false,
+            popover: None,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        },
+    );
+}
+
+/// Reads the store's checkpoint again, off the UI thread, when the session
+/// changed since the last check or [`KEY_RECHECK`] has passed.
+pub(super) fn check_key(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(session) = shell
+        .route()
+        .workspace()
+        .get(id)
+        .and_then(|db| db.session())
+    else {
+        return;
+    };
+    let now = (session.snapshot_time(), session.kind());
+    let location = session.store().location.clone();
+    let Some(tab) = shell.explore.get_mut(id) else {
+        return;
+    };
+    let stale =
+        tab.checked_for != Some(now) || tab.checked_at.is_none_or(|at| at.elapsed() >= KEY_RECHECK);
+    if tab.checking || !stale {
+        return;
+    }
+    tab.checking = true;
+    let reading = cx.background_spawn(async move { RelateEngine.checkpoint(&location) });
+    cx.spawn(async move |this, cx| {
+        let checkpoint = reading.await;
+        this.update(cx, |shell, cx| {
+            let Some(tab) = shell.explore.get_mut(id) else {
+                return;
+            };
+            tab.checking = false;
+            tab.checked_for = Some(now);
+            tab.checked_at = Some(Instant::now());
+            let checkpoint = checkpoint.unwrap_or_else(|err| {
+                log::warn!("explore: the store's checkpoint was not read: {err}");
+                None
+            });
+            let key = ProfileKey {
+                snapshot: now.0,
+                kind: now.1,
+                checkpoint,
+            };
+            if tab.key != Some(key) {
+                tab.key = Some(key);
+                cx.notify();
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// Starts reading the profile of `id` for its current key, once the catalog
+/// has loaded, unless one was read or is being read for that key. A profile
+/// still running for an older key is stopped first.
+pub(super) fn ensure_profile(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let defaults = shell.default_guardrails();
+    let Some(key) = shell.explore.get(id).and_then(|tab| tab.key) else {
+        return;
+    };
+    let Some(db) = shell.route().workspace().get(id) else {
+        return;
+    };
+    if !db.explore().needs_profile(&key) {
+        return;
+    }
+    let Some(tab) = shell.explore.get(id) else {
+        return;
+    };
+    let runner = tab.runner.clone();
+    if runner.read(cx).is_busy() {
+        if tab.profiling_for != Some(key) {
+            runner.update(cx, |r, cx| r.stop(cx));
+        }
+        return;
+    }
+    let catalog = match db.catalog() {
+        CatalogState::Loaded(catalog) => catalog.as_ref().clone(),
+        // The catalog could not be read: neither can the profile.
+        CatalogState::Failed { error, .. } => {
+            let error = error.clone();
+            if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+                db.explore_mut().begin(key);
+                db.explore_mut().finish(key, Err(error));
+            }
+            cx.notify();
+            return;
+        }
+        _ => return,
+    };
+    let Some(session) = db.session() else {
+        return;
+    };
+    let options = profile_run_options(session, &defaults);
+    let started = runner.update(cx, |r, cx| {
+        r.start(cx, || profile_types(session, &catalog, options))
+    });
+    if started.is_err() {
+        return;
+    }
+    if let Some(tab) = shell.explore.get_mut(id) {
+        tab.profiling_for = Some(key);
+    }
+    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        db.explore_mut().begin(key);
+    }
+    cx.notify();
+}
+
+/// A profile ended: keep it, or why it did not finish, for the key it was
+/// read for. A result for a key that is no longer current is dropped by the
+/// core ([`relatitor_core::explore::ExploreState::finish`]).
+fn profile_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.explore.get_mut(id) else {
+        return;
+    };
+    let (state, result) = tab
+        .runner
+        .update(cx, |r, _| (r.state().clone(), r.take_result()));
+    let Some(key) = tab.profiling_for.take() else {
+        return;
+    };
+    let outcome = match (state, result) {
+        (RunState::Finished { .. }, Some(profile)) => Ok(profile),
+        (RunState::Failed(err), _) => Err(err),
+        (RunState::TimedOut { limit }, _) => Err(SessionError::TimedOut { limit }),
+        (RunState::Cancelled, _) => Err(SessionError::Cancelled),
+        _ => return,
+    };
+    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        db.explore_mut().finish(key, outcome);
+    }
+    cx.notify();
+}
+
+/// Which lenses `id` offers now.
+pub(super) fn lens_row(shell: &Shell, id: DatabaseId) -> [(Lens, Availability); 6] {
+    let key = shell.explore.get(id).and_then(|tab| tab.key);
+    match shell.route().workspace().get(id) {
+        Some(db) => availability_for(db.explore().profile_state(), key.as_ref()),
+        None => relatitor_core::explore::frame::lens_availability(None),
+    }
+}
+
+/// Shows the saved lens once it is known to be offered, and moves off a lens
+/// that is no longer offered.
+pub(super) fn settle_lens(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let row = lens_row(shell, id);
+    let restored = shell.explore.get(id).is_some_and(|tab| tab.restored);
+    let Some(db) = shell.route.workspace_mut().get_mut(id) else {
+        return;
+    };
+    let before = db.explore().frame.lens;
+    let mut done = restored;
+    if !restored && let PreferencesState::Loaded(prefs) = db.preferences() {
+        match restore_lens(prefs.lenses.last_lens, &row) {
+            Restore::Wait => {}
+            Restore::Use(lens) => {
+                db.explore_mut().frame.lens = lens;
+                done = true;
+            }
+            Restore::Keep => done = true,
+        }
+    }
+    let lens = fallback_lens(db.explore().frame.lens, &row);
+    db.explore_mut().frame.lens = lens;
+    if let Some(tab) = shell.explore.get_mut(id) {
+        tab.restored = done;
+    }
+    if lens != before {
+        cx.notify();
+    }
+}

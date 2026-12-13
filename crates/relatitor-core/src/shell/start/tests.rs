@@ -569,3 +569,46 @@ fn similar_runs_find_similar_and_prints_as_it_reads() {
         "it takes no value"
     );
 }
+
+#[test]
+fn explore_words_read_and_print_as_they_read() {
+    let read = words(
+        "open:/tmp/typed,explore,lens:MAP,filter-label:Place,filter-text:name:Ada: L,show-cypher",
+    );
+    assert_eq!(
+        read,
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/typed")),
+            StartWord::Tab(DatabaseTab::Explore),
+            StartWord::Lens(Lens::Map),
+            StartWord::FilterLabel("Place".into()),
+            StartWord::FilterText {
+                property: "name".into(),
+                text: "Ada: L".into(),
+            },
+            StartWord::ShowCypher,
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for lens in crate::explore::frame::LENSES {
+        assert_eq!(
+            words(&format!("lens:{}", lens_word(lens))),
+            vec![StartWord::Lens(lens)]
+        );
+    }
+    assert_eq!(
+        errors("lens:globe")[0].reason,
+        "the lens is not graph, table, map, time, vectors or reader"
+    );
+    assert_eq!(errors("filter-label:")[0].reason, "the label is empty");
+    for bad in ["filter-text:name", "filter-text::ada", "filter-text:name:"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "filter-text needs a property and a text: filter-text:<property>:<text>",
+            "{bad}"
+        );
+    }
+    assert_eq!(errors("show-cypher:x")[0].reason, "not a start word");
+}
