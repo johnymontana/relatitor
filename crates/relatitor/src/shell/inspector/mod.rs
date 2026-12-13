@@ -32,7 +32,7 @@ mod tests;
 use gpui::{AnyElement, Context, Div, SharedString, Window, actions, div, prelude::*, px};
 use relatitor_core::graph::{LABEL_SLOTS, style};
 use relatitor_core::result::{self, Value};
-use relatitor_core::shell::{DatabaseTab, OpenDatabase, Selected};
+use relatitor_core::shell::{OpenDatabase, Selected};
 
 pub use similar::SimilarStates;
 pub use state::InspectorStates;
@@ -71,8 +71,9 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
 /// The colour slot of a chip for a node with `labels` (ADR-0017): its first
 /// label's saved slot once the database's preferences are loaded
 /// (`graph::style::label_slot`, issue #30), so the chip matches the graph and
-/// the table; before that, the slot the label has in the Query graph, or the
-/// neutral when the graph has no node with that label.
+/// the table; before that, the slot the label has in the graph of the tab
+/// showing, else in the Query graph (`many::row_graphs`), or the neutral when
+/// neither has a node with that label.
 fn chip_slot(db: &OpenDatabase, labels: &[String]) -> u32 {
     if let Some(colours) = db.label_colours() {
         return style::label_slot(Some(colours), labels);
@@ -80,8 +81,10 @@ fn chip_slot(db: &OpenDatabase, labels: &[String]) -> u32 {
     let Some(first) = labels.first() else {
         return LABEL_SLOTS;
     };
-    db.graph(DatabaseTab::Query)
-        .and_then(|model| {
+    many::row_graphs(db)
+        .into_iter()
+        .flatten()
+        .find_map(|model| {
             model
                 .nodes()
                 .iter()

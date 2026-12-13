@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
+use relatitor_core::graph::GraphModel;
 use relatitor_core::result::group_thousands;
 use relatitor_core::shell::{DatabaseTab, OpenDatabase, Selected, SelectedElements};
 
@@ -20,7 +21,7 @@ pub fn count_title(n: usize) -> String {
 }
 
 /// What one row of the list shows: the element's kind, its first label (for a
-/// node on the Query graph) and its caption or id.
+/// node on a graph the window holds) and its caption or id.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManyRow {
     pub selected: Selected,
@@ -28,15 +29,30 @@ pub struct ManyRow {
     pub text: String,
 }
 
-/// The rows of the list, from the Query graph where it holds the element.
+/// The graphs a row looks its element up in, in order: the graph of the tab
+/// showing, when that tab draws one (Overview, Query, Explore), then the Query
+/// graph. So a box selection on the Explore Graph lens finds its nodes, and an
+/// element only in the last Query result still shows.
+pub(super) fn row_graphs(db: &OpenDatabase) -> [Option<&GraphModel>; 2] {
+    let tab = db.tab();
+    let showing = tab.shows_graph().then(|| db.graph(tab)).flatten();
+    let query = (tab != DatabaseTab::Query)
+        .then(|| db.graph(DatabaseTab::Query))
+        .flatten();
+    [showing, query]
+}
+
+/// The rows of the list, from the graph of the tab showing, else the Query
+/// graph, where one holds the element.
 pub fn many_rows(db: &OpenDatabase, elements: &SelectedElements) -> Vec<ManyRow> {
-    let model = db.graph(DatabaseTab::Query);
+    let graphs = row_graphs(db);
+    let graphs = || graphs.iter().flatten();
     elements
         .items()
         .iter()
         .map(|selected| {
             let (label, text) = match selected {
-                Selected::Node(id) => match model.and_then(|m| m.node(id)) {
+                Selected::Node(id) => match graphs().find_map(|m| m.node(id)) {
                     Some(node) => (
                         node.labels
                             .first()
@@ -45,7 +61,7 @@ pub fn many_rows(db: &OpenDatabase, elements: &SelectedElements) -> Vec<ManyRow>
                     ),
                     None => (None, format!("#{id}")),
                 },
-                Selected::Relationship(id) => match model.and_then(|m| m.relationship(id)) {
+                Selected::Relationship(id) => match graphs().find_map(|m| m.relationship(id)) {
                     Some(rel) => (None, format!("{} #{id}", rel.rel_type)),
                     None => (None, format!("#{id}")),
                 },

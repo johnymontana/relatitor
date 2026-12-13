@@ -1996,3 +1996,151 @@ fn open_in_query_loads_a_relationship_with_its_id_as_a_parameter(cx: &mut TestAp
     });
     assert_eq!(text, OPEN_RELATIONSHIP);
 }
+
+// ---- several selected on the Explore graph (issue #409) --------------------
+
+/// A box selection of three City nodes on the Explore Graph lens lists three
+/// rows, each with the City chip and the caption from the Explore graph.
+#[gpui::test]
+fn many_rows_reads_the_explore_graph(cx: &mut TestAppContext) {
+    use relatitor_core::settings::Lens;
+
+    use super::many::many_rows;
+
+    let Some((_dir, path)) = fixture_copy("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Explore, cx));
+    settle(&shell, cx, "the type profile", |s, _| {
+        s.explore_profile_settled(id)
+    });
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle(&shell, cx, "the City sample", |s, cx| {
+        s.explore_lens_settled(id, cx)
+    });
+    let three: Vec<(String, String)> = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .map(|m| {
+                m.nodes()
+                    .iter()
+                    .take(3)
+                    .map(|n| (n.id.clone(), n.caption.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    assert_eq!(three.len(), 3, "the Explore graph holds City nodes");
+    // None of them is in the Query graph: only the Explore graph names them.
+    assert!(shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        let query = db.graph(DatabaseTab::Query).unwrap();
+        three.iter().all(|(n, _)| query.node(n).is_none())
+    }));
+    let ids: Vec<String> = three.iter().map(|(n, _)| n.clone()).collect();
+    shell.update(cx, |s, cx| {
+        s.handle_page_event(
+            id,
+            DatabaseTab::Explore,
+            &FromPage::SelectionChanged {
+                selection: Selection::of_nodes(ids),
+                source: SelectionSource::Box,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(drawn("inspector-many-count".into(), cx));
+    let (rows, slot) = shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        (
+            many_rows(db, db.selected_elements()),
+            chip_slot(db, &["City".to_owned()]),
+        )
+    });
+    assert_eq!(rows.len(), 3);
+    assert!(
+        slot < LABEL_SLOTS,
+        "City has a colour slot, not the neutral"
+    );
+    for (row, (node, caption)) in rows.iter().zip(&three) {
+        assert_eq!(row.selected, Selected::Node(node.clone()));
+        assert_eq!(row.label, Some(("City".to_owned(), slot)));
+        assert_eq!(&row.text, caption);
+        assert_ne!(row.text, format!("#{node}"));
+    }
+}
+
+/// An element the tab's graph does not hold is looked up in the Query graph;
+/// the tab's graph comes first; an element in neither shows its id. Before
+/// the preferences load, the chip takes the slot from the graph that has the
+/// label.
+#[test]
+fn many_rows_fall_back_to_the_query_graph() {
+    use relatitor_core::graph::{DEFAULT_NODE_SIZE, GraphNode, GraphRelationship};
+    use relatitor_core::shell::Workspace;
+
+    use super::many::many_rows;
+
+    fn node(id: &str, label: &str, caption: &str, slot: u32) -> GraphNode {
+        GraphNode {
+            id: id.into(),
+            labels: vec![label.into()],
+            caption: caption.into(),
+            slot,
+            size: DEFAULT_NODE_SIZE,
+            pinned: None,
+            amount: None,
+        }
+    }
+
+    let mut workspace = Workspace::new();
+    let id = workspace.begin_open(DatabaseRef::from_path(Path::new("nowhere.rl")));
+    let db = workspace.get_mut(id).unwrap();
+    db.set_tab(DatabaseTab::Explore);
+    db.graph_mut(DatabaseTab::Query)
+        .unwrap()
+        .add(
+            vec![
+                node("1", "Person", "Ada", 3),
+                node("2", "Person", "Grace", 3),
+                node("5", "City", "Query caption", 6),
+            ],
+            vec![GraphRelationship {
+                id: "9".into(),
+                from: "1".into(),
+                to: "2".into(),
+                rel_type: "KNOWS".into(),
+                caption: "KNOWS".into(),
+                width: 1.,
+            }],
+        )
+        .unwrap();
+    db.graph_mut(DatabaseTab::Explore)
+        .unwrap()
+        .add(vec![node("5", "City", "Lisbon", 0)], vec![])
+        .unwrap();
+    let elements = SelectedElements::from_graph(&Selection {
+        nodes: vec!["5".into(), "1".into(), "77".into()],
+        relationships: vec!["9".into()],
+    });
+    let db = workspace.get(id).unwrap();
+    let rows = many_rows(db, &elements);
+    let shown: Vec<(Option<(String, u32)>, &str)> = rows
+        .iter()
+        .map(|r| (r.label.clone(), r.text.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (Some(("City".into(), 0)), "Lisbon"),
+            (Some(("Person".into(), 3)), "Ada"),
+            (None, "#77"),
+            (None, "KNOWS #9"),
+        ]
+    );
+}
