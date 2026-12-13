@@ -22,6 +22,8 @@
 //! - [`time`]: the Time lens (issue #43): the per-year and per-day counts,
 //!   regrouped by week and month, the year heatmap and its bands, and the
 //!   date range a selected day sets.
+//! - [`map`]: the Map lens (issue #49): the places of a label's WGS-84
+//!   points, their dot sizes, the size legend, the cap and the hit test.
 //!
 //! The other lenses' state comes later.
 
@@ -29,6 +31,7 @@ pub mod document;
 pub mod filter;
 pub mod frame;
 pub mod graph;
+pub mod map;
 pub mod profile;
 pub mod state;
 pub mod time;

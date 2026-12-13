@@ -18,6 +18,8 @@
 //!   and the database's one selection, which the inspector shows. The other
 //!   lenses' bodies are an empty state naming the issue that builds them.
 //! - The Time lens's body is [`time`] (issue #43).
+//! - The Map lens ([`map`], issue #49) draws the label's places on the
+//!   basemap.
 //!
 //! Every lens follows one rule to know when to read: it keeps the statement
 //! it last ran and the session's snapshot time, and when the frame's filter
@@ -37,6 +39,7 @@
 mod filter_bar;
 mod graph;
 mod lens_row;
+mod map;
 mod state;
 mod table;
 mod time;
@@ -203,6 +206,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         Lens::Graph => graph::render(shell, id, window, cx),
         Lens::Table => table::render(shell, id, window, cx),
         Lens::Time => time::render(shell, id, window, cx),
+        Lens::Map => map::render(shell, id, window, cx),
         lens => lens_placeholder(lens),
     };
 

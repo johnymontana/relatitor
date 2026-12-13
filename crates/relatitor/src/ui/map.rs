@@ -16,6 +16,12 @@
 //!
 //! Pinch: gpui 0.3.0 delivers a trackpad pinch on macOS as a `PinchEvent`
 //! (from `magnifyWithEvent:`), and the map zooms about the pinch's centre.
+//!
+//! Dots (issue #49): the view tells its owner which dot of a
+//! [`OverlayShape::Dots`](overlay::OverlayShape::Dots) layer is under the
+//! pointer ([`MapEvent::Hover`]) and which was clicked ([`MapEvent::Click`]),
+//! with the core's hit test. A press that moves less than [`CLICK_SLOP`]
+//! before the button comes up is a click, not a drag.
 
 pub mod basemap;
 pub mod overlay;
@@ -26,18 +32,19 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClickEvent, Context, DispatchPhase, Entity, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, Render, ScrollEvent,
-    Window, canvas, div, fill, point, prelude::*, px, size,
+    SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use relatitor_core::basemap::geometry::{ZoomGeometry, frame};
 use relatitor_core::basemap::projection::{GeoBox, LonLat, MAX_LATITUDE, WorldPoint, project};
 use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
+use relatitor_core::explore::map::hit;
 
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
 use super::button::Button;
 use basemap::BasemapState;
-use overlay::{OverlayLayer, occupied_rects, overlays_box, paint_layer};
+use overlay::{OverlayLayer, dots_on_screen, occupied_rects, overlays_box, paint_layer};
 
 /// The view's size before it is first laid out.
 const DEFAULT_SIZE: (f64, f64) = (640., 360.);
@@ -47,6 +54,22 @@ pub const FIT_PADDING: f64 = 24.;
 const ZOOM_PER_PIXEL: f64 = 0.01;
 /// The height of a line of scrolling, for wheels that report lines.
 const SCROLL_LINE: f32 = 25.;
+/// How far, in logical pixels, a press may move and still be a click.
+pub const CLICK_SLOP: f32 = 3.;
+
+/// A dot of a Dots layer: the layer's id and the dot's index in it.
+pub type DotRef = (SharedString, usize);
+
+/// What the map tells its owner about the dots under the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapEvent {
+    /// The pointer moved onto a dot, or off every dot.
+    Hover(Option<DotRef>),
+    /// A click that was not a drag, on a dot or on none.
+    Click(Option<DotRef>),
+}
+
+impl gpui::EventEmitter<MapEvent> for MapView {}
 
 /// The map element's state: the viewport, the overlays and the drag.
 pub struct MapView {
@@ -62,6 +85,10 @@ pub struct MapView {
     basemap: BasemapState,
     /// The pointer's last position while the map is being dragged.
     drag: Option<Point<Pixels>>,
+    /// Where the left button went down on the map, until it comes up.
+    press: Option<Point<Pixels>>,
+    /// The dot under the pointer.
+    hovered: Option<DotRef>,
     /// Where the map was last painted, in window coordinates.
     bounds: Option<Bounds<Pixels>>,
     /// The point markers' centres at the last paint, for tests.
@@ -85,6 +112,8 @@ impl MapView {
             overlays: Rc::new(Vec::new()),
             basemap: BasemapState::default(),
             drag: None,
+            press: None,
+            hovered: None,
             bounds: None,
             #[cfg(test)]
             painted_points: Rc::default(),
@@ -209,6 +238,55 @@ impl MapView {
 
     fn start_drag(&mut self, position: Point<Pixels>) {
         self.drag = Some(position);
+        self.press = Some(position);
+    }
+
+    /// The dot under the pointer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn hovered(&self) -> Option<&DotRef> {
+        self.hovered.as_ref()
+    }
+
+    /// The dot at `position`, in window coordinates: the one painted on top,
+    /// on any copy of the world. `None` outside the map or over no dot.
+    pub fn dot_at(&self, position: Point<Pixels>) -> Option<DotRef> {
+        let bounds = self.bounds?;
+        if !bounds.contains(&position) {
+            return None;
+        }
+        let at = self.local(position);
+        let on_screen = dots_on_screen(&self.overlays, &self.viewport);
+        let points: Vec<(f64, f64, f32)> = on_screen.iter().map(|(_, _, p)| *p).collect();
+        let found = hit(&points, (at.x, at.y))?;
+        let (layer, dot, _) = on_screen[found];
+        Some((self.overlays[layer].id.clone(), dot))
+    }
+
+    /// The pointer moved: unless the map is being dragged, tells the owner
+    /// when it moved onto another dot or off every dot.
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.drag.is_some() && event.dragging() {
+            return;
+        }
+        let over = self.dot_at(event.position);
+        if over != self.hovered {
+            self.hovered = over.clone();
+            cx.emit(MapEvent::Hover(over));
+            cx.notify();
+        }
+    }
+
+    /// The left button came up: a press that hardly moved is a click.
+    fn released(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.end_drag();
+        let Some(pressed) = self.press.take() else {
+            return;
+        };
+        let moved = position - pressed;
+        let slop = px(CLICK_SLOP);
+        if moved.x.abs() <= slop && moved.y.abs() <= slop {
+            cx.emit(MapEvent::Click(self.dot_at(position)));
+        }
     }
 
     fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -383,13 +461,16 @@ impl Render for MapView {
                 let weak = entity.downgrade();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
-                        let _ = weak.update(cx, |map, cx| map.drag_to(event, cx));
+                        let _ = weak.update(cx, |map, cx| {
+                            map.drag_to(event, cx);
+                            map.pointer_moved(event, cx);
+                        });
                     }
                 });
                 let weak = entity.downgrade();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        let _ = weak.update(cx, |map, _| map.end_drag());
+                        let _ = weak.update(cx, |map, cx| map.released(event.position, cx));
                     }
                 });
             },
@@ -423,12 +504,14 @@ impl Render for MapView {
             .child(button("map-zoom-in", Icon::ZoomIn, "Zoom in", Some(1.)))
             .child(button("map-zoom-out", Icon::ZoomOut, "Zoom out", Some(-1.)))
             .child(button("map-fit", Icon::Fit, "Fit", None));
+        let pointing = self.hovered.is_some();
         div()
             .id("map")
             .relative()
             .size_full()
             .overflow_hidden()
-            .cursor_grab()
+            .when(pointing, |map| map.cursor_pointer())
+            .when(!pointing, |map| map.cursor_grab())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|map, event: &MouseDownEvent, _, _| map.start_drag(event.position)),

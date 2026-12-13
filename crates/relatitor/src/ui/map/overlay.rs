@@ -6,12 +6,19 @@
 //! selection colour or the neutral label fill. Areas and search shapes are a
 //! wash of their colour under an outline; search shapes have a dashed outline,
 //! so they read as a query and not as data.
+//!
+//! Dots (issue #49) are point markers each with its own radius: the largest
+//! are painted first so smaller ones sit on top, each with a ring in the
+//! ground colour so overlapping dots stay apart. A faded dot is drawn at
+//! [`FADED_ALPHA`]; a selected one is painted last, with the selection ring
+//! (ADR-0018).
 
 use gpui::{
     BorderStyle, Bounds, PathBuilder, Pixels, Rgba, SharedString, Window, point, px, quad, size,
 };
 use relatitor_core::basemap::projection::{GeoBox, LonLat, circle_ring};
 use relatitor_core::basemap::viewport::{ScreenPoint, Viewport};
+use relatitor_core::explore::map::paint_order;
 
 use crate::theme::{Theme, with_alpha};
 
@@ -27,6 +34,27 @@ const SEARCH_WASH: f32 = 0.12;
 const SEARCH_DASH: [f32; 2] = [5., 4.];
 /// How many points a search circle is drawn with.
 const CIRCLE_SEGMENTS: usize = 72;
+/// How strongly a faded dot is drawn: the dots outside a filter.
+pub const FADED_ALPHA: f32 = 0.3;
+/// The width of the ground-coloured ring around each dot.
+const DOT_RING: f32 = 1.5;
+/// The selection ring around a selected dot: its gap from the dot and its
+/// width, and the width of the band under it.
+const SELECT_GAP: f32 = 2.;
+const SELECT_RING: f32 = 2.;
+const SELECT_BAND: f32 = 2.;
+
+/// One dot of a [`OverlayShape::Dots`] layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dot {
+    pub at: LonLat,
+    /// In logical pixels.
+    pub radius: f32,
+    /// Drawn faint: outside the filter.
+    pub faded: bool,
+    /// Drawn on top with the selection ring.
+    pub selected: bool,
+}
 
 /// What a layer draws, in longitudes and latitudes (degrees).
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +70,8 @@ pub enum OverlayShape {
     /// A search circle of `metres` around `centre`, as a distance query would
     /// draw it.
     SearchCircle { centre: LonLat, metres: f64 },
+    /// A dot at each place, each with its own radius (issue #49).
+    Dots(Vec<Dot>),
 }
 
 impl OverlayShape {
@@ -56,6 +86,7 @@ impl OverlayShape {
             OverlayShape::SearchCircle { centre, metres } => {
                 circle_ring(*centre, *metres, CIRCLE_SEGMENTS)
             }
+            OverlayShape::Dots(dots) => dots.iter().map(|d| d.at).collect(),
         }
     }
 }
@@ -108,24 +139,69 @@ pub fn overlays_box(layers: &[OverlayLayer]) -> Option<GeoBox> {
 }
 
 /// The boxes, in view pixels, that the basemap's labels must keep off: every
-/// point marker of every layer, on every copy of the world that shows it.
-/// Lines, areas and search shapes are large and drawn translucent, so labels
-/// may sit over them.
+/// point marker and dot of every layer, on every copy of the world that shows
+/// it. Lines, areas and search shapes are large and drawn translucent, so
+/// labels may sit over them.
 pub fn occupied_rects(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<[f64; 4]> {
-    let r = f64::from(POINT_RADIUS) + 1.5;
     let mut out = Vec::new();
+    let mut occupy = |p: LonLat, r: f64| {
+        let s = viewport.lonlat_to_screen(p);
+        for offset in viewport.copy_offsets(s.x - r, s.x + r) {
+            let x = s.x + offset;
+            out.push([x - r, s.y - r, x + r, s.y + r]);
+        }
+    };
     for layer in layers {
-        if let OverlayShape::Points(points) = &layer.shape {
-            for &p in points {
-                let s = viewport.lonlat_to_screen(p);
-                for offset in viewport.copy_offsets(s.x - r, s.x + r) {
-                    let x = s.x + offset;
-                    out.push([x - r, s.y - r, x + r, s.y + r]);
+        match &layer.shape {
+            OverlayShape::Points(points) => {
+                for &p in points {
+                    occupy(p, f64::from(POINT_RADIUS) + 1.5);
                 }
+            }
+            OverlayShape::Dots(dots) => {
+                for dot in dots {
+                    occupy(dot.at, f64::from(dot.radius) + 1.5);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every dot of the Dots layers in `layers` on screen, in view pixels, as
+/// `(layer, dot, (x, y, radius))`, one entry for each copy of the world that
+/// shows it, in the order they are painted: layer by layer, and in a layer
+/// the largest first, the selected last. For the hit test.
+pub fn dots_on_screen(
+    layers: &[OverlayLayer],
+    viewport: &Viewport,
+) -> Vec<(usize, usize, (f64, f64, f32))> {
+    let mut out = Vec::new();
+    for (l, layer) in layers.iter().enumerate() {
+        let OverlayShape::Dots(dots) = &layer.shape else {
+            continue;
+        };
+        for i in dot_order(dots) {
+            let dot = dots[i];
+            let s = viewport.lonlat_to_screen(dot.at);
+            let r = f64::from(dot.radius);
+            for offset in viewport.copy_offsets(s.x - r, s.x + r) {
+                out.push((l, i, (s.x + offset, s.y, dot.radius)));
             }
         }
     }
     out
+}
+
+/// The order a layer's dots are painted in: the largest first, then the
+/// selected ones on top.
+fn dot_order(dots: &[Dot]) -> Vec<usize> {
+    let radii: Vec<f32> = dots.iter().map(|d| d.radius).collect();
+    let order = paint_order(&radii);
+    let (selected, rest): (Vec<usize>, Vec<usize>) =
+        order.into_iter().partition(|&i| dots[i].selected);
+    rest.into_iter().chain(selected).collect()
 }
 
 /// Paints `layer` in the view at `bounds`, every copy of the world that shows
@@ -217,8 +293,63 @@ pub fn paint_layer(
                 search_shape(&ring, offset, colour, bounds, window);
             }
         }
+        OverlayShape::Dots(dots) => {
+            for i in dot_order(dots) {
+                let dot = dots[i];
+                let s = viewport.lonlat_to_screen(dot.at);
+                centres.push(at(s, 0.));
+                let r = f64::from(dot.radius);
+                let fill = if dot.faded {
+                    with_alpha(colour, FADED_ALPHA)
+                } else {
+                    colour
+                };
+                for offset in viewport.copy_offsets(s.x - r, s.x + r) {
+                    let centre = at(s, offset);
+                    if dot.selected {
+                        paint_selection(centre, dot.radius, theme, window);
+                    }
+                    let radius = px(dot.radius);
+                    window.paint_quad(quad(
+                        Bounds::new(
+                            centre - point(radius, radius),
+                            size(radius * 2., radius * 2.),
+                        ),
+                        radius,
+                        fill,
+                        px(DOT_RING),
+                        theme.ground,
+                        BorderStyle::Solid,
+                    ));
+                }
+            }
+        }
     }
     centres
+}
+
+/// The selection ring around a dot of `radius` at `centre`: the selection
+/// colour as a ring, over the halo band (yellow in the light theme, none in
+/// the dark), as a selected node is drawn on the graph (ADR-0018).
+fn paint_selection(centre: gpui::Point<Pixels>, radius: f32, theme: &Theme, window: &mut Window) {
+    let band = px(radius + SELECT_GAP + SELECT_RING + SELECT_BAND);
+    window.paint_quad(quad(
+        Bounds::new(centre - point(band, band), size(band * 2., band * 2.)),
+        band,
+        theme.select_halo,
+        px(0.),
+        theme.select_halo,
+        BorderStyle::Solid,
+    ));
+    let ring = px(radius + SELECT_GAP + SELECT_RING);
+    window.paint_quad(quad(
+        Bounds::new(centre - point(ring, ring), size(ring * 2., ring * 2.)),
+        ring,
+        with_alpha(theme.select, 0.),
+        px(SELECT_RING),
+        theme.select,
+        BorderStyle::Solid,
+    ));
 }
 
 /// The world copies at which a run of screen points shows.
@@ -375,5 +506,39 @@ mod tests {
             r[0] < s.x && r[2] > s.x && r[1] < s.y && r[3] > s.y,
             "{r:?}"
         );
+    }
+
+    fn dot(lon: f64, lat: f64, radius: f32) -> Dot {
+        Dot {
+            at: LonLat::new(lon, lat),
+            radius,
+            faded: false,
+            selected: false,
+        }
+    }
+
+    #[test]
+    fn dots_occupy_their_own_radius_and_paint_largest_first() {
+        let mut selected = dot(2.2, 41.4, 3.);
+        selected.selected = true;
+        let layers = vec![OverlayLayer::new(
+            "places",
+            OverlayShape::Dots(vec![dot(-3.7, 40.4, 4.), dot(-9.1, 38.7, 12.), selected]),
+            OverlayColour::LabelSlot(0),
+        )];
+        let mut v = Viewport::new(640., 360.);
+        v.fit(GeoBox::new(-10., 36., 4., 44.), 20.);
+        let rects = occupied_rects(&layers, &v);
+        assert_eq!(rects.len(), 3);
+        let widths: Vec<f64> = rects.iter().map(|r| r[2] - r[0]).collect();
+        assert_eq!(widths, [11., 27., 9.]);
+        // The largest first, the selected one last.
+        let order: Vec<usize> = dots_on_screen(&layers, &v)
+            .iter()
+            .map(|(_, i, _)| *i)
+            .collect();
+        assert_eq!(order, [1, 0, 2]);
+        let b = overlays_box(&layers).unwrap();
+        assert!(b.west <= -9.1 && b.east >= 2.2);
     }
 }

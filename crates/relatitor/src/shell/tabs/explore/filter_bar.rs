@@ -383,7 +383,7 @@ fn compiled_view(
 }
 
 /// Each line of `statement`, coloured by token as the Query editor colours it.
-fn highlighted_lines(statement: &str, theme: &Theme) -> Vec<AnyElement> {
+pub(super) fn highlighted_lines(statement: &str, theme: &Theme) -> Vec<AnyElement> {
     let tokens = tokenize(statement);
     let mut lines = Vec::new();
     let mut start = 0;

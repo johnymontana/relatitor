@@ -906,3 +906,160 @@ fn errors_read_as_sentences() {
         "the box crosses the antimeridian"
     );
 }
+
+fn srids() -> Value {
+    Value::List(vec![Value::Integer(4326), Value::Integer(4979)])
+}
+
+#[test]
+fn places_by_degree_keep_wgs84_points_heaviest_first() {
+    let output = Output::Places {
+        property: "location".into(),
+        weight: PlaceWeight::Degree,
+        limit: 5_000,
+    };
+    let compiled = compile(&Filter::label("City"), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`City`)\n\
+         WITH n, n[$placeProperty] AS place\n\
+         WHERE place IS NOT NULL AND place.srid IN $srids\n\
+         WITH n, place, COUNT { (n)--() } AS weight\n\
+         RETURN n, place, weight\n\
+         ORDER BY weight DESC, elementId(n) LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("placeProperty", s("location")),
+            ("srids", srids()),
+            ("limit", Value::Integer(5_000)),
+        ])
+    );
+}
+
+#[test]
+fn places_by_a_property_read_it_as_a_parameter() {
+    let output = Output::Places {
+        property: "location".into(),
+        weight: PlaceWeight::Property("population".into()),
+        limit: 10,
+    };
+    let filter = Filter {
+        dates: Some(a_range()),
+        ..Filter::label("City")
+    };
+    let compiled = compile(&filter, &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`City`)\n\
+         WHERE n[$dateProperty] >= $from\n  AND n[$dateProperty] < $to\n\
+         WITH n, n[$placeProperty] AS place\n\
+         WHERE place IS NOT NULL AND place.srid IN $srids\n\
+         WITH n, place, coalesce(n[$weightProperty], 0) AS weight\n\
+         RETURN n, place, weight\n\
+         ORDER BY weight DESC, elementId(n) LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params.get("weightProperty"),
+        Some(&s("population"))
+    );
+    assert_eq!(compiled.params.get("limit"), Some(&Value::Integer(10)));
+    assert_eq!(compiled.params.get("srids"), Some(&srids()));
+    // Empty names are refused.
+    for output in [
+        Output::Places {
+            property: String::new(),
+            weight: PlaceWeight::Degree,
+            limit: 10,
+        },
+        Output::Places {
+            property: "location".into(),
+            weight: PlaceWeight::Property(String::new()),
+            limit: 10,
+        },
+        Output::PointsBySrid {
+            property: String::new(),
+        },
+    ] {
+        assert_eq!(
+            compile(&Filter::label("City"), &output),
+            Err(FilterError::NoProperty)
+        );
+    }
+}
+
+#[test]
+fn points_by_srid_count_every_point_in_bounded_groups() {
+    let output = Output::PointsBySrid {
+        property: "location".into(),
+    };
+    let compiled = compile(&Filter::label("City"), &output).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`City`)\n\
+         WITH n[$placeProperty] AS place\n\
+         WHERE place IS NOT NULL\n\
+         RETURN place.srid AS srid, count(*) AS count\n\
+         ORDER BY srid LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("placeProperty", s("location")),
+            ("limit", Value::Integer(SRID_GROUPS as i64)),
+        ])
+    );
+}
+
+#[test]
+fn no_value_appears_in_a_places_statement() {
+    let filter = Filter {
+        area: Some(AreaFilter::Radius {
+            property: "zebra-7731-area".into(),
+            longitude: 12.3456,
+            latitude: -45.6789,
+            metres: 8642.97531,
+        }),
+        equals: Some(PropertyEquals {
+            property: "zebra-7731-eq".into(),
+            value: s("zebra-7731-value"),
+        }),
+        ..Filter::label("City")
+    };
+    let outputs = [
+        Output::Places {
+            property: "zebra-7731-place".into(),
+            weight: PlaceWeight::Property("zebra-7731-weight".into()),
+            limit: 4321,
+        },
+        Output::Places {
+            property: "zebra-7731-place".into(),
+            weight: PlaceWeight::Degree,
+            limit: 4321,
+        },
+        Output::PointsBySrid {
+            property: "zebra-7731-place".into(),
+        },
+    ];
+    for output in &outputs {
+        let compiled = compile(&filter, output).unwrap();
+        for word in [
+            "zebra", "7731", "12.3456", "45.6789", "8642", "4321", "4326", "4979",
+        ] {
+            assert!(
+                !compiled.statement.contains(word),
+                "{word} is in the statement:\n{}",
+                compiled.statement
+            );
+        }
+        for name in compiled.params.keys() {
+            assert!(
+                compiled.statement.contains(&format!("${name}")),
+                "${name} is not used:\n{}",
+                compiled.statement
+            );
+        }
+        assert!(compiled.statement.ends_with("LIMIT $limit"));
+    }
+}

@@ -535,10 +535,12 @@ fn with_no_label_the_lenses_ask_for_one(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(drawn("explore-choose-label", cx));
     assert!(!drawn("explore-lens-placeholder", cx));
-    // Map is not built here: its placeholder shows.
+    // The Map lens (issue #49) draws its own body, not the placeholder of a
+    // lens that is not built.
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
     cx.run_until_parked();
-    assert!(drawn("explore-lens-placeholder", cx));
+    assert!(drawn("explore-lens-body", cx));
+    assert!(!drawn("explore-lens-placeholder", cx));
 }
 
 /// Acceptance: a filter set in one lens is active in the others. The label

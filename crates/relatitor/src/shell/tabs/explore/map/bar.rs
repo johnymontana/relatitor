@@ -1,0 +1,274 @@
+//! The Map lens bar: the point property, what sizes the dots, how many places
+//! are shown and of how many, the points not on the map, the size legend and
+//! the basemap's state.
+
+use gpui::{AnyElement, Context, div, prelude::*, px};
+use relatitor_core::catalog::Catalog;
+use relatitor_core::explore::filter::PlaceWeight;
+use relatitor_core::explore::map::{
+    MapPoints, cap_words, legend_steps, max_weight, not_mappable_words, weight_properties,
+    weight_title, weight_words,
+};
+use relatitor_core::result::group_thousands;
+use relatitor_core::shell::DatabaseId;
+
+use super::MapPopover;
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::typography::SMALL;
+use crate::ui::list_row::ListRow;
+use crate::ui::pill::Pill;
+use crate::ui::popover::{Popover, popover_panel};
+use crate::ui::section_caption::SectionCaption;
+
+/// What the bar draws.
+pub struct BarModel<'a> {
+    /// Every point property of a label, as label and property.
+    pub points: &'a [(String, String)],
+    /// The label and point property shown.
+    pub shown: Option<(&'a str, &'a str)>,
+    pub catalog: Option<&'a Catalog>,
+    pub weight: &'a PlaceWeight,
+    pub loaded: Option<&'a MapPoints>,
+    /// The basemap's zoom.
+    pub zoom: f64,
+    pub popover: Option<MapPopover>,
+    /// The dots' colour slot.
+    pub slot: u32,
+}
+
+/// What the bar says about how many places are shown: "1,000 of 3,965
+/// places, the heaviest first" when the cap left some out, else "11 places".
+/// The cap is a display limit, never protection (ADR-0048).
+pub fn count_words(points: &MapPoints) -> String {
+    match cap_words(points.places.len(), points.mappable_total) {
+        Some(cap) => format!("{cap} places, the heaviest first"),
+        None if points.places.len() == 1 => "1 place".to_owned(),
+        None => format!("{} places", group_thousands(points.places.len())),
+    }
+}
+
+/// The words of the basemap's state: its zoom, and the toggles that come
+/// later.
+pub fn basemap_words(zoom: f64) -> String {
+    format!("Zoom {zoom:.1} · Shading later · Lines later")
+}
+
+pub fn lens_bar(
+    id: DatabaseId,
+    model: &BarModel<'_>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let property = property_picker(id, model, theme, cx);
+    let weight = model
+        .shown
+        .map(|(label, _)| weight_picker(id, label, model, theme, cx));
+    let count = model.loaded.map(|points| {
+        SMALL
+            .apply(div())
+            .debug_selector(|| "explore-map-count".into())
+            .text_color(theme.text)
+            .child(count_words(points))
+    });
+    let off_map = model
+        .loaded
+        .and_then(|points| not_mappable_words(points.not_mappable))
+        .map(|words| {
+            div()
+                .debug_selector(|| "explore-map-not-mappable".into())
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(theme.muted)
+                .child(icon(Icon::Info).size(px(12.)))
+                .child(SMALL.apply(div()).child(words))
+        });
+    let legend = model.loaded.and_then(|points| {
+        let steps = legend_steps(max_weight(&points.places));
+        if steps.is_empty() {
+            return None;
+        }
+        let colour = theme.label(model.slot as usize).fill;
+        let items = steps.into_iter().map(|(value, radius)| {
+            let d = px(radius * 2.);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .size(d)
+                        .flex_none()
+                        .rounded_full()
+                        .bg(colour)
+                        .border(px(1.5))
+                        .border_color(theme.ground),
+                )
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.muted)
+                        .child(weight_words(value)),
+                )
+        });
+        Some(
+            div()
+                .debug_selector(|| "explore-map-legend".into())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .children(items),
+        )
+    });
+    let basemap = SMALL
+        .apply(div())
+        .debug_selector(|| "explore-map-basemap".into())
+        .text_color(theme.muted)
+        .child(basemap_words(model.zoom));
+
+    div()
+        .debug_selector(|| "explore-map-bar".into())
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(6.))
+        .border_b_1()
+        .border_color(theme.line)
+        .child(property)
+        .children(weight)
+        .children(count)
+        .children(off_map)
+        .child(div().flex_1())
+        .children(legend)
+        .child(basemap)
+        .into_any_element()
+}
+
+/// The point property pill and its list of every label's point properties.
+fn property_picker(
+    id: DatabaseId,
+    model: &BarModel<'_>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let open = model.popover == Some(MapPopover::Property);
+    let text = match model.shown {
+        Some((label, property)) => format!("{label}.{property}"),
+        None => "Choose a point property".to_owned(),
+    };
+    let rows: Vec<AnyElement> = model
+        .points
+        .iter()
+        .enumerate()
+        .map(|(at, (label, property))| {
+            let (l, p) = (label.clone(), property.clone());
+            ListRow::new(("explore-map-property", at), format!("{label}.{property}"))
+                .icon(Icon::Map)
+                .selected(model.shown == Some((label.as_str(), property.as_str())))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    let _ = shell.set_map_property(id, &l, &p, cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+    let entity = cx.entity().downgrade();
+    div()
+        .debug_selector(|| "explore-map-property-pill".into())
+        .child(
+            Popover::new("explore-map-property", open)
+                .trigger(
+                    Pill::new("explore-map-property-pill", text)
+                        .icon(Icon::Map)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.toggle_map_popover(id, MapPopover::Property, cx)
+                        })),
+                )
+                .content(
+                    popover_panel(theme)
+                        .id("explore-map-property-list")
+                        .debug_selector(|| "explore-map-property-list".into())
+                        .w(px(260.))
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .gap(px(4.))
+                        .child(SectionCaption::new("Point property"))
+                        .children(rows),
+                )
+                .on_dismiss(move |_, cx| {
+                    entity
+                        .update(cx, |shell, cx| shell.close_map_popover(id, cx))
+                        .ok();
+                }),
+        )
+        .into_any_element()
+}
+
+/// The weight pill and its list: the degree, then the label's numeric
+/// properties.
+fn weight_picker(
+    id: DatabaseId,
+    label: &str,
+    model: &BarModel<'_>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let open = model.popover == Some(MapPopover::Weight);
+    let mut choices = vec![PlaceWeight::Degree];
+    if let Some(catalog) = model.catalog {
+        choices.extend(
+            weight_properties(catalog, label)
+                .into_iter()
+                .map(PlaceWeight::Property),
+        );
+    }
+    let rows: Vec<AnyElement> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(at, weight)| {
+            let selected = &weight == model.weight;
+            ListRow::new(("explore-map-weight", at), weight_title(&weight))
+                .selected(selected)
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.set_map_weight(id, weight.clone(), cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+    let entity = cx.entity().downgrade();
+    div()
+        .debug_selector(|| "explore-map-weight-pill".into())
+        .child(
+            Popover::new("explore-map-weight", open)
+                .trigger(
+                    Pill::new(
+                        "explore-map-weight-pill",
+                        format!("Size by {}", weight_title(model.weight)),
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.toggle_map_popover(id, MapPopover::Weight, cx)
+                    })),
+                )
+                .content(
+                    popover_panel(theme)
+                        .id("explore-map-weight-list")
+                        .debug_selector(|| "explore-map-weight-list".into())
+                        .w(px(220.))
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
+                        .gap(px(4.))
+                        .child(SectionCaption::new("Size dots by"))
+                        .children(rows),
+                )
+                .on_dismiss(move |_, cx| {
+                    entity
+                        .update(cx, |shell, cx| shell.close_map_popover(id, cx))
+                        .ok();
+                }),
+        )
+        .into_any_element()
+}

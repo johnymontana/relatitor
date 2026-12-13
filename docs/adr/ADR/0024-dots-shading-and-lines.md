@@ -32,3 +32,4 @@ The owner asked for dots plus optional shading by region, and for relationships 
 
 - Lines ship with the first Map lens. Region shading ships later (ADR-0042).
 - In the sample data 261 of 3,965 places fell in no country outline, so shading needs a near-miss rule such as the nearest outline within a few kilometres. The rule is not yet written.
+- 2026-12-13, dots are built (issue #49): one dot per place in the label's colour slot, sized on a square-root scale of its degree or of a numeric property the user picks, between 3 and 14 px in radius, with a ring in the ground colour, largest first so small dots stay on top, and a three-step size legend. Lines between places (#51) and region shading are not built yet.

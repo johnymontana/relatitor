@@ -185,6 +185,8 @@ Nodes with a point property on a basemap that ships inside the app. ADR-0021 to 
 - Toggle: lines between places, for a relationship path the user picks.
 - Places that match a basemap outline by name are drawn as areas (later).
 
+Built in M2 (issue #49): the lens bar has a point property pill listing every label's point properties as `Label.property` (choosing one gives the shared filter that label), a "Size by" pill (Relationships, the degree, or a numeric property of the label), the count shown ("11 places", or "1,000 of 3,965 places, the heaviest first" when the cap of 5,000 applies; a display limit, never protection), a line with an info icon naming the points that are not on the map ("1 point is not on the map: it is not a WGS-84 point": a Cartesian point is counted, never drawn), a size legend of three dots with round values, and the basemap state ("Zoom 4.2 · Shading later · Lines later"). Dots are in the label's colour, sized on a square-root scale, with a ring in the ground colour; with a filter that has conditions, dots outside it fade. Hover shows a tooltip with the caption and the weight; a click selects the node, which fills the inspector and is the selection every lens shares, and its dot gets the selection ring. On the right, the side panel shows the places statement, highlighted, with Copy, how many places are in view, and the top ten places, each of which selects its node. The map fits the places when they load. Not built yet: the box, circle and polygon tools (#50, M6), the time brush (until the Time lens, #43, a date range on the shared filter already fades dots outside it), region shading, lines between places (#51) and suspicious-point flags.
+
 ## J. Time lens
 
 Nodes with a date, counted per day. ADR-0026.
