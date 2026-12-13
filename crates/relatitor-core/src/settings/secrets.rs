@@ -15,6 +15,9 @@ use super::app::ModelProvider;
 pub enum SecretKey {
     /// The user's API key for a model provider.
     ApiKey(ModelProvider),
+    /// The one credential the app generates for `relate serve` (issue #332,
+    /// ADR-0053), shared by every database it serves.
+    ServeCredential,
 }
 
 impl SecretKey {
@@ -22,6 +25,7 @@ impl SecretKey {
     pub fn account(self) -> String {
         match self {
             Self::ApiKey(provider) => format!("api-key/{}", provider.as_str()),
+            Self::ServeCredential => "serve/credential".to_owned(),
         }
     }
 }
@@ -226,6 +230,7 @@ mod tests {
     fn account_names_are_stable() {
         assert_eq!(ANTHROPIC.account(), "api-key/anthropic");
         assert_eq!(OPENAI.account(), "api-key/openai");
+        assert_eq!(SecretKey::ServeCredential.account(), "serve/credential");
     }
 
     #[test]

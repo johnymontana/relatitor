@@ -17,7 +17,8 @@ pub(super) mod query;
 mod schema;
 pub(super) use explore::register_actions as register_explore_actions;
 pub(super) use operate::{
-    BackUp as OperateBackUp, OperateTabs, register_actions as register_operate_actions,
+    BackUp as OperateBackUp, OperateTabs, Serve as OperateServe, ServePanels,
+    register_actions as register_operate_actions,
 };
 pub(super) use overview::ensure_catalog;
 pub(super) use overview::{

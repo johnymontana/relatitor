@@ -32,6 +32,7 @@ pub(crate) fn spawn(command: Command) -> io::Result<Child> {
 /// is returned.
 fn spawn_here(mut command: Command) -> io::Result<Child> {
     guard::prepare(&mut command);
+    unblock_signals(&mut command);
     let mut tries = 0;
     loop {
         match command.spawn() {
@@ -47,6 +48,30 @@ fn spawn_here(mut command: Command) -> io::Result<Child> {
         }
     }
 }
+
+/// Clears the child's signal mask before it runs. A child inherits the mask of
+/// the thread that forks it, and the app may start children from threads that
+/// block signals (the macOS dispatch queues behind GPUI's background executor
+/// do): such a child would never see the SIGTERM of a clean stop and would only
+/// end by the kill after the grace period (found with `relate serve`, issue #332).
+#[cfg(unix)]
+fn unblock_signals(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let mut empty: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut empty);
+            if libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn unblock_signals(_command: &mut Command) {}
 
 #[cfg(target_os = "linux")]
 mod spawner {

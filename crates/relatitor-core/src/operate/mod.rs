@@ -3,7 +3,7 @@
 //! - [`clone`]: back up and convert (issue #56), on the embedded engine's
 //!   clone, the API behind `relate clone`.
 //!
-//! Serve (#332) runs the installed `relate` CLI through [`crate::cli`]
-//! (ADR-0046) and will add its own module here.
+//! Serve (issue #332) runs the installed `relate` CLI through [`crate::cli`]
+//! (ADR-0046); its logic is in [`crate::serve`].
 
 pub mod clone;

@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use super::DatabaseTab;
 use crate::query::RunKind;
+use crate::serve::{ServeMode, Surface};
 use crate::settings::ThemeChoice;
 
 /// The longest `wait:` a start word may ask for.
@@ -110,6 +111,16 @@ pub enum StartWord {
     /// backs it up to the path, as its Back up button does, then waits for the
     /// copy to end (issue #56). The rest of the word is the path.
     Backup(PathBuf),
+    /// `serve:<bolt|http|mcp>:<port>`: turns that surface of the Serve panel of
+    /// the database showing on, with that port (issue #332).
+    ServePort { surface: Surface, port: u16 },
+    /// `serve-start` or `serve-start:read-write`: starts serving the database
+    /// showing as its Start button does, read-only unless the word says
+    /// otherwise, then waits until it answers or fails. The word stands in for
+    /// the read-write confirmation.
+    ServeStart(ServeMode),
+    /// `serve-stop`: stops serving the database showing, and waits.
+    ServeStop,
     /// `similar`: Find similar for the node the inspector shows, with the
     /// first vector index and the default count, as its button does, then
     /// waits for the search to end (issue #52).
@@ -278,6 +289,8 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "live" => Some(StartWord::Live),
         "database-menu" => Some(StartWord::DatabaseMenu),
         "similar" => Some(StartWord::Similar),
+        "serve-start" => Some(StartWord::ServeStart(ServeMode::ReadOnly)),
+        "serve-stop" => Some(StartWord::ServeStop),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -338,6 +351,12 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "backup" => {
             non_empty(value, "the path is empty").map(|p| StartWord::Backup(PathBuf::from(p)))
         }
+        "serve" => parse_serve_port(value),
+        "serve-start" => match value.to_ascii_lowercase().as_str() {
+            "read-only" => Ok(StartWord::ServeStart(ServeMode::ReadOnly)),
+            "read-write" => Ok(StartWord::ServeStart(ServeMode::ReadWrite)),
+            _ => Err("serve-start takes read-only or read-write".to_owned()),
+        },
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -374,6 +393,17 @@ fn parse_schema_profile(value: &str) -> Result<StartWord, String> {
         label: label.to_owned(),
         property: property.to_owned(),
     })
+}
+
+fn parse_serve_port(value: &str) -> Result<StartWord, String> {
+    let reason = "serve needs a surface and a port: serve:<bolt|http|mcp>:<port>";
+    let (surface, port) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let surface = Surface::from_word(surface).ok_or_else(|| reason.to_owned())?;
+    let port = port
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| "the port is not a number from 1 to 65535".to_owned())?;
+    Ok(StartWord::ServePort { surface, port })
 }
 
 fn parse_select(value: &str) -> Result<StartSelect, String> {
@@ -463,6 +493,10 @@ impl fmt::Display for StartWord {
             }
             Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
             Self::Backup(path) => write!(f, "backup:{}", path.display()),
+            Self::ServePort { surface, port } => write!(f, "serve:{}:{port}", surface.word()),
+            Self::ServeStart(ServeMode::ReadOnly) => f.write_str("serve-start"),
+            Self::ServeStart(ServeMode::ReadWrite) => f.write_str("serve-start:read-write"),
+            Self::ServeStop => f.write_str("serve-stop"),
             Self::Similar => f.write_str("similar"),
         }
     }

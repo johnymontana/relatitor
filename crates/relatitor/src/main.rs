@@ -9,6 +9,7 @@ mod graph;
 mod icons;
 mod popup_probe;
 mod query_runner;
+mod services;
 mod settings_dir;
 mod shell;
 mod theme;
@@ -177,6 +178,9 @@ fn main() {
         } else if args.gallery {
             gallery::open_gallery_window(args.gallery_section, cx);
         } else {
+            // The keychain and the relate CLI, for the Serve panel (issue #332).
+            // Only the main window has them; nothing is touched until it is used.
+            services::init(cx);
             window::open_main_window(args.open.clone(), cx);
         }
         cx.on_window_closed(|cx, _| cx.quit()).detach();

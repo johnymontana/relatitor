@@ -21,7 +21,10 @@
 //! `schema-profile:` shows the Schema tab, filters it to the label and
 //! profiles the property as its Profile button does, then waits. `backup:`
 //! shows the Operate tab and backs the database up to its path as the Back up
-//! button does, then waits and prints what the copy found. On macOS
+//! button does, then waits and prints what the copy found. `serve:` turns a
+//! surface of the Serve panel on, `serve-start` starts serving (only with
+//! secrets kept in memory) and waits until it answers, and `serve-stop` stops
+//! it. On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
@@ -575,6 +578,32 @@ async fn run_word(
             }
             ended.into()
         }
+        StartWord::ServePort { surface, port } => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.route.select_tab(DatabaseTab::Operate);
+            shell.set_serve_port(id, *surface, *port, cx);
+            Ok(())
+        }),
+        StartWord::ServeStart(mode) => serve_start(this, cx, *mode).await,
+        StartWord::ServeStop => {
+            let mut stopping = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if !shell.stop_serving(id, cx) {
+                    return Err("nothing is being served");
+                }
+                stopping = Some(id);
+                Ok(())
+            });
+            let Some(id) = stopping else {
+                return outcome;
+            };
+            let ended = until(this, cx, |shell, _, _| shell.serve_settled(id)).await;
+            if let Ok(Some(words)) = this.read_with(cx, |shell, _| shell.serve_status_words(id)) {
+                eprintln!("relatitor: start: serve: {words}");
+            }
+            ended.into()
+        }
         StartWord::Similar => {
             // The button is on once the catalog has its indexes.
             let mut sent = None;
@@ -604,6 +633,59 @@ async fn run_word(
             .into()
         }
     }
+}
+
+/// The word `serve-start`: starts serving the database showing, then waits
+/// until it answers or fails and prints which. It runs only when secrets are
+/// kept in memory (`RELATITOR_SECRETS=memory`), so a start word never touches
+/// the keychain. The credential is never printed.
+async fn serve_start(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    mode: relatitor_core::serve::ServeMode,
+) -> Outcome {
+    let mut showing = None;
+    let outcome = update(this, cx, |shell, _, cx| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        let memory = cx
+            .try_global::<crate::services::AppSecrets>()
+            .is_some_and(|secrets| secrets.memory);
+        if !memory {
+            return Err("secrets are not kept in memory: run with RELATITOR_SECRETS=memory");
+        }
+        shell.route.select_tab(DatabaseTab::Operate);
+        showing = Some(id);
+        Ok(())
+    });
+    let Some(id) = showing else {
+        return outcome;
+    };
+    if !until(this, cx, |shell, _, cx| shell.serve_cli_settled(id, cx)).await {
+        return Outcome::TimedOut;
+    }
+    let started = this.update(cx, |shell, cx| shell.start_serving(id, mode, cx));
+    match started {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => {
+            eprintln!("relatitor: start: serve: not started: {why}");
+            return Outcome::Skipped("serving did not start; the panel's notice says why");
+        }
+        Err(_) => return Outcome::Skipped("the window is gone"),
+    }
+    let settled = until(this, cx, |shell, _, _| shell.serve_settled(id)).await;
+    let words = this
+        .read_with(cx, |shell, _| {
+            shell
+                .serve_running_ports(id)
+                .map(|ports| format!("running on 127.0.0.1:{ports}"))
+                .or_else(|| shell.serve_status_words(id))
+        })
+        .ok()
+        .flatten();
+    if let Some(words) = words {
+        eprintln!("relatitor: start: serve: {words}");
+    }
+    settled.into()
 }
 
 /// Why a word that needs a database did nothing.

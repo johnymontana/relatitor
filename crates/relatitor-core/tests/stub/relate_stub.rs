@@ -19,9 +19,15 @@
 //!   is caught: it then writes `clean-exit` next to itself and exits with code 0.
 //! - `serve-stubborn` serves the same way but ignores the clean stop, so only a
 //!   forced one ends it.
+//! - `serve-listen`, for tests/serve.rs, stands in for `relate serve`: it writes
+//!   its arguments, whether `RELATE_AUTH` was set (never its value) and whether
+//!   `--auth` was given to the record file, then listens on 127.0.0.1 only, on
+//!   each port given after `--http`, `--bolt` and `--mcp`. It answers every
+//!   connection with `HTTP/1.1 200 OK` and a short body, and on a clean stop
+//!   writes `clean-exit` and exits with code 0.
 //!
 //! Std, serde_json, and libc (Unix) or windows (Windows) for the signal handler.
-//! It opens no socket (ADR-0040).
+//! Only `serve-listen` opens sockets, and only on loopback (ADR-0040).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,6 +100,56 @@ fn main() {
             std::fs::write(dir.join("pid"), std::process::id().to_string()).expect("the pid file");
             println!("stub: serving with password {password}");
             serve(&dir);
+        }
+        "serve-listen" => {
+            catch_stop(false);
+            let ports: Vec<u16> = args
+                .windows(2)
+                .filter(|pair| matches!(pair[0].as_str(), "--http" | "--bolt" | "--mcp"))
+                .filter_map(|pair| pair[1].parse().ok())
+                .collect();
+            let record = serde_json::json!({
+                "args": args,
+                "relate_auth_set": std::env::var_os("RELATE_AUTH").is_some(),
+                "auth_flag": args.iter().any(|arg| arg == "--auth"),
+            });
+            std::fs::write(text("record"), record.to_string()).expect("the record file");
+            let listeners: Vec<std::net::TcpListener> = ports
+                .iter()
+                .map(|port| {
+                    let listener = std::net::TcpListener::bind(("127.0.0.1", *port))
+                        .expect("the port binds on loopback");
+                    listener
+                        .set_nonblocking(true)
+                        .expect("a non-blocking listener");
+                    listener
+                })
+                .collect();
+            println!("stub: listening on 127.0.0.1 ports {ports:?}");
+            loop {
+                if STOP.load(Ordering::SeqCst) {
+                    drop(listeners);
+                    let _ = std::fs::write(dir.join("clean-exit"), "listen");
+                    std::process::exit(0);
+                }
+                for listener in &listeners {
+                    if let Ok((mut stream, _)) = listener.accept() {
+                        use std::io::{Read, Write};
+                        // Read what the client sent first, if anything (a
+                        // readiness probe sends nothing), so closing does not
+                        // reset the connection before the reply is read.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstub serve",
+                        );
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         other => {
             eprintln!("stub: unknown mode {other:?}");

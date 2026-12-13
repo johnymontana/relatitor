@@ -206,7 +206,7 @@ fn the_panel_shows_the_command_for_a_free_default_target(cx: &mut TestAppContext
         assert!(drawn("backup-command", cx));
         assert!(drawn("backup-path", cx));
         assert!(drawn("backup-run", cx));
-        assert!(drawn("operate-serve", cx), "Serve is a card naming #332");
+        assert!(drawn("serve-panel", cx), "Serve is drawn beside it (#332)");
         assert!(!drawn("backup-exists", cx));
         let to = target(&shell, id, cx);
         assert_eq!(to.parent(), Some(scratch.0.as_path()));

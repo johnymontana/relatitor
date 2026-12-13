@@ -34,6 +34,9 @@ enum EnvValue {
 pub struct ChildEnv {
     set: BTreeMap<String, EnvValue>,
     remove: BTreeSet<String>,
+    /// Secrets that are not a variable's whole value, such as the password
+    /// inside `RELATE_AUTH=user:password`, redacted from output all the same.
+    also_redact: Vec<SecretValue>,
 }
 
 impl ChildEnv {
@@ -65,6 +68,13 @@ impl ChildEnv {
         self
     }
 
+    /// Also redacts `value` from the command's output, shown command and
+    /// errors, when it is part of a variable's value rather than all of it.
+    pub fn redact_also(&mut self, value: SecretValue) -> &mut Self {
+        self.also_redact.push(value);
+        self
+    }
+
     /// Applies `other` over this one: each of its variables set or removed wins.
     pub fn merge(&mut self, other: &ChildEnv) -> &mut Self {
         for name in &other.remove {
@@ -74,6 +84,7 @@ impl ChildEnv {
             self.remove.remove(name);
             self.set.insert(name.clone(), value.clone());
         }
+        self.also_redact.extend(other.also_redact.iter().cloned());
         self
     }
 
@@ -95,6 +106,7 @@ impl ChildEnv {
                     EnvValue::Secret(secret) => Some(secret.clone()),
                     EnvValue::Plain(_) => None,
                 })
+                .chain(self.also_redact.iter().cloned())
                 .collect(),
         )
     }
