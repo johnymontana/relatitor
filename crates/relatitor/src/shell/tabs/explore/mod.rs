@@ -34,7 +34,8 @@
 //! core, on `OpenDatabase::explore`, and is dropped with the database.
 //!
 //! The tab's actions (Show Cypher, Clear filter, one per lens) are handled on
-//! the tab, so they are reached from the palette while the focus is in it.
+//! the tab, and also at the shell's root, so the palette reaches them wherever
+//! the focus is while the Explore tab shows (#395).
 
 mod dates;
 mod filter_bar;

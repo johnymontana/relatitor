@@ -24,7 +24,8 @@
 //!
 //! The shell's root also handles the actions whose handler sits deeper, so they
 //! work from the palette wherever the focus was: Run on the Query tab, and
-//! Reload on the Overview (#198).
+//! Reload on the Overview (#198), and the Explore tab's Show Cypher, Clear
+//! filter and lens actions (#395).
 //!
 //! Nodes (issue #53). After the ranked entries comes a Nodes group: the text
 //! also searches the nodes of the database showing, debounced, through its
@@ -43,7 +44,7 @@ use gpui::{
     MouseButton, ScrollHandle, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::query::RunKind;
-use relatitor_core::settings::ThemeChoice;
+use relatitor_core::settings::{Lens, ThemeChoice};
 use relatitor_core::shell::palette::rank;
 use relatitor_core::shell::{DatabaseRef, DatabaseTab, OpenState, Route, Scope, Selected};
 
@@ -331,6 +332,38 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 shell.show_serve(window, cx)
             }),
         )
+        // The Explore tab's own handlers win while the focus is in it; these
+        // act from anywhere else while the Explore tab shows (#395).
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::ExploreShowCypher, _, cx| {
+                if let Some(id) = shell.showing_tab(DatabaseTab::Explore) {
+                    shell.open_show_cypher(id, cx);
+                }
+            }),
+        )
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::ExploreClearFilter, _, cx| {
+                if let Some(id) = shell.showing_tab(DatabaseTab::Explore) {
+                    shell.clear_explore_filter(id, cx);
+                }
+            }),
+        )
+        .on_action(
+            cx.listener(|s, _: &super::tabs::LensGraph, _, cx| s.explore_lens(Lens::Graph, cx)),
+        )
+        .on_action(
+            cx.listener(|s, _: &super::tabs::LensTable, _, cx| s.explore_lens(Lens::Table, cx)),
+        )
+        .on_action(cx.listener(|s, _: &super::tabs::LensMap, _, cx| s.explore_lens(Lens::Map, cx)))
+        .on_action(
+            cx.listener(|s, _: &super::tabs::LensTime, _, cx| s.explore_lens(Lens::Time, cx)),
+        )
+        .on_action(
+            cx.listener(|s, _: &super::tabs::LensVectors, _, cx| s.explore_lens(Lens::Vectors, cx)),
+        )
+        .on_action(
+            cx.listener(|s, _: &super::tabs::LensReader, _, cx| s.explore_lens(Lens::Reader, cx)),
+        )
 }
 
 /// The search field in the title bar, and under it, while open, the palette.
@@ -547,6 +580,14 @@ impl Shell {
         }
         let db = self.route.workspace().active()?;
         (db.state() == &OpenState::Open && db.tab() == tab).then(|| db.id())
+    }
+
+    /// Shows `lens` from the shell's root, while the Explore tab shows (#395).
+    /// A lens not offered is refused, as on the tab.
+    fn explore_lens(&mut self, lens: Lens, cx: &mut Context<Self>) {
+        if let Some(id) = self.showing_tab(DatabaseTab::Explore) {
+            self.select_lens(id, lens, cx);
+        }
     }
 
     /// Whether the palette is open.
