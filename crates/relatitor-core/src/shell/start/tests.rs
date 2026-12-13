@@ -860,3 +860,23 @@ fn map_words_read_and_print_as_they_read() {
         );
     }
 }
+
+#[test]
+fn inspector_open_query_reads_and_prints_as_it_reads() {
+    assert_eq!(
+        words("select:node:0,Inspector-Open-Query"),
+        vec![
+            StartWord::Select(StartSelect::Node(0)),
+            StartWord::InspectorOpenQuery,
+        ]
+    );
+    assert_eq!(
+        StartWord::InspectorOpenQuery.to_string(),
+        "inspector-open-query"
+    );
+    assert_eq!(
+        errors("inspector-open-query:1")[0].reason,
+        "not a start word",
+        "it takes no value"
+    );
+}

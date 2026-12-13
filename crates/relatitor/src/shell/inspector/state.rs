@@ -1148,6 +1148,18 @@ impl Shell {
         }
     }
 
+    /// Open in Query (issue #243): loads a statement that matches the element
+    /// by id into the Query tab, the id the `$id` parameter in the Params
+    /// panel, never written into the text. Runs nothing.
+    pub(in crate::shell) fn inspector_open_in_query(&mut self, cx: &mut Context<Self>) {
+        let Some((id, Some(selected))) = target(self) else {
+            return;
+        };
+        if let Some((statement, params)) = inspect::query_to_open(&selected) {
+            self.open_in_query(id, statement.to_owned(), params, cx);
+        }
+    }
+
     /// The JSON Copy as JSON gives, and words for what it is.
     pub(super) fn inspector_json(&self, _cx: &gpui::App) -> Option<(String, String)> {
         let (id, selected) = target(self)?;

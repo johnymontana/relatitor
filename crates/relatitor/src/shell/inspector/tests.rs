@@ -17,8 +17,8 @@ use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::Selection;
 use relatitor_core::graph::bridge::{FromPage, SelectionSource};
 use relatitor_core::graph::result_view::result_graph;
-use relatitor_core::inspect::NEIGHBOUR_PAGE;
-use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
+use relatitor_core::inspect::{NEIGHBOUR_PAGE, OPEN_NODE, OPEN_RELATIONSHIP};
+use relatitor_core::query::{ParamKind, QueryOutput, QueryRequest, QueryResult, RunKind};
 use relatitor_core::result::table::cell_text;
 use relatitor_core::result::{Node, Value};
 use relatitor_core::session::{Params, RunOptions, SessionError};
@@ -720,7 +720,11 @@ fn only_missing_elements_are_added_to_the_graph() {
 #[test]
 fn the_inspector_registers_its_copy_actions() {
     let registry = registry();
-    for id in ["inspector.copy_json", "inspector.copy_cypher"] {
+    for id in [
+        "inspector.copy_json",
+        "inspector.copy_cypher",
+        "inspector.open_in_query",
+    ] {
         let entry = registry
             .get(id)
             .unwrap_or_else(|| panic!("{id} is registered"));
@@ -1853,4 +1857,142 @@ fn a_live_store_updates_the_rows_and_what_copy_copies(cx: &mut TestAppContext) {
     drop(writer);
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
+}
+
+/// What Open in Query left in database `id`'s Query tab: the tab showing,
+/// the editor's text, the Params panel's rows as name, kind and text, and
+/// whether the panel is open; and, once it is run as the Query tab runs it,
+/// the result's rows.
+struct OpenedInQuery {
+    tab: DatabaseTab,
+    text: String,
+    params: Vec<(String, ParamKind, String)>,
+    params_open: bool,
+    found: Vec<Vec<Value>>,
+}
+
+/// Reads what Open in Query left, checks that nothing ran, then runs it.
+fn opened_in_query_then_run(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> OpenedInQuery {
+    let (tab, text, params, params_open, nothing_ran) = shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).expect("Open in Query makes the Query tab");
+        (
+            s.route().tab(),
+            tab.editor.read(cx).text().to_owned(),
+            tab.params
+                .to_rows(cx)
+                .into_iter()
+                .map(|row| (row.name, row.kind, row.text))
+                .collect::<Vec<_>>(),
+            tab.params.is_open(),
+            *tab.runner.read(cx).state() == RunState::Idle
+                && *s.workspace().get(id).unwrap().result() == ResultSlot::Empty,
+        )
+    });
+    assert!(nothing_ran, "Open in Query runs nothing");
+    shell.update(cx, |s, cx| s.run_query(id, RunKind::Run, cx));
+    settle(shell, cx, "the statement runs", move |s, _| {
+        matches!(
+            s.workspace().get(id).map(|db| db.result()),
+            Some(ResultSlot::Ready(_) | ResultSlot::Failed(_))
+        )
+    });
+    let slot = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
+    let ResultSlot::Ready(result) = slot else {
+        panic!("the statement runs: {slot:?}");
+    };
+    let found = result.output.rows().expect("rows").rows.clone();
+    OpenedInQuery {
+        tab,
+        text,
+        params,
+        params_open,
+        found,
+    }
+}
+
+/// Open in Query (issue #243), from the button beside Copy Cypher: the
+/// node's statement in the Query tab, its id the `$id` parameter in the
+/// Params panel and not in the text; run, it gives that node.
+#[gpui::test]
+fn open_in_query_loads_a_node_with_its_id_as_a_parameter(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let node = nodes(&shell, id, cx)
+        .into_iter()
+        .max_by_key(|n| n.id)
+        .expect("a node");
+    select(&shell, id, Some(Selected::Node(node.id.to_string())), cx);
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+    assert!(drawn("inspector-copy-cypher".into(), cx));
+    click("inspector-open-in-query".into(), cx);
+
+    let opened = opened_in_query_then_run(&shell, id, cx);
+    assert_eq!(opened.tab, DatabaseTab::Query);
+    assert_eq!(opened.text, OPEN_NODE, "the id is not in the text");
+    assert_eq!(
+        opened.params,
+        [("id".to_owned(), ParamKind::Integer, node.id.to_string())]
+    );
+    assert!(opened.params_open, "the Params panel shows the id");
+    assert_eq!(opened.found.len(), 1);
+    assert!(matches!(&opened.found[0][0], Value::Node(n) if n.id == node.id));
+}
+
+/// The same for a relationship selected on the Query graph, from the action.
+/// A label has no statement to open, and leaves the Query tab as it was.
+#[gpui::test]
+fn open_in_query_loads_a_relationship_with_its_id_as_a_parameter(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let rows = query(&shell, id, "MATCH ()-[k:KNOWS]->() RETURN k LIMIT 1", cx);
+    let Value::Relationship(knows) = &rows[0][0] else {
+        panic!("a relationship");
+    };
+    shell.update(cx, |s, cx| {
+        s.record_page_selection(
+            id,
+            DatabaseTab::Query,
+            Selection {
+                nodes: Vec::new(),
+                relationships: vec![knows.id.to_string()],
+            },
+            cx,
+        )
+    });
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+    assert!(drawn("inspector-relationship".into(), cx));
+    assert!(drawn("inspector-open-in-query".into(), cx));
+    shell.update(cx, |s, cx| s.inspector_open_in_query(cx));
+    cx.run_until_parked();
+
+    let opened = opened_in_query_then_run(&shell, id, cx);
+    assert_eq!(opened.tab, DatabaseTab::Query);
+    assert_eq!(opened.text, OPEN_RELATIONSHIP, "the id is not in the text");
+    assert_eq!(
+        opened.params,
+        [("id".to_owned(), ParamKind::Integer, knows.id.to_string())]
+    );
+    assert!(opened.params_open, "the Params panel shows the id");
+    assert_eq!(opened.found.len(), 1);
+    assert!(matches!(&opened.found[0][0], Value::Relationship(r) if r.id == knows.id));
+
+    select(&shell, id, Some(Selected::Label("Person".into())), cx);
+    shell.update(cx, |s, cx| s.inspector_open_in_query(cx));
+    cx.run_until_parked();
+    let text = shell.read_with(cx, |s, cx| {
+        s.query.get(id).unwrap().editor.read(cx).text().to_owned()
+    });
+    assert_eq!(text, OPEN_RELATIONSHIP);
 }

@@ -53,6 +53,9 @@ actions!(
         CopyJson,
         /// Copy a statement that matches the selected element by id.
         CopyCypher,
+        /// Open a statement that matches the selected element in the Query
+        /// tab, with its id as the `$id` parameter.
+        OpenInQuery,
         /// Find the selected node's nearest neighbours through a vector index.
         FindSimilar,
     ]
@@ -160,6 +163,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .pb(px(12.))
         .on_action(cx.listener(|shell, _: &CopyJson, _, cx| shell.inspector_copy_json(cx)))
         .on_action(cx.listener(|shell, _: &CopyCypher, _, cx| shell.inspector_copy_cypher(cx)))
+        .on_action(cx.listener(|shell, _: &OpenInQuery, _, cx| shell.inspector_open_in_query(cx)))
         .on_action(cx.listener(|shell, _: &FindSimilar, _, cx| shell.find_similar_selected(cx)))
         .child(SectionCaption::new("Inspector").rule())
         .child(body)
@@ -177,10 +181,12 @@ fn nothing_selected() -> AnyElement {
         .into_any_element()
 }
 
-/// The inspector's actions. Each changes only the clipboard, so none maps to
-/// a Relate command; none has a shortcut. Copy Cypher gives a statement that
-/// matches by id, with the id written in by the core, which `relate query`
-/// runs as pasted.
+/// The inspector's actions. Each changes only the clipboard or the Query
+/// tab's editor and runs nothing, so none maps to a Relate command; none has
+/// a shortcut. Copy Cypher gives a statement that matches by id, with the id
+/// written in by the core, which `relate query` runs as pasted. Open in Query
+/// (issue #243) loads the same match into the Query tab with the id as the
+/// `$id` parameter in the Params panel.
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<CopyJson>(
         "inspector.copy_json",
@@ -191,6 +197,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<CopyCypher>(
         "inspector.copy_cypher",
         "Copy a statement that matches the selected element",
+        ActionScope::Inspector,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<OpenInQuery>(
+        "inspector.open_in_query",
+        "Open a statement that matches the selected element in the Query tab",
         ActionScope::Inspector,
         MapsTo::AppOnly,
     ))

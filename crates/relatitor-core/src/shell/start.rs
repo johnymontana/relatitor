@@ -181,6 +181,9 @@ pub enum StartWord {
     /// heaviest first from 0, as a click on its dot does, once the places are
     /// read.
     MapSelect(usize),
+    /// `inspector-open-query`: Open in Query for the node or relationship the
+    /// inspector shows, as its button does, and runs nothing (issue #243).
+    InspectorOpenQuery,
 }
 
 /// A result view a start word shows.
@@ -349,6 +352,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "serve-start" => Some(StartWord::ServeStart(ServeMode::ReadOnly)),
         "serve-stop" => Some(StartWord::ServeStop),
         "show-cypher" => Some(StartWord::ShowCypher),
+        "inspector-open-query" => Some(StartWord::InspectorOpenQuery),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -686,6 +690,7 @@ impl fmt::Display for StartWord {
             Self::ShowCypher => f.write_str("show-cypher"),
             Self::MapProperty { label, property } => write!(f, "map-property:{label}.{property}"),
             Self::MapSelect(at) => write!(f, "map-select:{at}"),
+            Self::InspectorOpenQuery => f.write_str("inspector-open-query"),
         }
     }
 }
