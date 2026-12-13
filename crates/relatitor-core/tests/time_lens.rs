@@ -177,3 +177,158 @@ fn heatmap_counts_equal_a_direct_count() {
         }
     }
 }
+
+/// Issue #336: on the `lens` fixture, `Record.noted` holds 18 ISO dates as
+/// text and 6 values that do not parse. The inferred statement reads all of
+/// them, each parsed day equals the record's real date (`Record.on`), and
+/// the six are listed.
+#[test]
+fn lens_reads_text_dates_and_lists_the_unparsed() {
+    use relatitor_core::explore::time::{
+        INFERRED_LIMIT, InferredCounts, inferred_counts, inferred_statement,
+    };
+    let Some(session) = open("lens") else { return };
+    let filter = Filter::label("Record");
+    let rows = run(&session, &inferred_statement(&filter, "noted").unwrap()).rows;
+    let counts: InferredCounts = inferred_counts(&rows, &PropertyKind::TextDate { unparsed: 6 });
+    assert!(!counts.cut);
+    assert!(rows.len() < INFERRED_LIMIT);
+    assert_eq!(counts.total(), 18);
+    assert_eq!(counts.unparsed.count, 6);
+    assert_eq!(counts.unparsed.values, 6);
+    assert_eq!(counts.unparsed.samples.len(), 5);
+    for sample in &counts.unparsed.samples {
+        assert!(
+            [
+                "spring 2024",
+                "31/02/2024",
+                "2024-13-01",
+                "2023-02-29",
+                "n.d.",
+                ""
+            ]
+            .contains(&sample.as_str()),
+            "{sample:?}"
+        );
+    }
+    // The real dates of the records whose text parses.
+    let on = session
+        .run(
+            "MATCH (r:Record) WHERE r.id % 4 <> 3 RETURN r.on AS on, count(*) AS count \
+             ORDER BY on LIMIT 100",
+            Params::new(),
+            RunOptions::background(true),
+        )
+        .wait()
+        .expect("the real dates are read");
+    let expected: Vec<(Date, u64)> = on
+        .rows
+        .iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (Value::Date(d), Value::Integer(c)) => (*d, *c as u64),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let read: Vec<(Date, u64)> = counts.days.iter().map(|(d, c)| (*d, *c)).collect();
+    assert_eq!(read, expected);
+}
+
+/// Issue #336: `Record.year` reads as years, one per record, with nothing
+/// unparsed.
+#[test]
+fn lens_reads_integer_years() {
+    use relatitor_core::explore::time::{inferred_counts, inferred_statement};
+    let Some(session) = open("lens") else { return };
+    let rows = run(
+        &session,
+        &inferred_statement(&Filter::label("Record"), "year").unwrap(),
+    )
+    .rows;
+    let counts = inferred_counts(&rows, &PropertyKind::YearInteger);
+    assert_eq!(counts.total(), 24);
+    assert_eq!(counts.unparsed.count, 0);
+    assert_eq!(counts.years.first().map(|(y, _)| *y), Some(2020));
+    assert!(counts.days.is_empty());
+}
+
+/// Issue #336: the sparkline's statement for a city reads its roads, either
+/// way, with their opening date and length, oldest first, under safe mode
+/// and as a read; the profile and the catalog find the ROAD series.
+#[test]
+fn lens_sparkline_reads_a_citys_roads() {
+    use relatitor_core::catalog::Catalog;
+    use relatitor_core::explore::profile_types;
+    use relatitor_core::explore::time::{
+        SparkSeries, spark_points, spark_series, spark_statement, spark_words,
+    };
+    let Some(session) = open("lens") else { return };
+    let catalog = Catalog::load(&session, RunOptions::background(true))
+        .wait()
+        .expect("the catalog loads");
+    let profile = profile_types(&session, &catalog, RunOptions::background(true))
+        .wait()
+        .expect("the profile is read");
+    let series = spark_series(&profile, &catalog);
+    let road = SparkSeries {
+        relationship_type: "ROAD".into(),
+        date_property: "opened".into(),
+        value_property: "km".into(),
+    };
+    assert_eq!(series.first(), Some(&road));
+
+    // Porto (id 0): the roads to Coimbra and to Badajoz.
+    let porto = session
+        .run(
+            "MATCH (c:City {name: $name}) RETURN id(c) AS id LIMIT 1",
+            [("name".to_owned(), Value::String("Porto".into()))]
+                .into_iter()
+                .collect(),
+            RunOptions::background(true),
+        )
+        .wait()
+        .expect("Porto is found");
+    let Value::Integer(id) = porto.rows[0][0] else {
+        panic!("an integer id");
+    };
+    let (statement, params) = spark_statement(id, &road);
+    let compiled = CompiledFilter {
+        statement,
+        params,
+        second_step: None,
+    };
+    let points = spark_points(&run(&session, &compiled).rows);
+    assert_eq!(points.len(), 2, "{points:?}");
+    let mut km: Vec<f64> = points.iter().map(|(_, v)| *v).collect();
+    km.sort_by(f64::total_cmp);
+    assert_eq!(km, [121.5, 402.3]);
+    assert!(points[0].0 <= points[1].0);
+    assert!(spark_words(&points, &road).starts_with("2 ROAD relationships · "));
+
+    // Gridtown (id 11) has one road, from Madrid.
+    let grid = session
+        .run(
+            "MATCH (c:City {name: $name}) RETURN id(c) AS id LIMIT 1",
+            [("name".to_owned(), Value::String("Gridtown".into()))]
+                .into_iter()
+                .collect(),
+            RunOptions::background(true),
+        )
+        .wait()
+        .expect("Gridtown is found");
+    let Value::Integer(id) = grid.rows[0][0] else {
+        panic!("an integer id");
+    };
+    let (statement, params) = spark_statement(id, &road);
+    let points = spark_points(
+        &run(
+            &session,
+            &CompiledFilter {
+                statement,
+                params,
+                second_step: None,
+            },
+        )
+        .rows,
+    );
+    assert_eq!(points.iter().map(|(_, v)| *v).collect::<Vec<_>>(), [5.0]);
+}

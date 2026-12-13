@@ -81,13 +81,11 @@ fn with_no_profile_graph_and_table_are_offered_and_the_rest_wait() {
 fn plain_data_offers_only_graph_and_table_with_a_reason_for_each_other() {
     let row = lens_availability(Some(&profile(vec![
         PropertyKind::Plain,
-        PropertyKind::TextDate { unparsed: 0 },
-        PropertyKind::YearInteger,
         PropertyKind::LongText,
     ])));
     assert_eq!(offered(&row), [Lens::Graph, Lens::Table]);
     assert_eq!(availability_in(&row, Lens::Map).reason(), Some(NO_POINTS));
-    // Text dates and years do not count for Time yet.
+    // Text dates and years count for Time since issue #336 (time_tests.rs).
     assert_eq!(availability_in(&row, Lens::Time).reason(), Some(NO_DATES));
     assert_eq!(
         availability_in(&row, Lens::Vectors).reason(),

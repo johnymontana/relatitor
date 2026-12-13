@@ -46,6 +46,30 @@
 //! busiest month. [`weekday_counts`] counts by weekday over the year in view,
 //! from the day counts already read, so they need no statement of their own
 //! and agree with the heatmap (provisional).
+//!
+//! # Inferred dates (issue #336)
+//!
+//! Text that reads as a date ([`PropertyKind::TextDate`]) and integer years
+//! ([`PropertyKind::YearInteger`]) are read for viewing and marked inferred
+//! (ADR-0026). The engine cannot group or filter them as dates, so
+//! [`inferred_statement`] counts the nodes per value, grouped in the engine,
+//! at most [`INFERRED_LIMIT`] values, the commonest first; the core reads the
+//! values ([`inferred_counts`]) and the charts take the same day counts as for
+//! real dates ([`day_counts_from`]). The formats read are provisional and are
+//! exactly what the profiler counts as a text date
+//! ([`crate::catalog::reads_as_date`]): `YYYY-MM-DD`, or an ISO date-time
+//! with `T` or a space, optional seconds and fraction, `Z` or an offset, and
+//! an optional `[Zone]`. The day is the date part, its day on its own clock.
+//! The date must exist. A year is an integer from 1000 to 2100
+//! ([`parse_year`]); it has no day, so a year property shows the Year grain
+//! only. Everything else is listed as not read ([`Unparsed`]).
+//!
+//! # Sparkline (issue #336)
+//!
+//! For the selected node, a relationship property over time:
+//! [`spark_series`] finds the relationship types with a real date and a
+//! number, and [`spark_statement`] reads the node's relationships of the
+//! first, at most [`SPARK_LIMIT`], oldest first.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -54,9 +78,11 @@ use std::time::SystemTime;
 use chrono::{Datelike, NaiveDate};
 
 use super::filter::{CompiledFilter, DateRange, Filter, FilterError, Grain, Output, compile};
-use super::profile::{PropertyKind, TypeProfile};
-use crate::catalog::Owner;
+use super::profile::{PropertyKind, TypeProfile, YEAR_RANGE};
+use crate::catalog::{Catalog, Owner, base_types, reads_as_date};
+use crate::query::param_row;
 use crate::result::{Date, DateTime, LocalDateTime, LocalTime, Value, group_thousands};
+use crate::session::Params;
 
 /// Midnight, the time of every bound the lens writes.
 const MIDNIGHT: LocalTime = LocalTime {
@@ -211,9 +237,29 @@ impl TimeProperty {
             PropertyKind::Date => "DATE",
             PropertyKind::DateTime { zoned: true } => "ZONED DATETIME",
             PropertyKind::DateTime { zoned: false } => "LOCAL DATETIME",
+            PropertyKind::TextDate { .. } => "TEXT · inferred",
+            PropertyKind::YearInteger => "INTEGER YEAR · inferred",
             _ => "",
         }
     }
+
+    /// Whether the lens reads the dates from text or from integer years
+    /// (issue #336): shown for viewing, never filtered in the engine.
+    pub fn is_inferred(&self) -> bool {
+        is_inferred_kind(&self.kind)
+    }
+
+    /// Whether the property holds integer years, which have no day.
+    pub fn is_year(&self) -> bool {
+        self.kind == PropertyKind::YearInteger
+    }
+}
+
+fn is_inferred_kind(kind: &PropertyKind) -> bool {
+    matches!(
+        kind,
+        PropertyKind::TextDate { .. } | PropertyKind::YearInteger
+    )
 }
 
 /// Every date and date-time property of every label the profiler found
@@ -237,6 +283,56 @@ pub fn time_properties(profile: &TypeProfile, label: Option<&str>) -> Vec<TimePr
         .partition(|p| label.is_some_and(|l| p.label == l));
     first.extend(rest);
     first
+}
+
+/// What the Time lens's picker lists (issue #336): every property of
+/// [`time_properties`], and the text dates and integer years of every label
+/// ([`PropertyKind::TextDate`], [`PropertyKind::YearInteger`]), each label's
+/// real dates before its inferred ones, the labels in the profile's order,
+/// those of `label` first. [`time_properties`] itself keeps only real dates,
+/// because the filter bar's date control filters in the engine.
+pub fn lens_properties(profile: &TypeProfile, label: Option<&str>) -> Vec<TimeProperty> {
+    let candidates: Vec<TimeProperty> = profile
+        .properties
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                PropertyKind::Date
+                    | PropertyKind::DateTime { .. }
+                    | PropertyKind::TextDate { .. }
+                    | PropertyKind::YearInteger
+            )
+        })
+        .filter_map(|p| match &p.owner {
+            Owner::Label(l) => Some(TimeProperty {
+                label: l.clone(),
+                property: p.property.clone(),
+                kind: p.kind.clone(),
+            }),
+            Owner::RelationshipType(_) => None,
+        })
+        .collect();
+    let mut labels: Vec<&str> = Vec::new();
+    for p in &candidates {
+        if !labels.contains(&p.label.as_str()) {
+            labels.push(&p.label);
+        }
+    }
+    if let Some(at) = label.and_then(|l| labels.iter().position(|x| *x == l)) {
+        let first = labels.remove(at);
+        labels.insert(0, first);
+    }
+    let mut out = Vec::with_capacity(candidates.len());
+    for l in labels {
+        let (inferred, real): (Vec<&TimeProperty>, Vec<&TimeProperty>) = candidates
+            .iter()
+            .filter(|p| p.label == l)
+            .partition(|p| p.is_inferred());
+        out.extend(real.into_iter().cloned());
+        out.extend(inferred.into_iter().cloned());
+    }
+    out
 }
 
 /// The filter the lens counts over: the frame's filter when it is on the
@@ -675,6 +771,9 @@ pub enum Ask {
     /// The months with data over the whole range, for the all-months chart
     /// and the gaps.
     Months { property: TimeProperty },
+    /// Every value of an inferred property, counted (issue #336): the years,
+    /// the days and the months all come from this one read.
+    Inferred { property: TimeProperty },
 }
 
 impl Ask {
@@ -686,6 +785,7 @@ impl Ask {
                 year_statement(filter, &property.property, &property.kind, *year)
             }
             Self::Months { property } => months_statement(filter, &property.property),
+            Self::Inferred { property } => inferred_statement(filter, &property.property),
         }
     }
 }
@@ -703,6 +803,8 @@ pub struct TimeLensState {
     days: HashMap<(String, i32), Arc<DayCounts>>,
     /// The months with data per property, oldest first.
     months: HashMap<String, Arc<Vec<MonthCount>>>,
+    /// The values of inferred properties, read and counted (issue #336).
+    inferred: HashMap<String, Arc<InferredCounts>>,
     /// A count that failed, and why, so it is not asked for again until the
     /// basis changes.
     failed: Option<(Ask, String)>,
@@ -713,12 +815,22 @@ impl TimeLensState {
         Self::default()
     }
 
-    /// Shows `property`, from its latest year with data.
+    /// Shows `property`, from its latest year with data. Integer years have
+    /// no day, so a year property shows the Year grain.
     pub fn set_property(&mut self, property: TimeProperty) {
         if self.property.as_ref() != Some(&property) {
+            if property.is_year() {
+                self.grain = TimeGrain::Year;
+            }
             self.property = Some(property);
             self.year = None;
         }
+    }
+
+    /// The counts read for the inferred property shown, once read.
+    pub fn inferred(&self) -> Option<&Arc<InferredCounts>> {
+        let property = self.property.as_ref().filter(|p| p.is_inferred())?;
+        self.inferred.get(&property.name())
     }
 
     /// Keeps the counts when `basis` is the one they were made over, else
@@ -731,6 +843,7 @@ impl TimeLensState {
         self.years.clear();
         self.days.clear();
         self.months.clear();
+        self.inferred.clear();
         self.failed = None;
         true
     }
@@ -771,9 +884,17 @@ impl TimeLensState {
     /// then the days of the year shown, unless the grain is Year, then the
     /// months of the whole range. Nothing more once the years are read and
     /// there are none. A count that failed is not asked for again.
+    ///
+    /// An inferred property needs one read only, [`Ask::Inferred`]: its
+    /// years, days and months all come from it.
     pub fn next_ask(&self) -> Option<Ask> {
         let property = self.property.clone()?;
-        let ask = if self.years().is_none() {
+        let ask = if property.is_inferred() {
+            if self.inferred.contains_key(&property.name()) {
+                return None;
+            }
+            Ask::Inferred { property }
+        } else if self.years().is_none() {
             Ask::Years { property }
         } else {
             let year = self.year_shown()?;
@@ -806,7 +927,31 @@ impl TimeLensState {
                 self.months
                     .insert(property.name(), Arc::new(month_counts(rows)));
             }
+            Ask::Inferred { property } => self.store_inferred(property, rows),
         }
+    }
+
+    /// Keeps the counts of an inferred property and, from them, its years,
+    /// the days of every year from the first to the last with data (only
+    /// those with data when that is more than [`YEAR_LIMIT`] years), and its
+    /// months, so the charts read them as they read real dates. Integer
+    /// years have no days and no months.
+    fn store_inferred(&mut self, property: &TimeProperty, rows: &[Vec<Value>]) {
+        let name = property.name();
+        let counts = inferred_counts(rows, &property.kind);
+        self.years
+            .insert(name.clone(), Arc::new(counts.years.clone()));
+        if !property.is_year() {
+            for (year, _) in year_bars(&counts.years) {
+                self.days.insert(
+                    (name.clone(), year),
+                    Arc::new(day_counts_from(&counts, year)),
+                );
+            }
+            self.months
+                .insert(name.clone(), Arc::new(inferred_months(&counts)));
+        }
+        self.inferred.insert(name, Arc::new(counts));
     }
 
     /// Records that `ask` failed.
@@ -1118,6 +1263,450 @@ pub fn gap_words(g: &Gap) -> String {
         format!("{} a month before and {} after", n(g.before), n(g.after))
     };
     format!("{what} {}, against {context}", gap_months_words(g))
+}
+
+/// At most this many distinct values of an inferred property are read: the
+/// commonest first. A display limit, said in words when it applies
+/// ([`INFERRED_CUT`]); the statement timeout bounds the work (ADR-0048).
+pub const INFERRED_LIMIT: usize = 10_000;
+
+/// What the lens says when [`INFERRED_LIMIT`] values came back.
+pub const INFERRED_CUT: &str = "Read from the 10,000 commonest values; rarer values are not shown.";
+
+/// The note beside an inferred property.
+pub const INFERRED_NOTE: &str = "Inferred: these dates are read from the stored values for viewing. \
+     They cannot be filtered in the engine until they are converted to dates, which edit mode \
+     will offer (M4).";
+
+/// What a click or a drag on the days of an inferred property says.
+pub const INFERRED_NO_SELECTION: &str =
+    "Inferred dates cannot be selected: the engine cannot filter them as dates.";
+
+/// Why the right panel offers no date picker for an inferred property.
+pub const INFERRED_NO_PICKER: &str = "The date picker sets a filter the engine runs, and inferred \
+     dates cannot be filtered there.";
+
+/// Why Day, Week and Month are off for integer years.
+pub const YEAR_ONLY: &str = "A year has no day: only the Year grain is shown.";
+
+/// The most samples [`Unparsed`] keeps.
+pub const UNPARSED_SAMPLES: usize = 5;
+
+/// The day `text` holds, read as the profiler reads a text date
+/// ([`crate::catalog::reads_as_date`]): `YYYY-MM-DD`, or an ISO date-time with
+/// `T` or a space, optional seconds, fraction, `Z`, offset and `[Zone]`. The
+/// day is the date part, its day on its own clock. `None` for anything else,
+/// and for a date that does not exist (provisional, issue #336).
+pub fn parse_text_date(text: &str) -> Option<Date> {
+    if !reads_as_date(text) {
+        return None;
+    }
+    // `reads_as_date` checked that the first ten bytes are `DDDD-DD-DD`.
+    Some(Date {
+        year: text.get(0..4)?.parse().ok()?,
+        month: text.get(5..7)?.parse().ok()?,
+        day: text.get(8..10)?.parse().ok()?,
+    })
+}
+
+/// The year an integer holds: one from 1000 to 2100, the profiler's rule for
+/// a year ([`YEAR_RANGE`]). `None` for anything else.
+pub fn parse_year(value: &Value) -> Option<i32> {
+    match value {
+        Value::Integer(n) if YEAR_RANGE.contains(n) => i32::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+/// The statement that counts `filter`'s nodes per value of the inferred
+/// `property`: [`Output::CountsByProperty`], grouped in the engine, the
+/// commonest first, at most [`INFERRED_LIMIT`] values, every value a
+/// parameter. The filter's date range is left out, as for real dates.
+pub fn inferred_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
+    let mut filter = filter.clone();
+    filter.dates = None;
+    compile(
+        &filter,
+        &Output::CountsByProperty {
+            property: property.to_owned(),
+            limit: INFERRED_LIMIT,
+        },
+    )
+}
+
+/// The statement the lens runs for `property` with `grain` and the year
+/// shown, over the lens's filter ([`lens_filter`]): for an inferred property
+/// [`inferred_statement`]; else the count per year with the Year grain or
+/// while no year is known, and the count per day of the year shown otherwise.
+pub fn lens_statement(
+    filter: &Filter,
+    property: &TimeProperty,
+    grain: TimeGrain,
+    year: Option<i32>,
+) -> Result<CompiledFilter, FilterError> {
+    if property.is_inferred() {
+        return inferred_statement(filter, &property.property);
+    }
+    match (grain, year) {
+        (TimeGrain::Year, _) | (_, None) => years_statement(filter, &property.property),
+        (_, Some(year)) => year_statement(filter, &property.property, &property.kind, year),
+    }
+}
+
+/// The values of an inferred property that were not read as a date or a
+/// year.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Unparsed {
+    /// How many nodes hold one.
+    pub count: u64,
+    /// How many distinct values.
+    pub values: u64,
+    /// At most [`UNPARSED_SAMPLES`] distinct values, the commonest first.
+    pub samples: Vec<String>,
+}
+
+/// What the lens read from an inferred property's values.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InferredCounts {
+    /// The nodes per day; empty for integer years.
+    pub days: BTreeMap<Date, u64>,
+    /// The nodes per year, oldest first.
+    pub years: Vec<(i32, u64)>,
+    pub unparsed: Unparsed,
+    /// [`INFERRED_LIMIT`] values came back, so rarer ones may be missing.
+    pub cut: bool,
+}
+
+impl InferredCounts {
+    /// Every node whose value was read.
+    pub fn total(&self) -> u64 {
+        self.years.iter().map(|(_, c)| c).sum()
+    }
+}
+
+/// Reads the rows of [`inferred_statement`], a value and a count each, as
+/// `kind` says: text dates by [`parse_text_date`], years by [`parse_year`].
+/// A null value (nodes without the property) is skipped; any other value
+/// that does not read is counted in [`Unparsed`].
+pub fn inferred_counts(rows: &[Vec<Value>], kind: &PropertyKind) -> InferredCounts {
+    let mut days: BTreeMap<Date, u64> = BTreeMap::new();
+    let mut years: BTreeMap<i32, u64> = BTreeMap::new();
+    let mut unparsed = Unparsed::default();
+    let mut samples: Vec<(String, u64)> = Vec::new();
+    for row in rows {
+        let (Some(value), Some(Value::Integer(count))) = (row.first(), row.get(1)) else {
+            continue;
+        };
+        let Ok(count) = u64::try_from(*count) else {
+            continue;
+        };
+        if *value == Value::Null {
+            continue;
+        }
+        let read = match kind {
+            PropertyKind::YearInteger => parse_year(value).map(|y| (None, y)),
+            _ => match value {
+                Value::String(text) => parse_text_date(text)
+                    .and_then(|d| i32::try_from(d.year).ok().map(|y| (Some(d), y))),
+                _ => None,
+            },
+        };
+        match read {
+            Some((day, year)) => {
+                if let Some(day) = day {
+                    *days.entry(day).or_default() += count;
+                }
+                *years.entry(year).or_default() += count;
+            }
+            None => {
+                unparsed.count += count;
+                unparsed.values += 1;
+                let text = match value {
+                    Value::String(text) => text.clone(),
+                    other => param_row("", other).text,
+                };
+                samples.push((text, count));
+            }
+        }
+    }
+    // Stable: values of equal count keep the engine's order.
+    samples.sort_by_key(|a| std::cmp::Reverse(a.1));
+    unparsed.samples = samples
+        .into_iter()
+        .take(UNPARSED_SAMPLES)
+        .map(|(text, _)| text)
+        .collect();
+    InferredCounts {
+        days,
+        years: years.into_iter().collect(),
+        unparsed,
+        cut: rows.len() >= INFERRED_LIMIT,
+    }
+}
+
+/// The day counts of `year` from an inferred property's counts, for the
+/// heatmap, the bars and the weekdays.
+pub fn day_counts_from(inferred: &InferredCounts, year: i32) -> DayCounts {
+    DayCounts {
+        year,
+        by_day: inferred
+            .days
+            .iter()
+            .filter(|(day, _)| day.year == i64::from(year))
+            .map(|(day, count)| (*day, *count))
+            .collect(),
+    }
+}
+
+/// The months with data of an inferred property, oldest first, for the
+/// all-months chart and the gaps.
+pub fn inferred_months(inferred: &InferredCounts) -> Vec<MonthCount> {
+    let mut by_month: BTreeMap<(i32, u8), u64> = BTreeMap::new();
+    for (day, count) in &inferred.days {
+        if let Ok(year) = i32::try_from(day.year) {
+            *by_month.entry((year, day.month)).or_default() += count;
+        }
+    }
+    by_month
+        .into_iter()
+        .map(|((year, month), count)| MonthCount { year, month, count })
+        .collect()
+}
+
+/// One value as the callout lists it: in quotes, the empty string as
+/// `(empty text)`.
+fn sample_words(text: &str) -> String {
+    if text.is_empty() {
+        "(empty text)".to_owned()
+    } else {
+        format!("‘{text}’")
+    }
+}
+
+/// The values not read, in words: `6 nodes hold a value that was not read:
+/// (empty text), ‘2023-02-29’, … and 1 more value`, or `Every value was
+/// read.`
+pub fn unparsed_words(u: &Unparsed) -> String {
+    if u.count == 0 {
+        return "Every value was read.".to_owned();
+    }
+    let n = |c: u64| group_thousands(usize::try_from(c).unwrap_or(usize::MAX));
+    let who = if u.count == 1 {
+        "1 node holds a value".to_owned()
+    } else if u.values == 1 {
+        format!("{} nodes hold a value", n(u.count))
+    } else {
+        format!("{} nodes hold {} values", n(u.count), n(u.values))
+    };
+    let samples: Vec<String> = u.samples.iter().map(|s| sample_words(s)).collect();
+    let more = u.values.saturating_sub(u.samples.len() as u64);
+    let more = match more {
+        0 => String::new(),
+        1 => " and 1 more value".to_owned(),
+        m => format!(" and {} more values", n(m)),
+    };
+    let verb = if u.values == 1 { "was" } else { "were" };
+    format!("{who} that {verb} not read: {}{more}", samples.join(", "))
+}
+
+/// Whether the lens offers `grain` for a property of `kind`: integer years
+/// only the Year grain, everything else every grain.
+pub fn grain_offered(kind: &PropertyKind, grain: TimeGrain) -> bool {
+    *kind != PropertyKind::YearInteger || grain == TimeGrain::Year
+}
+
+/// A relationship property over time: a relationship type with a real date
+/// and a number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SparkSeries {
+    pub relationship_type: String,
+    pub date_property: String,
+    pub value_property: String,
+}
+
+/// At most this many relationships are read for the sparkline. A display
+/// limit: the words say how many are drawn.
+pub const SPARK_LIMIT: usize = 500;
+
+/// The relationship types that can draw a sparkline, in the catalog's order:
+/// each with a date or date-time property the profiler found
+/// ([`TypeProfile::dates`]) and a property whose every value is an integer or
+/// a float in the catalog. One series per type, its first date and its first
+/// number (provisional: the lens draws the first series; a picker is later).
+pub fn spark_series(profile: &TypeProfile, catalog: &Catalog) -> Vec<SparkSeries> {
+    catalog
+        .relationship_types
+        .iter()
+        .filter_map(|t| {
+            let owner = Owner::RelationshipType(t.name.clone());
+            let date = profile.dates().find(|p| p.owner == owner)?;
+            let value = t.properties.iter().find(|p| {
+                let types = base_types(&p.types);
+                p.name != date.property
+                    && !types.is_empty()
+                    && types.iter().all(|t| matches!(*t, "INTEGER" | "FLOAT"))
+            })?;
+            Some(SparkSeries {
+                relationship_type: t.name.clone(),
+                date_property: date.property.clone(),
+                value_property: value.name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The sparkline's statement: the node's relationships of the series' type,
+/// either way, that have both properties, oldest first, at most `$limit`.
+/// Every value is a parameter; a type cannot be one in a pattern, so it is
+/// compared with `type(r)`.
+pub const SPARK_STATEMENT: &str = "MATCH (n)-[r]-() WHERE id(n) = $id AND type(r) = $type \
+     WITH DISTINCT r \
+     WHERE r[$date] IS NOT NULL AND r[$value] IS NOT NULL \
+     RETURN r[$date] AS at, r[$value] AS value ORDER BY at LIMIT $limit";
+
+/// [`SPARK_STATEMENT`] and its parameters for node `node_id`.
+pub fn spark_statement(node_id: i64, series: &SparkSeries) -> (String, Params) {
+    let mut params = Params::new();
+    params.insert("id".into(), Value::Integer(node_id));
+    params.insert(
+        "type".into(),
+        Value::String(series.relationship_type.clone()),
+    );
+    params.insert("date".into(), Value::String(series.date_property.clone()));
+    params.insert("value".into(), Value::String(series.value_property.clone()));
+    params.insert("limit".into(), Value::Integer(SPARK_LIMIT as i64));
+    (SPARK_STATEMENT.to_owned(), params)
+}
+
+/// The points of the sparkline from the rows of [`spark_statement`]: the day
+/// (a date-time's day on its own clock) and the number, oldest first. Rows
+/// that are not a date and a number are dropped.
+pub fn spark_points(rows: &[Vec<Value>]) -> Vec<(Date, f64)> {
+    let mut points: Vec<(Date, f64)> = rows
+        .iter()
+        .filter_map(|row| {
+            let day = value_day(row.first()?)?;
+            let value = match row.get(1)? {
+                Value::Integer(n) => *n as f64,
+                Value::Float(f) if f.is_finite() => *f,
+                _ => return None,
+            };
+            Some((day, value))
+        })
+        .collect();
+    points.sort_by_key(|a| a.0);
+    points
+}
+
+/// Where each point goes in a box from 0 to 1 each way: across by its day,
+/// up by its value. All on one day sit in the middle across; all of one
+/// value in the middle up.
+pub fn spark_positions(points: &[(Date, f64)]) -> Vec<(f64, f64)> {
+    let days: Vec<Option<i64>> = points
+        .iter()
+        .map(|(d, _)| to_naive(*d).map(|n| i64::from(n.num_days_from_ce())))
+        .collect();
+    let known: Vec<i64> = days.iter().flatten().copied().collect();
+    let (first, last) = (
+        known.iter().min().copied().unwrap_or(0),
+        known.iter().max().copied().unwrap_or(0),
+    );
+    let (lo, hi) = points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
+            (lo.min(*v), hi.max(*v))
+        });
+    points
+        .iter()
+        .zip(days)
+        .map(|((_, v), day)| {
+            let x = match day {
+                Some(day) if last > first => (day - first) as f64 / (last - first) as f64,
+                _ => 0.5,
+            };
+            let y = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
+            (x, y)
+        })
+        .collect()
+}
+
+/// A day without its weekday: `2 Jan 1990`.
+fn short_day(day: Date) -> String {
+    format!("{} {} {}", day.day, month_name(day.month), day.year)
+}
+
+/// A number as the sparkline's words show it: with one decimal when any of
+/// the series' values has a fraction.
+fn spark_number(value: f64, decimals: bool) -> String {
+    if decimals {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+/// What the sparkline says under it: `14 ROAD relationships · 2 Jan 1990 to
+/// 13 Mar 2014 · km 5.0 to 402.3`. With [`SPARK_LIMIT`] points it says only
+/// that many are drawn.
+pub fn spark_words(points: &[(Date, f64)], series: &SparkSeries) -> String {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return spark_none_words(series);
+    };
+    let n = points.len();
+    let count = if n == 1 {
+        format!("1 {} relationship", series.relationship_type)
+    } else if n >= SPARK_LIMIT {
+        format!(
+            "The first {} {} relationships",
+            group_thousands(n),
+            series.relationship_type
+        )
+    } else {
+        format!(
+            "{} {} relationships",
+            group_thousands(n),
+            series.relationship_type
+        )
+    };
+    let span = if first.0 == last.0 {
+        short_day(first.0)
+    } else {
+        format!("{} to {}", short_day(first.0), short_day(last.0))
+    };
+    let decimals = points.iter().any(|(_, v)| v.fract() != 0.0);
+    let (lo, hi) = points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
+            (lo.min(*v), hi.max(*v))
+        });
+    let values = if lo == hi {
+        format!("{} {}", series.value_property, spark_number(lo, decimals))
+    } else {
+        format!(
+            "{} {} to {}",
+            series.value_property,
+            spark_number(lo, decimals),
+            spark_number(hi, decimals)
+        )
+    };
+    format!("{count} · {span} · {values}")
+}
+
+/// What the sparkline says when the node has none of the series'
+/// relationships: `This node has no ROAD with opened and km`.
+pub fn spark_none_words(series: &SparkSeries) -> String {
+    format!(
+        "This node has no {} with {} and {}",
+        series.relationship_type, series.date_property, series.value_property
+    )
+}
+
+/// The sparkline's caption: `ROAD km over opened`.
+pub fn spark_caption(series: &SparkSeries) -> String {
+    format!(
+        "{} {} over {}",
+        series.relationship_type, series.value_property, series.date_property
+    )
 }
 
 #[cfg(test)]
