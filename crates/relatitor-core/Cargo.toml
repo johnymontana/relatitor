@@ -31,15 +31,44 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a float written to JSON reads back as the same float.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
+# The guard that ends a `relate` child when the app dies, and the clean stop by a
+# system call (issue #358, ADR-0046). Unix: the parent-death signal on Linux, the
+# kqueue watchdog on macOS, SIGTERM by `kill(2)`. Already in the lock file through
+# other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows: the Job Object that ends every child with the app, and Ctrl+Break to the
+# child's own process group for a clean stop. Already in the lock file through
+# other crates.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+] }
+
 [dev-dependencies]
 tempfile = "3"
 
 # A stand-in for the `relate` CLI, built by cargo for tests/cli.rs, so the runner
 # and supervisor are tested in CI on every platform with no `relate` installed. A
-# target, not a dependency. Std, serde_json and nothing else; it opens no socket.
+# target, not a dependency. Std, serde_json, and libc or windows for its signal
+# handler; it opens no socket.
 [[bin]]
 name = "relatitor-relate-stub"
 path = "tests/stub/relate_stub.rs"
+test = false
+doc = false
+bench = false
+
+# A parent for the stub that tests/cli_orphans.rs kills, to see that the stub ends
+# with it (issue #358). It starts the stub through `Supervisor::start` and sleeps.
+[[bin]]
+name = "relatitor-supervisor-helper"
+path = "tests/stub/supervisor_helper.rs"
 test = false
 doc = false
 bench = false

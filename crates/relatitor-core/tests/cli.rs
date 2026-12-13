@@ -444,9 +444,10 @@ fn the_supervisor_stops_a_child_when_asked() {
     assert!(!supervisor.is_running(id));
     assert_eq!(supervisor.stop(id, Duration::ZERO), None);
     assert!(stub.heartbeat_stops());
-    // On Unix the stop is graceful: the stub ends on SIGTERM, not on a kill.
+    // On Unix the stop is graceful: the stub catches SIGTERM and exits with code 0,
+    // rather than being killed. tests/cli_orphans.rs covers the clean stop.
     #[cfg(unix)]
-    assert_eq!(exit.signal, Some(15), "{exit:?}");
+    assert_eq!((exit.code, exit.signal), (Some(0), None), "{exit:?}");
     #[cfg(not(unix))]
     let _ = exit;
 

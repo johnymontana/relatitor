@@ -13,7 +13,8 @@ use super::command::{CliCommand, Redactor};
 use super::process::{spawn, stop_children};
 use super::runner::CliError;
 
-/// How long children get to end on SIGTERM when the supervisor is dropped.
+/// How long children get to end cleanly (SIGTERM on Unix, Ctrl+Break on Windows
+/// where the console is shared) when the supervisor is dropped.
 pub const SHORT_GRACE: Duration = Duration::from_secs(2);
 
 /// How many output lines are kept per child; older lines are dropped.
@@ -60,12 +61,14 @@ struct Supervised {
 
 /// Owns every child it started. It stops them when asked, at quit with
 /// [`Supervisor::stop_all`], and when it is dropped, so a child never outlives
-/// it while the app runs. A stop is graceful where the platform allows: SIGTERM
-/// on Unix, then a kill after the grace period; on Windows a kill at once.
+/// it while the app runs. A stop is graceful where the platform allows, then a
+/// kill after the grace period: SIGTERM on Unix; Ctrl+Break on Windows when the
+/// app's console is shared, otherwise a kill at once.
 ///
-/// An app that crashes does not drop its supervisor; ending children then would
-/// need a Job Object on Windows or a parent-death watch on Unix, which are not
-/// built.
+/// An app that crashes or is killed does not drop its supervisor. Its children
+/// still end with it (issue #358): on Linux by the parent-death signal (SIGTERM),
+/// on macOS by a watchdog process (SIGTERM, then SIGKILL after two seconds), on
+/// Windows by the Job Object every child is put in (`TerminateProcess`).
 #[derive(Default)]
 pub struct Supervisor {
     children: Mutex<Vec<Supervised>>,
@@ -82,7 +85,7 @@ impl Supervisor {
     /// [`Supervisor::take_output_lines`].
     pub fn start(&self, program: &Path, command: &CliCommand) -> Result<ChildId, CliError> {
         let redactor = command.redactor();
-        let mut child = spawn(&mut command.to_std(program))
+        let mut child = spawn(command.to_std(program))
             .map_err(|err| CliError::Spawn(redactor.redact(&err.to_string())))?;
         let id = ChildId(self.next_id.fetch_add(1, Ordering::Relaxed));
         log::debug!(
@@ -125,7 +128,7 @@ impl Supervisor {
         lines.drain(..).collect()
     }
 
-    /// Stops child `id`, giving it up to `grace` to end on SIGTERM, and reaps it.
+    /// Stops child `id`, giving it up to `grace` to end cleanly, and reaps it.
     /// `None` when the supervisor holds no such child.
     pub fn stop(&self, id: ChildId, grace: Duration) -> Option<ExitInfo> {
         let supervised = {
@@ -139,8 +142,8 @@ impl Supervisor {
         Some(ExitInfo::from_status(status))
     }
 
-    /// Stops every child, all at once, giving them up to `grace` in all to end on
-    /// SIGTERM, and reaps them. For the app's quit path.
+    /// Stops every child, all at once, giving them up to `grace` in all to end
+    /// cleanly, and reaps them. For the app's quit path.
     pub fn stop_all(&self, grace: Duration) {
         let supervised: Vec<Supervised> = self.lock().drain(..).collect();
         if supervised.is_empty() {
