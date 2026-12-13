@@ -19,8 +19,11 @@
 //! - [`graph`]: what the Graph and Table lenses read (issue #337): a bounded
 //!   sample of nodes with the relationships among them, pages of nodes, and
 //!   the count for the cap words.
+//! - [`time`]: the Time lens (issue #43): the per-year and per-day counts,
+//!   regrouped by week and month, the year heatmap and its bands, and the
+//!   date range a selected day sets.
 //!
-//! Each lens's state comes later.
+//! The other lenses' state comes later.
 
 pub mod document;
 pub mod filter;
@@ -28,6 +31,7 @@ pub mod frame;
 pub mod graph;
 pub mod profile;
 pub mod state;
+pub mod time;
 
 #[cfg(test)]
 mod document_tests;

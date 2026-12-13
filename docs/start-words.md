@@ -70,6 +70,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `filter-text:<property>:<text>` keeps the nodes whose property contains the text, for checking the chips; it needs a label first
 - `show-cypher` shows the Explore tab, opens Show Cypher and prints `relatitor: start: show cypher: ` and the statement's first line with its number of parameters, or why there is none
 - `lens-select:<n>` waits until the Graph or Table lens showing has read, then selects its `n`-th node, from 0 (the sample's order, or the page's row), as a click on it does (issue #337)
+- `time-property:<Label>.<property>`, `time-year:<yyyy>`, `time-grain:<day|week|month|year>` and `time-select:<yyyy-mm-dd>[:<yyyy-mm-dd>]` drive the Time lens: the date property (which sets the filter's label when it differs), the year, the grain, and the day or days selected, which set the shared date filter as a click or a drag does; each waits for the data to be checked, and `time-select` and `time-year` print `relatitor: start: time: ` with the year shown, its count and the busiest day once the counts are read (issue #43)
 
 ## Operate
 

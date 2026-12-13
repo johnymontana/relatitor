@@ -29,7 +29,8 @@
 //! first line and how many parameters it has (issue #42). `scroll:` scrolls
 //! the tab showing until one of its panels is in view, once the panels have
 //! their content, so a capture can see panels below the fold (issue #392).
-//! On macOS
+//! `time-property:`, `time-year:`, `time-grain:` and `time-select:` drive the
+//! Time lens (issue #43). On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
@@ -790,6 +791,65 @@ async fn run_word(
             let id = shell.open_showing().ok_or(NO_DATABASE)?;
             shell.set_explore_text(id, property, text, cx)
         }),
+        StartWord::TimeProperty(name) => {
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            let checked = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.explore_profile_settled(id))
+            })
+            .await;
+            if !checked {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.set_time_property_named(id, name, cx)
+            })
+        }
+        StartWord::TimeYear(year) => {
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.set_time_year(id, *year, cx);
+                Ok(())
+            });
+            if matches!(outcome, Outcome::Done) {
+                print_time(this, cx).await
+            } else {
+                outcome
+            }
+        }
+        StartWord::TimeGrain(grain) => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.set_time_grain(id, *grain, cx);
+            Ok(())
+        }),
+        StartWord::TimeSelect { from, to } => {
+            // The lens settles its property once it has drawn.
+            let ready = until(this, cx, |shell, _, _| {
+                shell.open_showing().is_none_or(|id| {
+                    shell
+                        .time_lens(id)
+                        .is_some_and(|lens| lens.state.property.is_some())
+                })
+            })
+            .await;
+            if !ready {
+                return Outcome::Skipped("the Time lens shows no date property");
+            }
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.time_select_days(id, *from, *to, cx)
+            });
+            if matches!(outcome, Outcome::Done) {
+                print_time(this, cx).await
+            } else {
+                outcome
+            }
+        }
         StartWord::ShowCypher => {
             let shown = show_explore(this, cx).await;
             if !matches!(shown, Outcome::Done) {
@@ -981,6 +1041,23 @@ async fn show_explore(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> 
 
 /// Why a word that needs a database did nothing.
 const NO_DATABASE: &str = "no database is open and showing";
+
+/// Waits for the Time lens's counts and prints what it shows.
+async fn print_time(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
+    let mut words = None;
+    let read = until(this, cx, |shell, _, _| {
+        let Some(id) = shell.open_showing() else {
+            return true;
+        };
+        words = shell.time_status_words(id);
+        words.is_some()
+    })
+    .await;
+    if let Some(words) = words {
+        eprintln!("relatitor: start: time: {words}");
+    }
+    read.into()
+}
 
 /// Runs `step` on the shell now: done, or skipped with its reason.
 fn update(

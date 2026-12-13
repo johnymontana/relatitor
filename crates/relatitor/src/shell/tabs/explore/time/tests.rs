@@ -1,0 +1,455 @@
+//! The Time lens, headless (issue #43). No graph surface is made
+//! (`SurfacePolicy::Never`), so these run on every platform in CI.
+//!
+//! The fixture tests open a copy of the `typed` fixture in a temporary
+//! folder. A missing fixture skips with a message unless
+//! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::explore::PropertyKind;
+use relatitor_core::explore::time::{TimeGrain, Weekday, day_range};
+use relatitor_core::result::{Date, Value};
+use relatitor_core::settings::{Lens, ThemeChoice};
+use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+
+use super::bars::bar_selector;
+use super::heatmap::{band_colour, cell_colour, cell_selector, selected_selector};
+use crate::query_runner::POLL_INTERVAL;
+use crate::shell::{Shell, SurfacePolicy, key_bindings};
+use crate::theme::{self, Theme};
+use crate::ui;
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn d(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+/// The relative luminance of a colour, as WCAG defines it.
+fn luminance(c: gpui::Rgba) -> f32 {
+    let channel = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+/// Acceptance 4: the four bands are `h1` to `h4` in both themes, the empty
+/// step is `h0`, and the strong end is the one furthest from the canvas, so
+/// the scale runs dark to light in the dark theme and light to dark in the
+/// light one.
+#[test]
+fn the_scale_reverses_between_themes() {
+    for theme in [Theme::dark(), Theme::light()] {
+        assert_eq!(
+            [0, 1, 2, 3].map(|b| band_colour(&theme, b)),
+            [theme.h1, theme.h2, theme.h3, theme.h4]
+        );
+        assert_eq!(cell_colour(&theme, None), theme.h0);
+        assert_eq!(cell_colour(&theme, Some(3)), theme.h4);
+        // Each band is further from the canvas than the one before.
+        let ground = luminance(theme.ground);
+        let distance: Vec<f32> = (0..4)
+            .map(|b| (luminance(band_colour(&theme, b)) - ground).abs())
+            .collect();
+        for pair in distance.windows(2) {
+            assert!(pair[0] < pair[1], "{:?}: {distance:?}", theme.appearance);
+        }
+    }
+    let lum = |theme: &Theme| [theme.h1, theme.h4].map(luminance);
+    let [dark_low, dark_high] = lum(&Theme::dark());
+    let [light_low, light_high] = lum(&Theme::light());
+    assert!(dark_low < dark_high, "dark runs from dark to light");
+    assert!(light_low > light_high, "light runs from light to dark");
+}
+
+fn open_shell(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A temporary folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_store(from: &Path, to: &Path) {
+    if from.is_file() {
+        std::fs::copy(from, to).expect("the file copies");
+        return;
+    }
+    std::fs::create_dir_all(to).expect("the folder is made");
+    for entry in std::fs::read_dir(from).expect("a readable folder") {
+        let entry = entry.expect("a folder entry");
+        copy_store(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+/// A copy of the `typed` fixture in a new temporary folder, or None, with a
+/// message, when it is not built.
+fn typed_copy() -> Option<(Scratch, PathBuf)> {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join("typed");
+    if !from.exists() {
+        let reason = "fixture `typed` has not been built; run scripts/build-fixtures.sh";
+        if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+            panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+        }
+        eprintln!("SKIPPED: {reason}");
+        return None;
+    }
+    // Tests run in parallel and the clock may not tell them apart.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-time-{}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let to = dir.join("typed");
+    copy_store(&from, &to);
+    Some((Scratch(dir), to))
+}
+
+/// Runs the app, advancing the test clock so the runners poll and redrawing
+/// so the lens prepares, until `done` holds. Fails after [`PATIENCE`].
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        if cx.update(|_, cx| done(shell.read(cx), cx)) {
+            return;
+        }
+        if started.elapsed() > PATIENCE {
+            panic!("{what} did not happen");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn selector(text: String) -> &'static str {
+    text.leak()
+}
+
+fn bounds(cx: &mut VisualTestContext, of: String) -> gpui::Bounds<gpui::Pixels> {
+    let name = selector(of);
+    cx.debug_bounds(name)
+        .unwrap_or_else(|| panic!("{name} is not drawn"))
+}
+
+fn drawn(cx: &mut VisualTestContext, of: String) -> bool {
+    cx.debug_bounds(selector(of)).is_some()
+}
+
+/// Opens the `typed` copy on the Time lens, filtered to `Event`, and waits
+/// until the days of `year` are read for `Event.on`.
+fn open_time(
+    shell: &Entity<Shell>,
+    path: &Path,
+    year: i32,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(path), cx);
+        s.select_tab(DatabaseTab::Explore, cx);
+        id
+    });
+    settle(shell, cx, "the open", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    settle(shell, cx, "the type profile", |s, _| {
+        s.explore_profile_settled(id)
+    });
+    shell.update(cx, |s, cx| {
+        s.set_explore_label(id, "Event", cx);
+        assert!(s.select_lens(id, Lens::Time, cx));
+    });
+    settle(shell, cx, "the property", |s, _| {
+        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+    });
+    shell.update(cx, |s, cx| {
+        s.set_time_property_named(id, "Event.on", cx)
+            .expect("Event.on is a date property");
+        s.set_time_year(id, year, cx);
+    });
+    settle(shell, cx, "the days", |s, cx| {
+        s.time_lens(id)
+            .is_some_and(|l| !l.is_busy(cx) && l.state.days().is_some_and(|days| days.year == year))
+    });
+    id
+}
+
+fn dates_of(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<(Value, Value)> {
+    shell.read_with(cx, |s, _| {
+        s.explore_frame(id)
+            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.dates.as_ref())
+            .map(|r| {
+                assert_eq!(r.property, "on");
+                (r.from.clone(), r.to.clone())
+            })
+    })
+}
+
+/// Acceptance 1 in the app: the years with data are 2024 and 2025, the
+/// latest shows first, and 2024's heatmap has no node from July to October.
+#[gpui::test]
+fn typed_shows_its_two_years_and_the_gap(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    let (years, total, gap, previous, next) = shell.read_with(cx, |s, _| {
+        let state = &s.time_lens(id).unwrap().state;
+        let days = state.days().unwrap();
+        let gap: u64 = days
+            .by_day
+            .iter()
+            .filter(|(d, _)| (7..=10).contains(&d.month))
+            .map(|(_, c)| c)
+            .sum();
+        (
+            state.years().unwrap().as_ref().clone(),
+            days.total(),
+            gap,
+            state.previous_year(),
+            state.next_year(),
+        )
+    });
+    assert_eq!(years, [(2024, 8), (2025, 12)]);
+    assert_eq!((total, gap), (8, 0));
+    assert_eq!((previous, next), (None, Some(2025)));
+    assert!(drawn(cx, "explore-time-heatmap".into()));
+    assert!(drawn(cx, "explore-time-legend".into()));
+    assert!(drawn(cx, "explore-time-busiest".into()));
+    assert!(drawn(cx, cell_selector(d(2024, 8, 15))));
+    // The status words a start word prints.
+    let words = shell.read_with(cx, |s, _| s.time_status_words(id)).unwrap();
+    assert_eq!(
+        words,
+        "Event.on in 2024: 8 nodes; Busiest day: Mon 1 Jan 2024, 1 node"
+    );
+    // The next year, by the stepper's control.
+    let at = bounds(cx, "explore-time-next".into()).center();
+    cx.simulate_click(at, Modifiers::none());
+    settle(&shell, cx, "the days of 2025", |s, cx| {
+        s.time_lens(id)
+            .is_some_and(|l| !l.is_busy(cx) && l.state.days().is_some_and(|d| d.year == 2025))
+    });
+    let total = shell.read_with(cx, |s, _| {
+        s.time_lens(id).unwrap().state.days().unwrap().total()
+    });
+    assert_eq!(total, 12);
+
+    // Another filter counts again: only the titles of January to June 2024
+    // hold "2024-0".
+    shell
+        .update(cx, |s, cx| s.set_explore_text(id, "title", "2024-0", cx))
+        .expect("a label is chosen");
+    settle(&shell, cx, "the counts for the new filter", |s, cx| {
+        s.time_lens(id).is_some_and(|l| {
+            !l.is_busy(cx) && l.state.years().is_some_and(|y| y.as_slice() == [(2024, 6)])
+        })
+    });
+}
+
+/// Clicking a day sets the shared date filter to that day, half-open, and
+/// marks the cell.
+#[gpui::test]
+fn clicking_a_day_sets_the_date_filter(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    let day = d(2024, 3, 1);
+    assert!(!drawn(cx, selected_selector(day)));
+    let at = bounds(cx, cell_selector(day)).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(day), Value::Date(d(2024, 3, 2))))
+    );
+    let expected = day_range("on", day, day, &PropertyKind::Date);
+    assert_eq!(dates_of(&shell, id, cx), Some((expected.from, expected.to)));
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn(cx, selected_selector(day)));
+    assert!(!drawn(cx, selected_selector(d(2024, 3, 2))));
+    // The filter bar shows it as a chip.
+    assert!(drawn(cx, "explore-chip-dates".into()));
+    // Setting the date range does not count again: the basis has no dates.
+    assert!(shell.read_with(cx, |s, cx| !s.time_lens(id).unwrap().is_busy(cx)));
+}
+
+/// Dragging across days selects them all.
+#[gpui::test]
+fn dragging_selects_a_range(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    let (start, end) = (d(2024, 5, 20), d(2024, 5, 3));
+    let from = bounds(cx, cell_selector(start)).center();
+    let to = bounds(cx, cell_selector(end)).center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    // While dragging, the days are drawn selected and nothing is set yet.
+    assert_eq!(dates_of(&shell, id, cx), None);
+    assert!(drawn(cx, selected_selector(d(2024, 5, 10))));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(end), Value::Date(d(2024, 5, 21))))
+    );
+    assert!(shell.read_with(cx, |s, _| s.time_lens(id).unwrap().dragging().is_none()));
+}
+
+/// Acceptance 3 in the app: another week start changes the row order.
+#[gpui::test]
+fn the_week_start_changes_the_row_order(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    // 1 January 2024 is a Monday and 7 January a Sunday.
+    let (monday, sunday) = (d(2024, 1, 1), d(2024, 1, 7));
+    for (first, monday_above) in [(Weekday::Monday, true), (Weekday::Sunday, false)] {
+        shell.update(cx, |s, cx| s.set_time_first_weekday(id, first, cx));
+        cx.run_until_parked();
+        let m = bounds(cx, cell_selector(monday)).origin.y;
+        let s = bounds(cx, cell_selector(sunday)).origin.y;
+        assert_eq!(m < s, monday_above, "{first:?}");
+    }
+}
+
+/// The Week, Month and Year grains draw bars, and clicking a month selects
+/// it.
+#[gpui::test]
+fn the_other_grains_draw_bars(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    for (grain, chart) in [
+        (TimeGrain::Week, "explore-time-bars-week"),
+        (TimeGrain::Month, "explore-time-bars-month"),
+        (TimeGrain::Year, "explore-time-bars-year"),
+    ] {
+        shell.update(cx, |s, cx| s.set_time_grain(id, grain, cx));
+        cx.run_until_parked();
+        assert!(drawn(cx, chart.into()), "{grain:?}");
+        assert!(!drawn(cx, "explore-time-heatmap".into()));
+    }
+    shell.update(cx, |s, cx| s.set_time_grain(id, TimeGrain::Month, cx));
+    cx.run_until_parked();
+    let at = bounds(cx, bar_selector("month", 2)).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(d(2024, 3, 1)), Value::Date(d(2024, 4, 1))))
+    );
+}
+
+/// With no label chosen the lens says why and shows no counts.
+#[gpui::test]
+fn no_label_shows_why(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(&path), cx);
+        s.select_tab(DatabaseTab::Explore, cx);
+        id
+    });
+    settle(&shell, cx, "the type profile", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() == &OpenState::Open)
+            && s.explore_profile_settled(id)
+    });
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
+    for _ in 0..5 {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    assert!(drawn(cx, "explore-time".into()));
+    assert!(drawn(cx, "explore-time-property".into()));
+    assert!(!drawn(cx, "explore-time-heatmap".into()));
+    assert!(shell.read_with(cx, |s, _| s.time_lens(id).unwrap().state.property.is_none()));
+    // Picking a property from the picker sets the filter's label.
+    shell.update(cx, |s, cx| {
+        s.set_time_property_named(id, "Event.startsAt", cx).unwrap()
+    });
+    settle(&shell, cx, "the days", |s, cx| {
+        s.time_lens(id)
+            .is_some_and(|l| !l.is_busy(cx) && l.state.days().is_some())
+    });
+    let label = shell.read_with(cx, |s, _| {
+        s.explore_frame(id)
+            .and_then(|f| f.filter.as_ref())
+            .map(|f| f.label.clone())
+    });
+    assert_eq!(label.as_deref(), Some("Event"));
+    assert!(drawn(cx, "explore-time-heatmap".into()));
+}

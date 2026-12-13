@@ -764,3 +764,61 @@ fn lens_select_reads_an_index_from_zero() {
         );
     }
 }
+
+#[test]
+fn time_words_read_and_print_as_they_read() {
+    let day = |year, month, day| crate::result::Date { year, month, day };
+    let read = words(
+        "time-property:Event.on,time-year:2024,time-grain:MONTH,\
+         time-select:2024-03-01,time-select:2024-03-09:2024-03-01",
+    );
+    assert_eq!(
+        read,
+        vec![
+            StartWord::TimeProperty("Event.on".into()),
+            StartWord::TimeYear(2024),
+            StartWord::TimeGrain(crate::explore::time::TimeGrain::Month),
+            StartWord::TimeSelect {
+                from: day(2024, 3, 1),
+                to: day(2024, 3, 1),
+            },
+            StartWord::TimeSelect {
+                from: day(2024, 3, 9),
+                to: day(2024, 3, 1),
+            },
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in [
+        "time-property:Event",
+        "time-property:.on",
+        "time-property:Event.",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "time-property needs a label and a property: time-property:<Label>.<property>",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        errors("time-year:MMXXIV")[0].reason,
+        "the year is not a whole number"
+    );
+    assert_eq!(
+        errors("time-grain:decade")[0].reason,
+        "the grain is not day, week, month or year"
+    );
+    for bad in [
+        "time-select:2024-02-30",
+        "time-select:",
+        "time-select:2024-03-01:soon",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "time-select needs a day or two: time-select:<yyyy-mm-dd>[:<yyyy-mm-dd>]",
+            "{bad}"
+        );
+    }
+}

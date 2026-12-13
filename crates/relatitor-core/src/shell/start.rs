@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use super::DatabaseTab;
 use crate::explore::frame::{lens_from_word, lens_word};
+use crate::explore::time::TimeGrain;
 use crate::query::RunKind;
+use crate::result::Date;
 use crate::serve::{ServeMode, Surface};
 use crate::settings::{Lens, ThemeChoice};
 
@@ -158,6 +160,17 @@ pub enum StartWord {
     /// `filter-text:<property>:<text>`: the Explore filter keeps the nodes
     /// whose property contains the text, for checking its chips.
     FilterText { property: String, text: String },
+    /// `time-property:<Label>.<property>`: the Time lens shows that date
+    /// property, as its picker does (issue #43).
+    TimeProperty(String),
+    /// `time-year:<yyyy>`: the Time lens shows that year.
+    TimeYear(i32),
+    /// `time-grain:<day|week|month|year>`: the Time lens groups by that grain.
+    TimeGrain(TimeGrain),
+    /// `time-select:<yyyy-mm-dd>` or `time-select:<yyyy-mm-dd>:<yyyy-mm-dd>`:
+    /// selects that day, or the days from the first to the second, in the
+    /// Time lens, as a click or a drag does.
+    TimeSelect { from: Date, to: Date },
     /// `show-cypher`: opens Explore's Show Cypher.
     ShowCypher,
 }
@@ -411,6 +424,24 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             non_empty(value, "the label is empty").map(|l| StartWord::FilterLabel(l.to_owned()))
         }
         "filter-text" => parse_filter_text(value),
+        "time-property" => match value.split_once('.') {
+            Some((label, property)) if !label.trim().is_empty() && !property.trim().is_empty() => {
+                Ok(StartWord::TimeProperty(value.trim().to_owned()))
+            }
+            _ => Err(
+                "time-property needs a label and a property: time-property:<Label>.<property>"
+                    .to_owned(),
+            ),
+        },
+        "time-year" => value
+            .trim()
+            .parse::<i32>()
+            .map(StartWord::TimeYear)
+            .map_err(|_| "the year is not a whole number".to_owned()),
+        "time-grain" => TimeGrain::from_word(value)
+            .map(StartWord::TimeGrain)
+            .ok_or_else(|| "the grain is not day, week, month or year".to_owned()),
+        "time-select" => parse_time_select(value),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -486,6 +517,27 @@ fn parse_filter_text(value: &str) -> Result<StartWord, String> {
         property: property.to_owned(),
         text: text.to_owned(),
     })
+}
+
+fn parse_time_select(value: &str) -> Result<StartWord, String> {
+    let reason = "time-select needs a day or two: time-select:<yyyy-mm-dd>[:<yyyy-mm-dd>]";
+    let day = |text: &str| {
+        chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+            .map(|d| Date {
+                year: i64::from(chrono::Datelike::year(&d)),
+                month: chrono::Datelike::month(&d) as u8,
+                day: chrono::Datelike::day(&d) as u8,
+            })
+            .map_err(|_| reason.to_owned())
+    };
+    let (from, to) = match value.split_once(':') {
+        Some((from, to)) => (day(from)?, day(to)?),
+        None => {
+            let one = day(value)?;
+            (one, one)
+        }
+    };
+    Ok(StartWord::TimeSelect { from, to })
 }
 
 fn parse_select(value: &str) -> Result<StartSelect, String> {
@@ -599,6 +651,11 @@ impl fmt::Display for StartWord {
             Self::LensSelect(n) => write!(f, "lens-select:{n}"),
             Self::FilterLabel(label) => write!(f, "filter-label:{label}"),
             Self::FilterText { property, text } => write!(f, "filter-text:{property}:{text}"),
+            Self::TimeProperty(name) => write!(f, "time-property:{name}"),
+            Self::TimeYear(year) => write!(f, "time-year:{year}"),
+            Self::TimeGrain(grain) => write!(f, "time-grain:{}", grain.word()),
+            Self::TimeSelect { from, to } if from == to => write!(f, "time-select:{from}"),
+            Self::TimeSelect { from, to } => write!(f, "time-select:{from}:{to}"),
             Self::ShowCypher => f.write_str("show-cypher"),
         }
     }
