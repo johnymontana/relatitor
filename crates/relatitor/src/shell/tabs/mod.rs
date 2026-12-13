@@ -15,6 +15,10 @@ mod operate;
 mod overview;
 pub(super) mod query;
 mod schema;
+pub(super) use explore::{
+    ClearFilter as ExploreClearFilter, LensGraph, LensMap, LensReader, LensTable, LensTime,
+    LensVectors, ShowCypher as ExploreShowCypher,
+};
 pub(super) use explore::{ExploreTabs, register_actions as register_explore_actions};
 pub(super) use explore::{on_map_actions, register_map_actions};
 pub(super) use operate::{

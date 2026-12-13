@@ -901,3 +901,153 @@ fn the_vectors_fulltext_index_lists_hits_by_label_and_pins_a_filter(cx: &mut Tes
     assert_eq!(text.index.as_deref(), Some("item_text"));
     assert_eq!(text.text, relatitor_core::search::fulltext_query("oceans"));
 }
+
+// The Explore tab's actions from the shell's root (issue #395).
+
+/// Opens the fixture file `name` on the Explore tab, waits until its type
+/// profile has been read, and puts the focus on the shell's root, outside
+/// the tab.
+fn open_explore_at_root<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+) -> Option<(
+    TempFolder,
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    DatabaseId,
+)> {
+    let (dir, path) = fixture_copy(name)?;
+    let (shell, cx) = open_shell(cx);
+    let id = open_store(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Explore, cx));
+    // The tab reads the profile from its render, so redraw while waiting.
+    let started = Instant::now();
+    while !shell.read_with(cx, |s, _| s.explore_profile_settled(id)) {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the type profile was not read"
+        );
+        cx.executor().advance_clock(POLL_INTERVAL);
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    focus_root(&shell, cx);
+    Some((dir, shell, cx, id))
+}
+
+/// Puts the focus on the shell's root.
+fn focus_root(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let root = shell.read_with(cx, |s, _| s.focus_handle.clone());
+    cx.update(|window, cx| window.focus(&root, cx));
+    cx.run_until_parked();
+    assert!(root_focused(shell, cx));
+}
+
+fn explore_lens(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Lens {
+    shell.read_with(cx, |s, _| s.explore_frame(id).expect("a frame").lens)
+}
+
+#[gpui::test]
+fn explore_show_cypher_works_from_the_shell_root(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("typed.rl", cx) else {
+        return;
+    };
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
+    focus_root(&shell, cx);
+    assert!(cx.debug_bounds("explore-cypher-popover").is_none());
+    cx.dispatch_action(super::super::tabs::ExploreShowCypher);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("explore-cypher-popover").is_some(),
+        "Show Cypher is open"
+    );
+}
+
+#[gpui::test]
+fn explore_clear_filter_works_from_the_shell_root(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("typed.rl", cx) else {
+        return;
+    };
+    shell
+        .update(cx, |s, cx| {
+            s.set_explore_label(id, "Event", cx);
+            s.set_explore_text(id, "summary", "a", cx)
+        })
+        .expect("a label is chosen");
+    focus_root(&shell, cx);
+    let has_conditions = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().has_conditions())
+    };
+    assert!(has_conditions(&shell, cx));
+    cx.dispatch_action(super::super::tabs::ExploreClearFilter);
+    cx.run_until_parked();
+    assert!(!has_conditions(&shell, cx), "the conditions are removed");
+    let label = shell.read_with(cx, |s, _| {
+        s.explore_frame(id)
+            .and_then(|f| f.filter.as_ref())
+            .map(|f| f.label.clone())
+    });
+    assert_eq!(label.as_deref(), Some("Event"), "the label stays");
+}
+
+#[gpui::test]
+fn explore_lens_actions_work_from_the_shell_root(cx: &mut TestAppContext) {
+    use super::super::tabs::{LensGraph, LensMap, LensReader, LensTable, LensTime, LensVectors};
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("typed.rl", cx) else {
+        return;
+    };
+    let steps: [(Box<dyn gpui::Action>, Lens); 6] = [
+        (Box::new(LensTable), Lens::Table),
+        (Box::new(LensMap), Lens::Map),
+        (Box::new(LensTime), Lens::Time),
+        (Box::new(LensGraph), Lens::Graph),
+        // `typed` has no vectors and no document shape: refused.
+        (Box::new(LensVectors), Lens::Graph),
+        (Box::new(LensReader), Lens::Graph),
+    ];
+    for (action, expected) in steps {
+        let name = action.name();
+        focus_root(&shell, cx);
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        cx.run_until_parked();
+        assert_eq!(explore_lens(&shell, id, cx), expected, "{name}");
+    }
+}
+
+#[gpui::test]
+fn explore_vectors_lens_works_from_the_shell_root(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("vectors.rl", cx) else {
+        return;
+    };
+    cx.dispatch_action(super::super::tabs::LensVectors);
+    cx.run_until_parked();
+    assert_eq!(explore_lens(&shell, id, cx), Lens::Vectors);
+}
+
+#[gpui::test]
+fn explore_reader_lens_works_from_the_shell_root(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("document.rl", cx) else {
+        return;
+    };
+    cx.dispatch_action(super::super::tabs::LensReader);
+    cx.run_until_parked();
+    assert_eq!(explore_lens(&shell, id, cx), Lens::Reader);
+}
+
+/// Off the Explore tab the root handlers do nothing, as Run does off the
+/// Query tab.
+#[gpui::test]
+fn explore_actions_do_nothing_from_another_tab(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("typed.rl", cx) else {
+        return;
+    };
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    focus_root(&shell, cx);
+    cx.dispatch_action(super::super::tabs::LensTable);
+    cx.dispatch_action(super::super::tabs::ExploreShowCypher);
+    cx.run_until_parked();
+    assert_eq!(explore_lens(&shell, id, cx), Lens::Graph);
+    let tab = shell.read_with(cx, |s, _| s.workspace().get(id).map(|db| db.tab()));
+    assert_eq!(tab, Some(DatabaseTab::Query), "the tab is unchanged");
+}
