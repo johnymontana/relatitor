@@ -887,3 +887,92 @@ fn the_open_in_query_button_shows_only_after_a_profile(cx: &mut TestAppContext) 
         .count();
     assert_eq!(others, 0, "only the profiled row has it");
 }
+
+/// Issue #252: `open_schema_at` shows the Schema tab filtered to one owner,
+/// the owner list closed and the search cleared, so every property of it
+/// shows; the filter survives the catalog being read again.
+#[gpui::test]
+fn open_schema_at_filters_to_one_owner_and_clears_the_search(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    redraw(&shell, cx);
+    click("schema-search", cx);
+    cx.simulate_input("URL");
+    click("schema-owner-filter", cx);
+    redraw(&shell, cx);
+    assert!(shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_open));
+
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    shell.update(cx, |s, cx| s.open_schema_at(id, "Place", cx));
+    redraw(&shell, cx);
+    let (tab, filter, open, search) = shell.read_with(cx, |s, cx| {
+        let tab = s.schema.get(id).unwrap();
+        (
+            s.route().tab(),
+            tab.owner_filter.clone(),
+            tab.owner_open,
+            tab.search.read(cx).text().to_owned(),
+        )
+    });
+    assert_eq!(tab, DatabaseTab::Schema);
+    assert_eq!(filter.as_deref(), Some("Place"));
+    assert!(!open, "the owner list is closed");
+    assert_eq!(search, "", "the search is cleared");
+    let rows = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().rows().to_vec());
+    let shown = visible(&shell, id, cx);
+    assert_eq!(shown.len(), 6, "every property of Place");
+    assert!(shown.iter().all(|&at| rows[at].owner.name() == "Place"));
+
+    // Read again from the Overview: the rows go while it reads, the filter
+    // stays, and applies once they are back.
+    shell.update(cx, |s, cx| crate::shell::tabs::reload_overview(s, id, cx));
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_filter.clone()),
+        Some("Place".to_owned())
+    );
+    settle(&shell, cx, "the rows again", listed(id));
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_filter.clone()),
+        Some("Place".to_owned())
+    );
+    assert_eq!(visible(&shell, id, cx).len(), 6);
+}
+
+/// A filter set before the Schema tab or the catalog exists is kept through
+/// the catalog's first load; a name the loaded catalog does not hold is
+/// dropped then.
+#[gpui::test]
+fn a_filter_set_before_the_catalog_loads_survives_it(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Query, cx);
+    assert!(shell.read_with(cx, |s, _| s.schema.get(id).is_none()));
+    shell.update(cx, |s, cx| s.open_schema_at(id, "Event", cx));
+    settle(&shell, cx, "the rows", listed(id));
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.schema.get(id).unwrap().owner_filter.clone()),
+        Some("Event".to_owned())
+    );
+    let rows = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().rows().to_vec());
+    let shown = visible(&shell, id, cx);
+    assert!(!shown.is_empty() && shown.len() < rows.len());
+    assert!(shown.iter().all(|&at| rows[at].owner.name() == "Event"));
+
+    // A name with no rows, then a reload: dropped once the catalog is in.
+    shell.update(cx, |s, cx| s.open_schema_at(id, "Nowhere", cx));
+    shell.update(cx, |s, cx| crate::shell::tabs::reload_overview(s, id, cx));
+    settle(&shell, cx, "the unknown filter is dropped", |s, _| {
+        s.schema
+            .get(id)
+            .is_some_and(|tab| !tab.rows().is_empty() && tab.owner_filter.is_none())
+    });
+}

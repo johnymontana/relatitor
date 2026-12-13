@@ -14,7 +14,8 @@
 //!   through a vector index on one of its labels.
 //! - A relationship ([`relationship`]): its type, its two ends as chips and
 //!   its properties.
-//! - A label or relationship type ([`schema_type`]): from the catalog.
+//! - A label or relationship type ([`schema_type`]): from the catalog, with
+//!   Show on schema graph and Open in Schema (issue #252).
 //! - Several elements ([`many`]): a count and a list; a click narrows to one.
 //!
 //! Reading happens off the UI thread ([`state`]).
@@ -32,7 +33,7 @@ mod tests;
 use gpui::{AnyElement, Context, Div, SharedString, Window, actions, div, prelude::*, px};
 use relatitor_core::graph::{LABEL_SLOTS, style};
 use relatitor_core::result::{self, Value};
-use relatitor_core::shell::{OpenDatabase, Selected};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenDatabase, OpenState, Selected};
 
 pub use similar::SimilarStates;
 pub use state::InspectorStates;
@@ -58,6 +59,12 @@ actions!(
         OpenInQuery,
         /// Find the selected node's nearest neighbours through a vector index.
         FindSimilar,
+        /// Show the selected label or relationship type on the Overview's
+        /// schema graph.
+        ShowOnSchemaGraph,
+        /// Open the Schema tab filtered to the selected label or relationship
+        /// type.
+        OpenInSchema,
     ]
 );
 
@@ -152,7 +159,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             Some(Selected::Node(_)) => node::render(shell, db, window, cx),
             Some(Selected::Relationship(_)) => relationship::render(shell, db, cx),
             Some(selected @ (Selected::Label(_) | Selected::RelationshipType(_))) => {
-                schema_type::render(db, selected, &theme)
+                schema_type::render(db, selected, &theme, cx)
             }
             None => nothing_selected(),
         },
@@ -220,4 +227,81 @@ pub fn register_similar_actions(r: &mut ActionRegistry) -> Result<(), RegistryEr
         ActionScope::Inspector,
         MapsTo::Relate("db.index.vector.queryNodes"),
     ))
+}
+
+/// Show on schema graph and Open in Schema (issue #252): from a selected
+/// label or relationship type to the Overview's schema graph, with it
+/// selected there, or to the Schema tab filtered to it. Each changes only
+/// what the window shows and runs nothing, so neither maps to a Relate
+/// command; neither has a shortcut.
+pub fn register_schema_link_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<ShowOnSchemaGraph>(
+        "inspector.show_on_schema_graph",
+        "Show the selected label or type on the Overview's schema graph",
+        ActionScope::Inspector,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<OpenInSchema>(
+        "inspector.open_in_schema",
+        "Open the selected label or type in the Schema tab",
+        ActionScope::Inspector,
+        MapsTo::AppOnly,
+    ))
+}
+
+/// The handlers of Show on schema graph and Open in Schema, on the shell's
+/// root, so the palette reaches them wherever the focus is.
+pub(in crate::shell) fn on_schema_link_actions<E: InteractiveElement>(
+    this: E,
+    cx: &mut Context<Shell>,
+) -> E {
+    this.on_action(
+        cx.listener(|shell, _: &ShowOnSchemaGraph, _, cx| shell.show_selected_on_schema_graph(cx)),
+    )
+    .on_action(cx.listener(|shell, _: &OpenInSchema, _, cx| shell.open_selected_in_schema(cx)))
+}
+
+/// The database showing and its one selected label or relationship type,
+/// when it is open and that is what is selected.
+fn selected_schema_type(shell: &Shell) -> Option<(DatabaseId, Selected)> {
+    let db = shell.route.workspace().active()?;
+    if db.state() != &OpenState::Open {
+        return None;
+    }
+    let elements = db.selected_elements();
+    if elements.is_many() {
+        return None;
+    }
+    match elements.first()? {
+        selected @ (Selected::Label(_) | Selected::RelationshipType(_)) => {
+            Some((db.id(), selected.clone()))
+        }
+        _ => None,
+    }
+}
+
+impl Shell {
+    /// Show on schema graph: the Overview of the database showing, the
+    /// selected label or relationship type kept as the selection, which the
+    /// schema graph mirrors as its node or arrows once it is built. Does
+    /// nothing unless one label or type is selected.
+    pub(in crate::shell) fn show_selected_on_schema_graph(&mut self, cx: &mut Context<Self>) {
+        let Some((id, selected)) = selected_schema_type(self) else {
+            return;
+        };
+        if let Some(db) = self.route.workspace_mut().get_mut(id) {
+            db.select(Some(selected));
+        }
+        self.select_tab(DatabaseTab::Overview, cx);
+    }
+
+    /// Open in Schema: the Schema tab of the database showing, filtered to
+    /// the selected label or relationship type. Does nothing unless one label
+    /// or type is selected.
+    pub(in crate::shell) fn open_selected_in_schema(&mut self, cx: &mut Context<Self>) {
+        let Some((id, selected)) = selected_schema_type(self) else {
+            return;
+        };
+        self.open_schema_at(id, selected.key(), cx);
+    }
 }

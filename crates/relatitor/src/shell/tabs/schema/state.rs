@@ -213,7 +213,9 @@ pub(super) fn sync_rows(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shel
             .owner_filter
             .as_deref()
             .is_some_and(|o| tab.rows.rows.iter().any(|r| r.owner.name() == o));
-        if !known {
+        // Kept while no catalog is loaded, so a filter set before the
+        // catalog is in, or while it is read again, survives (#252).
+        if print.is_some() && !known {
             tab.owner_filter = None;
         }
     }

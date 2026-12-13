@@ -295,6 +295,7 @@ pub fn on_search_event(
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     // The Map lens's search tools from anywhere (#50).
     let this = super::tabs::on_map_actions(this, cx);
+    let this = super::inspector::on_schema_link_actions(this, cx);
     this.on_action(cx.listener(|shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
         .on_action(|_: &UseAutoTheme, _, cx| theme::set_choice(ThemeChoice::Auto, cx))
         .on_action(|_: &UseDarkTheme, _, cx| theme::set_choice(ThemeChoice::Dark, cx))

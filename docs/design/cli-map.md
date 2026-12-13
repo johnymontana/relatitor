@@ -122,6 +122,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `inspector.copy_json` | Copy the selected element as JSON: a node or relationship in the typed form the Raw tab shows, or a label or type with its count, properties, indexes and constraints | none |
 | `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by its id, written into the statement so it runs as pasted | none |
 | `inspector.open_in_query` | Open a statement that matches the selected node or relationship in the Query tab, with its id as the `$id` parameter in the Params panel; runs nothing (issue #243) | none |
+| `inspector.show_on_schema_graph` | Show the selected label or relationship type on the Overview's schema graph: the Overview, with the label's node or the type's arrows selected; runs nothing (issue #252) | none |
+| `inspector.open_in_schema` | Open the selected label or relationship type in the Schema tab, filtered to it with the search cleared; runs nothing, the catalog it lists is the Overview's (issue #252) | none |
 
 ### Overview
 

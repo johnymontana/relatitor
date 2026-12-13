@@ -135,6 +135,27 @@ impl Shell {
             crate::device_zone::zone(cx),
         ))
     }
+
+    /// Shows the Schema tab of `id` filtered to the label or relationship
+    /// type named `owner`, with the search cleared so that every property of
+    /// it shows: the inspector's Open in Schema (issue #252). A filter set
+    /// before the catalog has loaded is kept until it has (`sync_rows`).
+    pub(in crate::shell) fn open_schema_at(
+        &mut self,
+        id: DatabaseId,
+        owner: &str,
+        cx: &mut Context<Shell>,
+    ) {
+        self.select_tab(DatabaseTab::Schema, cx);
+        state::ensure(self, id, cx);
+        if let Some(tab) = self.schema.get_mut(id) {
+            tab.owner_filter = Some(owner.to_owned());
+            tab.owner_open = false;
+            let search = tab.search.clone();
+            search.update(cx, |input, cx| input.set_text("", cx));
+        }
+        state::refilter(self, id, cx);
+    }
 }
 
 /// Why the catalog could not be read, from the typed error, never its text.
