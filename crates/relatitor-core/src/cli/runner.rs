@@ -88,7 +88,9 @@ pub enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing => f.write_str("the relate CLI was not found on PATH"),
+            Self::Missing => {
+                f.write_str("the relate CLI was not found on PATH or in the usual install folders")
+            }
             Self::Spawn(reason) => write!(f, "the relate CLI could not be run: {reason}"),
             Self::TimedOut(timeout) => write!(
                 f,
@@ -123,7 +125,8 @@ pub struct SystemCli {
 }
 
 impl SystemCli {
-    /// The first `relate` on `PATH`, or a runner that reports it missing.
+    /// The first `relate` on `PATH`, then in the usual install folders
+    /// ([`find_relate`]), or a runner that reports it missing.
     pub fn find() -> Self {
         Self::with_program(find_relate())
     }

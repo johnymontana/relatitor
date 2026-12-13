@@ -486,6 +486,7 @@ pub(super) fn start(
     let cached = shell.serve.credential.clone();
     let process = Arc::clone(&shell.serve.process);
     let work = plan.clone();
+    let shown = shown_command(&plan, Some(&program));
     let starting = cx.background_spawn(async move {
         let credential = match cached {
             Some(credential) => credential,
@@ -511,7 +512,7 @@ pub(super) fn start(
         since: Instant::now(),
     };
     panel.active = Some(Active {
-        shown: shown_command(&plan),
+        shown,
         plan,
         child: None,
         probing: false,
@@ -538,9 +539,14 @@ fn credential_from(secrets: &dyn Secrets) -> Result<SecretValue, String> {
 }
 
 /// The command as the panel shows it for `plan`: the credential's variable is
-/// named, its value never appears.
-pub fn shown_command(plan: &ServePlan) -> String {
-    command(plan, &SecretValue::new(CREDENTIAL_PLACEHOLDER)).shown()
+/// named, its value never appears. With `program`, the CLI found, its full
+/// path is shown in place of the word `relate` (#460).
+pub fn shown_command(plan: &ServePlan, program: Option<&Path>) -> String {
+    let cmd = command(plan, &SecretValue::new(CREDENTIAL_PLACEHOLDER));
+    match program {
+        Some(program) => cmd.shown_as(program),
+        None => cmd.shown(),
+    }
 }
 
 /// The child of `id` started, or did not.
@@ -1066,10 +1072,14 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
             }
         }));
 
-    // The command it runs, or runs now.
+    // The command it runs, or runs now, with the CLI found (#460).
+    let found = match &shell.serve.cli {
+        CliState::Known(status) => cli_program(status),
+        CliState::NotLookedFor | CliState::Checking => None,
+    };
     let shown = match (&panel.active, &plan) {
         (Some(active), _) => active.shown.clone(),
-        (None, Ok(plan)) => shown_command(plan),
+        (None, Ok(plan)) => shown_command(plan, found),
         (None, Err(_)) => "relate serve …".to_owned(),
     };
     let command_row = copy_row(
