@@ -4,7 +4,7 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 
 Relatitor opens databases read-only until you choose to edit, and edit mode is not built yet. The one way it lets anything write is serving a database read-write, after a confirmation, for the clients of that server.
 
-![Relatitor in the dark theme with the New York Times articles database open: the Query tab with a graph of six heat-pump articles and their topics, places, organisations and list snapshots, the labels and relationship types in the sidebar, and the selected article's typed properties in the inspector](docs/screenshots/inspector-node.png)
+![Relatitor in the dark theme with the New York Times articles database open: the Query tab with a graph of six global-warming articles about California and their topics, places, organisations and people, the labels and relationship types in the sidebar, and the selected California place in the inspector with its location point, world locator and relationships](docs/screenshots/inspector-node.png)
 
 The pictures in this README were taken on a real database, the New York Times popular-articles store (about 650 MB, 128,980 nodes). [`docs/tour.md`](docs/tour.md) has the full set, with a caption each and how they were made.
 

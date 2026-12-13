@@ -32,9 +32,9 @@ Saved queries for this database, the library shared by every database, and the h
 
 ## Inspector
 
-![A graph result of six heat-pump articles and their topics, places, organisations and list snapshots, with one article selected and the inspector showing its typed properties, including a date and a picture of its embedding vector](screenshots/inspector-node.png)
+![A graph result of six recent global-warming articles about California and their topics, places, organisations and people, with the California place node selected and the inspector showing its location point with a world locator, its name, and its 818 ABOUT_GEO relationships listed by article title](screenshots/inspector-node.png)
 
-The inspector shows the selected node with typed values: a date with its ISO form, a link, and a picture of the embedding vector.
+The inspector shows the selected node with typed values, here a WGS-84 point with a locator on the world map, and its relationships by type and direction.
 
 ![The inspector's Find similar on an article about heat pumps: ten neighbours through the article_embedding vector index, each with a picture of its vector and a score from 0.854 down, with Show as graph, Select all, Compare and the statement](screenshots/inspector-find-similar.png)
 
@@ -48,13 +48,13 @@ Find similar lists a node's nearest neighbours through the vector index on its l
 
 ## Explore
 
-![The Explore tab's Graph lens with the filter Article where section = 'Climate': a sample of the label's nodes, one selected in the inspector, and Show Cypher open with the statement and its three parameters](screenshots/explore-graph-show-cypher.png)
+![The Explore tab's Graph lens with the filter Article where section = 'Climate': a sample of the label's nodes, and Show Cypher open with the statement and its three parameters](screenshots/explore-graph-show-cypher.png)
 
 A row of lenses over one shared filter. Show Cypher shows the statement the filter compiles to, with its parameters, and opens it in Query.
 
-![The Explore tab's Table lens with two conditions, title matching Heat through the fulltext index and section equal to Climate: 50 articles with their titles, abstracts, bylines and vector pictures](screenshots/explore-table-conditions.png)
+![The Explore tab's Table lens on the Geo label with one removable condition chip, name contains 'New': 69 places such as New York City, New Jersey and New Zealand, with their location points and names](screenshots/explore-table-conditions.png)
 
-The Table lens pages through the same filter; here a text condition and an equals condition, added from the Add control.
+The Table lens pages through the same kind of filter; here a text condition on places, added from the Add control and removable from its chip.
 
 ### Time
 
@@ -124,11 +124,11 @@ The words for each picture, after `open:<path of the copy>`:
 | `query-plan` | dark | `query,profile:MATCH (g:Geo {name: 'Ukraine'})<-[:ABOUT_GEO]-(a:Article)-[:HAS_TOPIC]->(t:Topic) WHERE a.published >= date('2024-01-01') RETURN t.name AS topic, count(*) AS articles ORDER BY articles DESC LIMIT 10;,view:plan` |
 | `query-params` | dark | `query,run:<statement>;,param:section:string:Climate,param:since:date:2022-01-01,run:<statement>;,view:table`, where the statement is `MATCH (a:Article {section: $section}) WHERE a.published >= $since RETURN a.published AS published, a.title AS title ORDER BY published DESC LIMIT 25` |
 | `query-saved-library` | dark | `query`, two `run:` words, `save:People most written about,library-copy:People most written about`, a third `run:`, `save:Top topics,view:table` |
-| `inspector-node` | dark | `query,run:MATCH (a:Article)-[r]->(n) WHERE a.title CONTAINS 'Heat Pump' AND NOT n:Photo RETURN a, r, n LIMIT 60;,view:graph,select:node:0,wait:3` |
+| `inspector-node` | dark | `query,run:MATCH (g:Geo {name: 'California'})<-[r:ABOUT_GEO]-(a:Article)-[:HAS_TOPIC]->(:Topic {name: 'Global Warming'}) WITH g, r, a ORDER BY a.published DESC LIMIT 6 MATCH (a)-[r2:HAS_TOPIC\|ABOUT_ORGANIZATION\|ABOUT_GEO\|ABOUT_PERSON]->(n) RETURN g, r, a, r2, n LIMIT 150;,view:graph,select:node:0,wait:3` |
 | `inspector-find-similar` | dark | `query,run:MATCH (a:Article) WHERE a.title CONTAINS 'Heat Wave' RETURN a LIMIT 1;,select:node:0,similar,wait:2` |
 | `palette-node-search` | dark | `overview,search:climate,wait:1` |
-| `explore-graph-show-cypher` | dark | `filter-label:Article,explore-add:equals:section:Climate,lens:graph,lens-select:0,show-cypher,wait:2` |
-| `explore-table-conditions` | dark | `filter-label:Article,explore-add:equals:section:Climate,explore-add:text:title:Heat,lens:table,wait:2` |
+| `explore-graph-show-cypher` | dark | `filter-label:Article,explore-add:equals:section:Climate,lens:graph,show-cypher,wait:2` |
+| `explore-table-conditions` | dark | `filter-label:Geo,explore-add:text:name:New,lens:table,wait:2` |
 | `time-heatmap` | dark | `lens:time,time-property:Article.published,time-year:2024,wait:2` |
 | `time-months` | light | the same, then `time-grain:month` |
 | `time-date-picker` | dark | the same as `time-heatmap`, then `date-pick:range:2024-07-01:2024-07-31` |
