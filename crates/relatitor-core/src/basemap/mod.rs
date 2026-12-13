@@ -7,10 +7,13 @@
 //! grid in degrees, stored as zigzag varint deltas; attributes are columns.
 //! The files are not compressed, so the reader needs only the standard
 //! library. [`rbt`] has the byte layout and the reader, and [`model`] the
-//! plain layers and features a tier resolves into.
+//! plain layers and features a tier resolves into. [`projection`] and
+//! [`viewport`] are the Web Mercator projection and the map's viewport (#48).
 pub mod model;
+pub mod projection;
 pub mod rbt;
 mod varint;
+pub mod viewport;
 
 #[cfg(test)]
 mod tests;

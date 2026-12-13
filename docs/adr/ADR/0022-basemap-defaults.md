@@ -33,3 +33,4 @@ Drawing the Natural Earth layers at several zooms showed what the data supports.
 - Whether admin 1 polygons ship at full detail is decided with the binary format, since they are needed only to shade states at high zoom.
 - Street-level detail would need another source and is an open question for a later phase.
 - 2026-12-12, spike #46 confirmed that simplifying shared borders once seals neighbours: at tier A, per-feature simplification opened 853 slivers and 10,195 km² of overlap between countries, the topology step none. It measured admin 1 polygons at full detail adding 0.29 MB to tier C when they share arcs with the countries and lines. Format, tolerances and the admin 1 choice are decided in ADR-0055.
+- 2026-12-12, issue #48 built Web Mercator in the core with pan, zoom about a point and fit to a box, unit-tested, and a map element in the app that uses them. Zoom runs from the world filling the view's height to zoom 8.

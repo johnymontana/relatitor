@@ -46,7 +46,7 @@ assets/
 crates/
   relatitor/              the GPUI app (binary)
     src/shell/            the main window's frame: title bar, rail, header, tabs, panels
-    src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers)
+    src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, the map element)
     src/graph/            the graph surface: web view host, bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
     src/gallery.rs        the theme and component gallery (--gallery)
@@ -65,7 +65,7 @@ crates/
     src/graph/               the graph model Rust owns, and the bridge messages
     src/shell.rs, shell/     the shell's route and layout, and the command palette's ranking, without UI
     src/explore/             the Explore type profiler and its cache per database (#40), and the filter compiler (#41)
-    src/basemap/             the basemap tier reader (RBT1, ADR-0055)
+    src/basemap/             the basemap tier reader (RBT1, ADR-0055), and the Web Mercator projection and viewport (#48)
     tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop

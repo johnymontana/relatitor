@@ -111,6 +111,10 @@ Total 11.08 MB, under the trial's 24.2 MB.
 - Colours come from the `--m-*` tokens in [tokens.md](tokens.md) and change with the theme.
 - Labels come from populated places, with a collision check so that labels do not overlap each other or the data.
 
+- The map element (`crates/relatitor/src/ui/map.rs`, issue #48) does the projection and the interaction: Web Mercator from the core (`relatitor_core::basemap::projection` and `viewport`), drag to pan, scroll, pinch or the + and − buttons to zoom about the pointer, and Fit to a box. The smallest zoom is the one at which the world fills the view's height; east and west the world repeats. Zoom stops at 8.
+- Data goes on top through the overlay API (`ui/map/overlay.rs`): layers of points, lines, areas, search boxes and search circles, in longitudes and latitudes, each in a label slot, the selection colour or the neutral. They are projected again at every paint, so they stay on their coordinates. Areas and search shapes are a wash of their colour under an outline; search shapes have a dashed outline.
+- Until the tiers are drawn (#333) the element paints only the sea and a graticule (`--m-b2`). The gallery's `map` section paints the 2-degree locator land mask under its sample overlays as a stand-in.
+
 ## Data on the map
 
 - **Dots.** One per place, sized by count. Faded outside a search area.
