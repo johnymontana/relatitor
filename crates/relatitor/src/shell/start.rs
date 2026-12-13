@@ -19,7 +19,9 @@
 //! the graph style as the style panel does, so it is saved in the settings
 //! folder of the run: pass `--settings-dir` with a temporary folder.
 //! `schema-profile:` shows the Schema tab, filters it to the label and
-//! profiles the property as its Profile button does, then waits. On macOS
+//! profiles the property as its Profile button does, then waits. `backup:`
+//! shows the Operate tab and backs the database up to its path as the Back up
+//! button does, then waits and prints what the copy found. On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
@@ -475,6 +477,27 @@ async fn run_word(
         StartWord::Wait(wait) => {
             cx.background_executor().timer(*wait).await;
             Outcome::Done
+        }
+        StartWord::Backup(target) => {
+            let mut started = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.route.select_tab(DatabaseTab::Operate);
+                cx.notify();
+                if !shell.start_backup(id, target, cx) {
+                    return Err("the copy did not start; the panel's notice says why");
+                }
+                started = Some(id);
+                Ok(())
+            });
+            let Some(id) = started else {
+                return outcome;
+            };
+            let ended = until(this, cx, |shell, _, _| shell.backup_ended(id)).await;
+            if let Ok(Some(words)) = this.read_with(cx, |shell, _| shell.backup_outcome_words(id)) {
+                eprintln!("relatitor: start: backup: {words}");
+            }
+            ended.into()
         }
     }
 }

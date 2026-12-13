@@ -21,13 +21,14 @@ mod embedded;
 
 pub use embedded::RelateEngine;
 
+use std::path::Path;
 use std::time::SystemTime;
 
 use crate::catalog::ColdCatalog;
 use crate::result::ResultSet;
 use crate::session::{
     CancelToken, Explained, Location, Namespace, OpenConfig, Params, RunOptions, SessionError,
-    Store,
+    SnapshotFormat, Store,
 };
 
 /// The engine version compiled into this build. The status bar shows it, and
@@ -82,6 +83,29 @@ pub trait Engine: Send + Sync {
         store: &Store,
         config: OpenConfig,
     ) -> Result<Box<dyn EngineSession>, SessionError>;
+
+    /// Copies the store at `source` into a new store at `target`, the way
+    /// `relate clone` does (issue #56). The target's form follows its path: a
+    /// `.rl` suffix makes a single file, anything else a directory. `format`
+    /// names the target's snapshot codec; `None` keeps the source's.
+    ///
+    /// The source is opened read-only and never written. The target must not
+    /// exist: the engine creates it exclusively and removes it again if the
+    /// copy fails part way. A `.rl` source held by a writer in another process
+    /// is [`SessionError::Locked`]. It blocks until the copy is done and has no
+    /// progress or cancel; call it off the UI thread. The default refuses, for
+    /// an engine that cannot copy a store.
+    fn clone_store(
+        &self,
+        source: &Location,
+        target: &Path,
+        format: Option<SnapshotFormat>,
+    ) -> Result<(), SessionError> {
+        let _ = (source, target, format);
+        Err(SessionError::Unsupported {
+            message: "this engine cannot copy a store".into(),
+        })
+    }
 }
 
 /// One open store. A session calls it from one thread at a time.

@@ -1,0 +1,401 @@
+//! The Operate tab's Back up and convert panel, headless (issue #56). No graph
+//! surface is made (`SurfacePolicy::Never`), so these run on every platform in
+//! CI.
+//!
+//! Each test opens a copy of a fixture from `fixtures/out` in a temporary
+//! folder and writes its copies there too. A missing fixture skips with a
+//! message unless `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use relatitor_core::operate::clone::{
+    CloneError, StoreCounts, TargetCheck, TargetForm, equivalent_command,
+};
+use relatitor_core::session::{SessionError, SnapshotFormat};
+use relatitor_core::settings::ThemeChoice;
+use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
+
+use super::backup::{self, failure_words};
+use crate::shell::{MapsTo, Shell, SurfacePolicy, key_bindings, registry};
+use crate::theme;
+use crate::ui;
+
+/// How long a test waits in real time before it gives up.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn open_shell(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// A built fixture in `fixtures/out`, or None, with a message, when it is not
+/// built. With `RELATITOR_REQUIRE_FIXTURES=1` a missing fixture fails.
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the app crate is two folders below the repository root")
+        .join("fixtures")
+        .join("out")
+        .join(name);
+    if path.exists() {
+        return Some(path);
+    }
+    let reason = format!("fixture `{name}` has not been built; run scripts/build-fixtures.sh");
+    if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
+        panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
+    }
+    eprintln!("SKIPPED: {reason}");
+    None
+}
+
+/// Copies the store at `from` (a folder or a file) to `to`.
+fn copy_store(from: &Path, to: &Path) {
+    if from.is_file() {
+        std::fs::copy(from, to).expect("the file copies");
+        return;
+    }
+    std::fs::create_dir_all(to).expect("the folder is made");
+    for entry in std::fs::read_dir(from).expect("a readable folder") {
+        let entry = entry.expect("a folder entry");
+        copy_store(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+/// A temporary folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of fixture `name` in a new temporary folder, kept until the
+/// returned guard is dropped. Returns the folder too.
+fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
+    // Tests run side by side and the clock can read the same for two of them.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let from = fixture(name)?;
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-operate-{name}-{}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let to = dir.join(name);
+    copy_store(&from, &to);
+    Some((Scratch(dir), to))
+}
+
+fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Advances the test clock and lets work finish, until `done` holds. Fails
+/// after [`PATIENCE`].
+fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if cx.update(|_, cx| done(shell.read(cx), cx)) {
+            return;
+        }
+        if started.elapsed() > PATIENCE {
+            panic!("{what} did not happen");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens `path` on the Operate tab and waits until it is open and its panel
+/// is made.
+fn open_operate(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(path), cx);
+        s.select_tab(DatabaseTab::Operate, cx);
+        id
+    });
+    settle(shell, cx, "the open", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() != &OpenState::Opening)
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.workspace().get(id).map(|d| d.state().clone())),
+        Some(OpenState::Open)
+    );
+    settle(shell, cx, "the panel", |s, _| s.operate.get(id).is_some());
+    id
+}
+
+/// The target path the panel of `id` holds.
+fn target(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> PathBuf {
+    cx.update(|_, cx| {
+        shell
+            .read(cx)
+            .operate
+            .get(id)
+            .expect("a panel")
+            .plan(cx)
+            .target
+    })
+}
+
+fn backup_then_wait(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    to: &Path,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let started = shell.update(cx, |s, cx| s.start_backup(id, to, cx));
+    if started {
+        settle(shell, cx, "the copy", |s, _| s.backup_ended(id));
+    }
+    started
+}
+
+#[gpui::test]
+fn the_panel_shows_the_command_for_a_free_default_target(cx: &mut TestAppContext) {
+    let Some((scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        assert!(drawn("operate", cx));
+        assert!(drawn("backup-panel", cx));
+        assert!(drawn("backup-command", cx));
+        assert!(drawn("backup-path", cx));
+        assert!(drawn("backup-run", cx));
+        assert!(drawn("operate-serve", cx), "Serve is a card naming #332");
+        assert!(!drawn("backup-exists", cx));
+        let to = target(&shell, id, cx);
+        assert_eq!(to.parent(), Some(scratch.0.as_path()));
+        let name = to.file_name().and_then(|n| n.to_str()).expect("a name");
+        assert!(name.starts_with("basic-backup-"), "{name}");
+        assert_eq!(TargetForm::of(&to), TargetForm::Directory);
+        cx.update(|_, cx| {
+            let panel = shell.read(cx).operate.get(id).expect("a panel");
+            assert_eq!(panel.check, TargetCheck::Free);
+            let command = equivalent_command(&panel.plan(cx));
+            assert!(command.starts_with("relate clone "), "{command}");
+        });
+        // Nothing was written by showing the panel.
+        assert!(!to.exists());
+    }
+}
+
+#[gpui::test]
+fn the_form_and_format_choices_change_the_path_and_the_command(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_operate(&shell, &store, cx);
+    shell.update(cx, |s, cx| {
+        backup::set_form(s, id, TargetForm::Bundle, cx);
+        backup::set_format(s, id, Some(SnapshotFormat::Json), cx);
+    });
+    cx.run_until_parked();
+    let to = target(&shell, id, cx);
+    assert_eq!(TargetForm::of(&to), TargetForm::Bundle);
+    cx.update(|_, cx| {
+        let plan = shell.read(cx).operate.get(id).expect("a panel").plan(cx);
+        assert!(equivalent_command(&plan).contains("--to-snapshot-format json"));
+    });
+    shell.update(cx, |s, cx| {
+        backup::set_form(s, id, TargetForm::Directory, cx)
+    });
+    assert_eq!(
+        TargetForm::of(&target(&shell, id, cx)),
+        TargetForm::Directory
+    );
+}
+
+#[gpui::test]
+fn an_existing_target_shows_its_notice_and_starts_nothing(cx: &mut TestAppContext) {
+    let Some((scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let there = scratch.0.join("there.rl");
+    std::fs::write(&there, b"keep these bytes").expect("a file");
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| backup::set_path(s, id, &there, cx));
+        cx.run_until_parked();
+        assert!(drawn("backup-exists", cx));
+        assert!(drawn("backup-next-free", cx));
+        // The button is disabled, and starting by hand is refused too.
+        click("backup-run", cx);
+        assert!(shell.read_with(cx, |s, _| s.backup_ended(id)));
+        assert!(!backup_then_wait(&shell, id, &there, cx));
+        assert!(shell.read_with(cx, |s, _| {
+            s.operate.get(id).is_some_and(|p| p.outcome.is_none())
+        }));
+        assert_eq!(
+            std::fs::read(&there).expect("still there"),
+            b"keep these bytes"
+        );
+        // The next free name is offered, and taking it clears the notice.
+        click("backup-next-free", cx);
+        assert_eq!(target(&shell, id, cx), scratch.0.join("there-2.rl"));
+        assert!(!drawn("backup-exists", cx));
+        assert!(!scratch.0.join("there-2.rl").exists());
+    }
+}
+
+#[gpui::test]
+fn a_backup_ends_with_matching_counts(cx: &mut TestAppContext) {
+    let Some((scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_operate(&shell, &store, cx);
+    let to = scratch.0.join("copy.rl");
+    assert!(backup_then_wait(&shell, id, &to, cx));
+    cx.run_until_parked();
+    let words = shell.read_with(cx, |s, _| s.backup_outcome_words(id));
+    assert!(drawn("backup-matched", cx), "{words:?}");
+    let report = shell.read_with(cx, |s, _| {
+        s.operate
+            .get(id)
+            .and_then(|p| p.outcome.clone())
+            .expect("an outcome")
+            .1
+            .expect("the copy is made")
+    });
+    let counts = StoreCounts {
+        nodes: 50,
+        relationships: 120,
+    };
+    assert_eq!((report.source, report.target), (counts, counts));
+    assert!(to.is_file());
+    // The same path is now taken by the copy: Back up is refused, and the
+    // result, not the "already there" notice, says why.
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.operate.get(id).map(|p| p.check)),
+        Some(TargetCheck::Exists)
+    );
+    assert!(!drawn("backup-exists", cx));
+    assert!(!backup_then_wait(&shell, id, &to, cx));
+    // Another path brings the notice back when it is taken.
+    let there = scratch.0.join("there");
+    std::fs::create_dir(&there).expect("a folder");
+    shell.update(cx, |s, cx| backup::set_path(s, id, &there, cx));
+    cx.run_until_parked();
+    assert!(drawn("backup-exists", cx));
+}
+
+/// The app holds the `.rl` file open as its snapshot while it copies it, on
+/// every platform.
+#[gpui::test]
+fn a_bundle_the_app_has_open_still_backs_up(cx: &mut TestAppContext) {
+    let Some((scratch, store)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_operate(&shell, &store, cx);
+    let to = scratch.0.join("copy");
+    shell.update(cx, |s, cx| {
+        backup::set_format(s, id, Some(SnapshotFormat::Json), cx)
+    });
+    assert!(backup_then_wait(&shell, id, &to, cx));
+    cx.run_until_parked();
+    assert!(drawn("backup-matched", cx));
+    assert!(to.is_dir());
+    let words = shell
+        .read_with(cx, |s, _| s.backup_outcome_words(id))
+        .expect("words");
+    assert!(words.starts_with("counts match"), "{words}");
+}
+
+#[gpui::test]
+fn the_action_shows_the_panel_with_its_path_focused(cx: &mut TestAppContext) {
+    let entry = registry().get("operate.back_up").expect("registered");
+    assert_eq!(entry.maps_to, MapsTo::Relate("relate clone"));
+    assert!(entry.shortcuts.is_empty());
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(&store), cx);
+        s.select_tab(DatabaseTab::Query, cx);
+        id
+    });
+    settle(&shell, cx, "the open", |s, _| {
+        s.workspace()
+            .get(id)
+            .is_some_and(|db| db.state() == &OpenState::Open)
+    });
+    cx.dispatch_action(super::BackUp);
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Operate
+    );
+    assert!(drawn("backup-panel", cx));
+    let focused = cx.update(|window, cx| {
+        shell
+            .read(cx)
+            .operate
+            .get(id)
+            .expect("a panel")
+            .path
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    });
+    assert!(focused, "the path field has the focus");
+}
+
+#[test]
+fn a_locked_source_is_told_in_words_with_its_path() {
+    let path = PathBuf::from("held.rl");
+    let words = failure_words(&CloneError::Clone(SessionError::Locked { path }));
+    assert!(words.contains("held.rl"), "{words}");
+    assert!(words.contains("writer"), "{words}");
+    assert!(words.contains("nothing was written"), "{words}");
+    let words = failure_words(&CloneError::Target(TargetCheck::Exists));
+    assert!(words.contains("never overwrites"), "{words}");
+}

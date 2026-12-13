@@ -232,6 +232,12 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 }
             }),
         )
+        // Shows the Operate tab's Back up and convert panel from anywhere (#56).
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::OperateBackUp, window, cx| {
+                shell.show_back_up(window, cx)
+            }),
+        )
 }
 
 /// The search field in the title bar, and under it, while open, the palette.

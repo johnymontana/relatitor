@@ -182,6 +182,8 @@ pub struct Shell {
     /// The Overview tab of each open database (issue #18).
     overview: tabs::OverviewTabs,
     schema: tabs::SchemaTabs,
+    /// The Back up and convert panel of each open database (issue #56).
+    operate: tabs::OperateTabs,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -246,6 +248,7 @@ impl Shell {
             surfaces: GraphSurfaces::new(surfaces),
             overview: tabs::OverviewTabs::new(),
             schema: tabs::SchemaTabs::new(),
+            operate: tabs::OperateTabs::new(),
             persist: Persist {
                 store,
                 pending: None,
@@ -376,6 +379,7 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
+        self.operate.drop_for(id);
         self.inspector.drop_for(id);
         let Some(session) = self.route.workspace_mut().begin_close(id) else {
             // Opening or failed: nothing to release. A session still opening is
