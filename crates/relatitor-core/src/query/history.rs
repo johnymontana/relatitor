@@ -9,6 +9,7 @@
 //! setting `history_stores_values` is on, which it is not by default: a value
 //! can be a secret.
 
+use std::path::Path;
 use std::time::SystemTime;
 
 use super::{QueryFailure, QueryResult, took_text};
@@ -29,10 +30,33 @@ pub fn pins_to_drop(pinned: usize) -> usize {
     (pinned + 1).saturating_sub(MAX_PINS)
 }
 
-/// The identity a database's history is kept under: its canonical path. No
-/// store reports an id the app can read yet, so the id is `None`.
+/// The identity a database's history and preferences are kept under: its
+/// canonical path, and no id.
+///
+/// No store reports an id with Relate 1.6.0 (issue #224): the cold metadata
+/// of a directory store and of a `.rl` bundle (`relate_storage::StoreInfo`,
+/// its `Manifest`, and `relate info --json`) holds the layout, the codec, the
+/// checkpoint, sizes, counts and the catalog, but nothing that names the store
+/// itself. So the id is `None` and the key is the path's, as it always was.
+/// When an engine reports one, pass it to [`store_identity_with`]: the id then
+/// becomes the key, and data saved under the path alone is still found
+/// ([`StoreIdentity::path_only`]).
+///
+/// It reads nothing from disk but the path's canonical form, as it is called
+/// while drawing.
 pub fn store_identity(database: &DatabaseRef) -> StoreIdentity {
-    StoreIdentity::from_path(database.path(), None)
+    store_identity_with(database.path(), None)
+}
+
+/// The identity of the store at `path` that reports `reported_id`: the
+/// canonical path (as [`StoreIdentity::from_path`] gives it), and the id with
+/// surrounding white space taken off. An empty id is no id.
+pub fn store_identity_with(path: &Path, reported_id: Option<&str>) -> StoreIdentity {
+    let id = reported_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    StoreIdentity::from_path(path, id)
 }
 
 /// The history entry for a statement that ended now, at `now`. Its start is

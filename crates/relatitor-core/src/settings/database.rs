@@ -42,20 +42,37 @@ impl StoreIdentity {
         Self::new(path, store_id)
     }
 
-    /// A file-name-safe key for this identity: 16 hex digits of a 64-bit FNV-1a hash
-    /// of the path and the id. The hash is fixed here, so keys do not change between
-    /// Rust releases the way `std`'s hasher may.
+    /// A file-name-safe key for this identity: 16 hex digits of a 64-bit FNV-1a hash.
+    /// The hash is fixed here, so keys do not change between Rust releases the way
+    /// `std`'s hasher may.
+    ///
+    /// Without an id the hash covers the path and a zero byte, as it always has: every
+    /// key saved so far is of this kind (Relate 1.6.0 stores report no id, issue #224),
+    /// so these bytes must never change. With an id it covers a tag byte and the id
+    /// alone, not the path, so a store that is moved keeps its key. No saved data has
+    /// an id yet, so this second kind orphans nothing.
     pub fn key(&self) -> String {
         let mut hash = Fnv1a::new();
-        hash.write(self.path.as_os_str().as_encoded_bytes());
         match &self.store_id {
             Some(id) => {
-                hash.write(&[1]);
+                hash.write(&[2]);
                 hash.write(id.as_bytes());
             }
-            None => hash.write(&[0]),
+            None => {
+                hash.write(self.path.as_os_str().as_encoded_bytes());
+                hash.write(&[0]);
+            }
         }
         format!("{:016x}", hash.0)
+    }
+
+    /// The same store known by its path alone, when this identity has an id: where
+    /// its preferences and history were saved before the store reported one. `None`
+    /// when this identity has no id, as it is then path-only already.
+    pub fn path_only(&self) -> Option<StoreIdentity> {
+        self.store_id
+            .as_ref()
+            .map(|_| StoreIdentity::new(self.path.clone(), None))
     }
 }
 
@@ -546,6 +563,24 @@ mod tests {
         assert!(a.key().chars().all(|ch| ch.is_ascii_hexdigit()));
         // Pinned so a change to the hash is noticed: it would orphan saved preferences.
         assert_eq!(StoreIdentity::new("", None).key(), "af63bd4c8601b7df");
+        let mut path_key = Fnv1a::new();
+        path_key.write(b"/data/news.rl");
+        path_key.write(&[0]);
+        assert_eq!(a.key(), format!("{:016x}", path_key.0));
+    }
+
+    #[test]
+    fn an_identity_with_an_id_is_keyed_by_the_id_alone() {
+        let here = StoreIdentity::new("/data/news.rl", Some("abc".into()));
+        let moved = StoreIdentity::new("/elsewhere/news-copy.rl", Some("abc".into()));
+        let other = StoreIdentity::new("/data/news.rl", Some("abd".into()));
+        assert_eq!(here.key(), moved.key());
+        assert_ne!(here.key(), other.key());
+        assert_eq!(
+            here.path_only(),
+            Some(StoreIdentity::new("/data/news.rl", None))
+        );
+        assert_eq!(StoreIdentity::new("/data/news.rl", None).path_only(), None);
     }
 
     #[test]
