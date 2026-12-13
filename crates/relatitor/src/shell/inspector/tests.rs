@@ -2144,3 +2144,200 @@ fn many_rows_fall_back_to_the_query_graph() {
         ]
     );
 }
+
+/// Opens a copy of `basic` and shows the Query tab, so neither the Overview
+/// nor the Schema tab shows, with `selected` selected.
+fn basic_on_query(
+    shell: &Entity<Shell>,
+    path: &Path,
+    selected: Selected,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = open(shell, path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    select(shell, id, Some(selected), cx);
+    id
+}
+
+/// The node and relationship ids selected on the Overview's schema graph of
+/// `id`, once it is built.
+fn schema_graph_selection(s: &Shell, id: DatabaseId) -> Option<(Vec<String>, Vec<String>)> {
+    let graph = s.workspace().get(id)?.graph(DatabaseTab::Overview)?;
+    let selection = graph.selection();
+    Some((selection.nodes.clone(), selection.relationships.clone()))
+}
+
+/// The owners of the rows the Schema tab of `id` shows, and how many rows it
+/// has in all, once it has listed them.
+fn schema_owners(s: &Shell, id: DatabaseId) -> Option<(Vec<String>, usize)> {
+    let tab = s.schema.get(id)?;
+    let rows = tab.rows();
+    let owners = tab
+        .visible()
+        .iter()
+        .map(|&at| rows[at].owner.name().to_owned())
+        .collect();
+    Some((owners, rows.len()))
+}
+
+/// Issue #252: Show on schema graph shows the Overview, the label still
+/// selected, and the schema graph selects the label's node once built.
+#[gpui::test]
+fn a_selected_label_shows_on_the_schema_graph(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = basic_on_query(&shell, &path, Selected::Label("Person".into()), cx);
+    click("inspector-show-schema-graph".into(), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Overview
+    );
+    settle(&shell, cx, "the schema graph selects Person", |s, _| {
+        schema_graph_selection(s, id).is_some_and(|(nodes, _)| nodes == ["label:Person"])
+    });
+    let selected = shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().selected_elements().clone()
+    });
+    assert_eq!(
+        selected.first(),
+        Some(&Selected::Label("Person".into())),
+        "the selection is still the label"
+    );
+    assert!(!selected.is_many());
+}
+
+/// A relationship type shows too: the schema graph selects its arrows.
+#[gpui::test]
+fn a_selected_type_shows_on_the_schema_graph(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = basic_on_query(
+        &shell,
+        &path,
+        Selected::RelationshipType("WORKS_AT".into()),
+        cx,
+    );
+    click("inspector-show-schema-graph".into(), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Overview
+    );
+    settle(&shell, cx, "the schema graph selects WORKS_AT", |s, _| {
+        schema_graph_selection(s, id).is_some_and(|(nodes, rels)| {
+            nodes.is_empty()
+                && !rels.is_empty()
+                && rels.iter().all(|r| r.starts_with("type:WORKS_AT:"))
+        })
+    });
+}
+
+/// Open in Schema shows the Schema tab, which had never been opened, with
+/// only `name`'s properties once the catalog has loaded: the filter set
+/// before the catalog is in survives its first load.
+fn opens_in_the_schema_tab(selected: Selected, name: &str, cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = basic_on_query(&shell, &path, selected, cx);
+    assert!(
+        shell.read_with(cx, |s, _| s.schema.get(id).is_none()),
+        "the Schema tab has not been opened"
+    );
+    click("inspector-open-schema".into(), cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Schema
+    );
+    settle(&shell, cx, "the Schema tab lists its rows", |s, _| {
+        s.schema_rows_listed(id)
+    });
+    let (owners, total) = shell
+        .read_with(cx, |s, _| schema_owners(s, id))
+        .expect("a Schema tab");
+    assert!(!owners.is_empty(), "{name} has properties");
+    assert!(owners.iter().all(|o| o == name), "{owners:?}");
+    assert!(owners.len() < total, "the other owners are filtered out");
+}
+
+#[gpui::test]
+fn a_selected_label_opens_in_the_schema_tab(cx: &mut TestAppContext) {
+    opens_in_the_schema_tab(Selected::Label("Person".into()), "Person", cx);
+}
+
+#[gpui::test]
+fn a_selected_type_opens_in_the_schema_tab(cx: &mut TestAppContext) {
+    opens_in_the_schema_tab(
+        Selected::RelationshipType("WORKS_AT".into()),
+        "WORKS_AT",
+        cx,
+    );
+}
+
+/// The two actions from the shell's root, as the palette sends them, and
+/// nothing when a node is selected.
+#[gpui::test]
+fn the_schema_link_actions_work_from_the_shell_root(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = fixture_copy("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = basic_on_query(&shell, &path, Selected::Label("Person".into()), cx);
+    let focus_root = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let handle = shell.read(cx).focus_handle.clone();
+            window.focus(&handle, cx);
+        });
+    };
+    let tab = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.route().tab());
+
+    focus_root(cx);
+    cx.dispatch_action(super::ShowOnSchemaGraph);
+    cx.run_until_parked();
+    assert_eq!(tab(cx), DatabaseTab::Overview);
+    settle(&shell, cx, "the schema graph selects Person", |s, _| {
+        schema_graph_selection(s, id).is_some_and(|(nodes, _)| nodes == ["label:Person"])
+    });
+
+    focus_root(cx);
+    cx.dispatch_action(super::OpenInSchema);
+    cx.run_until_parked();
+    assert_eq!(tab(cx), DatabaseTab::Schema);
+    settle(&shell, cx, "the Schema tab lists its rows", |s, _| {
+        s.schema_rows_listed(id)
+    });
+    let (owners, _) = shell
+        .read_with(cx, |s, _| schema_owners(s, id))
+        .expect("a Schema tab");
+    assert!(!owners.is_empty() && owners.iter().all(|o| o == "Person"));
+
+    // A node selected: neither action does anything.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    let person = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels.iter().any(|l| l == "Person"))
+        .expect("a Person");
+    select(&shell, id, Some(Selected::Node(person.id.to_string())), cx);
+    focus_root(cx);
+    cx.dispatch_action(super::ShowOnSchemaGraph);
+    cx.run_until_parked();
+    assert_eq!(tab(cx), DatabaseTab::Query);
+    cx.dispatch_action(super::OpenInSchema);
+    cx.run_until_parked();
+    assert_eq!(tab(cx), DatabaseTab::Query);
+}
+
+#[test]
+fn the_inspector_registers_its_schema_link_actions() {
+    let registry = registry();
+    for id in ["inspector.show_on_schema_graph", "inspector.open_in_schema"] {
+        let entry = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is registered"));
+        assert!(entry.shortcuts.is_empty());
+    }
+}
