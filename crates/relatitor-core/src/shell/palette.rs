@@ -3,7 +3,9 @@
 //!
 //! The app builds one [`PaletteCandidate`] for each thing the palette can pick:
 //! an action from the action registry, an open database, a recent store, a label
-//! of the database showing, a saved query. [`rank`] keeps the candidates that
+//! of the database showing, a saved query. Nodes found by the palette's
+//! search ([`PaletteKind::Node`], issue #53) are not ranked here: they come
+//! from the search, best score first. [`rank`] keeps the candidates that
 //! match what was typed and orders them:
 //!
 //! 1. the title starts with the query;
@@ -31,6 +33,8 @@ pub enum PaletteKind {
     Label,
     /// A query saved for the database showing.
     SavedQuery,
+    /// A node found by the palette's search (issue #53).
+    Node,
 }
 
 impl PaletteKind {
@@ -42,6 +46,7 @@ impl PaletteKind {
             PaletteKind::Recent => Some("Recent"),
             PaletteKind::Label => Some("Label"),
             PaletteKind::SavedQuery => Some("Saved query"),
+            PaletteKind::Node => Some("Node"),
         }
     }
 }
@@ -228,6 +233,7 @@ mod tests {
             PaletteKind::Recent,
             PaletteKind::Label,
             PaletteKind::SavedQuery,
+            PaletteKind::Node,
         ] {
             assert!(kind.word().is_some());
         }

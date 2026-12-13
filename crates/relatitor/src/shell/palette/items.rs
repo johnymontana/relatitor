@@ -27,6 +27,13 @@ pub enum PaletteItem {
     Label(DatabaseId, String),
     /// A query saved for database `id`, by name.
     SavedQuery(DatabaseId, String),
+    /// A node the Nodes group found (issue #53): its database, element id
+    /// and the label it is listed under.
+    Node {
+        db: DatabaseId,
+        id: String,
+        label: String,
+    },
 }
 
 /// One row of the palette: the item, what [`relatitor_core::shell::palette::rank`]

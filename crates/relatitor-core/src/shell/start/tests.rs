@@ -690,3 +690,21 @@ fn explore_words_read_and_print_as_they_read() {
     }
     assert_eq!(errors("show-cypher:x")[0].reason, "not a start word");
 }
+
+#[test]
+fn search_opens_the_palette_with_its_text_and_prints_as_it_reads() {
+    assert_eq!(
+        words("open:/a.rl,search:oceans,SEARCH: Item 0 "),
+        vec![
+            StartWord::Open(PathBuf::from("/a.rl")),
+            StartWord::Search("oceans".to_owned()),
+            StartWord::Search("Item 0".to_owned()),
+        ]
+    );
+    assert_eq!(
+        StartWord::Search("oceans".to_owned()).to_string(),
+        "search:oceans"
+    );
+    assert_eq!(errors("search:")[0].reason, "the text is empty");
+    assert_eq!(errors("search")[0].reason, "not a start word");
+}
