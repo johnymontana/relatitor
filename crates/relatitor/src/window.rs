@@ -45,9 +45,9 @@ fn saved_layout(cx: &App) -> (Option<SettingsStore>, ShellLayout) {
     let layout = store.load_app().shell.sanitized();
     let ms = crate::started().elapsed().as_millis();
     log::info!("settings: layout known after {ms} ms");
-    eprintln!("relatitor: settings: layout known after {ms} ms");
+    crate::log_file::notice(&format!("settings: layout known after {ms} ms"));
     if let Some(notice) = store.notice() {
-        eprintln!("relatitor: {}", notice.message());
+        crate::log_file::notice(&notice.message());
     }
     (Some(store), layout)
 }

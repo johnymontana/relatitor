@@ -79,6 +79,10 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. The owner opens the draft under Releases, checks the summary at the end of the Package step (it says whether the build was signed and notarised), fills in the template, and presses Publish.
 
+## The log file
+
+What the app would print to standard error, and any panic, is also kept in `relatitor.log` in the settings folder, so a tester who opened the app from Finder can send it. On macOS that is `~/Library/Application Support/Relatitor/relatitor.log` (with `--settings-dir`, the folder named). Settings, About, under Log, shows the path with a Copy button. Each run starts with a line naming the time, the version, the build commit, the OS and the architecture. When the file is over 1 MiB at start it is renamed to `relatitor.log.1`, replacing an older one, and a new file starts. It never holds a secret, statement text or parameter values; it does hold the paths of the settings folder and of databases, and a panic's message, which is whatever the panicking code wrote. The names, the size and the first line are provisional.
+
 ## Not covered
 
 Auto-update, a DMG, a universal (Apple silicon and Intel) binary, opening `.rl` files from Finder, Linux packages and Windows packaging (issue #135).

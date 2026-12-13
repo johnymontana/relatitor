@@ -10,7 +10,8 @@
 //! store is `settings.rl` in the folder (ADR-0051); saves are queued and written on
 //! its own thread, and quitting waits for them. The
 //! folder is printed once to standard error at start, so that the self-test's and
-//! the probes' standard output stays as it was.
+//! the probes' standard output stays as it was. The log file is opened in the
+//! folder first ([`crate::log_file`]), so the folder line is its first notice.
 
 use std::path::{Path, PathBuf};
 
@@ -27,11 +28,16 @@ impl Global for SettingsAccess {}
 pub fn init(flag: Option<PathBuf>, cx: &mut App) {
     let store = match SettingsStore::open(flag.as_deref()) {
         Ok((store, source)) => {
-            eprintln!("{}", start_line(store.root(), source));
+            // The log first, so that the folder line is its first notice.
+            crate::log_file::init(store.root());
+            crate::log_file::notice(&start_line(store.root(), source));
             Some(store)
         }
         Err(err) => {
-            eprintln!("relatitor: settings unavailable, nothing will be saved: {err}");
+            // No folder, so no log: this goes to standard error only.
+            crate::log_file::notice(&format!(
+                "settings unavailable, nothing will be saved: {err}"
+            ));
             None
         }
     };
@@ -49,12 +55,9 @@ pub fn init(flag: Option<PathBuf>, cx: &mut App) {
     cx.set_global(SettingsAccess(store));
 }
 
-/// The line printed at start.
+/// The notice printed at start, after `relatitor: `.
 fn start_line(root: &Path, source: RootSource) -> String {
-    format!(
-        "relatitor: settings folder {} (from {source})",
-        root.display()
-    )
+    format!("settings folder {} (from {source})", root.display())
 }
 
 /// The settings store for this run: the one function every settings path uses.

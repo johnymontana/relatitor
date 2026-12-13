@@ -73,19 +73,19 @@ pub fn load(id: TierId) -> Arc<DrawTier> {
                 Ok(tier) => tier,
                 Err(err) => {
                     log::error!("basemap: tier {} did not decode: {err}", id.letter());
-                    eprintln!(
-                        "relatitor: basemap: tier {} did not decode: {err}",
+                    crate::log_file::notice(&format!(
+                        "basemap: tier {} did not decode: {err}",
                         id.letter()
-                    );
+                    ));
                     DrawTier::default()
                 }
             };
             let ms = start.elapsed().as_secs_f64() * 1e3;
             log::info!("basemap: tier {} decoded in {ms:.0} ms", id.letter());
-            eprintln!(
-                "relatitor: basemap: tier {} decoded in {ms:.0} ms",
+            crate::log_file::notice(&format!(
+                "basemap: tier {} decoded in {ms:.0} ms",
                 id.letter()
-            );
+            ));
             Arc::new(tier)
         })
         .clone()

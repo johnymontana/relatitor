@@ -135,6 +135,8 @@ When the store cannot be used, the app runs on defaults and `SettingsStore::noti
 
 A `--settings-dir` override and the `RELATITOR_SETTINGS_DIR` environment variable (issue #126) point tests, manual checks and agents at a temporary folder: the flag wins, both name a folder that is created if missing, and the app chooses it once at start in `relatitor/src/settings_dir.rs`, through `SettingsStore::open` in the core.
 
+The settings folder of the run also holds the log file, `relatitor.log` (issue #462, `relatitor/src/log_file.rs`, std only). It is opened once, right after the folder is chosen, and renamed to `relatitor.log.1` first when it is over 1 MiB, replacing an older one. Each run starts with a line naming the UTC time, the app version, the build commit (`RELATITOR_BUILD_COMMIT`, or `unknown`), the OS and the architecture. Every `relatitor:` notice goes through `log_file::notice`, which prints it to standard error and appends it to the log; a test allows only reviewed callers, whose text holds paths, counts, timings and settings notices, never a secret, statement text or parameter values. A panic hook appends the panic's message, location and thread, then runs the default hook; it opens the file afresh and takes no lock. When the log cannot be opened or written the run goes on without it and says so once on standard error. The bad-argument usage, printed before the folder is chosen, and the debug-only `relatitor: start:` and `palette check` lines stay on standard error only. Nothing reads the log back; About shows its path.
+
 ## Scopes
 
 | Scope | What | Where |
