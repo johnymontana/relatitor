@@ -46,6 +46,7 @@ use relatitor_core::shell::{
 };
 
 use super::Shell;
+use super::tabs::query::sidebar::row_menu::RowMenu;
 use super::tabs::query::{ResultView, ToolbarPopover, views::graph::show_selection};
 
 /// How long one step may wait for what it needs.
@@ -215,6 +216,7 @@ async fn run_word(
             | StartWord::SaveField
             | StartWord::LibraryCopy(_)
             | StartWord::LibraryRun(_)
+            | StartWord::RowMenu { .. }
             | StartWord::Popover(_)
             | StartWord::SafeMode(_)
     );
@@ -476,6 +478,25 @@ async fn run_word(
                 eprintln!("relatitor: start: library check: {words}");
             }
             ended.into()
+        }
+        StartWord::RowMenu { library, index } => {
+            if !library_ready(this, cx).await {
+                return Outcome::TimedOut;
+            }
+            let row = if *library {
+                RowMenu::Library(*index)
+            } else {
+                RowMenu::Saved(*index)
+            };
+            update(this, cx, |shell, window, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.open_row_menu(id, row, window, cx);
+                if shell.open_row_menu_of(id) == Some(row) {
+                    Ok(())
+                } else {
+                    Err("there is no such row")
+                }
+            })
         }
         StartWord::Popover(which) => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;

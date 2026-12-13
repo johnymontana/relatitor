@@ -371,6 +371,34 @@ fn library_words_name_a_query_and_print_as_they_read() {
 }
 
 #[test]
+fn row_menu_names_a_list_and_a_row_and_prints_as_it_reads() {
+    assert_eq!(
+        words("row-menu:saved:0,ROW-MENU: Library : 2 "),
+        vec![
+            StartWord::RowMenu {
+                library: false,
+                index: 0
+            },
+            StartWord::RowMenu {
+                library: true,
+                index: 2
+            },
+        ]
+    );
+    for word in words("row-menu:saved:3,row-menu:library:0") {
+        let printed = word.to_string();
+        assert_eq!(words(&printed), vec![word], "{printed}");
+    }
+    let needs = "row-menu needs saved or library and a row: row-menu:saved:<n>";
+    assert_eq!(errors("row-menu:saved")[0].reason, needs);
+    assert_eq!(errors("row-menu:history:0")[0].reason, needs);
+    assert_eq!(
+        errors("row-menu:library:-1")[0].reason,
+        "the row is not a whole number from 0"
+    );
+}
+
+#[test]
 fn colour_by_names_a_label_and_a_property() {
     let colour_by = |label: &str, property: &str| StartWord::ColourBy {
         label: label.to_owned(),

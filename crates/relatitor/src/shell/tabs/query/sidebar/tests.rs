@@ -24,12 +24,14 @@ use relatitor_core::shell::{
 };
 
 use super::catalog::{EntryRow, entry_rows};
+use super::row_menu::RowMenu;
 use super::saved::{KEEP_VALUES_LABEL, NAMES_ONLY_NOTE, VALUES_NOTE, confirm_words};
 use super::{SaveStatement, SavedEdit};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::registry::{ActionScope, MapsTo, registry};
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
+use crate::typography::MONO;
 use crate::ui;
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -227,6 +229,46 @@ pub(super) fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestCon
     let at = bounds(selector, cx).unwrap_or_else(|| panic!("{selector} is drawn"));
     cx.simulate_click(at.center(), modifiers);
     cx.run_until_parked();
+}
+
+/// Opens a row's More menu with a click on its button `more`, then clicks
+/// the menu's item `item` (issue #385).
+pub(super) fn pick_from_menu(
+    shell: &Entity<Shell>,
+    more: &str,
+    item: &str,
+    cx: &mut VisualTestContext,
+) {
+    redraw(shell, cx);
+    click(more, Modifiers::none(), cx);
+    redraw(shell, cx);
+    click(item, Modifiers::none(), cx);
+    redraw(shell, cx);
+}
+
+/// Presses and releases `key`. A focused button clicks on the release, as
+/// on a real keyboard; `simulate_keystrokes` sends only the press.
+pub(super) fn press(key: &'static str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap_or_else(|_| panic!("{key} is a key")),
+    });
+    cx.run_until_parked();
+}
+
+/// The row whose More menu is open in database `id`'s sidebar.
+pub(super) fn open_menu(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<RowMenu> {
+    shell.read_with(cx, |s, _| s.open_row_menu_of(id))
+}
+
+/// How many characters of Fira Code at the mono size fit in `width`: its
+/// advance is 0.6 of the size.
+pub(super) fn mono_chars(width: Pixels) -> usize {
+    (f32::from(width) / (MONO.size * 0.6)).floor() as usize
 }
 
 pub(super) fn editor_text(
@@ -631,7 +673,7 @@ fn save_rename_and_delete_a_statement(cx: &mut TestAppContext) {
 
     // Rename: a name the other has is refused, a new one is kept.
     redraw(&shell, cx);
-    click("saved-rename-1", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-1", "saved-rename-1", cx);
     redraw(&shell, cx);
     assert!(
         cx.debug_bounds("saved-values-note").is_none(),
@@ -646,7 +688,7 @@ fn save_rename_and_delete_a_statement(cx: &mut TestAppContext) {
 
     // Delete asks first.
     redraw(&shell, cx);
-    click("saved-delete-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-delete-0", cx);
     redraw(&shell, cx);
     assert!(cx.debug_bounds("saved-confirm-delete").is_some());
     assert_eq!(confirm_words("Adults"), "Delete Adults?");
@@ -1270,4 +1312,188 @@ fn a_failed_catalog_load_offers_retry_and_retry_loads_it(cx: &mut TestAppContext
 #[gpui::test]
 fn a_failed_catalog_load_offers_retry_and_retry_loads_it_in_light(cx: &mut TestAppContext) {
     retry_after_a_failed_load(ThemeChoice::Light, cx);
+}
+
+/// Saves `statement` under `name` with the sidebar's Save button.
+fn save_named(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    name: &str,
+    statement: &str,
+    cx: &mut VisualTestContext,
+) {
+    set_editor(shell, id, statement, cx);
+    redraw(shell, cx);
+    click("saved-save", Modifiers::none(), cx);
+    type_name(shell, id, name, cx);
+    click("saved-name-submit", Modifiers::none(), cx);
+    redraw(shell, cx);
+}
+
+/// Acceptance (issue #385): at the default sidebar width a saved row shows a
+/// readable part of its statement beside its More button, and its actions
+/// are in the menu, not drawn as buttons.
+fn a_saved_row_shows_its_statement_at_the_default_width(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    assert_eq!(ShellLayout::default().sidebar.width, 204.);
+    save_named(&shell, id, "People", "MATCH (n:Person) RETURN n", cx);
+
+    let statement = bounds("saved-statement-0", cx).expect("the statement line is drawn");
+    let shown = mono_chars(statement.size.width);
+    assert!(
+        shown >= "MATCH (n:Person)".len(),
+        "only {shown} characters of the statement fit ({:?})",
+        statement.size.width
+    );
+    let more = bounds("saved-more-0", cx).expect("the More button is drawn");
+    assert!(more.origin.x >= statement.origin.x + statement.size.width);
+    for gone in [
+        "saved-copy-to-library-0",
+        "saved-move-to-library-0",
+        "saved-rename-0",
+        "saved-delete-0",
+    ] {
+        assert!(bounds(gone, cx).is_none(), "{gone} is not a row button now");
+    }
+
+    // More opens the menu with every action.
+    click("saved-more-0", Modifiers::none(), cx);
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Saved(0)));
+    for item in [
+        "saved-copy-to-library-0",
+        "saved-move-to-library-0",
+        "saved-rename-0",
+        "saved-delete-0",
+    ] {
+        assert!(bounds(item, cx).is_some(), "{item} is in the menu");
+    }
+    // Opening it ran and changed nothing.
+    assert_eq!(saved_queries(&shell, id, cx).len(), 1);
+    assert!(is_idle(&shell, id, cx));
+}
+
+#[gpui::test]
+fn a_saved_row_shows_its_statement_at_the_default_width_in_dark(cx: &mut TestAppContext) {
+    a_saved_row_shows_its_statement_at_the_default_width(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_saved_row_shows_its_statement_at_the_default_width_in_light(cx: &mut TestAppContext) {
+    a_saved_row_shows_its_statement_at_the_default_width(ThemeChoice::Light, cx);
+}
+
+/// Every saved row action is reached by the keyboard: Tab from the row
+/// reaches its More button, Enter opens the menu, Down moves, Enter picks,
+/// Escape closes, and the focus goes back to the More button (issue #385).
+#[gpui::test]
+fn every_saved_row_action_is_reached_by_the_keyboard(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    save_named(&shell, id, "One", "MATCH (n) RETURN n", cx);
+    save_named(&shell, id, "Two", "RETURN 2", cx);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 2);
+
+    // Tab from the row reaches its More button; Enter opens the menu.
+    click("saved-row-1", Modifiers::none(), cx);
+    cx.simulate_keystrokes("tab");
+    press("enter", cx);
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Saved(1)));
+
+    // Escape closes it and the focus is back on More: Enter opens it again.
+    cx.simulate_keystrokes("escape");
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    press("enter", cx);
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Saved(1)));
+
+    // Down three times is Rename: the name field opens with the focus.
+    cx.simulate_keystrokes("down down down enter");
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), None, "a pick closes the menu");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().sidebar.editing),
+        Some(SavedEdit::Rename(1))
+    );
+    let name_input = shell.read_with(cx, |s, _| {
+        s.query.get(id).unwrap().sidebar.name_input.clone()
+    });
+    assert!(cx.update(|window, cx| name_input.focus_handle(cx).is_focused(window)));
+    shell.update(cx, |s, cx| s.cancel_saved_edit(id, cx));
+
+    // Down four times is Delete, which asks first.
+    redraw(&shell, cx);
+    click("saved-more-0", Modifiers::none(), cx);
+    cx.simulate_keystrokes("down down down down enter");
+    redraw(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().sidebar.confirm_delete),
+        Some(0)
+    );
+    assert_eq!(
+        saved_queries(&shell, id, cx).len(),
+        2,
+        "nothing deleted yet"
+    );
+
+    // Down once is Copy to library, twice Move to library.
+    shell.update(cx, |s, cx| s.cancel_delete_saved(id, cx));
+    settle(&shell, cx, "the library loaded", |s, _| s.library().loaded);
+    redraw(&shell, cx);
+    click("saved-more-0", Modifiers::none(), cx);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(shell.read_with(cx, |s, _| s.library().queries.len()), 1);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 2, "a copy keeps it");
+    redraw(&shell, cx);
+    click("saved-more-1", Modifiers::none(), cx);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(shell.read_with(cx, |s, _| s.library().queries.len()), 2);
+    assert_eq!(saved_queries(&shell, id, cx).len(), 1, "a move removes it");
+}
+
+/// One menu at a time: opening another row's closes the first; a click
+/// outside closes it and runs nothing (issue #385).
+#[gpui::test]
+fn one_row_menu_is_open_at_a_time(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let settings_dir = TempFolder::new("settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    save_named(&shell, id, "One", "MATCH (n) RETURN n", cx);
+    save_named(&shell, id, "Two", "RETURN 2", cx);
+    click("saved-more-0", Modifiers::none(), cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Saved(0)));
+    shell.update_in(cx, |s, window, cx| {
+        s.open_row_menu(id, RowMenu::Saved(1), window, cx)
+    });
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Saved(1)));
+    assert!(bounds("saved-rename-1", cx).is_some());
+    assert!(
+        bounds("saved-rename-0", cx).is_none(),
+        "the first menu closed"
+    );
+
+    // A click outside closes it; nothing changed.
+    let before = saved_queries(&shell, id, cx);
+    let editor = editor_text(&shell, id, cx);
+    cx.simulate_click(gpui::point(px(900.), px(1900.)), Modifiers::none());
+    cx.run_until_parked();
+    redraw(&shell, cx);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert_eq!(saved_queries(&shell, id, cx), before);
+    assert_eq!(editor_text(&shell, id, cx), editor);
 }

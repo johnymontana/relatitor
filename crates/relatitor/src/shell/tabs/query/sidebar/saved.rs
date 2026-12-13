@@ -1,13 +1,14 @@
 //! The Saved queries section of the Query sidebar: a Save button, the name
 //! field when saving or renaming, and one row per saved statement with Rename
-//! and Delete, and Copy to library and Move to library (issue #54). A click
-//! on a row loads it; nothing runs.
+//! and Delete, and Copy to library and Move to library (issue #54), in the
+//! row's More menu (issue #385). A click on a row loads it; nothing runs.
 
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use relatitor_core::query::history::first_line;
 use relatitor_core::settings::SavedQuery;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
+use super::row_menu::{RowMenu, more_button};
 use super::{SavedEdit, SidebarState, saved_list};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -15,6 +16,7 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::Interaction;
 use crate::ui::button::{Button, ButtonKind};
+use crate::ui::context_menu::ContextMenu;
 use crate::ui::interaction::Interactive;
 use crate::ui::list_row::{format_count, row_look};
 use crate::ui::section_caption::SectionCaption;
@@ -136,7 +138,13 @@ pub fn section(
     let rows: Vec<AnyElement> = list
         .iter()
         .enumerate()
-        .map(|(at, query)| saved_row(id, at, query, &theme, cx))
+        .map(|(at, query)| {
+            let menu = sidebar
+                .row_menu
+                .as_ref()
+                .and_then(|open| open.for_row(RowMenu::Saved(at), &query.name));
+            saved_row(id, at, query, menu, &theme, cx)
+        })
         .collect();
     section.children(rows).into_any_element()
 }
@@ -234,12 +242,14 @@ pub(super) fn name_field(
 }
 
 /// One saved statement: its name, its description when it has one, muted,
-/// then its first line in Fira Code, muted; Copy to library, Move to library,
-/// Rename and Delete at the end.
+/// then its first line in Fira Code, muted; a More button at the end, whose
+/// menu has Copy to library, Move to library, Rename and Delete (issue
+/// #385). `menu` is the row's menu when it is open.
 fn saved_row(
     id: DatabaseId,
     at: usize,
     query: &SavedQuery,
+    menu: Option<Entity<ContextMenu>>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -268,6 +278,7 @@ fn saved_row(
         })
         .child(
             MONO.apply(div())
+                .debug_selector(move || format!("saved-statement-{at}"))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -287,46 +298,7 @@ fn saved_row(
         .gap(px(2.))
         .mx(px(4.))
         .child(text)
-        .child(
-            div()
-                .debug_selector(move || format!("saved-copy-to-library-{at}"))
-                .child(
-                    Button::icon_only(("saved-copy-to-library", at), Icon::Copy, "Copy to library")
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.copy_saved_to_library_at(id, at, cx)
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("saved-move-to-library-{at}"))
-                .child(
-                    Button::icon_only(("saved-move-to-library", at), Icon::Send, "Move to library")
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.move_saved_to_library_at(id, at, cx)
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("saved-rename-{at}"))
-                .child(
-                    Button::icon_only(("saved-rename", at), Icon::Edit, "Rename").on_click(
-                        cx.listener(move |shell, _, window, cx| {
-                            shell.start_renaming(id, at, window, cx)
-                        }),
-                    ),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("saved-delete-{at}"))
-                .child(
-                    Button::icon_only(("saved-delete", at), Icon::Trash, "Delete").on_click(
-                        cx.listener(move |shell, _, _, cx| shell.ask_to_delete_saved(id, at, cx)),
-                    ),
-                ),
-        )
+        .child(more_button(id, RowMenu::Saved(at), menu, cx))
         .into_any_element()
 }
 

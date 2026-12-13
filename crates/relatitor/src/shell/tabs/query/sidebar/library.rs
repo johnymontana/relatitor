@@ -8,7 +8,8 @@
 //! core's (`relatitor_core::query::library`).
 //!
 //! - A saved statement's row copies or moves it into the library; a library
-//!   row copies it into the database showing. A name the other list has is
+//!   row copies it into the database showing. A library row shows Run and a
+//!   More button, whose menu has the rest ([`super::row_menu`], issue #385). A name the other list has is
 //!   refused with the reason, never changed on its own.
 //! - A click on a library row loads it and runs nothing, as a saved row does.
 //! - Run loads it, then checks it on the database showing with `EXPLAIN`, on
@@ -49,6 +50,7 @@ use relatitor_core::settings::SavedQuery;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use super::super::messages;
+use super::row_menu::{RowMenu, more_button};
 use super::saved::{description_line, name_field};
 use super::{LoadedFrom, SavedEdit, SidebarState, saved_list};
 use crate::icons::{Icon, icon};
@@ -58,6 +60,7 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::Interaction;
 use crate::ui::button::{Button, ButtonKind};
+use crate::ui::context_menu::ContextMenu;
 use crate::ui::interaction::Interactive;
 use crate::ui::list_row::{format_count, row_look};
 use crate::ui::section_caption::SectionCaption;
@@ -411,6 +414,12 @@ impl Shell {
         }
         self.library.queries = queries;
         self.library.confirm_delete = None;
+        // A row's More menu would name a row that may have moved (issue #385).
+        if let Some(id) = self.route.workspace().active().map(|db| db.id())
+            && matches!(self.open_row_menu_of(id), Some(RowMenu::Library(_)))
+        {
+            self.close_row_menu(id, cx);
+        }
         if let Some(store) = &self.persist.store {
             // The whole library: the last save wins.
             store.save_library(&self.library.queries);
@@ -532,7 +541,7 @@ impl Shell {
         }
     }
 
-    fn saved_name_at(&self, id: DatabaseId, at: usize) -> Option<String> {
+    pub(super) fn saved_name_at(&self, id: DatabaseId, at: usize) -> Option<String> {
         self.route
             .workspace()
             .get(id)
@@ -541,7 +550,7 @@ impl Shell {
             .map(|q| q.name.clone())
     }
 
-    fn library_name_at(&self, at: usize) -> Option<String> {
+    pub(super) fn library_name_at(&self, at: usize) -> Option<String> {
         self.library.queries.get(at).map(|q| q.name.clone())
     }
 
@@ -784,7 +793,7 @@ impl Shell {
 
     /// Opens the name field, in the Library section, to rename library query
     /// `at` and change its description.
-    fn start_renaming_library(
+    pub(super) fn start_renaming_library(
         &mut self,
         id: DatabaseId,
         at: usize,
@@ -838,7 +847,12 @@ impl Shell {
         });
     }
 
-    fn ask_to_delete_library(&mut self, id: DatabaseId, at: usize, cx: &mut Context<Shell>) {
+    pub(super) fn ask_to_delete_library(
+        &mut self,
+        id: DatabaseId,
+        at: usize,
+        cx: &mut Context<Shell>,
+    ) {
         self.library.confirm_delete = Some(at);
         self.update_query_tab(id, cx, |tab, _| tab.sidebar.editing = None);
         cx.notify();
@@ -1101,7 +1115,13 @@ pub fn section(
         .queries
         .iter()
         .enumerate()
-        .map(|(at, query)| library_row(id, at, query, &theme, cx))
+        .map(|(at, query)| {
+            let menu = sidebar
+                .row_menu
+                .as_ref()
+                .and_then(|open| open.for_row(RowMenu::Library(at), &query.name));
+            library_row(id, at, query, menu, &theme, cx)
+        })
         .collect();
     section.children(rows).into_any_element()
 }
@@ -1282,12 +1302,14 @@ fn check_card(check: &LibraryCheck, theme: &Theme, cx: &mut Context<Shell>) -> A
 }
 
 /// One library query: its name, its description when it has one, and its
-/// first line in Fira Code, muted; Run, Copy to this database, Rename and
-/// Delete at the end. A click on it loads it.
+/// first line in Fira Code, muted; Run and a More button at the end, whose
+/// menu has Copy to this database, Rename and Delete (issue #385). A click
+/// on it loads it. `menu` is the row's menu when it is open.
 fn library_row(
     id: DatabaseId,
     at: usize,
     query: &SavedQuery,
+    menu: Option<Entity<ContextMenu>>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -1316,6 +1338,7 @@ fn library_row(
         })
         .child(
             MONO.apply(div())
+                .debug_selector(move || format!("library-statement-{at}"))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -1329,9 +1352,6 @@ fn library_row(
             theme,
         )
         .on_click(cx.listener(move |shell, _, _, cx| shell.load_library_query_at(id, at, cx)));
-    let button = |name: &'static str, glyph: Icon, label: &'static str| {
-        Button::icon_only((name, at), glyph, label)
-    };
     div()
         .flex()
         .items_center()
@@ -1342,44 +1362,16 @@ fn library_row(
             div()
                 .debug_selector(move || format!("library-run-{at}"))
                 .child(
-                    button("library-run", Icon::Play, "Run, checked with EXPLAIN first").on_click(
+                    Button::icon_only(
+                        ("library-run", at),
+                        Icon::Play,
+                        "Run, checked with EXPLAIN first",
+                    )
+                    .on_click(
                         cx.listener(move |shell, _, _, cx| shell.run_library_query_at(id, at, cx)),
                     ),
                 ),
         )
-        .child(
-            div()
-                .debug_selector(move || format!("library-copy-to-database-{at}"))
-                .child(
-                    button(
-                        "library-copy-to-database",
-                        Icon::Copy,
-                        "Copy to this database",
-                    )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(name) = shell.library_name_at(at) {
-                            shell.copy_library_to_database(id, &name, cx);
-                        }
-                    })),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("library-rename-{at}"))
-                .child(
-                    button("library-rename", Icon::Edit, "Rename").on_click(cx.listener(
-                        move |shell, _, window, cx| {
-                            shell.start_renaming_library(id, at, window, cx)
-                        },
-                    )),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("library-delete-{at}"))
-                .child(button("library-delete", Icon::Trash, "Delete").on_click(
-                    cx.listener(move |shell, _, _, cx| shell.ask_to_delete_library(id, at, cx)),
-                )),
-        )
+        .child(more_button(id, RowMenu::Library(at), menu, cx))
         .into_any_element()
 }

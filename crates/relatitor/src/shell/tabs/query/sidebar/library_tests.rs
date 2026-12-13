@@ -14,10 +14,12 @@ use relatitor_core::session::{Params, Rejection, SessionError};
 use relatitor_core::settings::{SavedParameter, SavedQuery, SettingsStore, ThemeChoice};
 use relatitor_core::shell::{DatabaseId, ResultSlot};
 
+use super::SavedEdit;
 use super::library::{CheckPhase, EXPORT_VALUES_NOTE, LibraryState};
+use super::row_menu::RowMenu;
 use super::tests::{
-    TempFolder, click, editor_text, is_idle, open_query, open_shell, open_shell_in, redraw,
-    saved_queries, settle, small_store, type_name,
+    TempFolder, bounds, click, editor_text, is_idle, mono_chars, open_menu, open_query, open_shell,
+    open_shell_in, pick_from_menu, press, redraw, saved_queries, settle, small_store, type_name,
 };
 use crate::shell::Shell;
 use crate::shell::registry::{MapsTo, registry};
@@ -119,7 +121,7 @@ fn a_query_saved_in_one_database_shows_in_the_library_when_another_is_open(
     save_as(&shell, a_id, PEOPLE, "People", cx);
     assert_eq!(saved_queries(&shell, a_id, cx).len(), 1);
 
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
     assert_eq!(library(&shell, cx)[0].name, "People");
     assert_eq!(saved_queries(&shell, a_id, cx).len(), 1, "a copy keeps it");
@@ -140,7 +142,7 @@ fn a_query_saved_in_one_database_shows_in_the_library_when_another_is_open(
     assert_eq!(result(&shell, b_id, cx), ResultSlot::Empty);
 
     // Copy to this database puts it in B's own list.
-    click("library-copy-to-database-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "library-more-0", "library-copy-to-database-0", cx);
     assert_eq!(saved_queries(&shell, b_id, cx).len(), 1);
     assert_eq!(saved_queries(&shell, b_id, cx)[0].name, "People");
 }
@@ -159,7 +161,7 @@ fn a_missing_label_warns_before_it_runs(choice: ThemeChoice, cx: &mut TestAppCon
     let basic_id = open_query(&shell, &basic, cx);
     library_loaded(&shell, cx);
     save_as(&shell, basic_id, PEOPLE, "people", cx);
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
 
     // Where it was saved, the check is clean and it runs at once.
@@ -252,7 +254,7 @@ fn cancel_on_the_warning_card_runs_nothing(cx: &mut TestAppContext) {
     let basic_id = open_query(&shell, &basic, cx);
     library_loaded(&shell, cx);
     save_as(&shell, basic_id, PEOPLE, "people", cx);
-    click("saved-move-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-move-to-library-0", cx);
     let typed_id = open_query(&shell, &typed, cx);
     redraw(&shell, cx);
     click("library-run-0", Modifiers::none(), cx);
@@ -279,7 +281,7 @@ fn safe_mode_refusing_the_check_says_it_cannot_check(cx: &mut TestAppContext) {
     library_loaded(&shell, cx);
     let unbounded = "MATCH (p:Person) RETURN p";
     save_as(&shell, basic_id, unbounded, "everyone", cx);
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
 
     let typed_id = open_query(&shell, &typed, cx);
     assert!(shell.read_with(cx, |s, _| {
@@ -337,16 +339,16 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
     save_as(&shell, id, PEOPLE, "People", cx);
     save_as(&shell, id, "RETURN 1 AS one", "One", cx);
 
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
     // Again: the library has the name, so nothing changes, and it says why.
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
     assert_eq!(
         notice(&shell, cx).as_deref(),
         Some("The library already has a query with this name. Rename one of them first.")
     );
-    click("saved-move-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-move-to-library-0", cx);
     assert_eq!(
         saved_queries(&shell, id, cx).len(),
         2,
@@ -354,7 +356,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
     );
 
     // Moving One takes it out of the database's list.
-    click("saved-move-to-library-1", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-1", "saved-move-to-library-1", cx);
     assert_eq!(saved_queries(&shell, id, cx).len(), 1);
     assert_eq!(library(&shell, cx).len(), 2);
     assert_eq!(library(&shell, cx)[1].name, "One");
@@ -365,7 +367,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     // Copying People back is refused: the database has it.
     redraw(&shell, cx);
-    click("library-copy-to-database-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "library-more-0", "library-copy-to-database-0", cx);
     assert_eq!(saved_queries(&shell, id, cx).len(), 1);
     assert!(
         notice(&shell, cx)
@@ -374,7 +376,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
     );
 
     // Delete asks first.
-    click("library-delete-1", Modifiers::none(), cx);
+    pick_from_menu(&shell, "library-more-1", "library-delete-1", cx);
     redraw(&shell, cx);
     assert!(cx.debug_bounds("library-confirm-delete").is_some());
     assert_eq!(library(&shell, cx).len(), 2);
@@ -383,7 +385,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     // Rename with a description, through the name field.
     redraw(&shell, cx);
-    click("library-rename-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "library-more-0", "library-rename-0", cx);
     redraw(&shell, cx);
     assert!(cx.debug_bounds("saved-description-field").is_some());
     type_name(&shell, id, "Five people", cx);
@@ -418,7 +420,7 @@ fn the_library_survives_a_restart(cx: &mut TestAppContext) {
     type_name(&shell, id, "Adults", cx);
     click("saved-name-submit", Modifiers::none(), cx);
     redraw(&shell, cx);
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     redraw(&shell, cx);
     assert!(
         cx.debug_bounds("library-export-values-note").is_some(),
@@ -469,7 +471,7 @@ fn import_adds_renames_and_reports_and_runs_nothing(cx: &mut TestAppContext) {
     let id = open_query(&shell, &path, cx);
     library_loaded(&shell, cx);
     save_as(&shell, id, PEOPLE, "People", cx);
-    click("saved-copy-to-library-0", Modifiers::none(), cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
 
     let file = export_json(&[
         SavedQuery {
@@ -541,4 +543,129 @@ fn the_library_actions_are_registered_with_no_shortcut() {
     let run = registry.get("library.run").unwrap();
     assert_eq!(run.maps_to, MapsTo::Relate("EXPLAIN, then relate query"));
     assert!(run.shortcuts.is_empty());
+}
+
+/// Acceptance (issue #385): at the default sidebar width a library row shows
+/// a readable part of its statement beside Run and More; the other actions
+/// are in the More menu, reached by the keyboard, and each calls what its
+/// button did.
+fn a_library_row_shows_its_statement_at_the_default_width(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, "MATCH (n:Person) RETURN n", "People", cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    assert_eq!(library(&shell, cx).len(), 1);
+
+    let statement = bounds("library-statement-0", cx).expect("the statement line is drawn");
+    let shown = mono_chars(statement.size.width);
+    assert!(
+        shown >= "MATCH (n:Person)".len(),
+        "only {shown} characters of the statement fit ({:?})",
+        statement.size.width
+    );
+    let run = bounds("library-run-0", cx).expect("Run is drawn");
+    let more = bounds("library-more-0", cx).expect("More is drawn");
+    assert!(run.origin.x >= statement.origin.x + statement.size.width);
+    assert!(more.origin.x > run.origin.x);
+    for gone in [
+        "library-copy-to-database-0",
+        "library-rename-0",
+        "library-delete-0",
+    ] {
+        assert!(bounds(gone, cx).is_none(), "{gone} is not a row button now");
+    }
+
+    // The keyboard: More takes the focus with a click, Escape closes the
+    // menu, the focus is back on More and Enter opens it again.
+    click("library-more-0", Modifiers::none(), cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
+    redraw(&shell, cx);
+    for item in [
+        "library-copy-to-database-0",
+        "library-rename-0",
+        "library-delete-0",
+    ] {
+        assert!(bounds(item, cx).is_some(), "{item} is in the menu");
+    }
+    cx.simulate_keystrokes("escape");
+    assert_eq!(open_menu(&shell, id, cx), None);
+    press("enter", cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
+
+    // Down once is Copy to this database: the database has People, so it is
+    // refused with the reason, as the button did.
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert!(
+        notice(&shell, cx)
+            .unwrap()
+            .starts_with("This database already has")
+    );
+
+    // Down twice is Rename: the name field opens in the Library section.
+    redraw(&shell, cx);
+    click("library-more-0", Modifiers::none(), cx);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.query.get(id).unwrap().sidebar.editing),
+        Some(SavedEdit::RenameLibrary(0))
+    );
+    shell.update(cx, |s, cx| s.cancel_saved_edit(id, cx));
+
+    // Down three times is Delete, which asks first.
+    redraw(&shell, cx);
+    click("library-more-0", Modifiers::none(), cx);
+    cx.simulate_keystrokes("down down down enter");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.library().confirm_delete),
+        Some(0)
+    );
+    assert_eq!(library(&shell, cx).len(), 1, "nothing deleted yet");
+    // Nothing ran from the menu.
+    assert!(is_idle(&shell, id, cx));
+    assert_eq!(result(&shell, id, cx), ResultSlot::Empty);
+}
+
+#[gpui::test]
+fn a_library_row_shows_its_statement_at_the_default_width_in_dark(cx: &mut TestAppContext) {
+    a_library_row_shows_its_statement_at_the_default_width(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_library_row_shows_its_statement_at_the_default_width_in_light(cx: &mut TestAppContext) {
+    a_library_row_shows_its_statement_at_the_default_width(ThemeChoice::Light, cx);
+}
+
+/// A change to the library closes a library row's menu, and a pick on a row
+/// whose name changed does nothing (issue #385).
+#[gpui::test]
+fn a_library_change_closes_a_row_menu(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("library-settings");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    click("library-more-0", Modifiers::none(), cx);
+    assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
+    let file = export_json(&[SavedQuery {
+        name: "Imported".into(),
+        description: String::new(),
+        statement: "RETURN 1".into(),
+        parameters: Vec::new(),
+        keeps_values: false,
+        parameter_names: Vec::new(),
+    }]);
+    shell.update(cx, |s, cx| s.import_library_bytes(file.as_bytes(), cx));
+    assert_eq!(library(&shell, cx).len(), 2);
+    assert_eq!(open_menu(&shell, id, cx), None);
 }
