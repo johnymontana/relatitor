@@ -27,7 +27,7 @@ pub struct Credit {
 pub const CREDITS: [Credit; 4] = [
     Credit {
         name: "Natural Earth",
-        what: "Map data: the 2-degree land mask now, the basemap from M2",
+        what: "Made with Natural Earth. Map data: the 2-degree land mask and the basemap tiers",
         licence: "Public domain",
     },
     Credit {
@@ -86,6 +86,15 @@ mod tests {
             assert!(!credit.what.trim().is_empty(), "{credit:?}");
             assert!(!credit.licence.trim().is_empty(), "{credit:?}");
         }
+    }
+
+    #[test]
+    fn natural_earth_is_credited_as_public_domain() {
+        // ADR-0021: the app credits the basemap with "Made with Natural Earth".
+        let credit = CREDITS.iter().find(|c| c.name == "Natural Earth").unwrap();
+        assert!(credit.what.starts_with("Made with Natural Earth"));
+        assert!(credit.what.contains("basemap"));
+        assert_eq!(credit.licence, "Public domain");
     }
 
     #[test]

@@ -1,0 +1,276 @@
+{
+  "format": "RBT1",
+  "format_version": 1,
+  "source": {
+    "name": "Natural Earth",
+    "scale": "1:10m",
+    "repository": "natural-earth-vector",
+    "tag": "v5.1.2",
+    "licence": "Public domain",
+    "credit": "Made with Natural Earth"
+  },
+  "mapshaper": "0.8.22",
+  "total_bytes": 11073075,
+  "tiers": [
+    {
+      "tier": "A",
+      "file": "tier-a.rbt",
+      "bytes": 258073,
+      "sha256": "9da4c92fd749b204a701626034f7f13b413609bbf21f3ea7c152d9c9e0f01a4b",
+      "from_zoom": 0,
+      "below_zoom": 3,
+      "grid_degrees": 0.001,
+      "tolerance_degrees": 0.044,
+      "arcs": 4989,
+      "points": 69628,
+      "layers": [
+        {
+          "name": "countries",
+          "features": 244,
+          "bytes": 10765,
+          "features_by_zoom": {
+            "0": 244,
+            "1": 244,
+            "2": 244
+          }
+        },
+        {
+          "name": "admin1",
+          "features": 75,
+          "bytes": 5764,
+          "features_by_zoom": {
+            "0": 0,
+            "1": 0,
+            "2": 75
+          }
+        },
+        {
+          "name": "admin1_lines",
+          "features": 199,
+          "bytes": 3241,
+          "features_by_zoom": {
+            "0": 0,
+            "1": 0,
+            "2": 199
+          }
+        },
+        {
+          "name": "lakes",
+          "features": 46,
+          "bytes": 526,
+          "features_by_zoom": {
+            "0": 0,
+            "1": 19,
+            "2": 46
+          }
+        },
+        {
+          "name": "rivers",
+          "features": 61,
+          "bytes": 492,
+          "features_by_zoom": {
+            "0": 0,
+            "1": 0,
+            "2": 29
+          }
+        },
+        {
+          "name": "places",
+          "features": 30,
+          "bytes": 488,
+          "features_by_zoom": {
+            "0": 0,
+            "1": 0,
+            "2": 16
+          }
+        }
+      ]
+    },
+    {
+      "tier": "B",
+      "file": "tier-b.rbt",
+      "bytes": 2373927,
+      "sha256": "3720c17a87f5a9aeb2428570068bc88c2ab9ae06124345ec1c8aa021cb81fd24",
+      "from_zoom": 3,
+      "below_zoom": 6,
+      "grid_degrees": 0.0001,
+      "tolerance_degrees": 0.0055,
+      "arcs": 37897,
+      "points": 554527,
+      "layers": [
+        {
+          "name": "countries",
+          "features": 249,
+          "bytes": 15875,
+          "features_by_zoom": {
+            "3": 244,
+            "4": 245,
+            "5": 249
+          }
+        },
+        {
+          "name": "admin1",
+          "features": 355,
+          "bytes": 32120,
+          "features_by_zoom": {
+            "3": 151,
+            "4": 151,
+            "5": 355
+          }
+        },
+        {
+          "name": "admin1_lines",
+          "features": 764,
+          "bytes": 23017,
+          "features_by_zoom": {
+            "3": 260,
+            "4": 260,
+            "5": 738
+          }
+        },
+        {
+          "name": "lakes",
+          "features": 710,
+          "bytes": 5355,
+          "features_by_zoom": {
+            "3": 88,
+            "4": 183,
+            "5": 434
+          }
+        },
+        {
+          "name": "rivers",
+          "features": 500,
+          "bytes": 3998,
+          "features_by_zoom": {
+            "3": 117,
+            "4": 193,
+            "5": 500
+          }
+        },
+        {
+          "name": "roads",
+          "features": 19838,
+          "bytes": 120259,
+          "features_by_zoom": {
+            "3": 10024,
+            "4": 15731,
+            "5": 19838
+          }
+        },
+        {
+          "name": "places",
+          "features": 1188,
+          "bytes": 18049,
+          "features_by_zoom": {
+            "3": 58,
+            "4": 238,
+            "5": 570
+          }
+        }
+      ]
+    },
+    {
+      "tier": "C",
+      "file": "tier-c.rbt",
+      "bytes": 8441075,
+      "sha256": "9198406057af8ec240f90ac837f3c99805938a5bee9514f81b505b841347a5b5",
+      "from_zoom": 6,
+      "below_zoom": null,
+      "grid_degrees": 0.0001,
+      "tolerance_degrees": null,
+      "arcs": 136535,
+      "points": 2104756,
+      "layers": [
+        {
+          "name": "countries",
+          "features": 258,
+          "bytes": 24880,
+          "features_by_zoom": {
+            "6": 250,
+            "7": 258,
+            "8": 258,
+            "9": 258
+          }
+        },
+        {
+          "name": "admin1",
+          "features": 4596,
+          "bytes": 200485,
+          "features_by_zoom": {
+            "6": 481,
+            "7": 1375,
+            "8": 2603,
+            "9": 3249
+          }
+        },
+        {
+          "name": "admin1_lines",
+          "features": 10179,
+          "bytes": 141416,
+          "features_by_zoom": {
+            "6": 1151,
+            "7": 3590,
+            "8": 6139,
+            "9": 7512
+          }
+        },
+        {
+          "name": "admin2",
+          "features": 3224,
+          "bytes": 75110,
+          "features_by_zoom": {
+            "6": 0,
+            "7": 3224,
+            "8": 3224,
+            "9": 3224
+          }
+        },
+        {
+          "name": "lakes",
+          "features": 1355,
+          "bytes": 10036,
+          "features_by_zoom": {
+            "6": 884,
+            "7": 1355,
+            "8": 1355,
+            "9": 1355
+          }
+        },
+        {
+          "name": "rivers",
+          "features": 1473,
+          "bytes": 11276,
+          "features_by_zoom": {
+            "6": 826,
+            "7": 1239,
+            "8": 1473,
+            "9": 1473
+          }
+        },
+        {
+          "name": "roads",
+          "features": 56600,
+          "bytes": 372396,
+          "features_by_zoom": {
+            "6": 25608,
+            "7": 34129,
+            "8": 56600,
+            "9": 56600
+          }
+        },
+        {
+          "name": "places",
+          "features": 7342,
+          "bytes": 115419,
+          "features_by_zoom": {
+            "6": 2502,
+            "7": 6924,
+            "8": 7101,
+            "9": 7342
+          }
+        }
+      ]
+    }
+  ]
+}
