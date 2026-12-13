@@ -241,3 +241,86 @@ fn malformed_durations_are_refused() {
         assert_eq!(parse_duration(text), None, "{text:?}");
     }
 }
+
+fn zoned_time(time: LocalTime, offset_seconds: i32) -> Value {
+    Value::Time(Time {
+        time,
+        offset_seconds,
+    })
+}
+
+#[test]
+fn local_times_read_with_or_without_seconds_and_fractions() {
+    for (text, expected) in [
+        ("09:30", time(9, 30, 0, 0)),
+        ("09:30:15", time(9, 30, 15, 0)),
+        ("09:30:15.250", time(9, 30, 15, 250_000_000)),
+        ("09:30:15.000000001", time(9, 30, 15, 1)),
+        ("00:00", time(0, 0, 0, 0)),
+        ("23:59:59.999999999", time(23, 59, 59, 999_999_999)),
+    ] {
+        assert_eq!(
+            parse_time_of_day(text),
+            Ok(Value::LocalTime(expected)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn zoned_times_read_with_z_or_an_offset() {
+    for (text, expected) in [
+        ("09:30Z", zoned_time(time(9, 30, 0, 0), 0)),
+        ("09:30:00+02:00", zoned_time(time(9, 30, 0, 0), 7200)),
+        (
+            "09:30-05:30",
+            zoned_time(time(9, 30, 0, 0), -(5 * 3600 + 1800)),
+        ),
+        (
+            "09:30:15.5+05:45",
+            zoned_time(time(9, 30, 15, 500_000_000), 5 * 3600 + 45 * 60),
+        ),
+        ("09:30+00:00", zoned_time(time(9, 30, 0, 0), 0)),
+        ("09:30-00:00", zoned_time(time(9, 30, 0, 0), 0)),
+        ("09:30+18:00", zoned_time(time(9, 30, 0, 0), 18 * 3600)),
+        (
+            "09:30-03:30:15",
+            zoned_time(time(9, 30, 0, 0), -(3 * 3600 + 30 * 60 + 15)),
+        ),
+    ] {
+        assert_eq!(parse_time_of_day(text), Ok(expected), "{text:?}");
+    }
+}
+
+#[test]
+fn malformed_times_and_named_zones_are_refused() {
+    for text in [
+        "",
+        "noon",
+        "24:00",
+        "9:30",
+        "09:60",
+        "09:30:60",
+        "09",
+        "09:30:",
+        "09:30.5",
+        "09:30:15.",
+        "09:30:15.1234567890",
+        "09:30+19:00",
+        "09:30+2:00",
+        "09:30+02",
+        "09:30ZZ",
+        "09:30 Z",
+        "09:30[Europe/Berlin]",
+        "09:30+02:00[Europe/Berlin]",
+        "09:30Z[UTC]",
+        "2024-05-01T09:30:00",
+        "2024-05-01T09:30:00+02:00",
+    ] {
+        assert_eq!(
+            parse_time_of_day(text),
+            Err(ParamError::NotATime),
+            "{text:?}"
+        );
+    }
+}

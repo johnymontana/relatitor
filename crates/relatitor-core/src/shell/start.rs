@@ -25,7 +25,7 @@ use super::DatabaseTab;
 use crate::explore::calendar::PickMode;
 use crate::explore::frame::{lens_from_word, lens_word};
 use crate::explore::time::TimeGrain;
-use crate::query::RunKind;
+use crate::query::{ParamKind, RunKind};
 use crate::result::Date;
 use crate::serve::{ServeMode, Surface};
 use crate::settings::{Lens, ThemeChoice};
@@ -229,6 +229,15 @@ pub enum StartWord {
     /// `map-lines:<n>`: the Map lens draws lines for the n-th path its Lines
     /// picker lists, from 0, and waits for the pairs (issue #51).
     MapLines(usize),
+    /// `param:<name>:<kind>:<text>`: puts a row with that name, kind (a kind's
+    /// title, any case) and text into the Query tab's Params panel and opens
+    /// it, replacing a row of that name; the text is the rest of the word, so
+    /// it may hold `:` but not `,` (issue #351).
+    Param {
+        name: String,
+        kind: ParamKind,
+        text: String,
+    },
 }
 
 /// A Map lens tool a start word picks (issue #50).
@@ -565,8 +574,30 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .parse::<usize>()
             .map(StartWord::MapLines)
             .map_err(|_| "map-lines needs a path number from 0: map-lines:<n>".to_owned()),
+        "param" => parse_param_word(value),
         _ => Err("not a start word".to_owned()),
     }
+}
+
+fn parse_param_word(value: &str) -> Result<StartWord, String> {
+    let reason = "param needs a name, a kind and a text: param:<name>:<kind>:<text>";
+    let mut parts = value.splitn(3, ':');
+    let (Some(name), Some(kind), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(reason.to_owned());
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(reason.to_owned());
+    }
+    let kind = ParamKind::ALL
+        .into_iter()
+        .find(|k| k.title().eq_ignore_ascii_case(kind.trim()))
+        .ok_or_else(|| "the kind is not one the Params panel offers".to_owned())?;
+    Ok(StartWord::Param {
+        name: name.to_owned(),
+        kind,
+        text: text.to_owned(),
+    })
 }
 
 /// `N` finite numbers separated by `:`, or `None`.
@@ -838,6 +869,13 @@ impl fmt::Display for StartWord {
             } => write!(f, "map-circle:{longitude}:{latitude}:{metres}"),
             Self::MapClearArea => f.write_str("map-clear-area"),
             Self::MapLines(at) => write!(f, "map-lines:{at}"),
+            Self::Param { name, kind, text } => {
+                write!(
+                    f,
+                    "param:{name}:{}:{text}",
+                    kind.title().to_ascii_lowercase()
+                )
+            }
         }
     }
 }

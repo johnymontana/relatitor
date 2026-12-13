@@ -1,5 +1,6 @@
-//! The text of a date, a datetime and a duration, read as the Params panel's
-//! Date, Datetime and Duration kinds read it (issue #193).
+//! The text of a date, a datetime, a time of day and a duration, read as the
+//! Params panel's Date, Datetime, Time and Duration kinds read it (issues
+//! #193, #351).
 //!
 //! Each reader takes the ISO 8601 text Cypher's `toString` prints, which is
 //! what the result model's `Display` writes, so a value shown in a cell or
@@ -9,7 +10,9 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone};
 
 use super::ParamError;
-use crate::result::{Date, DateTime, Duration, LocalDateTime, LocalTime, Tz, Value, parse_zone};
+use crate::result::{
+    Date, DateTime, Duration, LocalDateTime, LocalTime, Time, Tz, Value, parse_zone,
+};
 
 /// The widest year Cypher allows, either side of year 0.
 const MAX_YEAR: i64 = 999_999_999;
@@ -92,6 +95,31 @@ pub(super) fn parse_datetime(text: &str) -> Result<Value, ParamError> {
         time,
         offset_seconds,
         zone,
+    }))
+}
+
+/// A time of day such as `09:30:00+02:00` (issue #351): `HH:MM`, `HH:MM:SS`
+/// or `HH:MM:SS.fffffffff`, then optionally `Z` or an offset (`+02:00`,
+/// `-05:30`, `+05:45:30`), at most 18 hours either way.
+///
+/// With `Z` or an offset it is a zoned time (`ZONED TIME`); without, a local
+/// one (`LOCAL TIME`). A time zone's name in brackets is refused: a time of
+/// day has no date, so a named zone has no fixed offset.
+pub(super) fn parse_time_of_day(text: &str) -> Result<Value, ParamError> {
+    let bad = ParamError::NotATime;
+    if text.contains('[') {
+        return Err(bad);
+    }
+    let (time, offset) = split_offset(text);
+    let time = parse_time(time).ok_or(bad.clone())?;
+    let offset_seconds = match offset {
+        None => return Ok(Value::LocalTime(time)),
+        Some(OffsetText::Utc) => 0,
+        Some(OffsetText::Seconds(text)) => parse_offset(text).map_err(|_| bad)?,
+    };
+    Ok(Value::Time(Time {
+        time,
+        offset_seconds,
     }))
 }
 

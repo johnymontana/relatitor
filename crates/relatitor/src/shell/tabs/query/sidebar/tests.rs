@@ -1216,6 +1216,7 @@ fn choosing_a_temporal_kind_shows_an_example(cx: &mut TestAppContext) {
     for (kind, example) in [
         (ParamKind::Date, "2024-05-01"),
         (ParamKind::Datetime, "2024-05-01T09:30:00+02:00"),
+        (ParamKind::Time, "09:30:00+02:00"),
         (ParamKind::Duration, "P1DT2H30M"),
         (ParamKind::Integer, "value"),
     ] {
@@ -1496,4 +1497,154 @@ fn one_row_menu_is_open_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(open_menu(&shell, id, cx), None);
     assert_eq!(saved_queries(&shell, id, cx), before);
     assert_eq!(editor_text(&shell, id, cx), editor);
+}
+
+/// A saved time of day loads as a Time row with an example placeholder, text
+/// that is not a time is refused with a message before anything runs, and
+/// the saved value runs as a time (issue #351).
+fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::query::RunKind;
+    use relatitor_core::result::{LocalTime, Time};
+
+    use crate::query_runner::RunState;
+    use crate::shell::tabs::query::tests::{notice_text, run, runner_state, settle_runner, slot};
+
+    let half_past_nine = Value::Time(Time {
+        time: LocalTime {
+            hour: 9,
+            minute: 30,
+            second: 0,
+            nanosecond: 0,
+        },
+        offset_seconds: 7200,
+    });
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell_in(choice, None, cx);
+    let id = open_query(&shell, &path, cx);
+    let saved = SavedQuery {
+        name: "At".into(),
+        description: String::new(),
+        statement: "RETURN $t AS t".into(),
+        parameters: vec![SavedParameter {
+            name: "t".into(),
+            value: half_past_nine.clone(),
+        }],
+        keeps_values: true,
+        parameter_names: Vec::new(),
+    };
+    shell.update(cx, |s, cx| {
+        s.change_preferences(id, move |prefs| prefs.saved_queries.push(saved), cx)
+    });
+    redraw(&shell, cx);
+    click("saved-row-0", Modifiers::none(), cx);
+    assert_eq!(editor_text(&shell, id, cx), "RETURN $t AS t");
+    assert_eq!(
+        param_rows(&shell, id, cx),
+        [ParamRow {
+            name: "t".into(),
+            kind: ParamKind::Time,
+            text: "09:30:00+02:00".into(),
+        }]
+    );
+    let placeholder = shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        tab.params.rows()[0]
+            .value
+            .read(cx)
+            .placeholder_text()
+            .to_string()
+    });
+    assert_eq!(placeholder, "09:30:00+02:00");
+
+    // An entry that is not a time is refused with a message; nothing runs.
+    shell.update(cx, |s, cx| {
+        let tab = s.query.get_mut(id).unwrap();
+        tab.params.set_open(true);
+        tab.params.set_rows(
+            &[ParamRow {
+                name: "t".into(),
+                kind: ParamKind::Time,
+                text: "25:00".into(),
+            }],
+            cx,
+        );
+    });
+    run(&shell, id, RunKind::Run, cx);
+    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
+    assert_eq!(
+        notice_text(&shell, id, cx),
+        "Parameter $t is not a time, such as 09:30:00+02:00."
+    );
+    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    redraw(&shell, cx);
+    assert!(bounds("query-notice", cx).is_some());
+    assert!(bounds("query-params-panel", cx).is_some());
+
+    // The saved value again: Run sends a zoned time and gets it back.
+    click("saved-row-0", Modifiers::none(), cx);
+    run(&shell, id, RunKind::Run, cx);
+    assert!(matches!(
+        settle_runner(&shell, id, cx),
+        RunState::Finished { .. }
+    ));
+    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+        panic!("a result");
+    };
+    assert_eq!(result.request.params["t"], half_past_nine);
+    assert_eq!(
+        result.output.rows().unwrap().rows,
+        [[half_past_nine.clone()]],
+        "the engine got a time, not text"
+    );
+}
+
+#[gpui::test]
+fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_dark(cx: &mut TestAppContext) {
+    a_saved_time_loads_as_a_time_row_and_runs_as_a_time(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_light(cx: &mut TestAppContext) {
+    a_saved_time_loads_as_a_time_row_and_runs_as_a_time(ThemeChoice::Light, cx);
+}
+
+/// The ten kinds' line is a sideways scroll that stays inside the Params
+/// panel at the default window size and at the narrowest, where the kinds
+/// are wider than the panel (issue #351).
+#[gpui::test]
+fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext) {
+    use relatitor_core::shell::MIN_WINDOW;
+
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    set_editor(&shell, id, "RETURN $t AS t", cx);
+    shell.update(cx, |s, _| {
+        s.query.get_mut(id).unwrap().params.set_open(true)
+    });
+    let mut measure = |width: f32, height: f32| {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        redraw(&shell, cx);
+        let panel = bounds("query-params-panel", cx).expect("the Params panel");
+        let scroll = bounds("param-kinds-0", cx).expect("the kinds' scroll");
+        let line = bounds("param-kinds-line-0", cx).expect("the kinds' line");
+        assert!(
+            scroll.left() >= panel.left() && scroll.right() <= panel.right(),
+            "at {width} wide the scroll {scroll:?} runs past the panel {panel:?}"
+        );
+        (panel, line)
+    };
+    // Whether they fit at 1280 depends on the real fonts, which headless
+    // tests do not shape; that was checked by eye in both themes.
+    measure(1280., 800.);
+    let (panel, line) = measure(MIN_WINDOW.0, MIN_WINDOW.1);
+    assert!(
+        line.right() > panel.right(),
+        "at the narrowest the kinds {line:?} are wider than {panel:?}, so they scroll"
+    );
 }

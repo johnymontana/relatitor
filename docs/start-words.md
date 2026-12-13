@@ -63,6 +63,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `row-menu:saved:<n>` and `row-menu:library:<n>` open the More menu of that saved or library row (from 0) in the Query sidebar of the database showing, as its More button does, once the library and the saved statements are read; nothing in it runs (issue #385)
 - `zoom:<scale>` sets the zoom of the graph surface of the database showing (1 is NVL's natural size), waits for the page to report its viewport, and prints `relatitor: start: viewport: <Tab> zoom=… pan=…,…`; `viewport` prints the same for the tab whose graph the surface holds, or `none reported` (issue #165)
 - `inspector-open-query` runs Open in Query for the node or relationship the inspector shows, as its button does: the Query tab shows the matching statement with the id as `$id` in the Params panel, nothing runs, and it prints `relatitor: start: open in query: <statement> ($id = <n>)` (issue #243)
+- `param:<name>:<kind>:<text>` puts a row with that name, kind (a kind's title, such as `time` or `datetime`, any case) and text into the Params panel of the database showing, replacing a row of that name, opens the panel and prints `relatitor: start: param: $<name> = <text> (<Kind>)`; the text is the rest of the word, so it may hold `:` but not `,`; a `run:` word whose statement is already in the editor keeps the panel's rows, so `run:RETURN $p;,param:p:time:09:30+02:00,run:RETURN $p;` runs it with the value (issue #351)
 
 ## Explore
 
