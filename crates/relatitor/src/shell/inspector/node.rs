@@ -56,12 +56,8 @@ pub fn render(
     let Some(state) = shell.inspector.get(id) else {
         return note("Reading the node…", &theme).into_any_element();
     };
-    let node = match state.details() {
-        Details::Node(details) => Some(details.node.clone()),
-        Details::Loading { node, .. } => node.clone(),
-        _ => None,
-    };
-    let Some(node) = node else {
+    // Borrowed, not cloned: the panel is drawn every frame.
+    let Some(node) = shown_node(state.details()) else {
         let words = match state.details() {
             Details::NotFound => "This node is not in the store.".to_owned(),
             Details::Failed(why) => format!("The node could not be read: {why}"),
@@ -78,19 +74,122 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(header(db, &node, &theme))
+        .child(header(db, node, &theme))
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
-        .child(actions(db, &node, cx))
-        .children(similar::render(shell, id, &node, &theme, cx))
+        .child(actions(db, node, cx))
+        .children(similar::render(shell, id, node, &theme, cx))
         .child(properties(
             id,
+            state.cells.cells(),
             &node.properties,
             &state.open_values,
             &theme,
             cx,
         ))
-        .child(relationships(shell, db, &node, loaded, &theme, cx))
+        .child(relationships(shell, db, node, loaded, &theme, cx))
         .into_any_element()
+}
+
+/// The node the inspector shows: the one read, or the one taken from the
+/// result while it is read.
+fn shown_node(details: &Details) -> Option<&result::Node> {
+    match details {
+        Details::Node(details) => Some(&details.node),
+        Details::Loading { node: Some(n), .. } => Some(n),
+        _ => None,
+    }
+}
+
+/// The properties of the element the inspector shows: a node's, or a
+/// relationship's.
+fn shown_properties(details: &Details) -> Option<&Map> {
+    match details {
+        Details::Relationship(d) => Some(&d.relationship.properties),
+        Details::Loading {
+            relationship: Some(r),
+            ..
+        } => Some(&r.properties),
+        other => shown_node(other).map(|n| &n.properties),
+    }
+}
+
+/// One property row's key and value. The value is shared, so drawing a row
+/// counts a reference rather than copying the value.
+pub(super) struct PropertyCell {
+    pub key: SharedString,
+    pub value: Rc<Value>,
+}
+
+/// The property rows of the node the inspector shows, made once per read
+/// rather than once per frame (issue #242).
+#[derive(Default)]
+pub(super) struct PropertyCells {
+    /// The node the cells were made from.
+    node: Option<i64>,
+    cells: Rc<[PropertyCell]>,
+}
+
+impl PropertyCells {
+    /// The cells of `properties`, in the map's order.
+    pub(super) fn from_map(properties: &Map) -> Self {
+        Self {
+            node: None,
+            cells: cells_of(properties),
+        }
+    }
+
+    /// Makes the cells of `node` again, unless they already hold its
+    /// properties.
+    pub(super) fn sync(&mut self, node: &result::Node) {
+        let same = self.node == Some(node.id)
+            && self.cells.len() == node.properties.len()
+            && self
+                .cells
+                .iter()
+                .zip(&node.properties)
+                .all(|(cell, (key, value))| &*cell.key == key.as_str() && *cell.value == *value);
+        if !same {
+            self.node = Some(node.id);
+            self.cells = cells_of(&node.properties);
+        }
+    }
+
+    pub(super) fn cells(&self) -> &[PropertyCell] {
+        &self.cells
+    }
+}
+
+fn cells_of(properties: &Map) -> Rc<[PropertyCell]> {
+    properties
+        .iter()
+        .map(|(key, value)| PropertyCell {
+            key: SharedString::from(key.clone()),
+            value: Rc::new(value.clone()),
+        })
+        .collect()
+}
+
+impl Shell {
+    /// Copies the value of property `key` of the element database `id`'s
+    /// inspector shows, as it is now: a read again between drawing and the
+    /// click copies the new value (issue #242).
+    pub(super) fn inspector_copy_property(
+        &mut self,
+        id: DatabaseId,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self
+            .inspector
+            .get(id)
+            .and_then(|state| shown_properties(state.details()))
+            .and_then(|properties| properties.get(key))
+            .map(result::table::cell_text)
+        else {
+            return;
+        };
+        self.inspector_copy(text, &format!("the value of {key}"), cx);
+    }
 }
 
 /// Label chips and the caption.
@@ -208,9 +307,11 @@ pub fn identical_notes(properties: &Map) -> Vec<String> {
         .collect()
 }
 
-/// One row per property: its key, its value drawn by type, and Copy.
+/// One row per property: its key, its value drawn by type, and Copy. `cells`
+/// are the rows of `properties`, in its order; the notes read the map.
 pub(super) fn properties(
     id: DatabaseId,
+    cells: &[PropertyCell],
     properties: &Map,
     open: &std::collections::HashSet<String>,
     theme: &Theme,
@@ -221,17 +322,15 @@ pub(super) fn properties(
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(SectionCaption::new("Properties").count(properties.len() as u64))
-        .when(properties.is_empty(), |this| {
+        .child(SectionCaption::new("Properties").count(cells.len() as u64))
+        .when(cells.is_empty(), |this| {
             this.child(note("No properties.", theme))
         })
         .children({
-            let rows: Vec<Div> = properties
+            let rows: Vec<Div> = cells
                 .iter()
                 .enumerate()
-                .map(|(i, (key, value))| {
-                    property_row(id, i, key, value, open.contains(key), theme, cx)
-                })
+                .map(|(i, cell)| property_row(id, i, cell, open.contains(&*cell.key), theme, cx))
                 .collect();
             rows
         })
@@ -251,16 +350,17 @@ pub(super) fn properties(
 fn property_row(
     id: DatabaseId,
     index: usize,
-    key: &str,
-    value: &Value,
+    cell: &PropertyCell,
     expanded: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
+    let key = &cell.key;
     let selector = format!("inspector-property-{key}");
-    let toggle_key = key.to_owned();
-    let copy_key = key.to_owned();
-    let text = result::table::cell_text(value);
+    let copy_selector = format!("inspector-copy-value-{key}");
+    let toggle_key = key.clone();
+    // The copy text is made on the click, from the value then shown.
+    let copy_key = key.clone();
     let shell = cx.entity().downgrade();
     div()
         .debug_selector(move || selector)
@@ -279,13 +379,13 @@ fn property_row(
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .text_color(theme.muted)
-                .child(key.to_owned()),
+                .child(key.clone()),
         )
         .child(
             div().flex_1().min_w_0().child(
                 ValueView::new(
                     ElementId::named_usize("inspector-value", index),
-                    value.clone(),
+                    cell.value.clone(),
                 )
                 .variant(Variant::Expanded)
                 .expanded(expanded)
@@ -298,14 +398,16 @@ fn property_row(
             ),
         )
         .child(
-            Button::icon_only(
-                ElementId::named_usize("inspector-copy-value", index),
-                Icon::Copy,
-                "Copy value",
-            )
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.inspector_copy(text.clone(), &format!("the value of {copy_key}"), cx)
-            })),
+            div().debug_selector(move || copy_selector).child(
+                Button::icon_only(
+                    ElementId::named_usize("inspector-copy-value", index),
+                    Icon::Copy,
+                    "Copy value",
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.inspector_copy_property(id, &copy_key, cx)
+                })),
+            ),
         )
 }
 
@@ -444,7 +546,6 @@ fn relationships(
     let rows = Rc::new(rows);
     let row_theme = theme.clone();
     let shell_entity = cx.entity().downgrade();
-    let inspected = node.clone();
     let list = VirtualList::new("inspector-relationships", &state.rows, move |ix, _, _| {
         let Some(row) = rows.get(ix) else {
             return div().into_any_element();
@@ -526,7 +627,6 @@ fn relationships(
                 let label = neighbour.node.labels.first().cloned();
                 let caption = caption(&neighbour.node);
                 let go = neighbour.clone();
-                let from = inspected.clone();
                 base(div().id(("inspector-neighbour", rel as u64 as usize)))
                     .debug_selector(move || format!("inspector-neighbour-{rel}"))
                     .pl(px(28.))
@@ -546,10 +646,18 @@ fn relationships(
                     )
                     .on_click(move |_, _, cx| {
                         let (node, rel) = (go.node.clone(), go.relationship.clone());
-                        let from = from.clone();
                         shell
                             .update(cx, |shell, cx| {
-                                shell.inspector_go_to(id, &node, &[from], &[rel], cx)
+                                // The node shown is looked up on the click,
+                                // not cloned into every row each frame.
+                                let from: Vec<result::Node> = shell
+                                    .inspector
+                                    .get(id)
+                                    .and_then(|state| shown_node(state.details()))
+                                    .cloned()
+                                    .into_iter()
+                                    .collect();
+                                shell.inspector_go_to(id, &node, &from, &[rel], cx)
                             })
                             .ok();
                     })

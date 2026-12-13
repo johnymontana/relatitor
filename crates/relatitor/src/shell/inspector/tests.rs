@@ -8,9 +8,10 @@
 //! here, with the embedded engine.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::Count;
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::Selection;
@@ -18,6 +19,7 @@ use relatitor_core::graph::bridge::{FromPage, SelectionSource};
 use relatitor_core::graph::result_view::result_graph;
 use relatitor_core::inspect::NEIGHBOUR_PAGE;
 use relatitor_core::query::{QueryOutput, QueryRequest, QueryResult, RunKind};
+use relatitor_core::result::table::cell_text;
 use relatitor_core::result::{Node, Value};
 use relatitor_core::session::{Params, RunOptions, SessionError};
 use relatitor_core::settings::{ColourSlot, DatabasePreferences, ThemeChoice};
@@ -29,7 +31,8 @@ use relatitor_core::shell::{
 use super::chip_slot;
 use super::many::count_title;
 use super::node::{
-    group_title, identical_notes, more_error_text, more_text, reload_error_text, stale_text,
+    PropertyCells, group_title, identical_notes, more_error_text, more_text, reload_error_text,
+    stale_text,
 };
 use super::schema_type::{count_text, property_text};
 use super::state::{
@@ -1629,6 +1632,225 @@ fn show_more_during_a_check_reads_the_next_page(cx: &mut TestAppContext) {
         None
     );
 
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
+// ---- copy text made on the click (issue #242) ------------------------------
+
+fn node_with(id: i64, properties: &[(&str, Value)]) -> Node {
+    Node {
+        id,
+        labels: vec!["Thing".into()],
+        properties: properties
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+    }
+}
+
+fn cell_pairs(cells: &PropertyCells) -> Vec<(String, Value)> {
+    cells
+        .cells()
+        .iter()
+        .map(|cell| (cell.key.to_string(), (*cell.value).clone()))
+        .collect()
+}
+
+fn map_pairs(node: &Node) -> Vec<(String, Value)> {
+    node.properties
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+#[test]
+fn property_cells_follow_the_node_read() {
+    let mut cells = PropertyCells::default();
+    assert!(cells.cells().is_empty());
+
+    // Keys in the map's order, not the order written.
+    let first = node_with(
+        7,
+        &[
+            ("zeta", Value::Integer(1)),
+            ("alpha", Value::String("a".into())),
+            ("mid", Value::Boolean(true)),
+        ],
+    );
+    cells.sync(&first);
+    let keys: Vec<String> = cell_pairs(&cells).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["alpha", "mid", "zeta"]);
+    assert_eq!(cell_pairs(&cells), map_pairs(&first));
+
+    // The same node read again keeps the cells it has.
+    let before: Vec<Rc<Value>> = cells.cells().iter().map(|c| c.value.clone()).collect();
+    cells.sync(&first.clone());
+    for (old, cell) in before.iter().zip(cells.cells()) {
+        assert!(Rc::ptr_eq(old, &cell.value), "{} is kept", cell.key);
+    }
+
+    // A read again with a changed property gives the new value.
+    let changed = node_with(
+        7,
+        &[
+            ("zeta", Value::Integer(2)),
+            ("alpha", Value::String("a".into())),
+            ("mid", Value::Boolean(true)),
+        ],
+    );
+    cells.sync(&changed);
+    assert_eq!(cell_pairs(&cells), map_pairs(&changed));
+
+    // A property removed, then another node with the same values.
+    let fewer = node_with(7, &[("alpha", Value::String("a".into()))]);
+    cells.sync(&fewer);
+    assert_eq!(cell_pairs(&cells), map_pairs(&fewer));
+    let kept = cells.cells()[0].value.clone();
+    let other = node_with(8, &[("alpha", Value::String("a".into()))]);
+    cells.sync(&other);
+    assert!(!Rc::ptr_eq(&kept, &cells.cells()[0].value));
+    assert_eq!(cell_pairs(&cells), map_pairs(&other));
+
+    // A relationship's rows are made from its map, in its order.
+    assert_eq!(
+        cell_pairs(&PropertyCells::from_map(&first.properties)),
+        map_pairs(&first)
+    );
+}
+
+/// A directory store with one node holding a string, an integer, a date, a
+/// point and a list.
+fn kinds_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new();
+    let path = dir.path().join("kinds");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    let statement = "CREATE (:Thing {text: 'a line, \"quoted\"', count: 1234567, \
+                     day: date('2024-02-29'), place: point({x: 1.5, y: -2.25}), \
+                     items: ['one', 'two', 'three']})";
+    conn.query(statement)
+        .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
+}
+
+fn clear_clipboard(cx: &mut VisualTestContext, text: &str) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+}
+
+#[gpui::test]
+fn copying_a_value_copies_the_text_it_did_before(cx: &mut TestAppContext) {
+    let (_dir, path) = kinds_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let thing = nodes(&shell, id, cx).first().expect("the node").clone();
+    select(&shell, id, Some(Selected::Node(thing.id.to_string())), cx);
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+
+    for (key, kind) in [
+        ("text", "STRING"),
+        ("count", "INTEGER"),
+        ("day", "DATE"),
+        ("place", "POINT"),
+        ("items", "LIST"),
+    ] {
+        let value = thing
+            .properties
+            .get(key)
+            .unwrap_or_else(|| panic!("the node has `{key}`"));
+        let tag = serde_json::to_value(value).expect("a value as JSON")["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(tag.starts_with(kind), "`{key}` is a {kind}, not {tag}");
+        // The text the row built while drawing, before issue #242.
+        let before = cell_text(value);
+
+        // A click on the row's Copy.
+        clear_clipboard(cx, "");
+        click(format!("inspector-copy-value-{key}"), cx);
+        assert_eq!(clipboard(cx), before, "Copy of `{key}`");
+
+        // The handler, called on its own.
+        clear_clipboard(cx, "");
+        shell.update(cx, |s, cx| s.inspector_copy_property(id, key, cx));
+        assert_eq!(clipboard(cx), before, "inspector_copy_property(`{key}`)");
+    }
+    // A key the node does not have copies nothing.
+    clear_clipboard(cx, "kept");
+    shell.update(cx, |s, cx| s.inspector_copy_property(id, "missing", cx));
+    assert_eq!(clipboard(cx), "kept");
+
+    // The rows draw the cells, which hold the node's values.
+    let cells = shell.read_with(cx, |s, _| {
+        cell_pairs(&s.inspector.get(id).expect("an inspector").cells)
+    });
+    assert_eq!(cells, map_pairs(&thing));
+
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_live_store_updates_the_rows_and_what_copy_copies(cx: &mut TestAppContext) {
+    let (_dir, path) = people_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let rows = query(&shell, id, "MATCH (a:Person {id: 1}) RETURN a LIMIT 1", cx);
+    let Value::Node(ada) = &rows[0][0] else {
+        panic!("a node");
+    };
+    follow_live(&shell, id, ada.id, cx);
+    redraw(&shell, cx);
+    click("inspector-copy-value-name".into(), cx);
+    assert_eq!(clipboard(cx), "Ada");
+
+    let writer = relate::Database::open(path.to_str().expect("UTF-8")).expect("open the writer");
+    write(&writer, "MATCH (p:Person {id: 1}) SET p.name = 'Grace'");
+    refreshed_until(&shell, id, cx, "the new name", |d| {
+        property(d, "name") == Some(Value::String("Grace".into()))
+    });
+    // The rows hold the new value.
+    let shown = shell.read_with(cx, |s, _| {
+        cell_pairs(&s.inspector.get(id).expect("an inspector").cells)
+    });
+    assert!(
+        shown.contains(&("name".to_owned(), Value::String("Grace".into()))),
+        "{shown:?}"
+    );
+    // Copy copies the value as it is when clicked: before the panel is drawn
+    // again, and after.
+    clear_clipboard(cx, "");
+    shell.update(cx, |s, cx| s.inspector_copy_property(id, "name", cx));
+    assert_eq!(clipboard(cx), "Grace");
+    redraw(&shell, cx);
+    clear_clipboard(cx, "");
+    click("inspector-copy-value-name".into(), cx);
+    assert_eq!(clipboard(cx), "Grace");
+
+    // A relationship's property rows copy on the click too.
+    let rows = query(&shell, id, "MATCH ()-[k:KNOWS]->() RETURN k LIMIT 1", cx);
+    let Value::Relationship(knows) = &rows[0][0] else {
+        panic!("a relationship");
+    };
+    select(
+        &shell,
+        id,
+        Some(Selected::Relationship(knows.id.to_string())),
+        cx,
+    );
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+    clear_clipboard(cx, "");
+    click("inspector-copy-value-since".into(), cx);
+    assert_eq!(clipboard(cx), cell_text(&Value::Integer(2020)));
+
+    // The writer goes before the reader.
+    drop(writer);
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
 }
