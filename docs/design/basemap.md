@@ -68,7 +68,7 @@ Total 24.2 MB. Admin 1 polygons at full detail are 7.3 MB of tier C. They are ne
 
 ## Tier format (spike #46)
 
-Measured on 12 Dec 2026 from the Natural Earth 1:10m files of v5.1.2, with mapshaper 0.8.22, on the owner's Mac (Apple silicon). Decided in ADR-0055, accepted by the owner on 12 Dec 2026. The reader is built in the core (#357); the tiers are not built yet (#47). Method, per-layer tables and what was not measured: `spikes/basemap-format/README.md`.
+Measured on 12 Dec 2026 from the Natural Earth 1:10m files of v5.1.2, with mapshaper 0.8.22, on the owner's Mac (Apple silicon). Decided in ADR-0055, accepted by the owner on 12 Dec 2026, and built by #47 ("Built tiers" below). The reader is built in the core (#357). Method, per-layer tables and what was not measured: `spikes/basemap-format/README.md`.
 
 Every layer of a tier is imported into one mapshaper dataset, so the layers share one set of arcs and a border is simplified once, the same way for both neighbours. Tier A is simplified at 0.044 degrees and tier B at 0.0055 degrees (Douglas-Peucker in degrees, as in the trial); tier C is not simplified. Coordinates are rounded to 0.001 degrees in tier A and 0.0001 degrees (about 11 m) in tiers B and C.
 
@@ -99,9 +99,36 @@ Total 11.08 MB, under the trial's 24.2 MB.
 
 **Admin 1.** Countries and admin 1 polygons share almost every edge. With shared arcs, admin 1 polygons at full detail add 0.29 MB to tier C, so they ship now, ready for region shading. Natural Earth's admin 1 lines ship as well, because each line carries its own `min_zoom`; deriving lines from the polygons would save only 0.06 MB.
 
+## Built tiers (#47)
+
+Built on 12 Dec 2026 by `scripts/basemap/`, from the 40 Natural Earth files of v5.1.2 that the owner approved on #46, with mapshaper 0.8.22, as ADR-0055 decides. Committed in `assets/basemap/` with `manifest.json`; `assets/basemap/README.md` gives the source, the licence and the credit.
+
+| Tier | File | Bytes | Arcs | Points |
+|---|---|---|---|---|
+| A | `tier-a.rbt` | 258,073 | 4,989 | 69,628 |
+| B | `tier-b.rbt` | 2,373,927 | 37,897 | 554,527 |
+| C | `tier-c.rbt` | 8,441,075 | 136,535 | 2,104,756 |
+
+Total 11,073,075 bytes (11.07 MB), against the spike's 11.08 MB. Tiers A and B are byte for byte the files the spike's own build writes from the same sources. Tier C is 3,898 bytes smaller than the spike's 8,444,973, with 383 fewer arcs and 775 fewer points: the pipeline rounds tier C to its 0.0001 degree grid in mapshaper, before the topology is cleaned and written, where the spike rounded to 0.00001 there and to 0.0001 only in the converter. Feature counts are the same in every layer.
+
+Features per tier:
+
+| Tier | Countries | Admin 1 | Admin 1 lines | Counties | Lakes | Rivers | Roads | Places |
+|---|---|---|---|---|---|---|---|---|
+| A | 244 | 75 | 199 | - | 46 | 61 | - | 30 |
+| B | 249 | 355 | 764 | - | 710 | 500 | 19,838 | 1,188 |
+| C | 258 | 4,596 | 10,179 | 3,224 | 1,355 | 1,473 | 56,600 | 7,342 |
+
+The manifest counts, per layer, the features at or below each integer zoom a tier serves: zooms 0 to 2 in A, 3 to 5 in B, 6 to 9 in C. For zooms 1 to 9 they equal the "Features by zoom" table above in every column. A tier also holds features that appear later within its own range (tier A's rivers with `min_zoom` from 2 to below 3, for example), which is why its feature count can be above its last zoom's count.
+
+mapshaper reports intersections it could not repair after simplifying: 463 in tier A and 9,909 in tier B, over all layers, as in the spike; tier C is not simplified. Where they lie is not yet checked (see below).
+
+To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `scripts/basemap/fetch.sh` if the sources are missing (it downloads only the listed files and checks each one), then `scripts/basemap/build-all.sh`. `build-all.sh` downloads nothing: it checks every source against its SHA-256, builds each tier's TopoJSON with mapshaper, converts it to RBT1 with `scripts/basemap/topo2rbt.mjs`, and writes the manifest from the tier files. Two runs give the same bytes. `topo2rbt.mjs` is a Node port of the spike's Rust converter and writes the same bytes as it for every tier; `npm test` in `scripts/basemap` holds it to bytes the spike's converter wrote. No CI job runs the pipeline, since it needs the sources.
+
 ## Not yet done
 
-- The tier build pipeline and the committed tiers (#47), and the renderer (#48). The format is decided in ADR-0055, and its reader is in the core (`relatitor_core::basemap`, #357).
+- The renderer's layers (#333). The format is decided in ADR-0055, its reader is in the core (`relatitor_core::basemap`, #357), and the projection and map element are built (#48).
+- Where the unrepaired intersections after simplifying lie (463 in tier A, 9,909 in tier B): line layers such as roads and rivers cross by nature, but a crossing in a polygon ring could affect shading.
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
 

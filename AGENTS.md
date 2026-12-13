@@ -39,6 +39,7 @@ rustfmt.toml, clippy.toml formatting and lint settings
   release-notes-template.md
   ISSUE_TEMPLATE/task.md  the issue template
 assets/
+  basemap/                the basemap tiers (tier-a.rbt, tier-b.rbt, tier-c.rbt, RBT1, ADR-0055) and manifest.json, built from Natural Earth; see its README
   brand/                  the Relate logo and app icon; not Apache-licensed (ADR-0044)
   fonts/                  Public Sans and Fira Code, embedded in the app; SIL OFL 1.1, see its README
   geo/                    a 2-degree land mask derived from Natural Earth, for point locators; see its README
@@ -90,6 +91,7 @@ fixtures/
 packaging/
   macos/                  the Info.plist template and signing entitlements of the app bundle
 scripts/
+  basemap/                the basemap pipeline: fetch and check the Natural Earth sources, build the tiers with mapshaper, convert to RBT1, write the manifest; its own npm package
   build-fixtures.sh       builds fixtures/out with the embedded engine
   derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
   package-macos.sh        builds dist/Relatitor.app and its zip (docs/release.md)
@@ -132,7 +134,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - Rust 1.100.1, pinned by `rust-toolchain.toml`. gpui 0.3.0 does not build on Rust 1.97.
 - gpui 0.3.0, wry 0.58.2, NVL 2.1.2. Do not upgrade these in passing (ADR-0003).
 - The Relate engine crates, `=1.6.0` (ADR-0045), in `crates/relatitor-core/Cargo.toml`.
-- Node and npm, only to build the graph surface web bundle and run its tests. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`.
+- Node and npm, only to build the graph surface web bundle and run its tests, and to rebuild the basemap tiers. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`, and mapshaper 0.8.22, pinned in `scripts/basemap/package.json` (install it with `npm ci --ignore-scripts`).
 - The `relate` CLI, to query the ADR vault and for the fixture checks that compare with it. The fixtures themselves are built with the embedded engine. Check `relate --version` first. The design was verified against v1.6.0.
 
 ## Commands
@@ -152,6 +154,9 @@ cargo run -p relatitor -- PATH                         # open the store at PATH 
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
 cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
 cargo run -p relatitor -- --gallery buttons            # one gallery section; an unknown name lists the sections
+scripts/basemap/fetch.sh --verify                      # check the Natural Earth sources in assets/basemap/source/ against their SHA-256; downloads nothing
+scripts/basemap/build-all.sh                           # rebuild assets/basemap/ (tiers and manifest) from those sources; needs `npm ci --ignore-scripts` in scripts/basemap; no network
+(cd scripts/basemap && npm test)                       # the pipeline's own tests: the converter against the spike's bytes, fetch.sh --verify; no data needed
 scripts/package-macos.sh                               # macOS: dist/Relatitor.app and its zip, signed ad-hoc unless the signing variables are set (docs/release.md)
 cargo run -p relatitor -- --settings-dir /tmp/rt-settings   # keep settings in a temporary folder; manual checks and agent runs always do this
 ```
@@ -227,6 +232,6 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
 - The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit is not. The mascot appears only inside the published design brief, which is frozen at Draft 6, as inline SVG; the app never uses it (ADR-0044). The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
-- Natural Earth source downloads. A build script will fetch them; it is not written yet (see the basemap issues in M2).
+- Natural Earth source downloads. `scripts/basemap/fetch.sh` fetches the 40 approved files into `assets/basemap/source/` (git-ignored) and checks each against `scripts/basemap/SHA256SUMS`. The tiers built from them are committed in `assets/basemap/`.
 - Built fixtures (`fixtures/out/`), the web bundle (`web/dist/`) and `node_modules/`. Each is built locally.
 - The app bundle, its icon and its zip (`dist/`), made by `scripts/package-macos.sh`. Signing credentials are repository secrets that only the owner adds; never create, ask for or handle them (`docs/release.md`).

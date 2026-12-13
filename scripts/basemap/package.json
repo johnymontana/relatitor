@@ -1,0 +1,16 @@
+{
+  "name": "relatitor-basemap",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Builds the basemap tiers in assets/basemap/ from the Natural Earth sources (issue #47, ADR-0055). Not part of the app.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "./build-all.sh",
+    "verify": "./fetch.sh --verify",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "mapshaper": "0.8.22"
+  }
+}
