@@ -1,10 +1,11 @@
 //! The About section, at the end of the settings page (issue #38): the app's
-//! version, the embedded engine's version, the NVL version, and the credits.
+//! version, the embedded engine's version, the NVL version, the commit the build
+//! was made from (issue #461), and the credits.
 //!
 //! The app menu's "About Relatitor" runs [`ShowAbout`], which shows the settings
 //! page. The versions and credits are data from the core
 //! ([`relatitor_core::about`]); the NVL version is read from `web/package.json` by
-//! `build.rs`.
+//! `build.rs`, and the commit from git by `build.rs` ([`crate::build_info`]).
 
 use gpui::{actions, div, prelude::*, px};
 use relatitor_core::about::{APP_NAME, CREDITS, VERSION, engine_version};
@@ -27,11 +28,12 @@ actions!(
 );
 
 /// The version rows: what, and its version.
-fn versions() -> [(&'static str, &'static str); 3] {
+fn versions() -> [(&'static str, &'static str); 4] {
     [
         (APP_NAME, VERSION),
         ("Relate engine", engine_version()),
         ("NVL", NVL_VERSION),
+        ("Build", crate::build_info::COMMIT),
     ]
 }
 
@@ -119,5 +121,12 @@ mod tests {
         assert_eq!(entry.maps_to, MapsTo::AppOnly);
         assert_eq!(entry.action().name(), ShowAbout.name());
         assert!(entry.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn the_last_version_row_is_the_build_commit() {
+        let versions = versions();
+        assert_eq!(versions.last(), Some(&("Build", crate::build_info::COMMIT)));
+        assert!(!crate::build_info::COMMIT.is_empty());
     }
 }

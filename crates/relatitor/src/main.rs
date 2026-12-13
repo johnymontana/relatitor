@@ -3,6 +3,7 @@
 //! This crate draws the interface. Logic lives in `relatitor-core` (ADR-0004).
 
 mod assets;
+mod build_info;
 mod device_zone;
 mod gallery;
 mod graph;

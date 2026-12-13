@@ -15,6 +15,8 @@ The icon is rendered at build time from `assets/brand/relate-app-icon.svg` by `c
 
 The bundle identifier is `io.github.johnymontana.relatitor`, the owner's choice (issue #156). It is set once, at the top of the script, and the script reads it back from the built `Info.plist` and fails if it differs. It must not change after the first signed release: macOS keys the saved window state, the app's preferences domain, Gatekeeper and notarisation records, and keychain access prompts to it. The settings folder (`Relatitor` in the platform config folder) and the keychain service name (`Relatitor`) do not depend on it.
 
+The binary carries the commit it was built from (issue #461), so one alpha build can be told from the next: the first seven characters of the commit, with `-dirty` when tracked files had changes, or `unknown` when it was built without `git` or outside a repository, such as from a source archive. About, at the end of Settings, shows it in the Build row. `crates/relatitor/build.rs` reads it with `git` and passes it to the compiler as `RELATITOR_BUILD_COMMIT`; it re-runs when the checked-out commit or the index changes, not on every edit, so a `-dirty` mark can lag an edit made after the last build script run.
+
 ## Building one locally
 
 On macOS, with the Rust toolchain and Node:
