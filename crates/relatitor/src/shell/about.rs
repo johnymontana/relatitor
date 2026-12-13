@@ -1,17 +1,21 @@
 //! The About section, at the end of the settings page (issue #38): the app's
 //! version, the embedded engine's version, the NVL version, the commit the build
-//! was made from (issue #461), and the credits.
+//! was made from (issue #461), the credits, and where this run's log file is
+//! (issue #462).
 //!
 //! The app menu's "About Relatitor" runs [`ShowAbout`], which shows the settings
 //! page. The versions and credits are data from the core
 //! ([`relatitor_core::about`]); the NVL version is read from `web/package.json` by
 //! `build.rs`, and the commit from git by `build.rs` ([`crate::build_info`]).
 
-use gpui::{actions, div, prelude::*, px};
+use gpui::{App, ClipboardItem, Window, actions, div, prelude::*, px};
 use relatitor_core::about::{APP_NAME, CREDITS, VERSION, engine_version};
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
-use crate::typography::HEADING;
+use crate::icons::Icon;
+use crate::theme::ActiveTheme;
+use crate::typography::{HEADING, MONO, SMALL};
+use crate::ui::button::Button;
 use crate::ui::key_value::KeyValueRow;
 use crate::ui::section_caption::SectionCaption;
 
@@ -67,6 +71,51 @@ pub fn section() -> impl IntoElement + use<> {
                 .child(SectionCaption::new("Credits"))
                 .children(credits),
         )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(SectionCaption::new("Log"))
+                .child(LogRow),
+        )
+}
+
+/// The log file of this run ([`crate::log_file`]): its path and a Copy button,
+/// or muted words when it is not kept.
+#[derive(IntoElement)]
+struct LogRow;
+
+impl RenderOnce for LogRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let path = crate::log_file::path();
+        let text = crate::log_file::about_text(path);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(2.));
+        if path.is_none() {
+            return row.child(SMALL.apply(div()).text_color(theme.muted).child(text));
+        }
+        let copied = text.clone();
+        row.child(
+            MONO.apply(div())
+                .id("about-log-path")
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.text)
+                .child(text),
+        )
+        .child(
+            Button::new("about-log-copy", "Copy")
+                .icon(Icon::Copy)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                }),
+        )
+    }
 }
 
 /// The About action. It changes only the app's view (`docs/design/cli-map.md`).

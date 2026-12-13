@@ -72,7 +72,9 @@ pub fn secrets_in_memory(debug: bool, value: Option<&str>) -> bool {
 pub fn init(cx: &mut App) {
     let value = std::env::var(SECRETS_VARIABLE).ok();
     let secrets = if secrets_in_memory(cfg!(debug_assertions), value.as_deref()) {
-        eprintln!("relatitor: secrets are kept in memory for this run ({SECRETS_VARIABLE}=memory)");
+        crate::log_file::notice(&format!(
+            "secrets are kept in memory for this run ({SECRETS_VARIABLE}=memory)"
+        ));
         AppSecrets::memory()
     } else {
         AppSecrets::keychain()

@@ -8,6 +8,7 @@ mod device_zone;
 mod gallery;
 mod graph;
 mod icons;
+mod log_file;
 mod popup_probe;
 mod query_runner;
 mod services;
