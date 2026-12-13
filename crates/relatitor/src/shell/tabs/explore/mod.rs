@@ -36,6 +36,7 @@
 //! The tab's actions (Show Cypher, Clear filter, one per lens) are handled on
 //! the tab, so they are reached from the palette while the focus is in it.
 
+mod dates;
 mod filter_bar;
 mod graph;
 mod lens_row;
@@ -200,6 +201,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         db.label_colours(),
         tab.popover,
         shown.as_ref(),
+        dates::date_control(shell, id, window, cx),
         cx,
     );
     let body = match frame.lens {

@@ -24,9 +24,13 @@
 //!   date range a selected day sets.
 //! - [`map`]: the Map lens (issue #49): the places of a label's WGS-84
 //!   points, their dot sizes, the size legend, the cap and the hit test.
+//! - [`calendar`]: the date picker (issue #44): the month grid shaded by the
+//!   Time lens's day counts, the Day, Week, Month and Range modes and their
+//!   keys, the half-open range it sets, and the summary under the grid.
 //!
 //! The other lenses' state comes later.
 
+pub mod calendar;
 pub mod document;
 pub mod filter;
 pub mod frame;

@@ -962,3 +962,249 @@ fn a_search_hit_on_another_label_switches_the_label(cx: &mut TestAppContext) {
     settle_lens(&shell, id, cx, "the Member sample again");
     assert!(!graph_added(&shell, id, cx));
 }
+
+fn day(year: i64, month: u8, day: u8) -> relatitor_core::result::Date {
+    relatitor_core::result::Date { year, month, day }
+}
+
+/// The shared date range of `id` as its two values.
+fn shared_dates(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<(relatitor_core::result::Value, relatitor_core::result::Value)> {
+    shell.read_with(cx, |s, _| {
+        s.explore_frame(id)
+            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.dates.as_ref())
+            .map(|r| (r.from.clone(), r.to.clone()))
+    })
+}
+
+/// The words of the dates chip of `id`, from the core.
+fn dates_chip(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, _| {
+        let filter = s.explore_frame(id)?.filter.as_ref()?;
+        relatitor_core::explore::frame::chips(filter)
+            .into_iter()
+            .find(|chip| chip.kind == ChipKind::Dates)
+            .map(|chip| chip.text)
+    })
+}
+
+/// Puts the keyboard focus in `picker`.
+fn focus_picker(picker: &Entity<crate::ui::date_picker::DatePicker>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let focus = gpui::Focusable::focus_handle(picker.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Issue #44, acceptance 2 and 3: in the Time lens's right panel a day is
+/// chosen with the keyboard alone; it sets the shared date filter to that
+/// day, half-open, and the Map lens shows the same chip.
+#[gpui::test]
+fn a_day_chosen_by_keyboard_in_the_time_panel_shows_as_the_chip_in_the_map_lens(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::result::Value;
+    let Some((_dir, path, _)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.set_explore_label(id, "Event", cx);
+        assert!(s.select_lens(id, Lens::Time, cx));
+    });
+    settle(&shell, cx, "the property", |s, _| {
+        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+    });
+    shell.update(cx, |s, cx| {
+        s.set_time_property_named(id, "Event.on", cx)
+            .expect("Event.on is a date property");
+        s.set_time_year(id, 2024, cx);
+    });
+    let panel = shell
+        .read_with(cx, |s, _| s.explore_dates(id).map(|d| d.panel.clone()))
+        .expect("the panel's picker");
+    // The panel follows the lens's year once its counts are read: on the
+    // last day with data, 24 December 2024, shaded by the lens's counts.
+    settle(&shell, cx, "the panel on 2024", |_, cx| {
+        let picker = panel.read(cx);
+        picker.state().shown == (2024, 12) && picker.counts().is_some_and(|c| c.year == 2024)
+    });
+    assert!(drawn("explore-time-panel", cx));
+    assert!(drawn("explore-time-picker-summary-empty", cx));
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.state().cursor),
+        day(2024, 12, 24)
+    );
+    // Keyboard only: nine months back to 24 March, a week and two days back
+    // to 15 March, which holds an event, then Enter.
+    focus_picker(&panel, cx);
+    for _ in 0..9 {
+        cx.simulate_keystrokes("pageup");
+    }
+    cx.simulate_keystrokes("up left left enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shared_dates(&shell, id, cx),
+        Some((Value::Date(day(2024, 3, 15)), Value::Date(day(2024, 3, 16))))
+    );
+    let (chip, _) = chip_selector(ChipKind::Dates);
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn(chip, cx));
+    let words = dates_chip(&shell, id, cx).expect("a dates chip");
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.explore_dates_words(id)),
+        Some("Fri 15 Mar 2024".to_owned())
+    );
+    // The summary: the count from the day counts and the top titles.
+    settle(&shell, cx, "the summary", |s, cx| {
+        s.explore_dates(id).is_some_and(|d| !d.is_busy(cx))
+    });
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn("explore-time-picker-summary-count", cx));
+    assert!(drawn("explore-time-picker-summary-top", cx));
+    // Shift and the arrows extend; Enter sets the range.
+    cx.simulate_keystrokes("shift-down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shared_dates(&shell, id, cx),
+        Some((Value::Date(day(2024, 3, 15)), Value::Date(day(2024, 3, 23))))
+    );
+    let words_week = dates_chip(&shell, id, cx).expect("a dates chip");
+    assert_ne!(words_week, words);
+
+    // The Map lens shows the same chip, with the same words.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(lens_of(&shell, id, cx), Lens::Map);
+    assert!(drawn(chip, cx));
+    assert_eq!(dates_chip(&shell, id, cx), Some(words_week));
+    assert!(drawn("explore-dates", cx));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.explore_dates_words(id)),
+        Some("15 – 22 Mar 2024".to_owned())
+    );
+}
+
+/// Issue #44: the filter bar's date popover, opened on the Graph lens, reads
+/// the counts of the latest year with data and shades its days; choosing by
+/// keyboard sets the shared filter, and stepping back a year reads that year.
+#[gpui::test]
+fn the_date_popover_reads_the_years_counts_and_shades_them(cx: &mut TestAppContext) {
+    use super::dates::POPOVER_PICKER;
+    use crate::ui::date_picker::DatePicker;
+    use relatitor_core::result::Value;
+    let Some((_dir, path, _)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
+    cx.run_until_parked();
+    assert_eq!(lens_of(&shell, id, cx), Lens::Graph);
+    assert!(drawn("explore-dates", cx));
+    assert!(!drawn("explore-dates-disabled", cx));
+    click("explore-dates", cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.explore.get(id).and_then(|t| t.popover)),
+        Some(ExplorePopover::Dates)
+    );
+    let picker = shell
+        .read_with(cx, |s, _| s.explore_dates(id).map(|d| d.picker.clone()))
+        .expect("the popover's picker");
+    settle(&shell, cx, "the counts of 2025", |_, cx| {
+        let p = picker.read(cx);
+        p.state().shown == (2025, 12) && p.counts().is_some_and(|c| c.year == 2025)
+    });
+    let (total, property) = shell.read_with(cx, |s, _| {
+        let counts = s.explore_dates(id).unwrap().counts();
+        (
+            counts.days().map(|d| d.total()),
+            counts.property.as_ref().map(|p| p.name()),
+        )
+    });
+    assert_eq!((total, property.as_deref()), (Some(12), Some("Event.on")));
+    assert!(drawn("explore-dates-popover", cx));
+    // The last day with data, 27 December 2025, is filled; the day after
+    // has none.
+    assert_eq!(
+        picker.read_with(cx, |p, _| p.state().cursor),
+        day(2025, 12, 27)
+    );
+    let with = DatePicker::empty_selector(POPOVER_PICKER, day(2025, 12, 27));
+    let without = DatePicker::empty_selector(POPOVER_PICKER, day(2025, 12, 28));
+    assert!(cx.debug_bounds(Box::leak(with.into_boxed_str())).is_none());
+    assert!(
+        cx.debug_bounds(Box::leak(without.into_boxed_str()))
+            .is_some()
+    );
+    // The picker has the focus: Enter chooses the cursor's day.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shared_dates(&shell, id, cx),
+        Some((
+            Value::Date(day(2025, 12, 27)),
+            Value::Date(day(2025, 12, 28))
+        ))
+    );
+    // The Month mode chooses the whole month, by the keyboard too.
+    picker.update(cx, |p, cx| {
+        p.set_mode(relatitor_core::explore::calendar::PickMode::Month, cx)
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        shared_dates(&shell, id, cx),
+        Some((Value::Date(day(2025, 12, 1)), Value::Date(day(2026, 1, 1))))
+    );
+    // A year back: the popover reads 2024.
+    for _ in 0..12 {
+        cx.simulate_keystrokes("pageup");
+    }
+    settle(&shell, cx, "the counts of 2024", |_, cx| {
+        picker.read(cx).counts().is_some_and(|c| c.year == 2024)
+    });
+    let total = shell.read_with(cx, |s, _| {
+        s.explore_dates(id)
+            .unwrap()
+            .counts()
+            .days()
+            .map(|d| d.total())
+    });
+    assert_eq!(total, Some(8));
+}
+
+/// Issue #44: a label without a date property shows the date control
+/// disabled, with the reason.
+#[gpui::test]
+fn a_label_without_dates_disables_the_date_control(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Place", cx));
+    cx.run_until_parked();
+    assert!(drawn("explore-dates-disabled", cx));
+    let why = shell.read_with(cx, |s, _| super::dates::control_property(s, id).err());
+    assert_eq!(why.as_deref(), Some("No date property on Place"));
+    click("explore-dates", cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.explore.get(id).and_then(|t| t.popover)),
+        None
+    );
+    assert!(
+        shell
+            .update(cx, |s, cx| s.open_explore_dates(id, cx))
+            .is_err()
+    );
+}

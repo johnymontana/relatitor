@@ -41,10 +41,12 @@
 //! | Virtualized list: fixed or measured rows | [`virtual_list`] | `lists` |
 //! | Virtualized table: sticky header, column widths | [`virtual_table`] | `lists` |
 //! | Map: Web Mercator pan, zoom, fit and data overlays | [`map`] | `map` |
+//! | Date picker: month grid shaded by day counts, Day, Week, Month, Range | [`date_picker`] | `date-picker` |
 
 pub mod button;
 pub mod code_editor;
 pub mod context_menu;
+pub mod date_picker;
 pub mod empty_state;
 pub mod interaction;
 pub mod key_value;
@@ -96,6 +98,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(popover::key_bindings());
     bindings.extend(split_panel::key_bindings());
     bindings.extend(virtual_list::key_bindings());
+    bindings.extend(date_picker::key_bindings());
     bindings
 }
 
