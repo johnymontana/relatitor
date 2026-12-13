@@ -7,8 +7,9 @@
 //! and is then killed, so it drops nothing and runs no exit handler. These tests run
 //! in CI on macOS, Windows and Linux; nothing binds a socket and no secret is passed.
 //!
-//! Every test holds a [`Guard`] that kills the helper and, if it is still running,
-//! the stub, pass or fail, so no process outlives a test.
+//! Every test holds a [`Guard`] that kills the helper and, if they are still
+//! running, the stub and any watchdog it found, pass or fail, so no process
+//! outlives a test.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -95,11 +96,14 @@ impl Stub {
     }
 }
 
-/// Kills the helper and, if it is still running, the stub, when dropped.
+/// Kills the helper and, if they are still running, the stub and the watchdogs,
+/// when dropped.
 #[derive(Default)]
 struct Guard {
     helper: Option<Child>,
     stub: Option<u32>,
+    /// Watchdog processes found by a test (Linux), killed after the stub.
+    watchdogs: Vec<u32>,
 }
 
 impl Drop for Guard {
@@ -112,6 +116,11 @@ impl Drop for Guard {
             && running(pid)
         {
             force_kill(pid);
+        }
+        for pid in self.watchdogs.drain(..) {
+            if running(pid) {
+                force_kill(pid);
+            }
         }
     }
 }
@@ -249,9 +258,9 @@ fn the_child_ends_when_its_parent_is_killed() {
     );
 }
 
-/// macOS and Windows force a child that ignores the clean stop after the app died.
-/// Linux sends only the parent-death signal, SIGTERM, which this stub ignores.
-#[cfg(any(target_os = "macos", windows))]
+/// A child that ignores the clean stop is still forced after the app died: by the
+/// watchdog's SIGKILL on macOS and Linux (after the parent-death SIGTERM, which this
+/// stub ignores, on Linux), and by the Job Object on Windows.
 #[test]
 fn a_child_that_ignores_the_clean_stop_still_ends_with_its_parent() {
     let stub = Stub::new("serve-stubborn");
@@ -333,5 +342,105 @@ impl Stub {
         let before = self.read("heartbeat");
         std::thread::sleep(window);
         self.read("heartbeat") == before
+    }
+}
+
+/// The processes other than this test that hold a pidfd on process `pid`, read
+/// from `/proc/*/fdinfo`: the watchdog that guards it (the app closes its own
+/// pidfds before `start` returns).
+#[cfg(target_os = "linux")]
+fn pidfd_holders(pid: u32) -> Vec<u32> {
+    let me = std::process::id();
+    let wanted = pid.to_string();
+    let mut holders = Vec::new();
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return holders;
+    };
+    for entry in procs.flatten() {
+        let Some(holder) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if holder == me {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{holder}/fd")) else {
+            continue;
+        };
+        let holds = fds.flatten().any(|fd| {
+            let is_pidfd = std::fs::read_link(fd.path())
+                .is_ok_and(|target| target.to_string_lossy() == "anon_inode:[pidfd]");
+            is_pidfd
+                && std::fs::read_to_string(format!(
+                    "/proc/{holder}/fdinfo/{}",
+                    fd.file_name().to_string_lossy()
+                ))
+                .is_ok_and(|info| {
+                    info.lines()
+                        .any(|line| line.strip_prefix("Pid:").map(str::trim) == Some(&wanted))
+                })
+        });
+        if holds {
+            holders.push(holder);
+        }
+    }
+    holders
+}
+
+/// Waits for the watchdog of stub `pid` to be seen, records it in `guard` and
+/// returns it.
+#[cfg(target_os = "linux")]
+fn watchdogs_of(pid: u32, guard: &mut Guard) -> Vec<u32> {
+    let start = Instant::now();
+    loop {
+        let found = pidfd_holders(pid);
+        if !found.is_empty() {
+            guard.watchdogs.extend(&found);
+            return found;
+        }
+        assert!(start.elapsed() < DEADLINE, "no watchdog guards the stub");
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Linux: the pidfd watchdog exists while its child runs, and ends with it, both
+/// when the app is killed and when the supervisor stops the child.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_linux_watchdog_outlives_its_child() {
+    {
+        let stub = Stub::new("serve-stubborn");
+        let mut guard = Guard::default();
+        let pid = start_helper(&stub, &mut guard);
+        let watchdogs = watchdogs_of(pid, &mut guard);
+        assert!(!watchdogs.contains(&pid));
+        kill_helper(&mut guard);
+        assert!(ends(pid), "the stubborn stub outlived the helper");
+        for watchdog in watchdogs {
+            assert!(ends(watchdog), "watchdog {watchdog} outlived its child");
+        }
+    }
+    {
+        let stub = Stub::new("serve");
+        let mut guard = Guard::default();
+        let supervisor = Supervisor::new();
+        let id = stub
+            .cli()
+            .start(&supervisor, &CliCommand::new().arg("serve"))
+            .unwrap();
+        let pid = stub.wait_for_pid();
+        guard.stub = Some(pid);
+        stub.wait_for_heartbeat();
+        let watchdogs = watchdogs_of(pid, &mut guard);
+        supervisor
+            .stop(id, Duration::from_secs(10))
+            .expect("a child to stop");
+        assert!(ends(pid));
+        for watchdog in watchdogs {
+            assert!(ends(watchdog), "watchdog {watchdog} outlived its child");
+        }
     }
 }

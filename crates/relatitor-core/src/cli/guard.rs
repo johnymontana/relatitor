@@ -9,8 +9,12 @@
 //!   (`prctl(PR_SET_PDEATHSIG)`). The kernel sends it when the thread that started
 //!   the child ends, so every child is started on one process-wide thread that
 //!   lives as long as the app (see `process::spawn`). If the app has already gone
-//!   when the child starts, the child exits before it runs `relate`. A child that
-//!   ignores SIGTERM is not forced after the app dies.
+//!   when the child starts, the child exits before it runs `relate`. A small
+//!   watchdog process, forked from the app, holds pidfds on the app and the child
+//!   and waits on them with `poll`. When the app ends first it sends the child
+//!   SIGTERM, waits [`WATCHDOG_GRACE`], then sends SIGKILL, so a child that ignores
+//!   SIGTERM still ends. When the child ends first it exits. On a kernel without
+//!   `pidfd_open` (before 5.3) there is no watchdog, and only the signal is left.
 //! - **macOS**, which has no parent-death signal: a small watchdog process, forked
 //!   from the app, waits on kqueue for the app or the child to end. When the app
 //!   ends first it sends the child SIGTERM, waits [`WATCHDOG_GRACE`], then sends
@@ -26,7 +30,7 @@
 //! one of its own and the stop is `TerminateProcess` at once.
 
 use std::process::{Child, Command};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
@@ -36,9 +40,9 @@ mod macos;
 #[cfg(windows)]
 mod win;
 
-/// How long the macOS watchdog gives a child to end on SIGTERM after the app died,
-/// before it sends SIGKILL.
-#[cfg(target_os = "macos")]
+/// How long the watchdog (macOS and Linux) gives a child to end on SIGTERM after
+/// the app died, before it sends SIGKILL.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) const WATCHDOG_GRACE: Duration = Duration::from_secs(2);
 
 /// Sets what the guard needs on `command` before it is spawned.
@@ -55,9 +59,11 @@ pub(crate) fn prepare(command: &mut Command) {
 pub(crate) fn after_spawn(child: &Child) {
     #[cfg(target_os = "macos")]
     macos::watch(child.id(), WATCHDOG_GRACE);
+    #[cfg(target_os = "linux")]
+    linux::watch(child.id(), WATCHDOG_GRACE);
     #[cfg(windows)]
     win::join_job(child);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let _ = child;
 }
 
