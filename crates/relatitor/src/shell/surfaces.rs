@@ -1,7 +1,9 @@
 //! One graph surface per open database (ADR-0047).
 //!
 //! A database's surface is made the first time one of its tabs has a graph to
-//! show ([`DatabaseTab::shows_graph`]) and kept while the user moves between tabs
+//! show ([`DatabaseTab::shows_graph`]: the Overview's schema graph, the Query
+//! result and the Explore Graph lens, which draws only while that lens shows,
+//! `OpenDatabase::draws_graph`) and kept while the user moves between tabs
 //! and databases, so each web view keeps its own viewport and layout. Only the
 //! database showing has its surface rendered. On macOS GPUI hides the others'
 //! web views. On Windows the web view is a child window GPUI knows nothing of,

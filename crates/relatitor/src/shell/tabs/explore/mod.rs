@@ -11,7 +11,19 @@
 //! - The filter bar ([`filter_bar`]) holds the label pill, a chip for each
 //!   condition with an × to remove it, Clear, and Show Cypher, which shows the
 //!   statement the filter compiler made for the lens showing.
-//! - Each lens's body is an empty state naming the issue that builds it.
+//! - The Graph lens ([`graph`]) draws a bounded sample of the filter's nodes
+//!   and the relationships among them on the database's one graph surface
+//!   (ADR-0047); the Table lens ([`table`]) shows them a page at a time in
+//!   the result table, with typed cells (issue #337). Both share the filter
+//!   and the database's one selection, which the inspector shows. The other
+//!   lenses' bodies are an empty state naming the issue that builds them.
+//!
+//! Every lens follows one rule to know when to read: it keeps the statement
+//! it last ran and the session's snapshot time, and when the frame's filter
+//! compiles to another statement, or the snapshot changed, it stops a read
+//! still running and reads again. So a filter set in one lens is active in
+//! the others the next time they draw. Each lens starts its reads from its
+//! own `render`, after the frame (`cx.defer_in`).
 //!
 //! When the tab draws, it asks the Overview for the catalog
 //! (`ensure_catalog`), reads the store's checkpoint for the profile key and
@@ -22,21 +34,27 @@
 //! the tab, so they are reached from the palette while the focus is in it.
 
 mod filter_bar;
+mod graph;
 mod lens_row;
 mod state;
+mod table;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*};
 use relatitor_core::catalog::CatalogState;
-use relatitor_core::explore::filter::{CompiledFilter, FilterError, TextMatch};
+use std::time::SystemTime;
+
+use relatitor_core::explore::filter::{CompiledFilter, Filter, FilterError, TextMatch};
 use relatitor_core::explore::frame::{
-    Availability, ChipKind, ExploreFrame, availability_in, lens_builder, lens_title, show_cypher,
+    Availability, ChipKind, ExploreFrame, availability_in, filter_error_words, lens_builder,
+    lens_title, show_cypher,
 };
 use relatitor_core::settings::Lens;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope, Selected};
 
 pub use lens_row::lens_icon;
 pub use state::{ExplorePopover, ExploreTabs};
 
+use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::ui::empty_state::EmptyState;
@@ -179,17 +197,11 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         shown.as_ref(),
         cx,
     );
-    let body = super::placeholder_element(
-        div()
-            .debug_selector(|| "explore-lens-body".into())
-            .child(
-                EmptyState::new(lens_icon(frame.lens), lens_arrives(frame.lens)).message(
-                    "Every lens shares the filter above. Show Cypher shows the statement \
-                     it will run.",
-                ),
-            )
-            .into_any_element(),
-    );
+    let body = match frame.lens {
+        Lens::Graph => graph::render(shell, id, window, cx),
+        Lens::Table => table::render(shell, id, window, cx),
+        lens => lens_placeholder(lens),
+    };
 
     div()
         .id("explore")
@@ -224,8 +236,109 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex_col()
         .child(lenses)
         .child(bar)
-        .child(div().flex_1().min_h_0().child(body))
+        .child(
+            div()
+                .debug_selector(|| "explore-lens-body".into())
+                .flex_1()
+                .min_h_0()
+                .child(body),
+        )
         .into_any_element()
+}
+
+/// The body of a lens not built yet: an empty state naming its issue.
+fn lens_placeholder(lens: Lens) -> AnyElement {
+    super::placeholder_element(
+        div()
+            .debug_selector(|| "explore-lens-placeholder".into())
+            .child(
+                EmptyState::new(lens_icon(lens), lens_arrives(lens)).message(
+                    "Every lens shares the filter above. Show Cypher shows the statement \
+                     it will run.",
+                ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The words of a lens with no label chosen (owner decision, provisional).
+pub const CHOOSE_A_LABEL: &str = "Choose a label to see its nodes";
+
+/// What a lens shows in place of its contents: an empty state, centred, with
+/// a selector for the tests.
+fn lens_empty(selector: &'static str, state: EmptyState) -> AnyElement {
+    super::placeholder_element(
+        div()
+            .debug_selector(move || selector.into())
+            .child(state)
+            .into_any_element(),
+    )
+}
+
+/// A lens's empty state while no label is chosen, pointing at the label pill.
+fn choose_a_label(lens: Lens) -> AnyElement {
+    lens_empty(
+        "explore-choose-label",
+        EmptyState::new(lens_icon(lens), CHOOSE_A_LABEL)
+            .message("Pick one from the label pill above. Every lens shares it."),
+    )
+}
+
+/// A lens's empty state when the filter does not compile.
+fn filter_failed(err: &FilterError) -> AnyElement {
+    lens_empty(
+        "explore-filter-failed",
+        EmptyState::new(crate::icons::Icon::Warning, filter_error_words(err))
+            .message("Change or remove a condition in the filter bar."),
+    )
+}
+
+/// Why a lens's read did not finish, in words: `None` while it runs, when it
+/// finished, and when a newer read stopped it.
+fn read_failure(state: &RunState) -> Option<String> {
+    match state {
+        RunState::Failed(err) => Some(format!("{err}.")),
+        RunState::TimedOut { limit } => Some(format!(
+            "The read stopped after {} s, the statement timeout. Narrow the filter, or \
+             raise the timeout in Settings.",
+            limit.as_secs().max(1)
+        )),
+        _ => None,
+    }
+}
+
+/// What a lens reads for, as the database is now: the frame's filter and the
+/// session's snapshot time. `None` while the Explore tab of `id` does not
+/// show `lens` on an open database.
+fn lens_input(shell: &Shell, id: DatabaseId, lens: Lens) -> Option<(Option<Filter>, SystemTime)> {
+    if shell.route().scope() != Scope::Database || shell.route().tab() != DatabaseTab::Explore {
+        return None;
+    }
+    let db = shell.route().workspace().get(id)?;
+    if db.state() != &OpenState::Open || db.explore().frame.lens != lens {
+        return None;
+    }
+    let session = db.session()?;
+    Some((db.explore().frame.filter.clone(), session.snapshot_time()))
+}
+
+/// The node ids among what database `id` has selected, in order.
+fn selected_node_ids(shell: &Shell, id: DatabaseId) -> Vec<String> {
+    shell
+        .route()
+        .workspace()
+        .get(id)
+        .map(|db| {
+            db.selected_elements()
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    Selected::Node(node) => Some(node.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What the Explore tab of a database does, for its controls, its actions,
@@ -359,6 +472,58 @@ impl Shell {
             tab.popover = None;
         }
         cx.notify();
+    }
+
+    /// Whether the Graph or Table lens showing for `id` has read for the
+    /// filter as it is: it started a read and none is running. True for the
+    /// other lenses, and with no label chosen.
+    pub(crate) fn explore_lens_settled(&self, id: DatabaseId, cx: &gpui::App) -> bool {
+        let (Some(frame), Some(tab)) = (self.explore_frame(id), self.explore.get(id)) else {
+            return false;
+        };
+        let Some(filter) = frame.filter.as_ref() else {
+            return true;
+        };
+        match frame.lens {
+            Lens::Graph => {
+                relatitor_core::explore::graph::graph_query(filter)
+                    .ok()
+                    .as_ref()
+                    == tab.graph.ran_for()
+                    && !tab.graph.is_busy(cx)
+            }
+            Lens::Table => tab.table.read_for(filter) && !tab.table.is_busy(cx),
+            _ => true,
+        }
+    }
+
+    /// Selects the `n`-th node, from 0, of the Graph lens's sample or the
+    /// Table lens's page showing for `id`, as a click on it does.
+    pub(crate) fn select_lens_node(
+        &mut self,
+        id: DatabaseId,
+        n: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let lens = self.explore_frame(id).ok_or("no database is open")?.lens;
+        let node = match lens {
+            Lens::Graph => self
+                .route
+                .workspace()
+                .get(id)
+                .and_then(|db| db.graph(DatabaseTab::Explore))
+                .and_then(|model| model.nodes().get(n))
+                .map(|node| node.id.clone()),
+            Lens::Table => self
+                .explore
+                .get(id)
+                .and_then(|tab| tab.table.table())
+                .and_then(|table| table.read(cx).node_id_at(n)),
+            _ => return Err("the Graph or Table lens is not showing"),
+        }
+        .ok_or("the lens has no node at that index")?;
+        self.select_result_element(id, Some(Selected::Node(node)), cx);
+        Ok(())
     }
 
     /// Opens Show Cypher for `id`, showing the Explore tab first. Returns

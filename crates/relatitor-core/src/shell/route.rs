@@ -127,9 +127,14 @@ impl DatabaseTab {
     }
 
     /// Whether the tab draws a graph on its database's graph surface: the Query
-    /// result and the Overview schema graph (ADR-0047).
+    /// result, the Overview schema graph and the Explore Graph lens (ADR-0047).
+    /// The Explore tab draws it only while its Graph lens shows
+    /// (`OpenDatabase::draws_graph`).
     pub fn shows_graph(self) -> bool {
-        matches!(self, DatabaseTab::Overview | DatabaseTab::Query)
+        matches!(
+            self,
+            DatabaseTab::Overview | DatabaseTab::Query | DatabaseTab::Explore
+        )
     }
 
     /// The tab's position, from 0.
@@ -637,12 +642,19 @@ mod tests {
     }
 
     #[test]
-    fn the_query_and_overview_tabs_draw_a_graph() {
+    fn the_query_overview_and_explore_tabs_draw_a_graph() {
         let graph: Vec<DatabaseTab> = DatabaseTab::ALL
             .into_iter()
             .filter(|tab| tab.shows_graph())
             .collect();
-        assert_eq!(graph, [DatabaseTab::Overview, DatabaseTab::Query]);
+        assert_eq!(
+            graph,
+            [
+                DatabaseTab::Overview,
+                DatabaseTab::Query,
+                DatabaseTab::Explore
+            ]
+        );
     }
 
     #[test]

@@ -747,3 +747,20 @@ fn search_opens_the_palette_with_its_text_and_prints_as_it_reads() {
     assert_eq!(errors("search:")[0].reason, "the text is empty");
     assert_eq!(errors("search")[0].reason, "not a start word");
 }
+
+#[test]
+fn lens_select_reads_an_index_from_zero() {
+    assert_eq!(words("lens-select:0"), vec![StartWord::LensSelect(0)]);
+    assert_eq!(words("lens-select:12"), vec![StartWord::LensSelect(12)]);
+    assert_eq!(
+        words(&StartWord::LensSelect(3).to_string()),
+        vec![StartWord::LensSelect(3)]
+    );
+    for bad in ["lens-select:", "lens-select:-1", "lens-select:x"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "the index is not a whole number from 0",
+            "{bad}"
+        );
+    }
+}

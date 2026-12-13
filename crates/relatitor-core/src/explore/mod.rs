@@ -16,12 +16,16 @@
 //! - [`frame`]: the Explore tab's frame (issue #42): which lenses the data
 //!   supports, the shared filter and its chips, and the statement "Show
 //!   Cypher" shows.
+//! - [`graph`]: what the Graph and Table lenses read (issue #337): a bounded
+//!   sample of nodes with the relationships among them, pages of nodes, and
+//!   the count for the cap words.
 //!
 //! Each lens's state comes later.
 
 pub mod document;
 pub mod filter;
 pub mod frame;
+pub mod graph;
 pub mod profile;
 pub mod state;
 

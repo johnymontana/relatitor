@@ -148,6 +148,10 @@ pub enum StartWord {
     /// `lens:reader`: shows the Explore tab of the database showing on that
     /// lens, as its tab does, once the data is checked (issue #42).
     Lens(Lens),
+    /// `lens-select:<n>`: selects the n-th node, from 0, of the Explore Graph
+    /// or Table lens showing, once it has read, as a click on it does
+    /// (issue #337).
+    LensSelect(usize),
     /// `filter-label:<Label>`: the Explore filter takes that label, as its
     /// label pill does.
     FilterLabel(String),
@@ -398,6 +402,11 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "lens" => lens_from_word(value)
             .map(StartWord::Lens)
             .ok_or_else(|| "the lens is not graph, table, map, time, vectors or reader".to_owned()),
+        "lens-select" => value
+            .trim()
+            .parse::<usize>()
+            .map(StartWord::LensSelect)
+            .map_err(|_| "the index is not a whole number from 0".to_owned()),
         "filter-label" => {
             non_empty(value, "the label is empty").map(|l| StartWord::FilterLabel(l.to_owned()))
         }
@@ -587,6 +596,7 @@ impl fmt::Display for StartWord {
             Self::ServeStop => f.write_str("serve-stop"),
             Self::Similar => f.write_str("similar"),
             Self::Lens(lens) => write!(f, "lens:{}", lens_word(*lens)),
+            Self::LensSelect(n) => write!(f, "lens-select:{n}"),
             Self::FilterLabel(label) => write!(f, "filter-label:{label}"),
             Self::FilterText { property, text } => write!(f, "filter-text:{property}:{text}"),
             Self::ShowCypher => f.write_str("show-cypher"),

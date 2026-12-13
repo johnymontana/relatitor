@@ -26,7 +26,7 @@ use crate::explore::ExploreState;
 use crate::graph::GraphModel;
 use crate::query::{QueryFailure, QueryResult};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
-use crate::settings::{DatabasePreferences, LabelColours};
+use crate::settings::{DatabasePreferences, LabelColours, Lens};
 
 /// One open database, for as long as it is open. Ids are never reused within a
 /// workspace, so a late reply for a closed database cannot reach a new one.
@@ -92,6 +92,9 @@ pub struct OpenDatabase {
     overview_graph: GraphModel,
     /// The graph of the Query tab: the last result (issue #131 fills it).
     query_graph: GraphModel,
+    /// The graph of the Explore tab's Graph lens: a sample of the filter's
+    /// nodes and the relationships among them (issue #337 fills it).
+    explore_graph: GraphModel,
     /// What the Overview read of this store (issue #18).
     catalog: CatalogState,
     /// This store's saved preferences: label colours and graph style (issue #30).
@@ -113,6 +116,7 @@ impl OpenDatabase {
             result: ResultSlot::Empty,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
+            explore_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
             preferences: PreferencesState::NotLoaded,
             explore: ExploreState::new(),
@@ -199,6 +203,7 @@ impl OpenDatabase {
         match tab {
             DatabaseTab::Overview => Some(&self.overview_graph),
             DatabaseTab::Query => Some(&self.query_graph),
+            DatabaseTab::Explore => Some(&self.explore_graph),
             _ => None,
         }
     }
@@ -207,7 +212,19 @@ impl OpenDatabase {
         match tab {
             DatabaseTab::Overview => Some(&mut self.overview_graph),
             DatabaseTab::Query => Some(&mut self.query_graph),
+            DatabaseTab::Explore => Some(&mut self.explore_graph),
             _ => None,
+        }
+    }
+
+    /// Whether the tab showing draws its graph on the database's graph
+    /// surface now: a tab that has a graph ([`DatabaseTab::shows_graph`]),
+    /// and on the Explore tab only while the Graph lens shows. The Table,
+    /// Map and Time lenses draw no web view (ADR-0047).
+    pub fn draws_graph(&self) -> bool {
+        match self.tab {
+            DatabaseTab::Explore => self.explore.frame.lens == Lens::Graph,
+            tab => tab.shows_graph(),
         }
     }
 
@@ -762,6 +779,32 @@ mod tests {
         let db = workspace.get_mut(a).unwrap();
         assert!(matches!(db.take_result(), ResultSlot::Failed(_)));
         assert_eq!(db.result(), &ResultSlot::Empty);
+    }
+
+    #[test]
+    fn the_explore_tab_has_a_graph_drawn_only_on_the_graph_lens() {
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let db = workspace.get_mut(id).unwrap();
+        assert_eq!(db.graph(DatabaseTab::Explore), Some(&GraphModel::new()));
+        let mut graph = GraphModel::new();
+        graph.slots_mut().slot("City");
+        assert!(db.set_graph(DatabaseTab::Explore, graph.clone()));
+        assert_eq!(db.graph(DatabaseTab::Explore), Some(&graph));
+        // The Query graph is its own.
+        assert_eq!(db.graph(DatabaseTab::Query), Some(&GraphModel::new()));
+
+        assert_eq!(db.tab(), DatabaseTab::Overview);
+        assert!(db.draws_graph());
+        db.set_tab(DatabaseTab::Schema);
+        assert!(!db.draws_graph());
+        db.set_tab(DatabaseTab::Explore);
+        assert_eq!(db.explore().frame.lens, Lens::Graph);
+        assert!(db.draws_graph());
+        for lens in [Lens::Table, Lens::Map, Lens::Time] {
+            db.explore_mut().frame.lens = lens;
+            assert!(!db.draws_graph(), "{lens:?}");
+        }
     }
 
     #[test]

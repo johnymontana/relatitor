@@ -737,6 +737,23 @@ async fn run_word(
                 }
             })
         }
+        StartWord::LensSelect(n) => {
+            let n = *n;
+            // The lens showing reads first.
+            let read = until(this, cx, |shell, _, cx| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.explore_lens_settled(id, cx))
+            })
+            .await;
+            if !read {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.select_lens_node(id, n, cx)
+            })
+        }
         StartWord::FilterLabel(label) => {
             let shown = show_explore(this, cx).await;
             if !matches!(shown, Outcome::Done) {

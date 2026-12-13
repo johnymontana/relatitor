@@ -36,8 +36,10 @@ pub const LENSES: [Lens; 6] = [
 /// score 0.6 and must not be offered (owner decisions, M2, item 13).
 pub const READER_MIN_CONFIDENCE: f64 = 0.8;
 
-/// How many nodes a lens asks for at most. Provisional, until the Graph and
-/// Table lenses (issue #337) settle it.
+/// How many nodes a lens asks for at most: the Graph lens's sample and the
+/// Table lens's page (issue #337, [`super::graph`]), and what Show Cypher
+/// shows. Provisional; the cap is stated in words, never as protection
+/// (ADR-0048).
 pub const EXPLORE_NODE_LIMIT: usize = 1_000;
 
 /// Why a lens waits: the type profile has not been read yet.
@@ -428,15 +430,22 @@ fn value_words(value: &Value) -> String {
     }
 }
 
-/// The output a lens asks the filter compiler for. Every lens asks for nodes
-/// until its own issue defines its output.
+/// The output Show Cypher compiles for a lens: its nodes, at most
+/// [`EXPLORE_NODE_LIMIT`]. The Graph lens runs exactly this, then the
+/// relationships among the nodes; the Table lens runs the same filter a page
+/// at a time ([`super::graph::table_query`]). The other lenses ask for nodes
+/// until their own issues define their output.
 pub fn lens_output(lens: Lens) -> Output {
+    let nodes = Output::Nodes {
+        limit: EXPLORE_NODE_LIMIT,
+    };
     match lens {
-        Lens::Graph | Lens::Table | Lens::Map | Lens::Time | Lens::Vectors | Lens::Reader => {
-            Output::Nodes {
-                limit: EXPLORE_NODE_LIMIT,
-            }
-        }
+        Lens::Graph => nodes,
+        Lens::Table => nodes,
+        Lens::Map => nodes,
+        Lens::Time => nodes,
+        Lens::Vectors => nodes,
+        Lens::Reader => nodes,
     }
 }
 
