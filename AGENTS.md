@@ -65,8 +65,8 @@ crates/
     src/graph/               the graph model Rust owns, and the bridge messages
     src/shell.rs, shell/     the shell's route and layout, and the command palette's ranking, without UI
     src/explore/             the Explore type profiler and its cache per database (#40), and the filter compiler (#41)
-    src/basemap/             an empty module for the Map lens basemap (#48)
-    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/)
+    src/basemap/             the basemap tier reader (RBT1, ADR-0055)
+    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault

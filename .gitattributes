@@ -1,2 +1,5 @@
 # Font files are binary: never convert their line endings.
 *.ttf binary
+
+# Basemap tier files (RBT1) are binary: never convert their line endings.
+*.rbt binary
