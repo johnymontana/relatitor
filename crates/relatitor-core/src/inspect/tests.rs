@@ -209,3 +209,184 @@ fn a_label_shows_its_count_properties_indexes_and_constraints() {
     assert_eq!(json["count"], 3);
     assert_eq!(json["constraints"][0]["kind"], "unique");
 }
+
+/// An engine that answers the node's statements from a fixed node with one
+/// group of two relationships, and records what it was asked, in order.
+struct Recording {
+    /// What `begin_read` answers: `true` holds one state, `false` cannot.
+    can_read: bool,
+    /// A statement that times out when it runs.
+    fail_on: Option<&'static str>,
+    calls: Vec<String>,
+}
+
+impl Recording {
+    fn new(can_read: bool) -> Self {
+        Self {
+            can_read,
+            fail_on: None,
+            calls: Vec::new(),
+        }
+    }
+
+    fn rows(rows: Vec<Vec<Value>>) -> ResultSet {
+        let n = rows.len() as u64;
+        ResultSet {
+            columns: Vec::new(),
+            rows,
+            truncated: false,
+            kept_rows: n,
+            total_rows: n,
+            query_kind: crate::result::QueryKind::Read,
+            timings: crate::result::Timings::default(),
+            plan: None,
+            notifications: Vec::new(),
+        }
+    }
+
+    fn node(id: i64) -> Value {
+        Value::Node(Node {
+            id,
+            labels: vec!["Hub".into()],
+            properties: Map::new(),
+        })
+    }
+
+    fn rel(id: i64) -> Value {
+        Value::Relationship(Relationship {
+            id,
+            start: 1,
+            end: 2,
+            rel_type: "LINKS".into(),
+            properties: Map::new(),
+        })
+    }
+}
+
+impl EngineSession for Recording {
+    fn safe_mode(&self) -> bool {
+        true
+    }
+
+    fn loaded_at(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn reopen(&mut self, _safe_mode: bool) -> Result<(), SessionError> {
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        statement: &str,
+        _params: &Params,
+        _options: &RunOptions,
+        _cancel: &CancelToken,
+    ) -> Result<ResultSet, SessionError> {
+        self.calls.push(statement.to_owned());
+        if self.fail_on == Some(statement) {
+            return Err(SessionError::TimedOut {
+                limit: DEFAULT_TIMEOUT,
+            });
+        }
+        Ok(match statement {
+            NODE_BY_ID => Self::rows(vec![vec![Self::node(1)]]),
+            NEIGHBOUR_GROUPS => Self::rows(vec![vec![
+                Value::String("LINKS".into()),
+                Value::Boolean(true),
+                Value::Integer(2),
+            ]]),
+            NEIGHBOURS => Self::rows(vec![
+                vec![Self::rel(10), Self::node(2)],
+                vec![Self::rel(11), Self::node(2)],
+            ]),
+            other => panic!("unexpected statement {other}"),
+        })
+    }
+
+    fn explain(
+        &mut self,
+        _statement: &str,
+        _params: &Params,
+        _namespace: Namespace,
+    ) -> Result<crate::session::Explained, SessionError> {
+        unreachable!("the inspector does not plan")
+    }
+
+    fn run_in_transaction(
+        &mut self,
+        _statements: &[(String, Params)],
+        _options: &RunOptions,
+    ) -> Result<(), SessionError> {
+        unreachable!("the inspector does not write")
+    }
+
+    fn begin_read(&mut self, options: &RunOptions) -> Result<bool, SessionError> {
+        assert_eq!(options.namespace, Namespace::Data);
+        self.calls.push("begin".into());
+        Ok(self.can_read)
+    }
+
+    fn end_read(&mut self) {
+        self.calls.push("end".into());
+    }
+}
+
+fn read_node(
+    engine: &mut Recording,
+    cancel: &CancelToken,
+) -> Result<Option<NodeDetails>, SessionError> {
+    let mut runner = Runner {
+        engine,
+        options: inspect_options(RunOptions::default()),
+        cancel,
+    };
+    node_on(&mut runner, 1)
+}
+
+#[test]
+fn an_engine_that_cannot_hold_one_state_gets_the_statements_as_before() {
+    let mut engine = Recording::new(false);
+    let details = read_node(&mut engine, &CancelToken::new())
+        .unwrap()
+        .expect("the node");
+    assert_eq!(details.groups.len(), 1);
+    assert_eq!(details.first_pages[0].len(), 2);
+    // It was asked, said no, and is never told to end a read it did not start.
+    assert_eq!(
+        engine.calls,
+        ["begin", NODE_BY_ID, NEIGHBOUR_GROUPS, NEIGHBOURS]
+    );
+}
+
+#[test]
+fn a_node_is_read_inside_one_read_that_always_ends() {
+    let mut engine = Recording::new(true);
+    read_node(&mut engine, &CancelToken::new()).unwrap();
+    assert_eq!(
+        engine.calls,
+        ["begin", NODE_BY_ID, NEIGHBOUR_GROUPS, NEIGHBOURS, "end"]
+    );
+
+    // A statement that fails, here by timing out, still ends the read.
+    let mut failing = Recording::new(true);
+    failing.fail_on = Some(NEIGHBOUR_GROUPS);
+    let err = read_node(&mut failing, &CancelToken::new()).unwrap_err();
+    assert!(matches!(err, SessionError::TimedOut { .. }), "{err:?}");
+    assert_eq!(
+        failing.calls,
+        ["begin", NODE_BY_ID, NEIGHBOUR_GROUPS, "end"]
+    );
+}
+
+#[test]
+fn a_cancelled_node_read_starts_no_read() {
+    let mut engine = Recording::new(true);
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    assert_eq!(
+        read_node(&mut engine, &cancel).unwrap_err(),
+        SessionError::Cancelled
+    );
+    assert!(engine.calls.is_empty(), "{:?}", engine.calls);
+}

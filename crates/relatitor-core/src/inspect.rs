@@ -4,7 +4,9 @@
 //!
 //! Nodes and relationships are read through the open session, in one job on
 //! the session's thread each ([`load_node`], [`load_relationship`]), with the
-//! statements in [`statements`]. Every statement is a constant with its values
+//! statements in [`statements`]. A node's statements run in one read of one
+//! state of the store, so on a live store its counts and rows agree
+//! (issue #308). Every statement is a constant with its values
 //! as parameters, and every read is bounded:
 //!
 //! - the groups by at most [`MAX_NEIGHBOUR_GROUPS`];
@@ -140,6 +142,34 @@ impl Runner<'_> {
     }
 }
 
+/// A read of one state of the store, ended when it drops: on every return
+/// from the work inside it, an error, a cancel, a timeout or a panic
+/// (issue #308).
+struct OneRead<'r, 'a> {
+    runner: &'r mut Runner<'a>,
+    began: bool,
+}
+
+impl<'r, 'a> OneRead<'r, 'a> {
+    /// Starts the read. When the engine cannot hold one state, the
+    /// statements run one after another as before.
+    fn begin(runner: &'r mut Runner<'a>) -> Result<Self, SessionError> {
+        if runner.cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        let began = runner.engine.begin_read(&runner.options)?;
+        Ok(Self { runner, began })
+    }
+}
+
+impl Drop for OneRead<'_, '_> {
+    fn drop(&mut self) {
+        if self.began {
+            self.runner.engine.end_read();
+        }
+    }
+}
+
 fn id_params(id: i64) -> Params {
     Params::from([("id".to_owned(), Value::Integer(id))])
 }
@@ -175,6 +205,12 @@ fn relationship_cell(value: Option<&Value>, statement: &str) -> Result<Relations
 /// The node with id `id` and its relationship groups, with the first page of
 /// the first [`OPEN_GROUPS`] groups. `None` when the store has no such node.
 /// One job on the session's thread; returns at once.
+///
+/// The statements run in one read of one state of the store
+/// ([`EngineSession::begin_read`]), so on a session that follows its writer
+/// live the groups' counts and the first pages agree, even when the writer
+/// commits while the node is read (issue #308). The read ends before the job
+/// returns.
 pub fn load_node(session: &Session, id: i64, options: RunOptions) -> Pending<Option<NodeDetails>> {
     let options = inspect_options(options);
     session.submit(move |engine, cancel| {
@@ -188,6 +224,11 @@ pub fn load_node(session: &Session, id: i64, options: RunOptions) -> Pending<Opt
 }
 
 fn node_on(runner: &mut Runner<'_>, id: i64) -> Result<Option<NodeDetails>, SessionError> {
+    let read = OneRead::begin(runner)?;
+    node_in(read.runner, id)
+}
+
+fn node_in(runner: &mut Runner<'_>, id: i64) -> Result<Option<NodeDetails>, SessionError> {
     let found = runner.run(NODE_BY_ID, &id_params(id))?;
     let Some(row) = found.rows.first() else {
         return Ok(None);
