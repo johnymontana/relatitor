@@ -42,7 +42,7 @@ use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
 use relatitor_core::shell::{
     DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected, StartLayout,
-    StartPopover, StartSelect, StartView, StartWord, parse_start,
+    StartPopover, StartSelect, StartView, StartWord, Viewport, parse_start,
 };
 
 use super::Shell;
@@ -394,6 +394,20 @@ async fn run_word(
             }
             Ok(())
         }),
+        StartWord::Zoom(scale) => zoom_graph(this, cx, *scale).await,
+        StartWord::Viewport => match this.read_with(cx, |shell, _| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            let tab = shell.surfaces.tab_of(id).ok_or(NO_SURFACE)?;
+            eprintln!(
+                "relatitor: start: viewport: {}",
+                viewport_words(tab, shell.surfaces.viewport(id, tab))
+            );
+            Ok(())
+        }) {
+            Ok(Ok(())) => Outcome::Done,
+            Ok(Err(why)) => Outcome::Skipped(why),
+            Err(_) => Outcome::Skipped("the window is gone"),
+        },
         StartWord::Pin => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;
             shell.pin_result(id, cx);
@@ -961,6 +975,53 @@ fn update(
         Ok(Ok(())) => Outcome::Done,
         Ok(Err(why)) => Outcome::Skipped(why),
         Err(_) => Outcome::Skipped("the window is gone"),
+    }
+}
+
+/// Why a graph word did nothing: the database showing has no graph surface.
+const NO_SURFACE: &str = "the database showing has no graph surface; show a graph first";
+
+/// Zooms the graph surface of the database showing to `scale`, waits until the
+/// page reports its viewport for the tab whose graph it holds, and prints it
+/// (issue #165).
+async fn zoom_graph(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, scale: f64) -> Outcome {
+    let sent = this.update(cx, |shell, cx| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        let tab = shell.surfaces.tab_of(id).ok_or(NO_SURFACE)?;
+        let before = shell.surfaces.viewport(id, tab);
+        let surface = shell.surfaces.get(id).ok_or(NO_SURFACE)?.clone();
+        surface.update(cx, |surface, _| surface.zoom(scale));
+        Ok((id, tab, before))
+    });
+    let (id, tab, before) = match sent {
+        Ok(Ok(sent)) => sent,
+        Ok(Err(why)) => return Outcome::Skipped(why),
+        Err(_) => return Outcome::Skipped("the window is gone"),
+    };
+    // The page reports once the zoom has rested; NVL may hold the zoom to its
+    // limits, so any new report ends the wait.
+    let reported = until(this, cx, |shell, _, _| {
+        let now = shell.surfaces.viewport(id, tab);
+        now.is_some_and(|v| (v.zoom - scale).abs() < 1e-9) || (now.is_some() && now != before)
+    })
+    .await;
+    if !reported {
+        return Outcome::TimedOut;
+    }
+    let now = this
+        .read_with(cx, |shell, _| shell.surfaces.viewport(id, tab))
+        .ok()
+        .flatten();
+    eprintln!("relatitor: start: viewport: {}", viewport_words(tab, now));
+    Outcome::Done
+}
+
+/// A tab's viewport as the start words print it.
+fn viewport_words(tab: DatabaseTab, viewport: Option<Viewport>) -> String {
+    let tab = tab.title();
+    match viewport {
+        Some(v) => format!("{tab} zoom={:.3} pan={:.1},{:.1}", v.zoom, v.pan_x, v.pan_y),
+        None => format!("{tab} none reported"),
     }
 }
 

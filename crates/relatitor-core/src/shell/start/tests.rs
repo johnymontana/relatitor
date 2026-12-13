@@ -505,6 +505,45 @@ fn layout_words_lay_the_graph_out_and_print_as_they_read() {
 }
 
 #[test]
+fn zoom_words_take_a_scale_above_zero_and_print_as_they_read() {
+    assert_eq!(
+        words("zoom:2.5, ZOOM: 0.4 ,zoom:1"),
+        vec![
+            StartWord::Zoom(2.5),
+            StartWord::Zoom(0.4),
+            StartWord::Zoom(1.)
+        ]
+    );
+    assert_eq!(
+        words("zoom:2,VIEWPORT"),
+        vec![StartWord::Zoom(2.), StartWord::Viewport]
+    );
+    assert_eq!(StartWord::Viewport.to_string(), "viewport");
+    for scale in [2.5, 0.125, 3.] {
+        let word = StartWord::Zoom(scale);
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    let bad = errors("zoom:0,zoom:-1,zoom:big,zoom:,zoom:inf,zoom:NaN,zoom");
+    let read: Vec<(&str, &str)> = bad
+        .iter()
+        .map(|e| (e.word.as_str(), e.reason.as_str()))
+        .collect();
+    let above_zero = "the zoom is not a number above 0";
+    assert_eq!(
+        read,
+        [
+            ("zoom:0", above_zero),
+            ("zoom:-1", above_zero),
+            ("zoom:big", above_zero),
+            ("zoom:", above_zero),
+            ("zoom:inf", above_zero),
+            ("zoom:NaN", above_zero),
+            ("zoom", "not a start word"),
+        ]
+    );
+}
+
+#[test]
 fn backup_takes_the_rest_of_its_word_as_the_path() {
     assert_eq!(
         words("open:/tmp/review/basic, operate, BACKUP: /tmp/review/out/basic copy.rl ,wait:1"),

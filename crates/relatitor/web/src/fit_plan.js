@@ -26,6 +26,14 @@
 // Nothing else arms it: an update or upsert, a restyle, a selection, a zoom, a Fit and
 // an ordinary resize keep the person's viewport.
 //
+// A viewport in the fit's place (issue #165). When the person comes back to a graph tab,
+// Rust sends that tab's graph and then `setViewport` with the zoom and pan the tab was
+// left with. The page keeps it as the pending viewport, and at every moment the plan
+// says to fit, it shows that viewport instead of fitting (`fitOrRestore`); once the fit
+// is done, the pending viewport is spent. When no fit is waiting, `setViewport` shows
+// the viewport at once (`viewportOnArrival`). The next `setGraph` drops a pending
+// viewport that was never shown: a new graph is fitted as before.
+//
 // Pure, so `npm test` checks it without a browser.
 
 /** The moments at which the page may fit. */
@@ -76,4 +84,35 @@ export function fitPlan({ pending, width, height, why, settled = false }) {
   if (!sized) return { fit: false, pending: true }
   const done = why === 'layoutDone' || settled
   return { fit: true, pending: !done }
+}
+
+/**
+ * What the page does with a viewport Rust sends (`setViewport`): keep it for the fit
+ * that is waiting, or show it now when none is.
+ *
+ * @param {object} state
+ * @param {boolean} state.pending - a fit is waiting
+ * @param {{ zoom: number, panX: number, panY: number }} state.viewport - what Rust sent
+ * @returns {{ show: boolean, viewport: object | null }} whether to show it now, and the
+ *   pending viewport afterwards
+ */
+export function viewportOnArrival({ pending, viewport }) {
+  return pending ? { show: false, viewport } : { show: true, viewport: null }
+}
+
+/**
+ * What the page does at a moment the plan has decided: fit, show the pending viewport
+ * in the fit's place, or nothing.
+ *
+ * @param {object} state
+ * @param {{ fit: boolean, pending: boolean }} state.plan - what `fitPlan` said
+ * @param {object | null} state.viewport - the pending viewport, if Rust sent one
+ * @returns {{ action: 'fit' | 'restore' | 'none', viewport: object | null }} what to do
+ *   now, and the pending viewport afterwards: kept while a fit is still pending, so a
+ *   later moment that fits again shows it again
+ */
+export function fitOrRestore({ plan, viewport }) {
+  const keep = plan.pending ? viewport : null
+  if (!plan.fit) return { action: 'none', viewport: keep }
+  return viewport ? { action: 'restore', viewport: keep } : { action: 'fit', viewport: null }
 }

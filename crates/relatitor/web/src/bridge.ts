@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 5
+export const BRIDGE_VERSION = 6
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -83,6 +83,7 @@ export type ToPage =
   | { cmd: 'fit'; nodes: string[] }
   | { cmd: 'zoom'; scale: number }
   | { cmd: 'zoomBy'; factor: number }
+  | { cmd: 'setViewport'; zoom: number; panX: number; panY: number }
   | { cmd: 'setMode'; mode: Mode }
   | { cmd: 'setTheme'; theme: ThemeColours }
   | { cmd: 'selftestClick'; node: string }
@@ -113,6 +114,7 @@ export type FromPage =
   | { t: 'unhandledKey'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
   | { t: 'error'; message: string }
   | { t: 'resized'; width: number; height: number }
+  | { t: 'viewport'; zoom: number; panX: number; panY: number }
   | { t: 'ack'; cmd: string; reqId: number | null; ok: boolean; detail: unknown }
   | { t: 'resources'; origin: string; names: string[] }
 
@@ -179,6 +181,7 @@ export const TO_PAGE = {
   fit: { nodes: 'string[]' } satisfies Fields<CommandBody<'fit'>>,
   zoom: { scale: 'number' } satisfies Fields<CommandBody<'zoom'>>,
   zoomBy: { factor: 'number' } satisfies Fields<CommandBody<'zoomBy'>>,
+  setViewport: { zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<CommandBody<'setViewport'>>,
   setMode: { mode: 'Mode' } satisfies Fields<CommandBody<'setMode'>>,
   setTheme: { theme: 'ThemeColours' } satisfies Fields<CommandBody<'setTheme'>>,
   selftestClick: { node: 'string' } satisfies Fields<CommandBody<'selftestClick'>>,
@@ -208,6 +211,7 @@ export const FROM_PAGE = {
   unhandledKey: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'unhandledKey'>>,
   error: { message: 'string' } satisfies Fields<MessageBody<'error'>>,
   resized: { width: 'number', height: 'number' } satisfies Fields<MessageBody<'resized'>>,
+  viewport: { zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<MessageBody<'viewport'>>,
   ack: { cmd: 'string', reqId: '?number', ok: 'boolean', detail: 'any' } satisfies Fields<MessageBody<'ack'>>,
   resources: { origin: 'string', names: 'string[]' } satisfies Fields<MessageBody<'resources'>>,
 } satisfies { [K in FromPage['t']]: object }

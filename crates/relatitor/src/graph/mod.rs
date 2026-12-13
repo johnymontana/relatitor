@@ -56,6 +56,7 @@ mod web_view;
 use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
 use relatitor_core::graph::bridge::{GraphStyle, Layout, Mode, ThemeColours};
 use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, ModelError, Selection};
+use relatitor_core::shell::Viewport;
 use serde_json::json;
 
 use crate::theme::{ActiveTheme, Appearance, Theme, ThemeState};
@@ -502,6 +503,17 @@ impl GraphSurface {
     /// from wherever the user's own wheel or pinch zoom left it.
     pub fn zoom_by(&mut self, factor: f64) -> u64 {
         self.send(ToPage::ZoomBy { factor })
+    }
+
+    /// Shows `viewport` where the page would next fit the graph, or at once when no
+    /// fit is waiting (issue #165). Sent after [`Self::set_graph`] to give a tab back
+    /// the zoom and pan it was left with.
+    pub fn set_viewport(&mut self, viewport: Viewport) -> u64 {
+        self.send(ToPage::SetViewport {
+            zoom: viewport.zoom,
+            pan_x: viewport.pan_x,
+            pan_y: viewport.pan_y,
+        })
     }
 
     /// What a drag on the canvas does now.

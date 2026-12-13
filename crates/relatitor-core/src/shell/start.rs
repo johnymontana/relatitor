@@ -80,6 +80,12 @@ pub enum StartWord {
     /// graph out as the Force and Hierarchy buttons and Re-run layout do
     /// (issue #314).
     Layout(StartLayout),
+    /// `zoom:<scale>`: sets the zoom of the graph surface of the database
+    /// showing, as a wheel zoom would; 1 is NVL's natural size (issue #165).
+    Zoom(f64),
+    /// `viewport`: prints the zoom and pan the graph page of the database
+    /// showing last reported for the tab whose graph it holds (issue #165).
+    Viewport,
     /// `pin`: pins the result showing.
     Pin,
     /// `save:<name>`: saves the editor's statement under the name.
@@ -309,6 +315,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "style" => Some(StartWord::Style),
         "expand" => Some(StartWord::Expand),
         "pin" => Some(StartWord::Pin),
+        "viewport" => Some(StartWord::Viewport),
         "save-field" => Some(StartWord::SaveField),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
@@ -373,6 +380,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             "rerun" => Ok(StartWord::Layout(StartLayout::Rerun)),
             _ => Err("the layout is not force, hierarchy or rerun".to_owned()),
         },
+        "zoom" => parse_zoom(value).map(StartWord::Zoom),
         "safe-mode" => match value.to_ascii_lowercase().as_str() {
             "on" => Ok(StartWord::SafeMode(true)),
             "off" => Ok(StartWord::SafeMode(false)),
@@ -489,6 +497,13 @@ fn parse_select(value: &str) -> Result<StartSelect, String> {
     }
 }
 
+fn parse_zoom(value: &str) -> Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(scale) if scale.is_finite() && scale > 0. => Ok(scale),
+        _ => Err("the zoom is not a number above 0".to_owned()),
+    }
+}
+
 fn parse_wait(value: &str) -> Result<Duration, String> {
     let seconds: f64 = value
         .parse()
@@ -539,6 +554,8 @@ impl fmt::Display for StartWord {
                 StartLayout::Hierarchy => "layout:hierarchy",
                 StartLayout::Rerun => "layout:rerun",
             }),
+            Self::Zoom(scale) => write!(f, "zoom:{scale}"),
+            Self::Viewport => f.write_str("viewport"),
             Self::Pin => f.write_str("pin"),
             Self::SaveQuery(name) => write!(f, "save:{name}"),
             Self::SaveField => f.write_str("save-field"),

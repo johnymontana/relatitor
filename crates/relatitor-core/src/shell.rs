@@ -1,7 +1,7 @@
 //! The app shell's state, with no UI: what is showing ([`Route`]), the databases
 //! open in it ([`Workspace`]), and how big the window and its panels are
-//! ([`ShellLayout`]), and how the command palette ranks what it lists
-//! ([`palette`]).
+//! ([`ShellLayout`]), how the command palette ranks what it lists
+//! ([`palette`]), and each graph tab's viewport ([`Viewports`]).
 //!
 //! The interface crate draws the shell from these. Keeping them here means the
 //! routing rules and the layout maths are tested without a window (ADR-0004).
@@ -13,6 +13,7 @@ pub mod palette;
 mod route;
 mod selection;
 mod start;
+mod viewports;
 mod workspace;
 
 pub use layout::{
@@ -29,6 +30,7 @@ pub use start::{
     MAX_START_WAIT, StartError, StartLayout, StartPopover, StartSelect, StartView, StartWord,
     parse_start,
 };
+pub use viewports::{Viewport, Viewports};
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, PreferencesState, ResultSlot, Workspace, open_session,
     open_session_as, open_session_with,

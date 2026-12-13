@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 5;
+pub const BRIDGE_VERSION: u32 = 6;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +85,16 @@ pub enum ToPage {
     ZoomBy {
         factor: f64,
     },
+    /// Give the next fit's place to this zoom and pan (issue #165): when the graph
+    /// last sent would be fitted, once its layout settles, the page shows this
+    /// viewport instead. When no fit is waiting, the page shows it at once. `zoom` is
+    /// NVL's scale and the pan is the point, in layout coordinates, at the centre of
+    /// the view, as [`FromPage::Viewport`] reports them.
+    SetViewport {
+        zoom: f64,
+        pan_x: f64,
+        pan_y: f64,
+    },
     /// What a drag on the canvas does.
     SetMode {
         mode: Mode,
@@ -127,7 +137,7 @@ pub enum ToPage {
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 20] = [
+    pub const KINDS: [&'static str; 21] = [
         "setGraph",
         "add",
         "update",
@@ -139,6 +149,7 @@ impl ToPage {
         "fit",
         "zoom",
         "zoomBy",
+        "setViewport",
         "setMode",
         "setTheme",
         "selftestClick",
@@ -172,6 +183,7 @@ impl ToPage {
             | Self::Fit { .. }
             | Self::Zoom { .. }
             | Self::ZoomBy { .. }
+            | Self::SetViewport { .. }
             | Self::SetMode { .. }
             | Self::SetTheme { .. } => false,
         }
@@ -191,6 +203,7 @@ impl ToPage {
             Self::Fit { .. } => "fit",
             Self::Zoom { .. } => "zoom",
             Self::ZoomBy { .. } => "zoomBy",
+            Self::SetViewport { .. } => "setViewport",
             Self::SetMode { .. } => "setMode",
             Self::SetTheme { .. } => "setTheme",
             Self::SelftestClick { .. } => "selftestClick",
@@ -373,6 +386,15 @@ pub enum FromPage {
         width: f64,
         height: f64,
     },
+    /// The zoom or pan changed: by the user's wheel, pinch or drag, by a zoom or fit
+    /// command, or by the fit of a new graph (issue #165). Sent once the change has
+    /// stopped for a moment, not for every step of it. `zoom` is NVL's scale and the
+    /// pan is the point, in layout coordinates, at the centre of the view.
+    Viewport {
+        zoom: f64,
+        pan_x: f64,
+        pan_y: f64,
+    },
     /// The answer to a command that has a request id. `detail` is what the page read
     /// back after it ran the command.
     Ack {
@@ -390,7 +412,7 @@ pub enum FromPage {
 
 impl FromPage {
     /// Every message name, in declaration order.
-    pub const KINDS: [&'static str; 16] = [
+    pub const KINDS: [&'static str; 17] = [
         "ready",
         "rendered",
         "nodeClick",
@@ -405,6 +427,7 @@ impl FromPage {
         "unhandledKey",
         "error",
         "resized",
+        "viewport",
         "ack",
         "resources",
     ];
@@ -426,6 +449,7 @@ impl FromPage {
             Self::UnhandledKey { .. } => "unhandledKey",
             Self::Error { .. } => "error",
             Self::Resized { .. } => "resized",
+            Self::Viewport { .. } => "viewport",
             Self::Ack { .. } => "ack",
             Self::Resources { .. } => "resources",
         }
@@ -564,6 +588,11 @@ pub mod samples {
             ToPage::Fit { nodes: vec![] },
             ToPage::Zoom { scale: 1.5 },
             ToPage::ZoomBy { factor: 1.25 },
+            ToPage::SetViewport {
+                zoom: 2.5,
+                pan_x: -120.5,
+                pan_y: 48.,
+            },
             ToPage::SetMode { mode: Mode::Draw },
             ToPage::SetTheme {
                 // Placeholders: the app fills these from its theme tokens.
@@ -671,6 +700,11 @@ pub mod samples {
             FromPage::Resized {
                 width: 640.,
                 height: 480.,
+            },
+            FromPage::Viewport {
+                zoom: 0.75,
+                pan_x: 12.25,
+                pan_y: -30.,
             },
             FromPage::Ack {
                 cmd: "setSelection".into(),
@@ -808,7 +842,7 @@ mod tests {
         assert_eq!(cmd["nodes"][1]["pinned"], json!({ "x": 12.5, "y": -3.0 }));
         assert_eq!(cmd["relationships"][0]["type"], "LIVES_IN");
         assert_eq!(cmd["selection"]["relationships"], json!(["10"]));
-        let theme = serde_json::to_value(&samples::to_page()[12]).unwrap();
+        let theme = serde_json::to_value(&samples::to_page()[13]).unwrap();
         assert!(theme["theme"]["selectHalo"].is_string());
         assert!(theme["theme"]["labelFills"].is_array());
         assert!(theme["theme"]["amountFills"].is_array());
@@ -928,6 +962,41 @@ mod tests {
         assert_eq!(
             probe,
             json!({ "cmd": "keyProbe", "reqId": 1, "field": false, "preventDefault": true })
+        );
+    }
+
+    #[test]
+    fn viewports_travel_with_camel_case_pans() {
+        let set = serde_json::to_value(Command {
+            req_id: Some(4),
+            body: ToPage::SetViewport {
+                zoom: 2.5,
+                pan_x: -1.5,
+                pan_y: 3.,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            set,
+            json!({ "cmd": "setViewport", "reqId": 4, "zoom": 2.5, "panX": -1.5, "panY": 3.0 })
+        );
+        assert!(
+            !ToPage::SetViewport {
+                zoom: 1.,
+                pan_x: 0.,
+                pan_y: 0.
+            }
+            .is_debug_only()
+        );
+        let report: FromPage =
+            serde_json::from_str(r#"{"t":"viewport","zoom":0.5,"panX":10,"panY":-2.25}"#).unwrap();
+        assert_eq!(
+            report,
+            FromPage::Viewport {
+                zoom: 0.5,
+                pan_x: 10.,
+                pan_y: -2.25
+            }
         );
     }
 
