@@ -516,6 +516,14 @@ impl GraphSurface {
         })
     }
 
+    /// Centres node `node` at NVL's natural size where the page would next fit the
+    /// graph, or at once when no fit is waiting (issue #436). Sent after
+    /// [`Self::set_graph`] to bring a search hit into view; it replaces a viewport
+    /// waiting from [`Self::set_viewport`]. The page ignores a node it does not hold.
+    pub fn focus(&mut self, node: String) -> u64 {
+        self.send(ToPage::Focus { node })
+    }
+
     /// What a drag on the canvas does now.
     pub fn mode(&self) -> Mode {
         self.mode

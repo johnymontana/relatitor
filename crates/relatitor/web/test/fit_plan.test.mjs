@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitOrRestore, fitPlan, fitZoom, viewportOnArrival,
+  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival,
 } from '../src/fit_plan.js'
 
 const SIZE = { width: 800, height: 600 }
@@ -358,4 +358,41 @@ test('a viewport Rust sent still wins over the fit, with no zoom-in', () => {
   assert.equal(fitOrRestore({ plan: { fit: true, pending: true }, viewport: small }).action, 'restore')
   const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['restore@layoutDone'])
+})
+
+// A node in the fit's place (issue #436): Rust sends `focus` after a search hit's new
+// sample, and the page centres that node at NVL's natural size where it would have
+// fitted the graph.
+test('a focus centres its node at the natural size, or nothing without a position', () => {
+  assert.deepEqual(focusView({ position: { x: 120, y: -35.5 } }), { zoom: FIT_MAX_ZOOM, panX: 120, panY: -35.5 })
+  assert.equal(focusView({ position: undefined }), null)
+  assert.equal(focusView({ position: null }), null)
+  assert.equal(focusView({ position: { x: NaN, y: 2 } }), null)
+})
+
+test('a pending focus takes the fit\'s place and wins over a viewport', () => {
+  assert.deepEqual(
+    fitOrRestore({ plan: { fit: true, pending: false }, viewport: VIEW, focus: '7' }),
+    { action: 'focus', viewport: null, focus: null },
+  )
+  // The timer's early step centres it and keeps it, so layoutDone centres it again.
+  assert.deepEqual(
+    fitOrRestore({ plan: { fit: true, pending: true }, viewport: null, focus: '7' }),
+    { action: 'focus', viewport: null, focus: '7' },
+  )
+})
+
+test('no focus keeps the fit and the viewport as they were', () => {
+  assert.deepEqual(fitOrRestore({ plan: { fit: true, pending: false }, viewport: null, focus: null }), { action: 'fit', viewport: null, focus: null })
+  assert.deepEqual(fitOrRestore({ plan: { fit: true, pending: false }, viewport: VIEW, focus: null }), { action: 'restore', viewport: null, focus: null })
+  assert.deepEqual(fitOrRestore({ plan: { fit: true, pending: false }, viewport: null }), { action: 'fit', viewport: null })
+})
+
+test('a container of zero size never focuses, and keeps the focus for later', () => {
+  const plan = fitPlan({ pending: true, why: 'resize', width: 0, height: 0 })
+  assert.deepEqual(fitOrRestore({ plan, viewport: null, focus: '7' }), { action: 'none', viewport: null, focus: '7' })
+  const sized = fitPlan({ pending: true, why: 'resize', width: 800, height: 600, settled: true })
+  assert.equal(fitOrRestore({ plan: sized, viewport: null, focus: '7' }).action, 'focus')
+  // Nothing pending: the focus is spent and nothing is done.
+  assert.deepEqual(fitOrRestore({ plan: { fit: false, pending: false }, viewport: null, focus: '7' }), { action: 'none', viewport: null, focus: null })
 })

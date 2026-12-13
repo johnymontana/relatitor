@@ -225,6 +225,28 @@ impl Shell {
         self.open_paths(paths, cx)
     }
 
+    /// Asks the surface of `id` to centre node `node` where it would next fit
+    /// the graph (issue #436), when it holds `tab`'s graph. Returns whether it
+    /// was sent: false with no surface (headless tests, a database whose graph
+    /// was never drawn) or when the surface holds another tab's graph.
+    pub(in crate::shell) fn focus_graph_node(
+        &mut self,
+        id: DatabaseId,
+        tab: DatabaseTab,
+        node: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.surfaces.tab_of(id) != Some(tab) {
+            return false;
+        }
+        let Some(surface) = self.surfaces.get(id).cloned() else {
+            return false;
+        };
+        let node = node.to_owned();
+        surface.update(cx, |surface, _| surface.focus(node));
+        true
+    }
+
     /// What a database's graph page reports, for the tab whose graph the
     /// surface holds. See [`Self::handle_page_event`].
     fn on_page_event(&mut self, id: DatabaseId, event: &FromPage, cx: &mut Context<Self>) {

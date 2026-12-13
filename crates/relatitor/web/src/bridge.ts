@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 6
+export const BRIDGE_VERSION = 7
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -84,6 +84,7 @@ export type ToPage =
   | { cmd: 'zoom'; scale: number }
   | { cmd: 'zoomBy'; factor: number }
   | { cmd: 'setViewport'; zoom: number; panX: number; panY: number }
+  | { cmd: 'focus'; node: string }
   | { cmd: 'setMode'; mode: Mode }
   | { cmd: 'setTheme'; theme: ThemeColours }
   | { cmd: 'selftestClick'; node: string }
@@ -182,6 +183,7 @@ export const TO_PAGE = {
   zoom: { scale: 'number' } satisfies Fields<CommandBody<'zoom'>>,
   zoomBy: { factor: 'number' } satisfies Fields<CommandBody<'zoomBy'>>,
   setViewport: { zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<CommandBody<'setViewport'>>,
+  focus: { node: 'string' } satisfies Fields<CommandBody<'focus'>>,
   setMode: { mode: 'Mode' } satisfies Fields<CommandBody<'setMode'>>,
   setTheme: { theme: 'ThemeColours' } satisfies Fields<CommandBody<'setTheme'>>,
   selftestClick: { node: 'string' } satisfies Fields<CommandBody<'selftestClick'>>,
