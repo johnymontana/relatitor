@@ -19,7 +19,7 @@
 //! popover on the settings viewer (ADR-0007). The statements are the core's
 //! constants ([`ShowCommand`]); the app builds no Cypher.
 
-mod settings_viewer;
+pub(in crate::shell) mod settings_viewer;
 
 use gpui::{
     Action, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, Subscription,
@@ -158,6 +158,18 @@ impl NamespaceState {
     /// The text in the settings search field.
     pub fn needle<'a>(&self, cx: &'a gpui::App) -> &'a str {
         self.search.read(cx).text()
+    }
+
+    /// What the popover's settings viewer draws.
+    pub fn viewer<'a>(&'a self, cx: &'a gpui::App) -> settings_viewer::SettingsViewer<'a> {
+        settings_viewer::SettingsViewer {
+            settings: &self.settings,
+            error: self.error.as_ref(),
+            loading: self.is_loading(cx),
+            search: &self.search,
+            needle: self.needle(cx),
+            max_height: settings_viewer::LIST_HEIGHT,
+        }
     }
 }
 

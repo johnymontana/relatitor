@@ -169,6 +169,7 @@ The rest of the CLI as panels. Each names the command it runs. ADR-0040.
 - **Import.** CSV and Parquet, with a dry run that reports counts and the resolved schema.
 - **Extensions.** Installed `relate run` packages, with a runner.
 - **Limits.** The engine's size and memory limits, shown and adjustable per session.
+  Built in M2 (issue #232), read-only: a Limits and durability panel, last in the tab, naming `SHOW SETTINGS`. It lists the settings Relate reports for checkpoints and the store format, each with its value in a pill and its default when different, then Preview features with the preview icon and the names of those on (`ontology`), then every engine setting in the viewer the namespace popover holds, with a search field, each value and its default when different, and "preview on" with its icon beside a preview feature that is on. Relate 1.6.0 reports no graph size, traversal depth or memory limit in `SHOW SETTINGS`, so none is shown. Changing a limit is later.
 
 ## I. Map lens
 

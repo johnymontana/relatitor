@@ -2,30 +2,46 @@
 //! field. Each row is a setting's name and value, and its default when the
 //! value differs. A preview feature that is on says so with an icon and the
 //! words "preview on".
+//!
+//! Drawn in the namespace popover (issue #35) and in the Operate tab's
+//! "Limits and durability" panel (issue #232). Each keeps its own settings,
+//! load and search field, and hands them over as a [`SettingsViewer`].
 
-use gpui::{App, Div, div, prelude::*, px};
+use gpui::{Div, Entity, div, prelude::*, px};
 use relatitor_core::query::show::{EngineSetting, filter_settings};
+use relatitor_core::session::SessionError;
 
-use super::NamespaceState;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::typography::{MONO, SMALL};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::text_input::TextInput;
 
-/// How tall the list may grow before it scrolls.
+/// How tall the list may grow in the namespace popover before it scrolls.
 pub const LIST_HEIGHT: f32 = 240.;
 
 /// The words beside a preview feature that is on.
 pub const PREVIEW_ON: &str = "preview on";
 
+/// What the viewer draws: the settings read, why the read failed, whether it
+/// still runs, the search field and its text, and how tall the list may grow.
+pub struct SettingsViewer<'a> {
+    pub settings: &'a [EngineSetting],
+    pub error: Option<&'a SessionError>,
+    pub loading: bool,
+    pub search: &'a Entity<TextInput>,
+    pub needle: &'a str,
+    pub max_height: f32,
+}
+
 /// What the viewer says in place of the rows, if anything: while the load
 /// runs, when it failed, and when nothing matches the search.
-pub fn placeholder(state: &NamespaceState, shown: usize, cx: &App) -> Option<String> {
-    if let Some(err) = &state.error {
+pub fn placeholder(viewer: &SettingsViewer<'_>, shown: usize) -> Option<String> {
+    if let Some(err) = viewer.error {
         return Some(format!("The settings could not be read: {err}"));
     }
-    if state.settings.is_empty() {
-        return Some(if state.is_loading(cx) {
+    if viewer.settings.is_empty() {
+        return Some(if viewer.loading {
             "Reading the settings…".to_owned()
         } else {
             "The engine reported no settings.".to_owned()
@@ -34,28 +50,28 @@ pub fn placeholder(state: &NamespaceState, shown: usize, cx: &App) -> Option<Str
     (shown == 0).then(|| "No setting matches the search.".to_owned())
 }
 
-/// The settings viewer, a section of the namespace popover.
-pub fn settings_section(state: &NamespaceState, theme: &Theme, cx: &App) -> Div {
-    let shown = filter_settings(&state.settings, state.needle(cx));
+/// The settings viewer: a caption, the search field, the rows and a note.
+pub fn settings_section(viewer: SettingsViewer<'_>, theme: &Theme) -> Div {
+    let shown = filter_settings(viewer.settings, viewer.needle);
     let count = shown.len();
     let rows = shown
         .into_iter()
         .enumerate()
         .map(|(at, setting)| setting_row(at, setting, theme));
-    let empty = placeholder(state, count, cx);
+    let empty = placeholder(&viewer, count);
     div()
         .debug_selector(|| "engine-settings".into())
         .flex()
         .flex_col()
         .gap(px(6.))
         .child(SectionCaption::new("Engine settings"))
-        .child(state.search.clone())
+        .child(viewer.search.clone())
         .child(
             div()
                 .id("engine-settings-list")
                 .flex()
                 .flex_col()
-                .max_h(px(LIST_HEIGHT))
+                .max_h(px(viewer.max_height))
                 .overflow_y_scroll()
                 .children(rows)
                 .when_some(empty, |this, text| {

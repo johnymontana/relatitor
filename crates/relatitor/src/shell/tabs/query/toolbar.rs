@@ -416,8 +416,7 @@ fn namespace_panel(
         ))
         .child(div().h(px(6.)))
         .child(super::namespace::settings_section(
-            &tab.namespaces,
+            tab.namespaces.viewer(cx),
             theme,
-            cx,
         ))
 }
