@@ -95,7 +95,8 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 | Part | Where | State |
 |---|---|---|
-| Map lens and basemap | `relatitor-core/src/basemap/`; `assets/geo/` | Not built (#46 tier format spike, #47 build pipeline, #48 and #333 renderer, #49 Map lens). The core module is empty. The 2-degree land mask in `assets/geo/` is only for the point locator of a typed value |
+| Map lens and basemap | `relatitor-core/src/basemap/`; `assets/geo/` | Not built (#47 build pipeline, #48 and #333 renderer, #49 Map lens). The tier format is decided (ADR-0055) and its reader is built (Tier reader, below); the app does not use it yet. The 2-degree land mask in `assets/geo/` is only for the point locator of a typed value |
+| Tier reader | `relatitor-core/src/basemap/` (`rbt.rs`, `model.rs`, `varint.rs`) | Built (#357). Reads an RBT1 tier file, layout version 1, with the standard library only: checks the magic and version, and refuses a truncated or damaged file (a count larger than the rest of the file, an arc reference or string index out of range, bad UTF-8, a coordinate out of range, an unknown layer kind or column type, trailing bytes) without panicking. `read` gives the topology, `load` resolves it into layers of features in degrees. Tested against a small hand-made sample committed as `crates/relatitor-core/tests/data/basemap/sample-v1.rbt`, written by a test-only encoder; no real tier is read yet (#47, #333) |
 
 ### Operate
 
@@ -493,7 +494,7 @@ Still open:
 - **Popups over the graph.** Both faults found with a pointer from outside the app are fixed in issue #121, and checked only with events made in the app (`--popup-probe`) and in headless GPUI tests: a click that closes a context menu only closes it and the page does not receive it, and a popover's panel opens below its trigger, or above it when there is no room below, without covering it. In-process mouse moves over a menu item on the page reach GPUI with or without `occlude()`, so the menu does not use it. Still to check with a real pointer: the closing click and the menu items' hover highlight over the page (issue #119).
 - **Self-test robustness.** Fixed for another app in front: the self-test activates the app before its stages and takes the key window back if another app takes it during the run (issue #122). Exit 5 came from a covered window: GPUI stops drawing a covered window, so the web view is never hidden, and the page's animation frames stop, so the first render can stall until the timeout. Exit 11 came from a window that was not the key window when the keyboard stages began. With the screen locked it now stops at once with exit 12; that path is unit-tested but has not been seen in a run with the screen really locked.
 - **The Windows, Linux and web graph surface hosts.** The Windows host is built (issue #37) but has never been run: whether the child window stays above GPUI's DirectComposition content (gpui creates its target with `topmost` false, which should put child windows above it), how it follows a DPI change, and how focus moves between it and GPUI are unknown (#329, #330). The Linux and web hosts are not built. Windows and Linux are built and tested in CI only; the app has never been run on them.
-- **The binary format for basemap tiers.**
+- **The binary format for basemap tiers.** Decided in ADR-0055, and its reader is built and tested on a small sample (#357). Not yet confirmed: reading the real tiers in the app (#47, #333) and the time to draw them in GPUI (#48).
 
 Facts found in M0 that later work must allow for (details in "Sessions" above):
 

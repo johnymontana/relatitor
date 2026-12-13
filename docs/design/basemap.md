@@ -68,7 +68,7 @@ Total 24.2 MB. Admin 1 polygons at full detail are 7.3 MB of tier C. They are ne
 
 ## Tier format (spike #46)
 
-Measured on 12 Dec 2026 from the Natural Earth 1:10m files of v5.1.2, with mapshaper 0.8.22, on the owner's Mac (Apple silicon). Decided in ADR-0055, accepted by the owner on 12 Dec 2026; not yet built. Method, per-layer tables and what was not measured: `spikes/basemap-format/README.md`.
+Measured on 12 Dec 2026 from the Natural Earth 1:10m files of v5.1.2, with mapshaper 0.8.22, on the owner's Mac (Apple silicon). Decided in ADR-0055, accepted by the owner on 12 Dec 2026. The reader is built in the core (#357); the tiers are not built yet (#47). Method, per-layer tables and what was not measured: `spikes/basemap-format/README.md`.
 
 Every layer of a tier is imported into one mapshaper dataset, so the layers share one set of arcs and a border is simplified once, the same way for both neighbours. Tier A is simplified at 0.044 degrees and tier B at 0.0055 degrees (Douglas-Peucker in degrees, as in the trial); tier C is not simplified. Coordinates are rounded to 0.001 degrees in tier A and 0.0001 degrees (about 11 m) in tiers B and C.
 
@@ -101,7 +101,7 @@ Total 11.08 MB, under the trial's 24.2 MB.
 
 ## Not yet done
 
-- The tier build pipeline and the committed tiers (#47), and the renderer (#48). The format is decided in ADR-0055.
+- The tier build pipeline and the committed tiers (#47), and the renderer (#48). The format is decided in ADR-0055, and its reader is in the core (`relatitor_core::basemap`, #357).
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
 
