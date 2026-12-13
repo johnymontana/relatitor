@@ -194,6 +194,8 @@ pub struct Shell {
     query: tabs::QueryTabs,
     /// The inspector of each open database (issue #31).
     inspector: inspector::InspectorStates,
+    /// Find similar in the inspector of each open database (issue #52).
+    similar: inspector::SimilarStates,
     /// The command palette, under the title-bar search field (issue #36).
     palette: palette::PaletteState,
     /// The menu of open databases on the header's database name (issue #166).
@@ -258,6 +260,7 @@ impl Shell {
             recents: Vec::new(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
+            similar: inspector::SimilarStates::new(),
             palette: palette::PaletteState::new(),
             database_menu: database_menu::DatabaseMenuState::default(),
         };
@@ -381,6 +384,7 @@ impl Shell {
         self.schema.drop_for(id);
         self.operate.drop_for(id);
         self.inspector.drop_for(id);
+        self.similar.drop_for(id);
         let Some(session) = self.route.workspace_mut().begin_close(id) else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.

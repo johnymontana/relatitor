@@ -489,3 +489,21 @@ fn backup_takes_the_rest_of_its_word_as_the_path() {
     assert_eq!(word.to_string(), "backup:/tmp/out/basic.rl");
     assert_eq!(words(&word.to_string()), vec![word]);
 }
+
+#[test]
+fn similar_runs_find_similar_and_prints_as_it_reads() {
+    assert_eq!(
+        words("query,select:node:0,SIMILAR"),
+        vec![
+            StartWord::Tab(DatabaseTab::Query),
+            StartWord::Select(StartSelect::Node(0)),
+            StartWord::Similar,
+        ]
+    );
+    assert_eq!(StartWord::Similar.to_string(), "similar");
+    assert_eq!(
+        errors("similar:5")[0].reason,
+        "not a start word",
+        "it takes no value"
+    );
+}

@@ -24,6 +24,7 @@
 //! text. [`match_statement`] gives the same match with the id as a parameter.
 
 pub mod expand;
+pub mod similar;
 pub mod statements;
 
 #[cfg(test)]
