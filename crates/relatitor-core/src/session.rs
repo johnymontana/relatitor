@@ -20,6 +20,13 @@
 //! a store again, and the user is told the snapshot was refreshed.
 //! [`Session::snapshot_time`] says when the store was last loaded.
 //!
+//! A statement sent while a `set_safe_mode` is still queued or running runs
+//! with the safe mode the session has when its turn comes, whatever its
+//! options say (issue #419). Its caller read [`Session::safe_mode`] before
+//! the change was made, so the value in its options is out of date; honoured,
+//! it would open the store again with the old setting right after the change,
+//! undo it, and give every reader a new snapshot to read again.
+//!
 //! ```
 //! use relatitor_core::engine::RelateEngine;
 //! use relatitor_core::result::Value;
@@ -66,6 +73,10 @@ pub struct Session {
     state: Arc<Mutex<WorkerState>>,
     /// Safe mode and the load time, as the session thread last saw them.
     info: Arc<Mutex<SessionInfo>>,
+    /// How many [`Session::set_safe_mode`] calls the session thread has not
+    /// finished. While it is above zero, statements sent follow the session's
+    /// safe mode (issue #419).
+    changes: Arc<Mutex<usize>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -176,6 +187,7 @@ impl Session {
             jobs: Some(jobs),
             state,
             info,
+            changes: Arc::new(Mutex::new(0)),
             worker: Some(worker),
         })
     }
@@ -208,11 +220,26 @@ impl Session {
     /// is now; the result is the new load time. It runs after the statements
     /// already sent. A store in memory and a writer refuse it with
     /// [`SessionError::Unsupported`] (ADR-0048).
+    ///
+    /// Statements sent after it, until it has finished, run with the safe
+    /// mode the session has when they run, not the one in their options (see
+    /// the module notes).
     pub fn set_safe_mode(&self, on: bool) -> Pending<SystemTime> {
+        let change = ChangeInFlight::new(Arc::clone(&self.changes));
+        let info = Arc::clone(&self.info);
         self.submit(move |engine, _| {
-            engine.reopen(on)?;
-            Ok(engine.loaded_at())
+            let outcome = engine.reopen(on).map(|()| engine.loaded_at());
+            // Before the change counts as finished, so that a caller that
+            // sees no change in flight also sees the new safe mode.
+            *info.lock().unwrap_or_else(PoisonError::into_inner) = SessionInfo::of(engine);
+            drop(change);
+            outcome
         })
+    }
+
+    /// Whether a [`Session::set_safe_mode`] is queued or running.
+    fn changing_safe_mode(&self) -> bool {
+        *self.changes.lock().unwrap_or_else(PoisonError::into_inner) > 0
     }
 
     fn info(&self) -> SessionInfo {
@@ -287,19 +314,32 @@ impl Session {
         let cancel = CancelToken::new();
         let token = cancel.clone();
         let info = Arc::clone(&self.info);
+        // Sent behind a change of safe mode: the safe mode in its options was
+        // read before the change, so it runs with the session's (issue #419).
+        let follow = self.changing_safe_mode();
         let job = Job {
             cancel: cancel.clone(),
             work: Box::new(move |step| {
                 let outcome = match step {
                     Step::Run(engine) => {
-                        let outcome = work(engine, &token);
+                        let outcome = if follow {
+                            work(&mut FollowSafeMode(&mut *engine), &token)
+                        } else {
+                            work(&mut *engine, &token)
+                        };
                         // Before the reply, so a caller that waited sees the
                         // store as the statement left it.
                         *info.lock().unwrap_or_else(PoisonError::into_inner) =
                             SessionInfo::of(engine);
                         outcome
                     }
-                    Step::Skip(err) => Err(err),
+                    Step::Skip(err) => {
+                        // Before the reply, so what the work held (a change
+                        // of safe mode in flight) is over when the caller
+                        // sees it.
+                        drop(work);
+                        Err(err)
+                    }
                 };
                 // The caller may have dropped its `Pending`; that is fine.
                 let _ = reply.send(outcome);
@@ -434,6 +474,91 @@ struct Job {
 enum Step<'a> {
     Run(&'a mut dyn EngineSession),
     Skip(SessionError),
+}
+
+/// One [`Session::set_safe_mode`] the session thread has not finished:
+/// counted while it lives. It is dropped when the change has run, or with
+/// the job when the job is skipped or never sent.
+struct ChangeInFlight(Arc<Mutex<usize>>);
+
+impl ChangeInFlight {
+    fn new(changes: Arc<Mutex<usize>>) -> Self {
+        *changes.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self(changes)
+    }
+}
+
+impl Drop for ChangeInFlight {
+    fn drop(&mut self) {
+        let mut changes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *changes = changes.saturating_sub(1);
+    }
+}
+
+/// The engine session as a statement sent behind a change of safe mode sees
+/// it: every option's safe mode is replaced by the one the store is open with
+/// now, so the statement never opens the store again (issue #419).
+struct FollowSafeMode<'a>(&'a mut dyn EngineSession);
+
+impl FollowSafeMode<'_> {
+    fn options(&self, options: &RunOptions) -> RunOptions {
+        RunOptions {
+            safe_mode: self.0.safe_mode(),
+            ..*options
+        }
+    }
+}
+
+impl EngineSession for FollowSafeMode<'_> {
+    fn safe_mode(&self) -> bool {
+        self.0.safe_mode()
+    }
+
+    fn loaded_at(&self) -> SystemTime {
+        self.0.loaded_at()
+    }
+
+    fn reopen(&mut self, safe_mode: bool) -> Result<(), SessionError> {
+        self.0.reopen(safe_mode)
+    }
+
+    fn run(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        options: &RunOptions,
+        cancel: &CancelToken,
+    ) -> Result<ResultSet, SessionError> {
+        let options = self.options(options);
+        self.0.run(statement, params, &options, cancel)
+    }
+
+    fn explain(
+        &mut self,
+        statement: &str,
+        params: &Params,
+        namespace: Namespace,
+    ) -> Result<Explained, SessionError> {
+        self.0.explain(statement, params, namespace)
+    }
+
+    fn run_in_transaction(
+        &mut self,
+        statements: &[(String, Params)],
+        options: &RunOptions,
+    ) -> Result<(), SessionError> {
+        let options = self.options(options);
+        self.0.run_in_transaction(statements, &options)
+    }
+
+    fn begin_read(&mut self, options: &RunOptions) -> Result<bool, SessionError> {
+        let options = self.options(options);
+        self.0.begin_read(&options)
+    }
+
+    fn end_read(&mut self) {
+        self.0.end_read();
+    }
 }
 
 /// The session thread: runs each statement in turn until the session closes,
@@ -591,6 +716,127 @@ mod tests {
         let session = Session::open_writer(&RelateEngine, &Location::Memory, true).unwrap();
         let err = session
             .run("RETURN 1 AS one", Params::new(), RunOptions::unguarded())
+            .wait()
+            .unwrap_err();
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+    }
+
+    /// Holds the session thread until the returned sender is dropped or
+    /// sent to, so that the jobs sent meanwhile queue behind it in a known
+    /// order.
+    fn hold(session: &Session) -> (mpsc::Sender<()>, Pending<()>) {
+        let (release, gate) = mpsc::channel::<()>();
+        let held = session.submit(move |_, _| {
+            let _ = gate.recv();
+            Ok(())
+        });
+        (release, held)
+    }
+
+    fn with_safe_mode(safe_mode: bool) -> RunOptions {
+        RunOptions::background(safe_mode)
+    }
+
+    /// A small snapshot on disk, which can be opened again.
+    fn people(dir: &std::path::Path) -> Session {
+        let path = dir.join("people");
+        let db = relate::Database::open(path.to_str().expect("a UTF-8 path")).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("UNWIND range(1, 5) AS i CREATE (:Person {id: i})")
+            .unwrap();
+        db.checkpoint().unwrap();
+        drop(conn);
+        drop(db);
+        Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap()
+    }
+
+    const UNBOUNDED: &str = "MATCH (p:Person) RETURN p.id AS id";
+
+    /// Issue #419: a reader that read the safe mode before a change and sent
+    /// its statement after it (the Overview's follow-up reads did) used to
+    /// open the store again with the old safe mode, undoing the change. It
+    /// now runs with the session's safe mode and opens nothing.
+    #[test]
+    fn a_statement_sent_behind_a_change_of_safe_mode_does_not_undo_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = people(dir.path());
+        assert!(session.safe_mode(), "a snapshot opens with safe mode on");
+        let stale = with_safe_mode(session.safe_mode());
+
+        let (release, held) = hold(&session);
+        let change = session.set_safe_mode(false);
+        let behind = session.run(UNBOUNDED, Params::new(), stale);
+        release.send(()).unwrap();
+        held.wait().unwrap();
+        let loaded = change.wait().expect("safe mode changes");
+
+        let rows = behind
+            .wait()
+            .expect("runs with safe mode off, as the session");
+        assert_eq!(rows.rows.len(), 5);
+        assert!(!session.safe_mode(), "the change stays");
+        assert_eq!(session.snapshot_time(), loaded, "nothing opened it again");
+
+        // Once the change is done, a statement asks for another safe mode as
+        // before, and opens the store again for it.
+        let err = session
+            .run(UNBOUNDED, Params::new(), with_safe_mode(true))
+            .wait()
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SessionError::Rejected {
+                    reason: Rejection::SafeMode,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(session.safe_mode());
+    }
+
+    /// A change that fails leaves safe mode as it was, and the statements
+    /// sent behind it run with that, not with the safe mode asked for.
+    #[test]
+    fn a_statement_behind_a_failed_change_runs_with_the_safe_mode_kept() {
+        let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+        assert!(session.safe_mode());
+        let (release, held) = hold(&session);
+        let change = session.set_safe_mode(false);
+        let behind = session.run("RETURN 1 AS one", Params::new(), with_safe_mode(false));
+        release.send(()).unwrap();
+        held.wait().unwrap();
+        let err = change.wait().unwrap_err();
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+        behind
+            .wait()
+            .expect("runs with safe mode on, as the session still is");
+        assert!(session.safe_mode());
+
+        // The change is over: a store in memory refuses another safe mode
+        // again.
+        let err = session
+            .run("RETURN 1 AS one", Params::new(), with_safe_mode(false))
+            .wait()
+            .unwrap_err();
+        assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
+    }
+
+    /// A change cancelled before it runs is over too: it never runs, and the
+    /// statements after it are not held to the session's safe mode.
+    #[test]
+    fn a_cancelled_change_of_safe_mode_ends() {
+        let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+        let (release, held) = hold(&session);
+        let change = session.set_safe_mode(false);
+        change.cancel();
+        release.send(()).unwrap();
+        held.wait().unwrap();
+        assert_eq!(change.wait().unwrap_err(), SessionError::Cancelled);
+        assert!(!session.changing_safe_mode());
+        let err = session
+            .run("RETURN 1 AS one", Params::new(), with_safe_mode(false))
             .wait()
             .unwrap_err();
         assert!(matches!(err, SessionError::Unsupported { .. }), "{err:?}");
