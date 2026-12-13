@@ -25,12 +25,22 @@ scripts/package-macos.sh
 
 Without the signing variables below it signs the bundle ad-hoc. That build runs on the machine that built it. On another Mac, Gatekeeper blocks a downloaded ad-hoc build the first time: try to open it, then choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open).
 
+## Testing an alpha on another Mac
+
+An alpha is a draft pre-release (a version below 1.0.0, now `0.1.0`), built for testing on a Mac other than the one that built it.
+
+- **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
+- **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
+- **Serve.** The Serve panel on the Operate tab runs the installed `relate` CLI, version 1.6.0. Install it first; the app finds it on `PATH` or in the usual install folders, such as `~/.local/bin` (issue #460). Everything else needs no CLI.
+- **The log.** The app keeps its notices and any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Send that file with a report.
+- **The build.** Settings, About shows the version and, in its Build row, the commit the build came from (issue #461), so two alpha builds of the same version can be told apart. Give both in a report.
+
 ## The release workflow
 
 `.github/workflows/release.yml` has two jobs.
 
 - **macOS app bundle** runs the script on a macOS runner and uploads the zip as an artifact of the run, named `relatitor-macos`. It runs on every trigger and can only read the repository.
-- **Draft release** runs only on a pushed tag `v*`, after the first job succeeds. It downloads the `relatitor-macos` artifact and creates a draft GitHub Release for the tag, with the zip attached and `.github/release-notes-template.md` as its text. It is the only job that can write to the repository's contents; the workflow's default is read-only. A draft is seen only by people with write access to the repository, and nothing is published until the owner presses Publish.
+- **Draft release** runs only on a pushed tag `v*`, after the first job succeeds. It downloads the `relatitor-macos` artifact and creates a draft GitHub Release for the tag, with the zip attached and `.github/release-notes-template.md` as its text. When the version is below 1.0.0, or has a pre-release suffix (a `-`, as in `1.2.0-rc.1`), the release is a draft pre-release. It is the only job that can write to the repository's contents; the workflow's default is read-only. A draft is seen only by people with write access to the repository, and nothing is published until the owner presses Publish.
 
 The workflow runs:
 
@@ -62,9 +72,9 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 
 ## Cutting a release
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml` (it is `0.0.0` now). Run `cargo build --workspace` so `Cargo.lock` follows, and merge that through a pull request.
+1. Bump `version` under `[workspace.package]` in `Cargo.toml` (it is `0.1.0` now). Run `cargo build --workspace` so `Cargo.lock` follows, and merge that through a pull request.
 2. The owner tags the merge commit `v<version>`, for example `v0.1.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
-3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text.
+3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. The owner opens the draft under Releases, checks the summary at the end of the Package step (it says whether the build was signed and notarised), fills in the template, and presses Publish.
 
 ## Not covered
