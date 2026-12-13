@@ -512,12 +512,13 @@ impl Shell {
         filter: TextMatch,
         cx: &mut Context<Self>,
     ) {
+        // Through the Explore tab, so another label drops a search hit's
+        // node (issue #437).
+        self.set_explore_label(id, label, cx);
         let Some(db) = self.route.workspace_mut().get_mut(id) else {
             return;
         };
-        let frame = &mut db.explore_mut().frame;
-        frame.set_label(label);
-        if let Some(shared) = frame.filter.as_mut() {
+        if let Some(shared) = db.explore_mut().frame.filter.as_mut() {
             shared.text = Some(filter);
         }
         self.activate_database(id, cx);

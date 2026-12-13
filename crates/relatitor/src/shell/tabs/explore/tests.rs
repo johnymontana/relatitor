@@ -1327,3 +1327,45 @@ fn a_new_sample_without_a_hit_asks_for_no_focus(cx: &mut TestAppContext) {
     }
     assert_eq!(focus_requests(&shell, id, cx), Some((node, 1)));
 }
+
+/// Issue #437: a label changed while the Table lens shows drops a search
+/// hit's node, so the Graph lens does not add it back when the label returns.
+#[gpui::test]
+fn a_label_change_on_the_table_lens_drops_the_hits_node(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let sample = explore_node_ids(&shell, id, cx);
+    let node = node_outside(&shell, id, "Member", &sample, cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    assert!(graph_added(&shell, id, cx));
+    assert!(explore_node_ids(&shell, id, cx).contains(&node));
+
+    // Another label and back, while the Table lens shows.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle_lens(&shell, id, cx, "the Member page");
+    shell.update(cx, |s, cx| s.set_explore_label(id, "City", cx));
+    settle_lens(&shell, id, cx, "the City page");
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member page again");
+
+    // The Graph lens reads the plain sample: the hit is not added.
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+    settle_lens(&shell, id, cx, "the plain Member sample");
+    let ran = shell.read_with(cx, |s, _| {
+        s.explore.get(id).unwrap().graph.ran_for().cloned().unwrap()
+    });
+    assert_eq!(
+        ran,
+        relatitor_core::explore::graph::graph_query(&Filter::label("Member")).unwrap()
+    );
+    assert!(!graph_added(&shell, id, cx));
+    let shown = explore_node_ids(&shell, id, cx);
+    assert_eq!(shown.len(), 1_000);
+    assert!(!shown.contains(&node), "the hit's node is not on the graph");
+}
