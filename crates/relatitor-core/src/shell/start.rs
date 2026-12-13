@@ -238,6 +238,18 @@ pub enum StartWord {
         kind: ParamKind,
         text: String,
     },
+    /// `explore-add`: opens the Explore filter bar's Add popover on its menu
+    /// (issue #396).
+    ExploreAddMenu,
+    /// `explore-add:text:<property>:<text>` or
+    /// `explore-add:equals:<property>:<value>`: adds a text or an equals
+    /// condition through the Add control, as its Add button does; the value
+    /// is read as the property's kind (issue #396).
+    ExploreAdd {
+        equals: bool,
+        property: String,
+        value: String,
+    },
 }
 
 /// A Map lens tool a start word picks (issue #50).
@@ -429,6 +441,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "time-gap" => Some(StartWord::TimeGap),
         "date-picker" => Some(StartWord::DatePicker),
         "map-clear-area" => Some(StartWord::MapClearArea),
+        "explore-add" => Some(StartWord::ExploreAddMenu),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -575,6 +588,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .map(StartWord::MapLines)
             .map_err(|_| "map-lines needs a path number from 0: map-lines:<n>".to_owned()),
         "param" => parse_param_word(value),
+        "explore-add" => parse_explore_add(value),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -597,6 +611,30 @@ fn parse_param_word(value: &str) -> Result<StartWord, String> {
         name: name.to_owned(),
         kind,
         text: text.to_owned(),
+    })
+}
+
+fn parse_explore_add(value: &str) -> Result<StartWord, String> {
+    let reason = "explore-add needs text or equals, a property and a value: \
+                  explore-add:<text|equals>:<property>:<value>";
+    let mut parts = value.splitn(3, ':');
+    let (Some(kind), Some(property), Some(value)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(reason.to_owned());
+    };
+    let equals = match kind.trim().to_ascii_lowercase().as_str() {
+        "text" => false,
+        "equals" => true,
+        _ => return Err(reason.to_owned()),
+    };
+    let (property, value) = (property.trim(), value.trim());
+    if property.is_empty() || value.is_empty() {
+        return Err(reason.to_owned());
+    }
+    Ok(StartWord::ExploreAdd {
+        equals,
+        property: property.to_owned(),
+        value: value.to_owned(),
     })
 }
 
@@ -876,6 +914,16 @@ impl fmt::Display for StartWord {
                     kind.title().to_ascii_lowercase()
                 )
             }
+            Self::ExploreAddMenu => f.write_str("explore-add"),
+            Self::ExploreAdd {
+                equals,
+                property,
+                value,
+            } => write!(
+                f,
+                "explore-add:{}:{property}:{value}",
+                if *equals { "equals" } else { "text" }
+            ),
         }
     }
 }

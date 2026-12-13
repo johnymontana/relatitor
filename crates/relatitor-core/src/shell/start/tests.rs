@@ -1078,3 +1078,42 @@ fn the_param_word_reads_a_name_a_kind_and_the_rest_as_text() {
         "the kind is not one the Params panel offers"
     );
 }
+
+#[test]
+fn explore_add_words_open_the_add_control_and_add_conditions() {
+    let read = words(
+        "explore-add,explore-add:text:title:2024-0,explore-add:EQUALS:startsAt:2024-05-01T09:30:00Z",
+    );
+    assert_eq!(
+        read,
+        vec![
+            StartWord::ExploreAddMenu,
+            StartWord::ExploreAdd {
+                equals: false,
+                property: "title".into(),
+                value: "2024-0".into(),
+            },
+            StartWord::ExploreAdd {
+                equals: true,
+                property: "startsAt".into(),
+                value: "2024-05-01T09:30:00Z".into(),
+            },
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in [
+        "explore-add:text:title",
+        "explore-add:near:title:x",
+        "explore-add:equals::2024",
+        "explore-add:equals:year:",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "explore-add needs text or equals, a property and a value: \
+             explore-add:<text|equals>:<property>:<value>",
+            "{bad}"
+        );
+    }
+}

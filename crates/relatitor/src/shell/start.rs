@@ -1156,6 +1156,57 @@ async fn run_word(
             );
             Ok(())
         }),
+        StartWord::ExploreAddMenu => {
+            let checked = explore_checked(this, cx).await;
+            if !matches!(checked, Outcome::Done) {
+                return checked;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.open_add_condition(id, cx)
+            })
+        }
+        StartWord::ExploreAdd {
+            equals,
+            property,
+            value,
+        } => {
+            let checked = explore_checked(this, cx).await;
+            if !matches!(checked, Outcome::Done) {
+                return checked;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                let added = if *equals {
+                    shell.add_explore_equals(id, property, value, cx)
+                } else {
+                    shell.add_explore_text(id, property, value, cx)
+                };
+                added.map_err(|why| {
+                    eprintln!("relatitor: start: explore-add: not added: {why}");
+                    "the condition was not added"
+                })
+            })
+        }
+    }
+}
+
+/// Shows the Explore tab and waits until its type profile has been read.
+async fn explore_checked(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
+    let shown = show_explore(this, cx).await;
+    if !matches!(shown, Outcome::Done) {
+        return shown;
+    }
+    let checked = until(this, cx, |shell, _, _| {
+        shell
+            .open_showing()
+            .is_none_or(|id| shell.explore_profile_settled(id))
+    })
+    .await;
+    if checked {
+        Outcome::Done
+    } else {
+        Outcome::TimedOut
     }
 }
 

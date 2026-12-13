@@ -37,6 +37,7 @@
 //! the tab, and also at the shell's root, so the palette reaches them wherever
 //! the focus is while the Explore tab shows (#395).
 
+mod conditions;
 mod dates;
 mod filter_bar;
 mod graph;
@@ -204,6 +205,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         tab.popover,
         shown.as_ref(),
         dates::date_control(shell, id, window, cx),
+        conditions::add_control(shell, id, window, cx),
         cx,
     );
     let body = match frame.lens {

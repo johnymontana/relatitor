@@ -1,6 +1,8 @@
 //! The shared filter bar: the label pill with its list of labels, the date
-//! control with its picker (issue #44, [`super::dates`]), a chip for each
-//! condition with an × to remove it, Clear, and on the right Show Cypher,
+//! control with its picker (issue #44, [`super::dates`]), the Add control
+//! that adds a text, an equals, a date or an area condition (issue #396,
+//! [`super::conditions`]), a chip for each condition with an × to remove
+//! it, Clear, and on the right Show Cypher,
 //! which opens the statement the filter compiler made for the lens showing,
 //! its parameters, Copy and Open in Query.
 //!
@@ -50,6 +52,7 @@ pub fn filter_bar(
     popover: Option<ExplorePopover>,
     shown: Option<&Result<CompiledFilter, FilterError>>,
     dates: DateControl,
+    add: AnyElement,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -94,6 +97,7 @@ pub fn filter_bar(
         )
         .child(label_pill)
         .child(dates)
+        .child(add)
         .child(
             div()
                 .flex()
