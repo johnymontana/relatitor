@@ -127,7 +127,8 @@ To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `
 
 ## Not yet done
 
-- The renderer's layers (#333). The format is decided in ADR-0055, its reader is in the core (`relatitor_core::basemap`, #357), and the projection and map element are built (#48).
+- Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
+- Units for the scale bar: it is metric only for now (provisional).
 - Where the unrepaired intersections after simplifying lie (463 in tier A, 9,909 in tier B): line layers such as roads and rivers cross by nature, but a crossing in a polygon ring could affect shading.
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
@@ -140,7 +141,13 @@ To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `
 
 - The map element (`crates/relatitor/src/ui/map.rs`, issue #48) does the projection and the interaction: Web Mercator from the core (`relatitor_core::basemap::projection` and `viewport`), drag to pan, scroll, pinch or the + and − buttons to zoom about the pointer, and Fit to a box. The smallest zoom is the one at which the world fills the view's height; east and west the world repeats. Zoom stops at 8.
 - Data goes on top through the overlay API (`ui/map/overlay.rs`): layers of points, lines, areas, search boxes and search circles, in longitudes and latitudes, each in a label slot, the selection colour or the neutral. They are projected again at every paint, so they stay on their coordinates. Areas and search shapes are a wash of their colour under an outline; search shapes have a dashed outline.
-- Until the tiers are drawn (#333) the element paints only the sea and a graticule (`--m-b2`). The gallery's `map` section paints the 2-degree locator land mask under its sample overlays as a stand-in.
+- The basemap renderer (#333) draws the tiers. They are embedded in the binary and decoded once per process off the UI thread: tier A when a map first paints, B and C when a zoom needs them. Until the tier a zoom needs has loaded, a coarser one is drawn, or only the sea and graticule (`--m-b2`, under the land).
+- The tier is chosen by zoom (A below 3, B from 3 to below 6, C from 6). Each feature shows from its own `min_zoom`; roads from zoom 5. Roads with a `min_zoom` below 5 are major (`--m-road`), the rest minor (`--m-road2`).
+- Country and county borders are drawn from the tier's shared arcs, each arc once, so a border between neighbours is no darker than a coast. Natural Earth cuts features at ±180° and closes Antarctica along the south pole; those seam edges are left out of the lines, and each copy of the world is drawn on its own, so no line joins across the antimeridian.
+- Per tier and integer zoom, the features are projected and simplified in screen space (vertices nearer than half a pixel are dropped) on the background executor. Each paint scales that geometry to the zoom, culls it to the view on every copy of the world, clips it to the view and builds one path per layer.
+- Labels: country names below zoom 6 where the name fits inside the country's largest part, at its area-weighted centre; populated places with a dot from their `min_zoom`. They are placed greedily (countries first, then places by lower `min_zoom`), never overlap each other, the data's points, the scale bar or the credit, and are drawn only whole.
+- A metric scale bar at the bottom left (1, 2 or 5 times a power of ten, measured at the view's centre) and the credit "Made with Natural Earth", from the manifest, at the bottom right.
+- Measured on 12 Dec 2026 on the owner's Mac, in the gallery's 640 by 360 map, release build, with `RELATITOR_GALLERY_MEASURE=1`: a pan across the world, a pan over Europe at zoom 6 and a zoom from the world to zoom 8 each ran at a median and 95th percentile of 16.7 ms a frame (the display's 60 Hz); the longest frames were 26, 26 and 71 ms. A debug build is much slower (63, 33 and 29 ms medians). Decoding took 3, 15 and 53 ms for tiers A, B and C in the release build, 16, 112 and 403 ms in the debug build. The embedded tiers add 12.0 MB to the debug binary.
 
 ## Data on the map
 

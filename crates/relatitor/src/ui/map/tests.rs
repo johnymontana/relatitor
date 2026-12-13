@@ -287,6 +287,131 @@ fn a_fit_before_layout_waits_for_the_size(cx: &mut TestAppContext) {
     }
 }
 
+/// Draws until the basemap the view wants has been built.
+fn settle_basemap(map: &Entity<MapView>, cx: &mut VisualTestContext) {
+    for _ in 0..50 {
+        cx.run_until_parked();
+        if map.read_with(cx, |m, _| m.basemap_ready()) {
+            // One more frame paints it.
+            map.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            return;
+        }
+        map.update(cx, |_, cx| cx.notify());
+    }
+    panic!("the basemap never became ready");
+}
+
+#[gpui::test]
+fn the_tier_follows_the_zoom(cx: &mut TestAppContext) {
+    use relatitor_core::basemap::tiers::TierId;
+    let (map, cx) = open(cx);
+    settle_basemap(&map, cx);
+    let tier = |cx: &mut VisualTestContext| {
+        map.read_with(cx, |m, _| m.basemap_geometry().map(|g| (g.tier, g.zoom)))
+    };
+    assert_eq!(tier(cx).map(|t| t.0), Some(TierId::A));
+    for (zoom, want) in [(3.5, TierId::B), (6.2, TierId::C), (2.9, TierId::A)] {
+        map.update(cx, |m, cx| m.set_view(LonLat::new(10., 48.), zoom, cx));
+        settle_basemap(&map, cx);
+        let v = viewport(&map, cx);
+        assert!(close(v.zoom(), zoom, 1e-9), "{}", v.zoom());
+        assert_eq!(
+            tier(cx),
+            Some((want, zoom.floor() as i32)),
+            "at zoom {zoom}"
+        );
+    }
+}
+
+#[gpui::test]
+fn labels_never_overlap_each_other_or_the_data(cx: &mut TestAppContext) {
+    let (map, cx) = open(cx);
+    for (centre, zoom) in [
+        (LonLat::new(0., 20.), 1.),
+        (LonLat::new(10., 48.), 4.),
+        (LonLat::new(-3.7, 40.4), 6.5),
+    ] {
+        map.update(cx, |m, cx| m.set_view(centre, zoom, cx));
+        settle_basemap(&map, cx);
+        let labels = map.read_with(cx, |m, _| m.painted_labels());
+        assert!(!labels.is_empty(), "no labels at zoom {zoom}");
+        let v = viewport(&map, cx);
+        let occupied = map.read_with(cx, |m, _| occupied_rects(m.overlays(), &v));
+        for (n, a) in labels.iter().enumerate() {
+            assert!(
+                a.rect[0] >= 0.
+                    && a.rect[1] >= 0.
+                    && a.rect[2] <= v.width()
+                    && a.rect[3] <= v.height(),
+                "{a:?} leaves the view"
+            );
+            for b in &labels[n + 1..] {
+                assert!(
+                    !relatitor_core::basemap::labels::overlaps(a.rect, b.rect, 0.),
+                    "{a:?} overlaps {b:?}"
+                );
+            }
+            for o in &occupied {
+                assert!(
+                    !relatitor_core::basemap::labels::overlaps(a.rect, *o, 0.),
+                    "{a:?} covers a data point at {o:?}"
+                );
+            }
+        }
+    }
+    // Country names at world view, none from tier C.
+    map.update(cx, |m, cx| m.set_view(LonLat::new(0., 20.), 1., cx));
+    settle_basemap(&map, cx);
+    let labels = map.read_with(cx, |m, _| m.painted_labels());
+    assert!(labels.iter().any(|l| l.country), "{labels:?}");
+    map.update(cx, |m, cx| m.set_view(LonLat::new(-3.7, 40.4), 6.5, cx));
+    settle_basemap(&map, cx);
+    let labels = map.read_with(cx, |m, _| m.painted_labels());
+    assert!(labels.iter().all(|l| !l.country), "{labels:?}");
+}
+
+#[gpui::test]
+fn the_scale_bar_reads_round_distances(cx: &mut TestAppContext) {
+    let (map, cx) = open(cx);
+    for (lat, zoom, label) in [
+        (0., 2., "2,000 km"),
+        (40.4, 6., "100 km"),
+        (40.4, 8., "20 km"),
+    ] {
+        map.update(cx, |m, cx| m.set_view(LonLat::new(-3.7, lat), zoom, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            map.read_with(cx, |m, _| m.painted_scale()).as_deref(),
+            Some(label),
+            "at zoom {zoom}"
+        );
+    }
+}
+
+#[gpui::test]
+fn culling_keeps_only_what_is_in_view(cx: &mut TestAppContext) {
+    use relatitor_core::basemap::geometry::{LayerRole, frame};
+    let (map, cx) = open(cx);
+    // The smallest zoom: the whole world fills the view's height.
+    map.update(cx, |m, cx| m.set_view(LonLat::new(0., 0.), 0., cx));
+    settle_basemap(&map, cx);
+    let world = viewport(&map, cx);
+    let g = map.read_with(cx, |m, _| m.basemap_geometry()).unwrap();
+    let f = frame(&g, &world);
+    let built = g.layer(LayerRole::Land).unwrap().shapes.len();
+    let shown = f.layer(LayerRole::Land).unwrap().shapes;
+    assert!(shown >= built, "{shown} of {built} at {world:?}");
+    map.update(cx, |m, cx| m.set_view(LonLat::new(10., 48.), 6., cx));
+    settle_basemap(&map, cx);
+    let europe = viewport(&map, cx);
+    let g = map.read_with(cx, |m, _| m.basemap_geometry()).unwrap();
+    let f = frame(&g, &europe);
+    let land = f.layer(LayerRole::Land).unwrap().shapes;
+    let all = g.layer(LayerRole::Land).unwrap().shapes.len();
+    assert!(land > 3 && land * 4 < all, "{land} of {all}");
+}
+
 #[test]
 fn the_graticule_closes_up_as_the_map_zooms_in() {
     assert_eq!(graticule_step(0.), 30.);

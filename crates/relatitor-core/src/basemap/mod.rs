@@ -9,9 +9,21 @@
 //! library. [`rbt`] has the byte layout and the reader, and [`model`] the
 //! plain layers and features a tier resolves into. [`projection`] and
 //! [`viewport`] are the Web Mercator projection and the map's viewport (#48).
+//! [`tiers`], [`cull`], [`simplify`], [`outline`], [`geometry`], [`labels`]
+//! and [`scale`] are what the map element needs to draw the tiers (#333):
+//! the tier for a zoom, culling to the view, simplifying in screen space, the
+//! border lines, the cached geometry and its frame, label placement and the
+//! scale bar.
+pub mod cull;
+pub mod geometry;
+pub mod labels;
 pub mod model;
+pub mod outline;
 pub mod projection;
 pub mod rbt;
+pub mod scale;
+pub mod simplify;
+pub mod tiers;
 mod varint;
 pub mod viewport;
 
