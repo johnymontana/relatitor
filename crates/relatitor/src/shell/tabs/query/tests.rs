@@ -310,7 +310,7 @@ fn a_missing_parameter_is_reported_and_nothing_runs(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| {
         let tab = s.query.get_mut(id).unwrap();
         assert_eq!(tab.params.rows().len(), 1);
-        tab.params.set_kind(0, query::ParamKind::Integer);
+        tab.params.set_kind(0, query::ParamKind::Integer, cx);
         tab.params.set_rows(
             &[query::ParamRow {
                 name: "x".into(),

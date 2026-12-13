@@ -32,6 +32,12 @@ pub struct ParamsPanel {
     open: bool,
 }
 
+/// The value field's placeholder for `kind`: an example of the text it
+/// takes, or `value`.
+fn value_placeholder(kind: ParamKind) -> &'static str {
+    kind.example().unwrap_or("value")
+}
+
 fn clean(name: &str) -> &str {
     let name = name.trim();
     name.strip_prefix('$').unwrap_or(name)
@@ -63,7 +69,11 @@ impl ParamsPanel {
                     .text_value(name)
             }),
             kind,
-            value: cx.new(|cx| TextInput::new(cx).placeholder("value").text_value(value)),
+            value: cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder(value_placeholder(kind))
+                    .text_value(value)
+            }),
             auto,
         }
     }
@@ -112,9 +122,14 @@ impl ParamsPanel {
         }
     }
 
-    pub fn set_kind(&mut self, at: usize, kind: ParamKind) {
+    /// Changes row `at`'s kind; its value field's placeholder becomes an
+    /// example of the kind, such as `2024-05-01` for a date.
+    pub fn set_kind(&mut self, at: usize, kind: ParamKind, cx: &mut App) {
         if let Some(row) = self.rows.get_mut(at) {
             row.kind = kind;
+            row.value.update(cx, |input, cx| {
+                input.set_placeholder(value_placeholder(kind), cx)
+            });
         }
     }
 
@@ -135,37 +150,51 @@ impl ParamsPanel {
 pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> impl IntoElement {
     let theme = cx.theme().clone();
     let shell = cx.entity().downgrade();
-    let rows = params.rows.iter().enumerate().map(|(at, row)| {
-        let kind_at = ParamKind::ALL
-            .iter()
-            .position(|k| *k == row.kind)
-            .unwrap_or(0);
-        let kinds = ParamKind::ALL.iter().fold(
-            SegmentedControl::new(("param-kind", at)),
-            |control, kind| control.option(Segment::new(kind.title())),
-        );
-        let shell_kind = shell.clone();
-        let kinds = kinds.selected(kind_at).on_select(move |index, _, cx| {
-            if let Some(kind) = ParamKind::ALL.get(*index).copied() {
-                shell_kind
-                    .update(cx, |shell, cx| shell.set_query_param_kind(id, at, kind, cx))
-                    .ok();
-            }
+    let rows =
+        params.rows.iter().enumerate().map(|(at, row)| {
+            let kind_at = ParamKind::ALL
+                .iter()
+                .position(|k| *k == row.kind)
+                .unwrap_or(0);
+            let kinds = ParamKind::ALL.iter().fold(
+                SegmentedControl::new(("param-kind", at)),
+                |control, kind| control.option(Segment::new(kind.title())),
+            );
+            let shell_kind = shell.clone();
+            let kinds = kinds.selected(kind_at).on_select(move |index, _, cx| {
+                if let Some(kind) = ParamKind::ALL.get(*index).copied() {
+                    shell_kind
+                        .update(cx, |shell, cx| shell.set_query_param_kind(id, at, kind, cx))
+                        .ok();
+                }
+            });
+            // Nine kinds are wider than the room beside a name and a value, so
+            // they take their own line under the row, from its left edge
+            // (issue #193).
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().w(px(140.)).flex_none().child(row.name.clone()))
+                        .child(div().flex_1().min_w_0().child(row.value.clone()))
+                        .child(
+                            Button::icon_only(
+                                ("param-remove", at),
+                                Icon::Close,
+                                "Remove this parameter",
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| shell.remove_query_param(id, at, cx),
+                            )),
+                        ),
+                )
+                .child(div().flex().child(div().flex_none().child(kinds)))
         });
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(div().w(px(140.)).flex_none().child(row.name.clone()))
-            .child(div().flex_none().child(kinds))
-            .child(div().flex_1().min_w_0().child(row.value.clone()))
-            .child(
-                Button::icon_only(("param-remove", at), Icon::Close, "Remove this parameter")
-                    .on_click(
-                        cx.listener(move |shell, _, _, cx| shell.remove_query_param(id, at, cx)),
-                    ),
-            )
-    });
     div()
         .debug_selector(|| "query-params-panel".into())
         .flex()

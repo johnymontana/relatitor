@@ -260,6 +260,31 @@ mod tests {
         assert!(param_rows_of(&saved("none")).is_empty());
     }
 
+    /// A kept Date loads as a Date row, not a string, and the row gives the
+    /// same value back, so running it again sends a date (issue #193).
+    #[test]
+    fn a_kept_date_loads_as_a_date_row_and_runs_as_a_date() {
+        let params = Params::from([(
+            "d".to_owned(),
+            Value::Date(Date {
+                year: 2024,
+                month: 5,
+                day: 1,
+            }),
+        )]);
+        let kept = new_saved_query("d".into(), "RETURN $d".into(), &params, true);
+        let rows = param_rows_of(&kept);
+        assert_eq!(
+            rows,
+            [ParamRow {
+                name: "d".into(),
+                kind: ParamKind::Date,
+                text: "2024-05-01".into(),
+            }]
+        );
+        assert_eq!(super::super::params_from_rows(&rows), Ok(params_of(&kept)));
+    }
+
     #[test]
     fn names_are_trimmed_bounded_and_unique_ignoring_case() {
         let list = vec![saved("People"), saved("Knows")];

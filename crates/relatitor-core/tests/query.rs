@@ -1,6 +1,6 @@
 //! Running statements the way the Query tab does (issue #23): guardrails,
 //! safe mode and its reopen, the read-only refusal, timeouts, Explain and
-//! Profile.
+//! Profile; and temporal parameters from the Params panel (issue #193).
 //!
 //! The fixture tests copy `basic.rl` from `fixtures/out` into a temporary
 //! folder first, so the fixture is never opened by these tests. They skip with
@@ -334,4 +334,78 @@ fn a_missing_parameter_is_reported_before_anything_runs() {
         panic!("runs with the value");
     };
     assert_eq!(rows.rows, [[Value::Integer(7)]]);
+}
+
+/// Issue #193's first acceptance criterion: a Date, Datetime or Duration row
+/// binds as the engine's value of that type, not as text. Each runs
+/// `RETURN $p` and checks the cell's type and value, the engine's own name
+/// for the type, and its `toString`, which is the text the row was typed as.
+#[test]
+fn temporal_param_rows_bind_as_temporal_values() {
+    use relatitor_core::query::{ParamKind, ParamRow, params_from_rows};
+
+    let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+    let cases: [(ParamKind, &str, &str); 8] = [
+        (ParamKind::Date, "2024-05-01", "DATE"),
+        (ParamKind::Date, "+10000-02-29", "DATE"),
+        (
+            ParamKind::Datetime,
+            "2024-05-01T09:30:00+02:00",
+            "ZONED DATETIME",
+        ),
+        (
+            ParamKind::Datetime,
+            "2024-05-01T09:30:00+02:00[Europe/Berlin]",
+            "ZONED DATETIME",
+        ),
+        (
+            ParamKind::Datetime,
+            "2024-05-01T09:30:00Z",
+            "ZONED DATETIME",
+        ),
+        (
+            ParamKind::Datetime,
+            "2024-05-01T09:30:15.5",
+            "LOCAL DATETIME",
+        ),
+        (ParamKind::Duration, "P1Y2M3DT4H5M6.5S", "DURATION"),
+        (ParamKind::Duration, "PT-0.5S", "DURATION"),
+    ];
+    for (kind, text, type_name) in cases {
+        let rows = [ParamRow {
+            name: "p".into(),
+            kind,
+            text: text.into(),
+        }];
+        let params = params_from_rows(&rows).expect("the row reads");
+        let sent = params["p"].clone();
+        let mut r = request(
+            &session,
+            "RETURN $p AS p, toString($p) AS text, valueType($p) AS type",
+            RunKind::Run,
+            QueryGuardrails::default(),
+        );
+        r.params = params;
+        let Ok(QueryOutput::Rows(result)) = run(&session, &r) else {
+            panic!("{text} runs");
+        };
+        let [row] = result.rows.as_slice() else {
+            panic!("one row for {text}");
+        };
+        let matches_kind = match kind {
+            ParamKind::Date => matches!(row[0], Value::Date(_)),
+            ParamKind::Datetime => {
+                matches!(row[0], Value::DateTime(_) | Value::LocalDateTime(_))
+            }
+            ParamKind::Duration => matches!(row[0], Value::Duration(_)),
+            _ => false,
+        };
+        assert!(matches_kind, "{text} came back as {:?}", row[0]);
+        assert_eq!(row[0], sent, "{text}");
+        assert_eq!(row[1], Value::String(text.into()), "{text}");
+        match &row[2] {
+            Value::String(t) => assert!(t.starts_with(type_name), "{text}: {t}"),
+            other => panic!("{text}: valueType gave {other:?}"),
+        }
+    }
 }

@@ -180,6 +180,19 @@ impl TextInput {
         self
     }
 
+    /// Changes the placeholder after the input is made, as when what the
+    /// input is for changes.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
+    /// The placeholder.
+    #[cfg(test)]
+    pub fn placeholder_text(&self) -> &SharedString {
+        &self.placeholder
+    }
+
     /// Starting text.
     pub fn text_value(mut self, text: &str) -> Self {
         self.buffer = TextBuffer::new(text);
