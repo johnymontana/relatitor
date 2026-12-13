@@ -206,6 +206,8 @@ docs/
     Area/                 the areas decisions belong to
   release.md              how the macOS bundle is built, signed and released; the secret names
   start-words.md          the words of RELATITOR_SHELL_START, one line each, by area
+  tour.md                 the app in pictures, area by area, and how the pictures are made
+  screenshots/            the pictures the README and the tour show
   design/
     screens.md            every screen, in words
     tokens.md             colours, themes, fonts
