@@ -920,6 +920,33 @@ async fn run_word(
             }
             outcome
         }
+        StartWord::InspectorOpenQuery => {
+            let mut words = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.inspector_open_in_query(cx);
+                let tab = shell
+                    .query
+                    .get(id)
+                    .ok_or("the inspector shows no node or relationship")?;
+                let params: Vec<String> = tab
+                    .params
+                    .to_rows(cx)
+                    .into_iter()
+                    .map(|row| format!("${} = {}", row.name, row.text))
+                    .collect();
+                words = Some(format!(
+                    "{} ({})",
+                    tab.editor.read(cx).text(),
+                    params.join(", ")
+                ));
+                Ok(())
+            });
+            if let Some(words) = words {
+                eprintln!("relatitor: start: open in query: {words}");
+            }
+            outcome
+        }
     }
 }
 

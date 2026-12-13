@@ -390,3 +390,37 @@ fn a_cancelled_node_read_starts_no_read() {
     );
     assert!(engine.calls.is_empty(), "{:?}", engine.calls);
 }
+
+#[test]
+fn open_in_query_loads_a_constant_with_the_id_a_parameter() {
+    let (statement, params) = query_to_open(&Selected::Node("7342".into())).unwrap();
+    assert_eq!(statement, OPEN_NODE);
+    assert_eq!(
+        params,
+        Params::from([("id".to_owned(), Value::Integer(7342))])
+    );
+    let (statement, params) = query_to_open(&Selected::Relationship(" 9586 ".into())).unwrap();
+    assert_eq!(statement, OPEN_RELATIONSHIP);
+    assert_eq!(
+        params,
+        Params::from([("id".to_owned(), Value::Integer(9586))])
+    );
+    for statement in [OPEN_NODE, OPEN_RELATIONSHIP] {
+        assert!(statement.contains("$id"), "{statement} takes the id");
+        assert!(
+            statement.ends_with("LIMIT 1"),
+            "{statement} runs under safe mode"
+        );
+        assert!(
+            !statement.chars().any(|c| c.is_ascii_digit() && c != '1'),
+            "{statement} writes no value but LIMIT 1"
+        );
+    }
+    assert_eq!(query_to_open(&Selected::Label("Person".into())), None);
+    assert_eq!(
+        query_to_open(&Selected::RelationshipType("KNOWS".into())),
+        None
+    );
+    assert_eq!(query_to_open(&Selected::Node("n1".into())), None);
+    assert_eq!(query_to_open(&Selected::Relationship(String::new())), None);
+}

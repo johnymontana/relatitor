@@ -89,6 +89,7 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(6.))
                 .px(px(12.))
                 .child(
@@ -100,7 +101,8 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                     Button::new("inspector-copy-cypher", "Copy Cypher")
                         .icon(Icon::Code)
                         .on_click(cx.listener(|shell, _, _, cx| shell.inspector_copy_cypher(cx))),
-                ),
+                )
+                .child(super::node::open_in_query_button(cx)),
         )
         .child(super::node::properties(
             id,

@@ -51,3 +51,11 @@ pub const MATCH_NODE: &str = "MATCH (n) WHERE id(n) = $id RETURN n";
 
 /// A relationship matched by its id, the id a parameter.
 pub const MATCH_RELATIONSHIP: &str = "MATCH ()-[r]->() WHERE id(r) = $id RETURN r";
+
+/// The node Open in Query loads into the Query tab (issue #243), the id the
+/// `$id` parameter in the Params panel ([`super::query_to_open`]). `LIMIT 1`
+/// lets it run under safe mode, as Copy Cypher's text does.
+pub const OPEN_NODE: &str = "MATCH (n) WHERE id(n) = $id RETURN n LIMIT 1";
+
+/// The relationship Open in Query loads, the id the `$id` parameter.
+pub const OPEN_RELATIONSHIP: &str = "MATCH ()-[r]->() WHERE id(r) = $id RETURN r LIMIT 1";

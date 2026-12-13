@@ -295,6 +295,19 @@ fn actions(db: &OpenDatabase, node: &result::Node, cx: &mut Context<Shell>) -> D
                         .on_click(cx.listener(|shell, _, _, cx| shell.inspector_copy_cypher(cx))),
                 ),
         )
+        .child(open_in_query_button(cx))
+}
+
+/// Open in Query (issue #243), beside Copy Cypher, for a node and a
+/// relationship.
+pub(super) fn open_in_query_button(cx: &mut Context<Shell>) -> Div {
+    div()
+        .debug_selector(|| "inspector-open-in-query".into())
+        .child(
+            Button::new("inspector-open-in-query", "Open in Query")
+                .icon(Icon::Code)
+                .on_click(cx.listener(|shell, _, _, cx| shell.inspector_open_in_query(cx))),
+        )
 }
 
 /// The note under the properties when two vector properties hold the same
