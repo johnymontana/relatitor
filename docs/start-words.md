@@ -82,3 +82,4 @@ Each word has a line below, under its area; words the text describes together sh
 - `theme:dark`, `theme:light`, `theme:auto` (this run only)
 - `wait:<seconds>` (decimals allowed, up to 60)
 - `palette` checks the command palette over the graph (issue #36): five seconds after it runs it gives the graph page the keyboard, sends ⌘K in-process and prints `relatitor: palette check: page had the keyboard: …; … opened the palette: …`
+- `search:<text>` opens the command palette with the text, waits for its Nodes search (issue #53) and prints `relatitor: start: search: <n> hits in <m> labels`, or `relatitor: start: search: fallback, <n> hits` for a store with no fulltext index

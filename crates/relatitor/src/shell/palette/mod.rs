@@ -25,15 +25,22 @@
 //! The shell's root also handles the actions whose handler sits deeper, so they
 //! work from the palette wherever the focus was: Run on the Query tab, and
 //! Reload on the Overview (#198).
+//!
+//! Nodes (issue #53). After the ranked entries comes a Nodes group: the text
+//! also searches the nodes of the database showing, debounced, through its
+//! fulltext indexes or a slower fallback ([`nodes`]). Its rows that can be
+//! picked are the hits and, per label, a row that pins the search as the
+//! Explore tab's text filter; headers and notices are skipped by Up and Down.
 
 mod items;
+mod nodes;
+mod rows;
 
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, KeyBinding,
-    MouseButton, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, KeyBinding,
+    MouseButton, ScrollHandle, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::query::RunKind;
 use relatitor_core::settings::ThemeChoice;
@@ -41,15 +48,15 @@ use relatitor_core::shell::palette::rank;
 use relatitor_core::shell::{DatabaseRef, DatabaseTab, OpenState, Route, Scope, Selected};
 
 pub use items::PaletteItem;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use nodes::{FALLBACK_NOTICE, NodeRow, SEARCH_DEBOUNCE, SEARCHING};
 
 use super::{Shell, ShowShortcuts, UseAutoTheme, UseDarkTheme, UseLightTheme, registry};
-use crate::theme::{self, ActiveTheme, with_alpha};
-use crate::typography::{BODY, MONO, SMALL};
-use crate::ui::interaction::Interaction;
-use crate::ui::list_row::row_look;
-use crate::ui::popover::{Popover, popover_panel};
+use crate::theme;
+use crate::ui::popover::Popover;
 use crate::ui::text_input::{InputEvent, TextInput};
-use crate::ui::virtual_list::{VirtualList, VirtualListState};
+use crate::ui::virtual_list::VirtualListState;
+use rows::{NodeChoice, panel};
 
 actions!(
     palette,
@@ -111,6 +118,8 @@ pub struct PaletteState {
     /// The scroll position of the Settings page, so that Show the keyboard
     /// shortcuts can bring its section into view.
     settings_scroll: ScrollHandle,
+    /// The Nodes group after the ranked entries (issue #53).
+    nodes: nodes::NodeSearch,
 }
 
 // The readers are for the tests; the shell reads the fields.
@@ -125,6 +134,7 @@ impl PaletteState {
             selected: 0,
             list: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             settings_scroll: ScrollHandle::new(),
+            nodes: nodes::NodeSearch::default(),
         }
     }
 
@@ -140,9 +150,73 @@ impl PaletteState {
             .collect()
     }
 
-    /// The selected row, an index into [`listed`](Self::listed).
+    /// The selected row: an index into [`listed`](Self::listed), or past its
+    /// end into [`node_rows`](Self::node_rows).
     pub fn selected(&self) -> usize {
         self.selected
+    }
+
+    /// The rows of the Nodes group, after the listed entries.
+    pub fn node_rows(&self) -> &[NodeRow] {
+        self.nodes.rows()
+    }
+
+    /// The search behind the Nodes group.
+    pub fn node_search(&self) -> &nodes::NodeSearch {
+        &self.nodes
+    }
+
+    /// The nodes the Nodes group lists, in order, as items.
+    pub fn node_items(&self) -> Vec<PaletteItem> {
+        let Some(db) = self.nodes.shown_db() else {
+            return Vec::new();
+        };
+        self.nodes
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                NodeRow::Hit { hit } => self.nodes.hit(*hit).map(|hit| PaletteItem::Node {
+                    db,
+                    id: hit.element_id(),
+                    label: hit.label.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every row: the ranked entries, then the Nodes group.
+    fn row_count(&self) -> usize {
+        self.ranked.len() + self.nodes.rows().len()
+    }
+
+    /// Whether row `row` can be selected: any entry (a greyed one says why it
+    /// cannot be picked), and the hits and pin rows of the Nodes group.
+    fn selectable(&self, row: usize) -> bool {
+        row < self.ranked.len()
+            || self
+                .nodes
+                .rows()
+                .get(row - self.ranked.len())
+                .is_some_and(NodeRow::pickable)
+    }
+
+    /// The Nodes group changed: the list's length follows, and the selection
+    /// moves off a row that cannot be selected.
+    fn rows_changed(&mut self) {
+        let count = self.row_count();
+        self.list.set_count(count);
+        if count == 0 {
+            self.selected = 0;
+            return;
+        }
+        if self.selected >= count || !self.selectable(self.selected) {
+            let from = self.selected.min(count - 1);
+            self.selected = (from..count)
+                .chain((0..from).rev())
+                .find(|&row| self.selectable(row))
+                .unwrap_or(0);
+        }
     }
 
     /// The Settings page's scroll position.
@@ -158,16 +232,29 @@ impl PaletteState {
             .collect();
         self.ranked = rank(query, &candidates);
         self.selected = 0;
-        self.list.set_count(self.ranked.len());
+        self.rows_changed();
         self.list.scroll_to(0);
     }
 
     fn step(&mut self, delta: isize) {
-        if self.ranked.is_empty() {
+        let count = self.row_count();
+        if count == 0 {
             return;
         }
-        let last = self.ranked.len() - 1;
-        self.selected = self.selected.saturating_add_signed(delta).min(last);
+        let last = count - 1;
+        // The next row that can be selected that way; none, stay.
+        let mut row = self.selected;
+        loop {
+            let next = row.saturating_add_signed(delta.signum()).min(last);
+            if next == row {
+                break;
+            }
+            row = next;
+            if self.selectable(row) {
+                self.selected = row;
+                break;
+            }
+        }
         // Keep the selected row in view.
         let first = self.list.first_visible();
         if self.selected < first {
@@ -197,9 +284,7 @@ pub fn on_search_event(
         return;
     }
     if shell.palette.open {
-        let query = shell.search.read(cx).text().to_owned();
-        shell.palette.refilter(&query);
-        cx.notify();
+        shell.palette_query_changed(cx);
     } else {
         shell.begin_palette(window, cx);
     }
@@ -292,147 +377,6 @@ pub fn search(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .into_any_element()
 }
 
-/// What one row shows.
-struct RowView {
-    title: SharedString,
-    note: Option<SharedString>,
-    kind: Option<&'static str>,
-    keys: Option<&'static str>,
-    enabled: bool,
-}
-
-/// The panel: the ranked rows, or a line saying nothing matches.
-fn panel(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let state = &shell.palette;
-    let rows: Rc<Vec<RowView>> = Rc::new(
-        state
-            .ranked
-            .iter()
-            .map(|&index| {
-                let entry = &state.entries[index];
-                RowView {
-                    title: entry.candidate.title.clone().into(),
-                    note: entry.note.clone().map(Into::into),
-                    kind: entry.candidate.kind.word(),
-                    keys: entry.keys,
-                    enabled: entry.enabled,
-                }
-            })
-            .collect(),
-    );
-    let selected = state.selected;
-    let weak = cx.entity().downgrade();
-    let shown = rows.len().min(VISIBLE_ROWS);
-    let body = if rows.is_empty() {
-        SMALL
-            .apply(div())
-            .px(px(10.))
-            .py(px(6.))
-            .text_color(theme.muted)
-            .child("Nothing matches")
-            .into_any_element()
-    } else {
-        let row_theme = theme.clone();
-        div()
-            .h(px(ROW_HEIGHT * shown as f32))
-            .child(VirtualList::new(
-                "palette-results",
-                &state.list,
-                move |ix, _, _| {
-                    let Some(row) = rows.get(ix) else {
-                        return div().into_any_element();
-                    };
-                    let weak = weak.clone();
-                    render_row(ix, row, ix == selected, &row_theme, move |window, cx| {
-                        weak.update(cx, |shell, cx| shell.choose_palette(Some(ix), window, cx))
-                            .ok();
-                    })
-                },
-            ))
-            .into_any_element()
-    };
-    popover_panel(&theme)
-        .debug_selector(|| "command-palette".into())
-        .w(px(PANEL_WIDTH))
-        .p(px(4.))
-        .gap(px(0.))
-        .child(body)
-        .into_any_element()
-}
-
-fn render_row(
-    ix: usize,
-    row: &RowView,
-    selected: bool,
-    theme: &crate::theme::Theme,
-    choose: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let look = row_look(selected, Interaction::Rest, theme);
-    let hover = row_look(selected, Interaction::Hover, theme).background;
-    let muted = theme.muted;
-    BODY.apply(div().id(("palette-row", ix)))
-        .debug_selector(move || format!("palette-row-{ix}"))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(ROW_HEIGHT))
-        .px(px(10.))
-        .rounded(px(4.))
-        .bg(look.background)
-        .text_color(if row.enabled { theme.text } else { muted })
-        .when(row.enabled, |this| {
-            this.cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(move |_, window, cx| choose(window, cx))
-        })
-        .child(
-            div()
-                .flex_none()
-                .max_w(px(260.))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(row.title.clone()),
-        )
-        .child(
-            SMALL
-                .apply(div())
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(muted)
-                .when_some(row.note.clone(), |this, note| this.child(note)),
-        )
-        .when_some(row.kind, |this, kind| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .flex_none()
-                    .px(px(5.))
-                    .rounded(px(3.))
-                    .bg(with_alpha(theme.text, 0.06))
-                    .text_color(muted)
-                    .child(kind),
-            )
-        })
-        .when(!row.enabled, |this| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .flex_none()
-                    .text_color(muted)
-                    .child(NOT_AVAILABLE),
-            )
-        })
-        .when_some(row.keys, |this, keys| {
-            this.child(MONO.apply(div()).flex_none().text_color(muted).child(keys))
-        })
-        .into_any_element()
-}
-
 impl Shell {
     /// Opens the palette with an empty query, or empties the query of one open.
     pub(in crate::shell) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,8 +401,16 @@ impl Shell {
             self.palette.open = true;
         }
         window.focus(&field, cx);
+        self.palette_query_changed(cx);
+    }
+
+    /// The text of the open palette changed: re-ranks its entries at once and
+    /// (re)arms the Nodes search's timer, so typing never waits on a search.
+    pub(in crate::shell) fn palette_query_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().to_owned();
         self.palette.refilter(&query);
+        self.arm_node_search(cx);
+        self.refresh_node_rows(cx);
         cx.notify();
     }
 
@@ -470,6 +422,9 @@ impl Shell {
         }
         let previous = self.palette.previous_focus.take();
         self.palette.open = false;
+        // Drops the timer and the runner, which cancels a running search.
+        self.stop_node_search(cx);
+        self.palette.nodes.reset();
         self.palette.entries.clear();
         self.palette.ranked.clear();
         self.palette.selected = 0;
@@ -489,6 +444,10 @@ impl Shell {
     /// nothing.
     fn choose_palette(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let row = row.unwrap_or(self.palette.selected);
+        if row >= self.palette.ranked.len() {
+            self.choose_node_row(row - self.palette.ranked.len(), window, cx);
+            return;
+        }
         let Some(entry) = self
             .palette
             .ranked
@@ -515,6 +474,33 @@ impl Shell {
             }
             PaletteItem::Label(id, label) => self.show_label(id, label, cx),
             PaletteItem::SavedQuery(id, name) => self.load_saved_query(id, &name, cx),
+            PaletteItem::Node { db, id, label } => self.open_search_hit(db, &id, &label, cx),
+        }
+    }
+
+    /// Picks row `at` of the Nodes group: a hit selects its node, a pin row
+    /// pins the search in the Explore tab. Headers and notices do nothing.
+    fn choose_node_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let nodes = &self.palette.nodes;
+        let Some(db) = nodes.shown_db() else {
+            return;
+        };
+        let chosen = match nodes.rows().get(at) {
+            Some(NodeRow::Hit { hit }) => nodes
+                .hit(*hit)
+                .map(|hit| NodeChoice::Hit(hit.element_id(), hit.label.clone())),
+            Some(NodeRow::Pin { label, filter, .. }) => {
+                Some(NodeChoice::Pin(label.clone(), filter.clone()))
+            }
+            _ => None,
+        };
+        let Some(chosen) = chosen else {
+            return;
+        };
+        self.close_palette(window, cx);
+        match chosen {
+            NodeChoice::Hit(node, label) => self.open_search_hit(db, &node, &label, cx),
+            NodeChoice::Pin(label, filter) => self.pin_search_filter(db, &label, filter, cx),
         }
     }
 

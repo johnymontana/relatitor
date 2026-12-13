@@ -46,6 +46,9 @@ pub enum StartWord {
     PaletteCheck,
     /// `open-palette`: opens the command palette.
     OpenPalette,
+    /// `search:<text>`: opens the command palette with the text, waits for
+    /// its Nodes search to end (issue #53) and prints what it found.
+    Search(String),
     /// `open:<path>`: opens the store at the path, read-only, and shows it.
     Open(PathBuf),
     /// `sample`: puts the sample graph into the Query tab of the database
@@ -319,6 +322,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
     let value = value.trim();
     match keyword.trim().to_ascii_lowercase().as_str() {
         "open" => non_empty(value, "the path is empty").map(|p| StartWord::Open(PathBuf::from(p))),
+        "search" => non_empty(value, "the text is empty").map(|t| StartWord::Search(t.to_owned())),
         "view" => match value.to_ascii_lowercase().as_str() {
             "graph" => Ok(StartWord::View(StartView::Graph)),
             "table" => Ok(StartWord::View(StartView::Table)),
@@ -480,6 +484,7 @@ impl fmt::Display for StartWord {
             Self::AskPanel => f.write_str("ask-panel"),
             Self::PaletteCheck => f.write_str("palette"),
             Self::OpenPalette => f.write_str("open-palette"),
+            Self::Search(text) => write!(f, "search:{text}"),
             Self::Open(path) => write!(f, "open:{}", path.display()),
             Self::Sample => f.write_str("sample"),
             Self::Run { kind, statement } => {

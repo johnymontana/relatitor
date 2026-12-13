@@ -513,6 +513,40 @@ async fn run_word(
             shell.open_palette(window, cx);
             Ok(())
         }),
+        StartWord::Search(text) => {
+            let opened = update(this, cx, |shell, window, cx| {
+                shell.open_palette(window, cx);
+                shell
+                    .search
+                    .update(cx, |search, cx| search.set_text(text, cx));
+                shell.palette_query_changed(cx);
+                Ok(())
+            });
+            if !matches!(opened, Outcome::Done) {
+                return opened;
+            }
+            let ended = until(this, cx, |shell, _, cx| {
+                let nodes = shell.palette().node_search();
+                nodes.is_settled(cx) && nodes.shown_for().is_some()
+            })
+            .await;
+            if let Ok(Some(words)) = this.read_with(cx, |shell, _| {
+                shell.palette().node_search().outcome().map(|outcome| {
+                    if outcome.fallback {
+                        format!("fallback, {} hits", outcome.hits.len())
+                    } else {
+                        format!(
+                            "{} hits in {} labels",
+                            outcome.hits.len(),
+                            outcome.label_count()
+                        )
+                    }
+                })
+            }) {
+                eprintln!("relatitor: start: search: {words}");
+            }
+            ended.into()
+        }
         StartWord::PaletteCheck => update(this, cx, |shell, window, cx| {
             check_palette(shell, window, cx);
             Ok(())
