@@ -3,7 +3,7 @@ type: ADR
 id: ADR-0054
 number: 54
 title: "Read-write serving lets the serve process hold the writer lease, while the app stays a reader"
-status: proposed
+status: accepted
 date:
   __type: date
   value: 2026-12-12
@@ -65,3 +65,4 @@ Alternatives considered:
   - **A single-file `.rl` store.** The help says live following refuses `.rl`, and a `.rl` cannot be read while its writer has it open (ADR-0006). So the app cannot follow a `.rl` served read-write: read-write serving with the app following live applies to directory stores, unless #332 finds otherwise. Whether the app's open snapshot of a `.rl` keeps working while it is served read-write, and whether serve can take the lease while the app holds that snapshot, is unknown. What the panel offers for a `.rl` is settled in #332; if it changes this decision, the owner decides.
   - **Stopping the child.** The help says serve runs until SIGINT or SIGTERM. How the child is stopped cleanly on each platform, by the process supervisor (#55), is unknown, Windows in particular, as is what a forced stop leaves behind, and what happens to the child and its lease if the app itself crashes.
   - **A lease already held.** The help does not say what serve does when another process holds the writer lease, nor how it reports that. The help lists no machine output flag (`--json`, `--mode envelope`) for serve, so how the app reads readiness and errors as machine output (ADR-0046) is also to be found. What the app shows the person in that case is designed with it.
+- 2026-12-12, accepted by the owner as written. The points listed above as not yet known stay open, to be confirmed when the Serve panel (#332) is built.
