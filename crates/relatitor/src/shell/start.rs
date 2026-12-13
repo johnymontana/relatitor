@@ -147,6 +147,23 @@ async fn until(
     false
 }
 
+/// Waits until the library has been read and the saved statements of the
+/// database showing too, so that a library word can copy or run.
+async fn library_ready(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    until(this, cx, |shell, _, _| {
+        let Some(id) = shell.open_showing() else {
+            return true;
+        };
+        let prefs = shell
+            .route
+            .workspace()
+            .get(id)
+            .is_some_and(|db| matches!(db.preferences(), PreferencesState::Loaded(_)));
+        shell.library().loaded && prefs
+    })
+    .await
+}
+
 /// Opens the Save name field of the database showing, once its saved
 /// statements have been read. False if it did not open in time.
 async fn open_save_field(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
@@ -183,6 +200,8 @@ async fn run_word(
             | StartWord::Pin
             | StartWord::SaveQuery(_)
             | StartWord::SaveField
+            | StartWord::LibraryCopy(_)
+            | StartWord::LibraryRun(_)
             | StartWord::Popover(_)
             | StartWord::SafeMode(_)
     );
@@ -387,6 +406,63 @@ async fn run_word(
             } else {
                 Outcome::TimedOut
             }
+        }
+        StartWord::LibraryCopy(name) => {
+            if !library_ready(this, cx).await {
+                return Outcome::TimedOut;
+            }
+            let before = this
+                .read_with(cx, |shell, _| shell.library().queries.len())
+                .unwrap_or(0);
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.copy_saved_to_library(id, name, false, cx);
+                Ok(())
+            });
+            let copied = this
+                .read_with(cx, |shell, _| shell.library().queries.len() > before)
+                .unwrap_or(false);
+            match outcome {
+                Outcome::Done if !copied => {
+                    Outcome::Skipped("not copied; the Library section's notice says why")
+                }
+                other => other,
+            }
+        }
+        StartWord::LibraryRun(name) => {
+            if !library_ready(this, cx).await {
+                return Outcome::TimedOut;
+            }
+            let mut sent = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                shell.run_library_query(id, name, cx);
+                if shell.library().check.is_none() {
+                    return Err("nothing was checked; the Query tab's notice says why");
+                }
+                sent = Some(id);
+                Ok(())
+            });
+            let Some(id) = sent else {
+                return outcome;
+            };
+            // The check ends; a clean one goes on to run.
+            let ended = until(this, cx, |shell, _, cx| {
+                let checking = shell.library().is_checking();
+                let idle = shell.query.get(id).is_none_or(|tab| !tab.is_busy(cx));
+                !checking && idle
+            })
+            .await;
+            if let Ok(Some(words)) = this.read_with(cx, |shell, _| {
+                shell
+                    .library()
+                    .last_check
+                    .as_ref()
+                    .map(|outcome| outcome.words())
+            }) {
+                eprintln!("relatitor: start: library check: {words}");
+            }
+            ended.into()
         }
         StartWord::Popover(which) => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;

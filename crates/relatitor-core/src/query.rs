@@ -31,6 +31,7 @@
 
 mod guardrails;
 pub mod history;
+pub mod library;
 mod params;
 pub mod raw;
 mod request;

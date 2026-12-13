@@ -16,7 +16,13 @@ pub const SCHEMA_VERSION: u64 = MIGRATIONS.len() as u64;
 pub(super) type Step = fn() -> Vec<Statement>;
 
 /// The chain, oldest first.
-pub(super) const MIGRATIONS: &[Step] = &[to_version_1, to_version_2, to_version_3, to_version_4];
+pub(super) const MIGRATIONS: &[Step] = &[
+    to_version_1,
+    to_version_2,
+    to_version_3,
+    to_version_4,
+    to_version_5,
+];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
 /// 0 is new or empty, so there is nothing to change; the version is set.
@@ -55,6 +61,18 @@ fn to_version_4() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 4 to 5 (issue #54): the library of saved queries, top-level
+/// `LibraryQuery` nodes with their `SavedParameter` nodes by `HAS_PARAMETER`,
+/// and an optional `description` on `SavedQuery` and `LibraryQuery` nodes. A
+/// store at version 4 has no library, which reads as empty, and no
+/// description, which reads as empty, so nothing changes; the version is
+/// set. The new version keeps a build that knows only version 4, which would
+/// drop the descriptions when it saves a database's preferences, from saving
+/// over them.
+fn to_version_5() -> Vec<Statement> {
+    Vec::new()
+}
+
 /// The statements that take a store at `from` to the end of `steps`, ending
 /// with the version, or nothing if it is already there.
 pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
@@ -79,13 +97,14 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_four() {
-        assert_eq!(SCHEMA_VERSION, 4);
+    fn the_schema_is_at_five() {
+        assert_eq!(SCHEMA_VERSION, 5);
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(2, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(3, MIGRATIONS).len(), 1, "only the version");
+        assert_eq!(statements(4, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain
@@ -135,6 +154,167 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, [[Value::String("dark".into()), Value::Null]]);
+    }
+
+    /// A store as a build at version 4 wrote it: a database with two saved
+    /// queries (one keeping its value, one its name alone), guardrails and a
+    /// history entry, and no description or library anywhere.
+    fn version_4_store(path: &std::path::Path, id: &crate::settings::StoreIdentity) {
+        let writer = Session::create_writer(&RelateEngine, path, false).unwrap();
+        let params = Params::from([
+            ("key".to_owned(), Value::String(id.key())),
+            (
+                "path".to_owned(),
+                Value::String(id.path.to_string_lossy().into_owned()),
+            ),
+            ("store_id".to_owned(), Value::String("store-1".into())),
+            (
+                "min".to_owned(),
+                Value::String(crate::settings::model::value_json(&Value::Integer(20))),
+            ),
+        ]);
+        writer
+            .run_in_transaction(
+                vec![
+                    (
+                        "CREATE (:SettingsSchema {version: 4})".to_owned(),
+                        Params::new(),
+                    ),
+                    (
+                        "CREATE (d:Database {key: $key, path: $path, store_id: $store_id}) \
+                         CREATE (d)-[:HAS_SAVED_QUERY]->(q:SavedQuery {name: 'Adults', \
+                         statement: 'MATCH (p:Person) WHERE p.age > $min RETURN p LIMIT 5', \
+                         order: 0, keeps_values: true}) \
+                         CREATE (q)-[:HAS_PARAMETER]->(:SavedParameter {name: 'min', \
+                         value_json: $min, order: 0}) \
+                         CREATE (d)-[:HAS_SAVED_QUERY]->(n:SavedQuery {name: 'Names', \
+                         statement: 'RETURN $token AS t', order: 1, keeps_values: false}) \
+                         CREATE (n)-[:HAS_PARAMETER]->(:SavedParameter {name: 'token', order: 0}) \
+                         CREATE (d)-[:HAS_GUARDRAILS]->(:QueryGuardrails {timeout_ms: 45000, \
+                         safe_mode: false}) \
+                         CREATE (d)-[:HAS_HISTORY]->(:HistoryEntry {seq: 1, \
+                         statement: 'RETURN 1 AS one', at_ms: 1000, duration_ms: 5, rows: 1, \
+                         outcome: 'succeeded', parameter_names: []})"
+                            .to_owned(),
+                        params,
+                    ),
+                ],
+                run_options(),
+            )
+            .wait()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_version_4_store_migrates_to_5_keeping_saved_queries() {
+        use crate::settings::{
+            DatabaseGuardrails, STORE_FILE, SavedParameter, SavedQuery, SettingsStore,
+            StoreIdentity,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let id = StoreIdentity::new(
+            dir.path().join("people.rl").to_string_lossy().into_owned(),
+            Some("store-1".into()),
+        );
+        version_4_store(&path, &id);
+
+        let store = SettingsStore::at(dir.path());
+        assert_eq!(store.notice(), None);
+        let snapshot = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+        assert_eq!(read_version(&snapshot).unwrap(), 5, "migrated");
+        drop(snapshot);
+
+        let prefs = store.load_database(&id).unwrap();
+        assert_eq!(
+            prefs.saved_queries,
+            [
+                SavedQuery {
+                    name: "Adults".into(),
+                    description: String::new(),
+                    statement: "MATCH (p:Person) WHERE p.age > $min RETURN p LIMIT 5".into(),
+                    parameters: vec![SavedParameter {
+                        name: "min".into(),
+                        value: Value::Integer(20),
+                    }],
+                    keeps_values: true,
+                    parameter_names: Vec::new(),
+                },
+                SavedQuery {
+                    name: "Names".into(),
+                    description: String::new(),
+                    statement: "RETURN $token AS t".into(),
+                    parameters: Vec::new(),
+                    keeps_values: false,
+                    parameter_names: vec!["token".into()],
+                },
+            ],
+            "kept, with no description"
+        );
+        assert_eq!(
+            store.load_guardrails(&id).unwrap(),
+            Some(DatabaseGuardrails {
+                timeout: Some(Duration::from_secs(45)),
+                safe_mode: Some(false),
+                row_limit: None,
+            })
+        );
+        let history = store.history(&id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].statement, "RETURN 1 AS one");
+        assert!(store.load_library().unwrap().is_empty(), "no library yet");
+
+        // The migrated store takes a library and a description.
+        let mut described = prefs.clone();
+        described.saved_queries[0].description = "Older than the minimum".into();
+        store.save_database(&id, &described);
+        store.save_library(&prefs.saved_queries[1..]);
+        store.flush().unwrap();
+        let again = SettingsStore::at(dir.path());
+        assert_eq!(
+            again.load_database(&id).unwrap().saved_queries,
+            described.saved_queries
+        );
+        assert_eq!(again.load_library().unwrap(), prefs.saved_queries[1..]);
+    }
+
+    #[test]
+    fn a_store_from_a_newer_schema_is_still_left_untouched() {
+        use crate::settings::{STORE_FILE, SettingsError, SettingsNotice, SettingsStore};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let writer = Session::create_writer(&RelateEngine, &path, false).unwrap();
+        writer
+            .run_in_transaction(
+                vec![(
+                    "CREATE (:SettingsSchema {version: 6})".to_owned(),
+                    Params::new(),
+                )],
+                run_options(),
+            )
+            .wait()
+            .unwrap();
+        drop(writer);
+        let bytes = std::fs::read(&path).unwrap();
+
+        let store = SettingsStore::at(dir.path());
+        assert!(matches!(
+            store.notice(),
+            Some(SettingsNotice::NewerApp {
+                found: 6,
+                supported: 5
+            })
+        ));
+        assert!(store.load_library().unwrap().is_empty());
+        store.save_library(&[]);
+        assert!(matches!(
+            store.flush(),
+            Err(SettingsError::Unavailable(SettingsNotice::NewerApp { .. }))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "untouched");
     }
 
     #[test]

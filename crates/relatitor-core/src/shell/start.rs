@@ -82,6 +82,13 @@ pub enum StartWord {
     /// `save-field`: opens the Save name field of the database showing, with
     /// its Keep parameter values switch (issue #273). Nothing is saved.
     SaveField,
+    /// `library-copy:<name>`: copies the saved query of the database showing
+    /// named `<name>` into the library of saved queries (issue #54).
+    LibraryCopy(String),
+    /// `library-run:<name>`: runs library query `<name>` on the database
+    /// showing as its Run button does, checked with `EXPLAIN` first, and
+    /// waits for the check (issue #54).
+    LibraryRun(String),
     /// `popover:namespace`, `popover:timeout`, `popover:safe-mode` or
     /// `popover:rows`: opens a Query toolbar popover.
     Popover(StartPopover),
@@ -297,6 +304,12 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "schema-profile" => parse_schema_profile(value),
         "hide" => non_empty(value, "the label is empty").map(|l| StartWord::Hide(l.to_owned())),
         "save" => non_empty(value, "the name is empty").map(|n| StartWord::SaveQuery(n.to_owned())),
+        "library-copy" => {
+            non_empty(value, "the name is empty").map(|n| StartWord::LibraryCopy(n.to_owned()))
+        }
+        "library-run" => {
+            non_empty(value, "the name is empty").map(|n| StartWord::LibraryRun(n.to_owned()))
+        }
         "popover" => match value.to_ascii_lowercase().as_str() {
             "namespace" => Ok(StartWord::Popover(StartPopover::Namespace)),
             "timeout" => Ok(StartWord::Popover(StartPopover::Timeout)),
@@ -433,6 +446,8 @@ impl fmt::Display for StartWord {
             Self::Pin => f.write_str("pin"),
             Self::SaveQuery(name) => write!(f, "save:{name}"),
             Self::SaveField => f.write_str("save-field"),
+            Self::LibraryCopy(name) => write!(f, "library-copy:{name}"),
+            Self::LibraryRun(name) => write!(f, "library-run:{name}"),
             Self::Popover(which) => f.write_str(match which {
                 StartPopover::Namespace => "popover:namespace",
                 StartPopover::Timeout => "popover:timeout",

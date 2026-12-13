@@ -219,6 +219,7 @@ mod tests {
         ("saved_queries", |p| {
             p.saved_queries.push(SavedQuery {
                 name: "q".into(),
+                description: String::new(),
                 statement: "RETURN 1".into(),
                 parameters: Vec::new(),
                 keeps_values: true,
@@ -282,6 +283,7 @@ mod tests {
         let mut new = base.clone();
         new.saved_queries.push(SavedQuery {
             name: "mine".into(),
+            description: String::new(),
             statement: "RETURN 2".into(),
             parameters: Vec::new(),
             keeps_values: true,

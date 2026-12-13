@@ -353,6 +353,24 @@ fn save_field_opens_the_name_field_and_prints_as_it_reads() {
 }
 
 #[test]
+fn library_words_name_a_query_and_print_as_they_read() {
+    assert_eq!(
+        words("save:people,library-copy:people,LIBRARY-RUN: People (2) "),
+        vec![
+            StartWord::SaveQuery("people".into()),
+            StartWord::LibraryCopy("people".into()),
+            StartWord::LibraryRun("People (2)".into()),
+        ]
+    );
+    for word in words("library-copy:A name,library-run:A name") {
+        let printed = word.to_string();
+        assert_eq!(words(&printed), vec![word], "{printed}");
+    }
+    assert_eq!(errors("library-copy:")[0].reason, "the name is empty");
+    assert_eq!(errors("library-run:  ")[0].reason, "the name is empty");
+}
+
+#[test]
 fn colour_by_names_a_label_and_a_property() {
     let colour_by = |label: &str, property: &str| StartWord::ColourBy {
         label: label.to_owned(),

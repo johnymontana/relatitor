@@ -138,6 +138,7 @@ fn sample_preferences() -> DatabasePreferences {
     knows.caption = Some("since".into());
     prefs.saved_queries.push(SavedQuery {
         name: "O'Brien's \"query\"".into(),
+        description: String::new(),
         statement:
             "MATCH (p:Person {name: 'it''s'}) WHERE p.note = \"a \\\"b\\\"\" RETURN p LIMIT $n"
                 .into(),
@@ -147,6 +148,7 @@ fn sample_preferences() -> DatabasePreferences {
     });
     prefs.saved_queries.push(SavedQuery {
         name: "No parameters".into(),
+        description: String::new(),
         statement: "RETURN 1".into(),
         parameters: Vec::new(),
         keeps_values: true,
@@ -486,6 +488,7 @@ fn quotes_in_names_and_statements_are_values_not_cypher() {
     let mut prefs = DatabasePreferences::default();
     prefs.saved_queries.push(SavedQuery {
         name: "O'Brien's \"query\"".into(),
+        description: String::new(),
         statement: "RETURN 'it''s' AS a, \"x\" AS b // '; MATCH (n) DETACH DELETE n".into(),
         parameters: vec![SavedParameter {
             name: "who's".into(),
@@ -734,6 +737,7 @@ fn a_saved_query_from_before_the_switch_keeps_its_values() {
         prefs.saved_queries,
         [SavedQuery {
             name: "Old".into(),
+            description: String::new(),
             statement: "RETURN $n".into(),
             parameters: vec![SavedParameter {
                 name: "n".into(),
@@ -1574,6 +1578,7 @@ fn a_field_both_handles_changed_keeps_the_last_write() {
 fn saved_query(name: &str) -> SavedQuery {
     SavedQuery {
         name: name.into(),
+        description: String::new(),
         statement: "MATCH (n) RETURN n LIMIT $n".into(),
         parameters: vec![SavedParameter {
             name: "n".into(),

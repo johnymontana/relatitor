@@ -90,6 +90,7 @@ pub fn new_saved_query(
     };
     SavedQuery {
         name,
+        description: String::new(),
         statement,
         parameters,
         keeps_values: keep_values,
@@ -193,6 +194,7 @@ mod tests {
     fn saved(name: &str) -> SavedQuery {
         SavedQuery {
             name: name.into(),
+            description: String::new(),
             statement: "RETURN 1".into(),
             parameters: Vec::new(),
             keeps_values: true,
@@ -399,6 +401,7 @@ mod tests {
         );
         let query = SavedQuery {
             name: "typed".into(),
+            description: String::new(),
             statement: "RETURN $int, $float".into(),
             parameters: saved_params,
             keeps_values: true,

@@ -1,6 +1,7 @@
 //! The Saved queries section of the Query sidebar: a Save button, the name
 //! field when saving or renaming, and one row per saved statement with Rename
-//! and Delete. A click on a row loads it; nothing runs.
+//! and Delete, and Copy to library and Move to library (issue #54). A click
+//! on a row loads it; nothing runs.
 
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use relatitor_core::query::history::first_line;
@@ -87,7 +88,10 @@ pub fn section(
             .child(muted_line(LOADING, &theme))
             .into_any_element();
     };
-    if let Some(edit) = sidebar.editing {
+    if let Some(edit) = sidebar
+        .editing
+        .filter(|edit| !matches!(edit, SavedEdit::RenameLibrary(_)))
+    {
         section = section.child(name_field(id, edit, sidebar, &theme, cx));
     }
     if let Some(at) = sidebar.confirm_delete
@@ -137,10 +141,11 @@ pub fn section(
     section.children(rows).into_any_element()
 }
 
-/// The name field, its Save and Cancel buttons, why a name was refused, and,
-/// when saving, the Keep parameter values switch with a note on what is
-/// saved.
-fn name_field(
+/// The name field and the description field under it, their Save and
+/// Cancel buttons, why a name was refused, and, when saving, the Keep
+/// parameter values switch with a note on what is saved. The Library section
+/// draws it too, to rename a library query.
+pub(super) fn name_field(
     id: DatabaseId,
     edit: SavedEdit,
     sidebar: &SidebarState,
@@ -149,7 +154,7 @@ fn name_field(
 ) -> AnyElement {
     let confirm = match edit {
         SavedEdit::New => "Save",
-        SavedEdit::Rename(_) => "Rename",
+        SavedEdit::Rename(_) | SavedEdit::RenameLibrary(_) => "Rename",
     };
     div()
         .debug_selector(|| "saved-name-field".into())
@@ -159,6 +164,11 @@ fn name_field(
         .px(px(8.))
         .pb(px(8.))
         .child(sidebar.name_input.clone())
+        .child(
+            div()
+                .debug_selector(|| "saved-description-field".into())
+                .child(sidebar.description_input.clone()),
+        )
         .when_some(sidebar.name_error.clone(), |this, error| {
             this.child(
                 SMALL
@@ -223,7 +233,8 @@ fn name_field(
         .into_any_element()
 }
 
-/// One saved statement: its name, then its first line in Fira Code, muted;
+/// One saved statement: its name, its description when it has one, muted,
+/// then its first line in Fira Code, muted; Copy to library, Move to library,
 /// Rename and Delete at the end.
 fn saved_row(
     id: DatabaseId,
@@ -240,7 +251,8 @@ fn saved_row(
         .justify_center()
         .flex_1()
         .min_w_0()
-        .h(px(40.))
+        .min_h(px(40.))
+        .py(px(3.))
         .px(px(8.))
         .rounded(px(4.))
         .border_1()
@@ -251,6 +263,9 @@ fn saved_row(
                 .whitespace_nowrap()
                 .child(query.name.clone()),
         )
+        .when(!query.description.trim().is_empty(), |this| {
+            this.child(description_line(&query.description, theme))
+        })
         .child(
             MONO.apply(div())
                 .overflow_hidden()
@@ -274,6 +289,26 @@ fn saved_row(
         .child(text)
         .child(
             div()
+                .debug_selector(move || format!("saved-copy-to-library-{at}"))
+                .child(
+                    Button::icon_only(("saved-copy-to-library", at), Icon::Copy, "Copy to library")
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.copy_saved_to_library_at(id, at, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("saved-move-to-library-{at}"))
+                .child(
+                    Button::icon_only(("saved-move-to-library", at), Icon::Send, "Move to library")
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.move_saved_to_library_at(id, at, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
                 .debug_selector(move || format!("saved-rename-{at}"))
                 .child(
                     Button::icon_only(("saved-rename", at), Icon::Edit, "Rename").on_click(
@@ -292,5 +327,23 @@ fn saved_row(
                     ),
                 ),
         )
+        .into_any_element()
+}
+
+/// A query's description, on one line, muted.
+pub(super) fn description_line(description: &str, theme: &Theme) -> AnyElement {
+    let line: String = description
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    SMALL
+        .apply(div())
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_color(theme.muted)
+        .child(line)
         .into_any_element()
 }

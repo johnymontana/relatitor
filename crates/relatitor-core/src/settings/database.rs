@@ -323,6 +323,12 @@ pub struct RelationshipStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedQuery {
     pub name: String,
+    /// What it is for, in the person's words; empty when none was given.
+    /// Kept so that moving and copying between a database and the library
+    /// (issue #54) lose nothing. Absent in a store or file written before it
+    /// reads as empty.
+    #[serde(default)]
+    pub description: String,
     /// The Cypher text, with values as parameters.
     pub statement: String,
     /// The parameter values saved with it, in order, each with its type.

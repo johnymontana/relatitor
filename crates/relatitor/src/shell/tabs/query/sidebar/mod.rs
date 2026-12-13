@@ -26,9 +26,16 @@
 //! (issue #273); with it off only the parameter names are kept. Enter saves.
 //! A click on a saved statement loads it and its values, or its names with
 //! no value, into the editor and runs nothing, as the history does. Rename
-//! reuses the field; Delete asks first.
+//! reuses the field; Delete asks first. The field has a description too.
+//!
+//! The Library section under them is [`library`] (issue #54): saved queries
+//! kept for every database, which a saved statement is copied or moved into,
+//! and which run on the database showing only after an `EXPLAIN` check.
 
 mod catalog;
+pub(in crate::shell) mod library;
+#[cfg(test)]
+mod library_tests;
 mod saved;
 #[cfg(test)]
 mod tests;
@@ -65,8 +72,21 @@ actions!(
 pub enum SavedEdit {
     /// Saving the editor's statement.
     New,
-    /// Renaming saved statement `n`.
+    /// Renaming saved statement `n`, and changing its description.
     Rename(usize),
+    /// Renaming library query `n`, and changing its description (issue #54).
+    RenameLibrary(usize),
+}
+
+/// Where the statement last loaded into the editor from the sidebar came
+/// from: what the palette's copy, move and run of a saved or library query
+/// act on (issue #54).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadedFrom {
+    /// The saved statement of this name.
+    Saved(String),
+    /// The library query of this name.
+    Library(String),
 }
 
 /// The sidebar's own state, kept in each database's Query tab.
@@ -79,6 +99,10 @@ pub struct SidebarState {
     pub editing: Option<SavedEdit>,
     /// The name field.
     pub name_input: Entity<TextInput>,
+    /// The description field under it (issue #54).
+    pub description_input: Entity<TextInput>,
+    /// The saved or library query last loaded into the editor from here.
+    pub loaded: Option<LoadedFrom>,
     /// Why the name typed was refused.
     pub name_error: Option<String>,
     /// Delete was pressed on saved statement `n`: the sidebar asks to confirm.
@@ -96,19 +120,30 @@ impl SidebarState {
     pub fn new(db: &OpenDatabase, cx: &mut Context<Shell>) -> Self {
         let id = db.id();
         let name_input = cx.new(|cx| TextInput::new(cx).placeholder("Name"));
-        let subscriptions =
-            vec![
-                cx.subscribe(&name_input, move |shell, _, event: &InputEvent, cx| {
+        let description_input =
+            cx.new(|cx| TextInput::new(cx).placeholder("Description (optional)"));
+        let subscriptions = vec![
+            cx.subscribe(&name_input, move |shell, _, event: &InputEvent, cx| {
+                if *event == InputEvent::Submitted {
+                    shell.submit_saved_name(id, cx);
+                }
+            }),
+            cx.subscribe(
+                &description_input,
+                move |shell, _, event: &InputEvent, cx| {
                     if *event == InputEvent::Submitted {
                         shell.submit_saved_name(id, cx);
                     }
-                }),
-            ];
+                },
+            ),
+        ];
         Self {
             open_labels: BTreeSet::new(),
             open_types: BTreeSet::new(),
             editing: None,
             name_input,
+            description_input,
+            loaded: None,
             name_error: None,
             confirm_delete: None,
             keep_values: true,
@@ -121,6 +156,7 @@ impl SidebarState {
 /// catalog loading if it has not for this session. Cheap every frame.
 pub fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     crate::shell::tabs::ensure_catalog(shell, id, cx);
+    library::prepare(shell, cx);
 }
 
 /// The Labels, Relationship types and Saved queries sections for the
@@ -144,15 +180,18 @@ pub(in crate::shell) fn sections(shell: &Shell, cx: &mut Context<Shell>) -> AnyE
         .map(|this| on_actions(this, id, cx))
         .child(catalog::sections(db, tab.map(|t| &t.sidebar), cx))
         .child(saved::section(db, tab.map(|t| &t.sidebar), cx))
+        .child(library::section(shell, db, tab.map(|t| &t.sidebar), cx))
         .into_any_element()
 }
 
 /// Handles the sidebar's actions for database `id`: on the Query tab and on
 /// the sidebar itself.
 pub fn on_actions<E: InteractiveElement>(el: E, id: DatabaseId, cx: &mut Context<Shell>) -> E {
-    el.on_action(
-        cx.listener(move |shell, _: &SaveStatement, window, cx| shell.start_saving(id, window, cx)),
-    )
+    let el =
+        el.on_action(cx.listener(move |shell, _: &SaveStatement, window, cx| {
+            shell.start_saving(id, window, cx)
+        }));
+    library::on_actions(el, id, cx)
 }
 
 /// Registers the sidebar's actions. Listed in `shell::registry::PROVIDERS`.
@@ -163,7 +202,8 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Save the statement for this database",
         ActionScope::Sidebar,
         MapsTo::AppOnly,
-    ))
+    ))?;
+    library::register_actions(r)
 }
 
 /// The saved statements of `db`, once its preferences are loaded.
@@ -259,6 +299,9 @@ impl Shell {
         };
         let rows = param_rows_of(&query);
         self.open_in_query_rows(id, query.statement, rows, cx);
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.sidebar.loaded = Some(LoadedFrom::Saved(query.name));
+        }
     }
 
     /// Lists, or stops listing, the properties of a label or a type.
@@ -316,7 +359,14 @@ impl Shell {
         if let Some(tab) = self.query.get_mut(id) {
             tab.sidebar.keep_values = keep;
         }
-        self.open_name_field(id, SavedEdit::New, &default_name(&statement), window, cx);
+        self.open_name_field(
+            id,
+            SavedEdit::New,
+            &default_name(&statement),
+            "",
+            window,
+            cx,
+        );
     }
 
     /// The Keep parameter values switch of database `id`'s Save name field.
@@ -339,24 +389,34 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
-        let Some(name) = self
+        let Some((name, description)) = self
             .route
             .workspace()
             .get(id)
             .and_then(saved_list)
             .and_then(|list| list.get(index))
-            .map(|q| q.name.clone())
+            .map(|q| (q.name.clone(), q.description.clone()))
         else {
             return;
         };
-        self.open_name_field(id, SavedEdit::Rename(index), &name, window, cx);
+        self.open_name_field(
+            id,
+            SavedEdit::Rename(index),
+            &name,
+            &description,
+            window,
+            cx,
+        );
     }
 
+    /// Opens the name field, with its description field, for `edit`, filled
+    /// with `name` and `description`, and gives the name the focus.
     fn open_name_field(
         &mut self,
         id: DatabaseId,
         edit: SavedEdit,
         name: &str,
+        description: &str,
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
@@ -367,6 +427,8 @@ impl Shell {
         tab.sidebar.name_error = None;
         tab.sidebar.confirm_delete = None;
         let input = tab.sidebar.name_input.clone();
+        let description_input = tab.sidebar.description_input.clone();
+        description_input.update(cx, |input, cx| input.set_text(description, cx));
         input.update(cx, |input, cx| input.set_text(name, cx));
         let handle = input.focus_handle(cx);
         window.focus(&handle, cx);
@@ -394,13 +456,24 @@ impl Shell {
         let Some(edit) = tab.sidebar.editing else {
             return;
         };
-        let Some(list) = self.route.workspace().get(id).and_then(saved_list) else {
-            return;
-        };
+        let description = tab
+            .sidebar
+            .description_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
         let typed = tab.sidebar.name_input.read(cx).text().to_owned();
         let except = match edit {
             SavedEdit::New => None,
             SavedEdit::Rename(index) => Some(index),
+            SavedEdit::RenameLibrary(index) => {
+                self.rename_library_query(id, index, &typed, description, cx);
+                return;
+            }
+        };
+        let Some(list) = self.route.workspace().get(id).and_then(saved_list) else {
+            return;
         };
         let name = match check_name(list, &typed, except) {
             Ok(name) => name,
@@ -427,15 +500,22 @@ impl Shell {
                         return;
                     }
                 };
-                let query = saved_rules::new_saved_query(name, statement, &params, keep_values);
+                let mut query = saved_rules::new_saved_query(name, statement, &params, keep_values);
+                query.description = description;
                 Box::new(move |prefs| {
                     // The name was checked against this same list above.
                     let _ = saved_rules::save(&mut prefs.saved_queries, query);
                 })
             }
             SavedEdit::Rename(index) => Box::new(move |prefs| {
-                let _ = saved_rules::rename(&mut prefs.saved_queries, index, &name);
+                if saved_rules::rename(&mut prefs.saved_queries, index, &name).is_ok()
+                    && let Some(query) = prefs.saved_queries.get_mut(index)
+                {
+                    query.description = description;
+                }
             }),
+            // Renaming a library query returned above.
+            SavedEdit::RenameLibrary(_) => return,
         };
         self.change_preferences(id, change, cx);
         if matches!(edit, SavedEdit::New)
