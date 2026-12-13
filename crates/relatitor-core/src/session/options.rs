@@ -136,11 +136,14 @@ impl Namespace {
 /// The guardrails one statement runs with (ADR-0031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunOptions {
-    /// Stop the statement after this long. The app's options always carry
-    /// one (ADR-0048): options built from [`Guardrails`] turn a zero timeout
-    /// into [`DEFAULT_TIMEOUT`]. `None`, no limit, comes only from
-    /// [`RunOptions::unguarded`], which is for the core's own statements (the
-    /// settings store) and for tests.
+    /// Stop the statement after this long. Every app path carries one
+    /// (ADR-0048): options built from [`Guardrails`] turn a zero timeout into
+    /// [`DEFAULT_TIMEOUT`], and [`RunOptions::background`] and
+    /// [`RunOptions::as_background`] always set it. `None`, no limit, comes
+    /// only from the core's unit tests (`RunOptions::unguarded`, which is
+    /// test-only) and from struct literals in tests; the app crate's
+    /// `tests/guarded_run_options.rs` fails if its non-test sources write one
+    /// (issue #195).
     pub timeout: Option<Duration>,
     /// Keep at most this many rows; the result says how many there were.
     /// `None` keeps every row.
@@ -160,7 +163,13 @@ impl Default for RunOptions {
 
 impl RunOptions {
     /// No timeout, no row limit, no safe mode, the data namespace.
-    pub fn unguarded() -> Self {
+    ///
+    /// For the core's unit tests only: it is not built outside `cfg(test)`,
+    /// so neither the app crate nor the core's own code can run a statement
+    /// with no timeout through it (ADR-0048, issue #195). Integration tests
+    /// that need no timeout write a struct literal of their own.
+    #[cfg(test)]
+    pub(crate) fn unguarded() -> Self {
         Self {
             timeout: None,
             row_limit: None,

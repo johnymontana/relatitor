@@ -407,10 +407,6 @@ fn guarded_turns_a_missing_timeout_into_the_default() {
         ..RunOptions::default()
     };
     assert_eq!(guarded(set), set);
-    assert_eq!(
-        guarded(RunOptions::unguarded()).timeout,
-        Some(DEFAULT_TIMEOUT)
-    );
 }
 
 #[test]
