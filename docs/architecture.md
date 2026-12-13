@@ -81,7 +81,8 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 | Part | Where | State |
 |---|---|---|
-| Explore tab | `relatitor/src/shell/tabs/explore.rs`; `relatitor-core/src/explore/` | Not built (#40 type profiler, #41 filter compiler, #42 the tab's frame, #337 Graph and Table lenses). The tab is an empty state; its provider, `register_actions`, registers no action yet, and the core module is empty |
+| Explore tab | `relatitor/src/shell/tabs/explore.rs`; `relatitor-core/src/explore/` | Not built (#41 filter compiler, #42 the tab's frame, #337 Graph and Table lenses). The tab is an empty state; its provider, `register_actions`, registers no action yet. The core has the type profiler (below) |
+| Type profiler | `relatitor-core/src/explore/` (`profile.rs`, `document.rs`, `state.rs`) | Built in the core, no screen yet (issue #40). `profile_types` classifies every property of every label and relationship type in one job on the session thread: point (with the SRIDs in use), date, date-time (zoned or local), vector (storage and dimension), link, image link, long text, text that reads as a date (with how many sampled strings did not), integer that reads as a year, or plain. Declared types from the catalog come first; a bounded sample settles the rest: SRIDs for points, the float-list vector rule (ADR-0019), the string and integer rules (provisional constants in `profile.rs`). A property with more than one type is plain. Each property gets its sampled count, how many have it and the share, and dates their earliest and latest value; all of these are over the sample (at most 10,000 nodes or relationships, the Schema tab profile's start), not the whole label. `document.rs` finds the document shape from `db.schema.visualization()`: a label chained by a self type, checked to be a line (at most one out and one in per node over a sample), with a type to a document label and, when there is one, a label pointing at the chunks; it reports the best candidate with a provisional confidence. Every statement starts from a `LIMIT`-ed sample, takes the property name as `$property`, runs under the caller's safe mode with a timeout always, and plans as a read. `ExploreState` on `OpenDatabase::explore` caches the profile under a `ProfileKey`: the session's snapshot time and kind and the store's checkpoint (`Engine::checkpoint`, read cold). A result for an older key is dropped. Commits a live session sees before a checkpoint do not change the key |
 
 ### Time
 
@@ -211,7 +212,7 @@ API entry points:
 
 | | |
 |---|---|
-| `Engine`, `EngineSession` | Traits in `relatitor_core::engine`. `describe` reads a store cold, `open` returns an `EngineSession` that runs and plans statements. `RelateEngine` is the desktop implementation; the web build supplies its own (ADR-0013) |
+| `Engine`, `EngineSession` | Traits in `relatitor_core::engine`. `describe` reads a store cold, `checkpoint` reads its last checkpoint's log sequence number cold (for the type profile's cache, issue #40), `open` returns an `EngineSession` that runs and plans statements. `RelateEngine` is the desktop implementation; the web build supplies its own (ADR-0013) |
 | `Store` | Location (path or memory), form (directory, `.rl`, memory, Markdown vault), snapshot format, the Parquet manifest's format version, the `.rl` superblock version and the engine version. Read with `relate_storage::store_info_uri`, without a lock |
 | `SessionKind` | `Snapshot` (the default), `Live` (directory stores only) and `Writer`. `Session::open` refuses `Writer`; edit mode will open it (ADR-0006) |
 | `run(statement, params, options)` | `RunOptions` carries timeout, row limit, safe mode and namespace. Values travel only as `Params` |
