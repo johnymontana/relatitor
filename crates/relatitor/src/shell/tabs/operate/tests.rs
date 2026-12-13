@@ -581,7 +581,16 @@ fn a_safe_mode_reopen_reads_the_settings_again(cx: &mut TestAppContext) {
     // The Query tab's safe mode pill opens the store again.
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
     redraw(&shell, cx);
-    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    // The pill is refused while the tab runs something: wait until it is made
+    // and idle (issue #419).
+    settle(&shell, cx, "the query tab", |s, cx| {
+        s.query.get(id).is_some_and(|t| !t.is_busy(cx))
+    });
+    let started = shell.update(cx, |s, cx| {
+        s.set_query_safe_mode(id, false, cx);
+        s.query.get(id).unwrap().reopen.read(cx).is_busy()
+    });
+    assert!(started, "the safe mode pill started a reopen");
     settle(&shell, cx, "the reopen", |s, cx| {
         let session = s.workspace().get(id).unwrap().session().unwrap();
         !session.safe_mode() && !s.query.get(id).unwrap().reopen.read(cx).is_busy()
