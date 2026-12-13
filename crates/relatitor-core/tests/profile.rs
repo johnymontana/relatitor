@@ -12,12 +12,23 @@ use relatitor_core::catalog::{
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::result::{Date, Value};
-use relatitor_core::session::{Location, RunOptions, Session, SessionError};
+use relatitor_core::session::{Location, Namespace, RunOptions, Session, SessionError};
 use support::{fixture, fixture_rl};
 
 fn open(store: &Path) -> Session {
     Session::open_snapshot(&RelateEngine, &Location::path(store))
         .unwrap_or_else(|err| panic!("open {}: {err}", store.display()))
+}
+
+/// No timeout, no row limit, no safe mode: for a statement the test cancels
+/// itself. `RunOptions::unguarded` is test-only inside the core (issue #195).
+fn no_timeout() -> RunOptions {
+    RunOptions {
+        timeout: None,
+        row_limit: None,
+        safe_mode: false,
+        namespace: Namespace::Data,
+    }
 }
 
 fn rows_of(session: &Session) -> Vec<PropertyRow> {
@@ -178,7 +189,7 @@ fn a_cancelled_profile_ends_cancelled() {
     let endless = session.run(
         "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n",
         Default::default(),
-        RunOptions::unguarded(),
+        no_timeout(),
     );
     let pending = profile(&session, row, RunOptions::default());
     pending.cancel();
