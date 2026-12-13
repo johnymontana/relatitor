@@ -266,6 +266,8 @@ pub struct InspectorState {
     pub(super) many: VirtualListState,
     /// The property rows shown whole (long text, collections).
     pub(super) open_values: HashSet<String>,
+    /// The property rows of the node shown, made once per read (issue #242).
+    pub(super) cells: super::node::PropertyCells,
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
@@ -548,6 +550,10 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
         },
         _ => Details::Nothing,
     };
+    let mut cells = super::node::PropertyCells::default();
+    if let Details::Loading { node: Some(n), .. } = &details {
+        cells.sync(n);
+    }
     let session_options = db.session().map(options);
     let session_for = session_key(shell, id);
     let follows_live = session_for.is_some_and(|(_, kind)| kind == SessionKind::Live);
@@ -583,6 +589,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             rows: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             many: VirtualListState::fixed(many, px(ROW_HEIGHT)),
             open_values: HashSet::new(),
+            cells,
             node: node.clone(),
             relationship: relationship.clone(),
             more,
@@ -737,6 +744,7 @@ fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Con
         state.groups = groups_from(&details);
         state.page_error = None;
     }
+    state.cells.sync(&details.node);
     state.details = Details::Node(details);
     state.set_rows();
 }
@@ -763,6 +771,7 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         (Some(Some(details)), _) => {
             state.groups = groups_from(&details);
             state.set_rows();
+            state.cells.sync(&details.node);
             state.details = Details::Node(details);
         }
         (Some(None), _) => state.details = Details::NotFound,

@@ -104,6 +104,7 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
         )
         .child(super::node::properties(
             id,
+            super::node::PropertyCells::from_map(&rel.properties).cells(),
             &rel.properties,
             &state.open_values,
             &theme,
