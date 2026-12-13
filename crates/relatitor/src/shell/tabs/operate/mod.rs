@@ -14,7 +14,13 @@ mod backup;
 mod engine_settings;
 mod serve;
 
-use gpui::{AnyElement, Context, Focusable as _, Window, actions, div, prelude::*, px};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, Bounds, Context, Focusable as _, Pixels, ScrollHandle, Window, actions, div, point,
+    prelude::*, px,
+};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
 pub use backup::OperateTabs;
@@ -119,6 +125,94 @@ impl Shell {
     }
 }
 
+/// The root debug selectors of the Operate tab's panels, top to bottom: the
+/// names the start word `scroll:` takes on this tab (issue #392).
+pub(crate) const OPERATE_PANELS: [&str; 3] = ["serve-panel", "backup-panel", "limits-panel"];
+
+/// Where panel `name` is in [`OPERATE_PANELS`], in any case.
+pub(crate) fn operate_panel_index(name: &str) -> Option<usize> {
+    OPERATE_PANELS
+        .iter()
+        .position(|panel| panel.eq_ignore_ascii_case(name))
+}
+
+/// The Operate tab's scroll position, and where its panels were last drawn,
+/// so a debug run can scroll to one (issue #392). One for the tab, as the
+/// scroll position was before: it is not kept per database.
+#[derive(Default)]
+pub struct OperateScroll {
+    handle: ScrollHandle,
+    /// The panels' bounds on the last frame, top to bottom, as drawn there
+    /// (moved by the scroll position).
+    panels: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// How many frames have drawn the panels.
+    frames: Rc<Cell<u64>>,
+}
+
+impl OperateScroll {
+    /// Sets the scroll position so panel `index` is at the top, where the
+    /// first panel is when the tab is not scrolled; the end of the content
+    /// limits it, so a short last panel ends at the bottom. False if the
+    /// panels have not been drawn.
+    fn scroll_to(&self, index: usize) -> bool {
+        let panels = self.panels.borrow();
+        let (Some(first), Some(panel)) = (panels.first(), panels.get(index)) else {
+            return false;
+        };
+        // Both are moved by the same scroll position, so their distance
+        // does not depend on it.
+        let x = self.handle.offset().x;
+        self.handle.set_offset(point(x, first.top() - panel.top()));
+        true
+    }
+}
+
+impl Shell {
+    /// Debug aid for the start word `scroll:` (issue #392): scrolls the
+    /// Operate tab so panel `name`, one of [`OPERATE_PANELS`], is in view on
+    /// the next frame. An unknown name, or panels not drawn yet, is an error
+    /// in words that lists the panels.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn scroll_operate_to(
+        &mut self,
+        name: &str,
+        cx: &mut Context<Shell>,
+    ) -> Result<(), String> {
+        let index = operate_panel_index(name).ok_or_else(|| {
+            format!(
+                "the Operate tab has no panel named {name}; it has: {}",
+                OPERATE_PANELS.join(", ")
+            )
+        })?;
+        if !self.operate.scroll.scroll_to(index) {
+            return Err("the Operate tab has not drawn its panels".to_owned());
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// How many frames have drawn the Operate tab's panels, so a debug run
+    /// can wait for the next one.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn operate_frames(&self) -> u64 {
+        self.operate.scroll.frames.get()
+    }
+
+    /// Whether the Operate panels of database `id` that can change height
+    /// above the last one have their content: the Back up panel is made and
+    /// the Serve panel's look for the CLI is over. Makes them if not yet.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn operate_panels_settled(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Shell>,
+    ) -> bool {
+        backup::ensure(self, id, cx);
+        let serve = self.serve_cli_settled(id, cx);
+        serve && self.operate.get(id).is_some()
+    }
+}
+
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route().workspace().active() else {
         return super::not_built(DatabaseTab::Operate);
@@ -135,11 +229,14 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             });
         });
     }
+    let scroll = &shell.operate.scroll;
+    let (panels, frames) = (scroll.panels.clone(), scroll.frames.clone());
     div()
         .id("operate")
         .debug_selector(|| "operate".into())
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&scroll.handle)
         .child(
             div()
                 .flex()
@@ -147,6 +244,11 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .gap(px(16.))
                 .p(px(16.))
                 .max_w(px(960.))
+                // Where each panel is, for the start word `scroll:`.
+                .on_children_prepainted(move |bounds, _, _| {
+                    *panels.borrow_mut() = bounds;
+                    frames.set(frames.get().wrapping_add(1));
+                })
                 .child(serve::panel(shell, id, cx))
                 .child(backup::panel(shell, id, cx))
                 .child(engine_settings::panel(shell, id, window, cx)),

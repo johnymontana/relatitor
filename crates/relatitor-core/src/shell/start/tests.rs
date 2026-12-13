@@ -509,6 +509,56 @@ fn backup_takes_the_rest_of_its_word_as_the_path() {
 }
 
 #[test]
+fn scroll_names_a_panel_in_lower_case_and_prints_as_it_reads() {
+    assert_eq!(
+        words("scroll:limits-panel"),
+        vec![StartWord::Scroll("limits-panel".to_owned())]
+    );
+    assert_eq!(
+        words("SCROLL: Limits-Panel "),
+        vec![StartWord::Scroll("limits-panel".to_owned())]
+    );
+    // The parser does not know the panels: any name reads, and the app
+    // skips one its tab does not have.
+    assert_eq!(
+        words("scroll:nope"),
+        vec![StartWord::Scroll("nope".to_owned())]
+    );
+    assert_eq!(
+        words("scroll:limits-panel,operate"),
+        vec![
+            StartWord::Scroll("limits-panel".to_owned()),
+            StartWord::Tab(DatabaseTab::Operate),
+        ]
+    );
+    assert_eq!(
+        words("open:/tmp/review/basic,operate,scroll:limits-panel,wait:1"),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/review/basic")),
+            StartWord::Tab(DatabaseTab::Operate),
+            StartWord::Scroll("limits-panel".to_owned()),
+            StartWord::Wait(Duration::from_secs(1)),
+        ]
+    );
+    let bad = errors("scroll:,scroll: ,scroll");
+    let read: Vec<(&str, &str)> = bad
+        .iter()
+        .map(|e| (e.word.as_str(), e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("scroll:", "the panel is empty"),
+            ("scroll:", "the panel is empty"),
+            ("scroll", "not a start word"),
+        ]
+    );
+    let word = StartWord::Scroll("backup-panel".to_owned());
+    assert_eq!(word.to_string(), "scroll:backup-panel");
+    assert_eq!(words(&word.to_string()), vec![word]);
+}
+
+#[test]
 fn serve_words_set_ports_start_and_stop() {
     use crate::serve::{ServeMode, Surface};
     assert_eq!(

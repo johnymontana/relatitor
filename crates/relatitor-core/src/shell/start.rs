@@ -108,6 +108,10 @@ pub enum StartWord {
     Theme(ThemeChoice),
     /// `wait:<seconds>`: waits, up to [`MAX_START_WAIT`]; decimals allowed.
     Wait(Duration),
+    /// `scroll:<panel>`: scrolls the tab showing until that panel is in view
+    /// (issue #392). The panel names are the app's; the parser only rejects
+    /// an empty one, and keeps the name in lower case.
+    Scroll(String),
     /// `backup:<path>`: shows the Operate tab of the database showing and
     /// backs it up to the path, as its Back up button does, then waits for the
     /// copy to end (issue #56). The rest of the word is the path.
@@ -351,6 +355,8 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             _ => Err("the theme is not dark, light or auto".to_owned()),
         },
         "wait" => parse_wait(value).map(StartWord::Wait),
+        "scroll" => non_empty(value, "the panel is empty")
+            .map(|p| StartWord::Scroll(p.to_ascii_lowercase())),
         "layout" => match value.to_ascii_lowercase().as_str() {
             "force" => Ok(StartWord::Layout(StartLayout::Force)),
             "hierarchy" => Ok(StartWord::Layout(StartLayout::Hierarchy)),
@@ -526,6 +532,7 @@ impl fmt::Display for StartWord {
                 write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())
             }
             Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
+            Self::Scroll(panel) => write!(f, "scroll:{panel}"),
             Self::Backup(path) => write!(f, "backup:{}", path.display()),
             Self::ServePort { surface, port } => write!(f, "serve:{}:{port}", surface.word()),
             Self::ServeStart(ServeMode::ReadOnly) => f.write_str("serve-start"),

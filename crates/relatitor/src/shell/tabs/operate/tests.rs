@@ -642,3 +642,72 @@ fn a_locked_source_is_told_in_words_with_its_path() {
     let words = failure_words(&CloneError::Target(TargetCheck::Exists));
     assert!(words.contains("never overwrites"), "{words}");
 }
+
+#[test]
+fn the_scroll_word_names_the_panels_top_to_bottom() {
+    use super::{OPERATE_PANELS, operate_panel_index};
+    assert_eq!(operate_panel_index("serve-panel"), Some(0));
+    assert_eq!(operate_panel_index("backup-panel"), Some(1));
+    assert_eq!(operate_panel_index("limits-panel"), Some(2));
+    assert_eq!(operate_panel_index("Limits-Panel"), Some(2));
+    assert_eq!(operate_panel_index("nope"), None);
+    assert_eq!(operate_panel_index(""), None);
+    assert_eq!(OPERATE_PANELS.len(), 3);
+}
+
+/// Issue #392: the start word `scroll:` brings the Limits and durability
+/// panel into a window too short to show it, and refuses a name the tab
+/// does not have, listing those it has.
+#[gpui::test]
+fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        cx.simulate_resize(size(px(1600.), px(500.)));
+        let id = open_operate(&shell, &store, cx);
+        settle(&shell, cx, "the panels' content", move |s, _| {
+            s.operate.get(id).is_some()
+                && s.serve.get(id).is_some()
+                && s.serve.cli != super::serve::CliState::Checking
+        });
+        settle(&shell, cx, "the settings read", settings_read(id));
+        redraw(&shell, cx);
+        let view = cx.debug_bounds("operate").expect("the tab is drawn");
+        let in_view = |cx: &mut VisualTestContext| {
+            let panel = cx.debug_bounds("limits-panel").expect("the panel is drawn");
+            panel.top() >= view.top() && panel.top() < view.bottom()
+        };
+        assert!(!in_view(cx), "the panel starts below the fold");
+
+        let refused = shell.update(cx, |s, cx| s.scroll_to_panel("nope", cx));
+        let why = refused.expect_err("an unknown panel is refused");
+        assert!(why.contains("no panel named nope"), "{why}");
+        assert!(
+            why.contains("serve-panel, backup-panel, limits-panel"),
+            "{why}"
+        );
+
+        shell
+            .update(cx, |s, cx| s.scroll_to_panel("limits-panel", cx))
+            .expect("the Operate tab has the panel");
+        redraw(&shell, cx);
+        assert!(in_view(cx), "the panel is in view after the scroll");
+
+        shell
+            .update(cx, |s, cx| s.scroll_to_panel("serve-panel", cx))
+            .expect("the Operate tab has the panel");
+        redraw(&shell, cx);
+        let serve = cx.debug_bounds("serve-panel").expect("the panel is drawn");
+        assert!(serve.top() >= view.top(), "back at the top");
+        assert!(!in_view(cx), "the Limits panel is below the fold again");
+
+        // Another tab has no panels to scroll to.
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+        let why = shell
+            .update(cx, |s, cx| s.scroll_to_panel("limits-panel", cx))
+            .expect_err("the Query tab has no panels");
+        assert!(why.contains("the Query tab has no panel"), "{why}");
+    }
+}
