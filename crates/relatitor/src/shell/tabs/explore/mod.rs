@@ -493,10 +493,7 @@ impl Shell {
         };
         match frame.lens {
             Lens::Graph => {
-                relatitor_core::explore::graph::graph_query(filter)
-                    .ok()
-                    .as_ref()
-                    == tab.graph.ran_for()
+                tab.graph.query_for(filter).ok().as_ref() == tab.graph.ran_for()
                     && !tab.graph.is_busy(cx)
             }
             Lens::Table => tab.table.read_for(filter) && !tab.table.is_busy(cx),

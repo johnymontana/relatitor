@@ -14,10 +14,10 @@
 //! search is ever running or queued on the session. Closing the palette
 //! drops the timer and the runner, which cancels a running search.
 //!
-//! Choosing a hit selects the node through the database's selection
-//! ([`Shell::open_search_hit`]), so the inspector shows it and the Query graph
-//! marks it when it holds the node. A row under each label pins the search as
-//! the text filter of the Explore tab, through the core's frame.
+//! Choosing a hit opens its node on the Explore tab's Graph lens, selected,
+//! so the inspector shows it ([`Shell::open_search_hit`], issue #420). A row
+//! under each label pins the search as the text filter of the Explore tab,
+//! through the core's frame.
 
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use relatitor_core::search::{
     self, FALLBACK_HITS, HITS_PER_INDEX, SEARCH_MIN_CHARS, SearchOutcome, SearchPlan,
 };
 use relatitor_core::session::RunOptions;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState, Selected};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState};
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -488,25 +488,19 @@ impl Shell {
         rows
     }
 
-    /// Opens a hit of the palette's search: shows database `id` and selects
-    /// node `node`, so the inspector shows it and the Query graph marks it
-    /// when it holds the node.
-    ///
-    /// The seam for the Explore tab's Graph lens (#337): opening the node
-    /// there is not connected yet; today this only selects it.
+    /// Opens a hit of the palette's search: node `node`, listed under
+    /// `label`, shows on the Explore tab's Graph lens of database `id`,
+    /// selected, so the inspector shows it (issue #420). The filter's label
+    /// becomes `label`, and the node is added to the sample when the sample
+    /// does not hold it ([`Shell::show_node_on_graph_lens`]).
     pub(crate) fn open_search_hit(
         &mut self,
         id: DatabaseId,
         node: &str,
-        _label: &str,
+        label: &str,
         cx: &mut Context<Self>,
     ) {
-        self.activate_database(id, cx);
-        let node = node.to_owned();
-        self.navigate(cx, move |route| {
-            route.show_database();
-            route.select(Some(Selected::Node(node)));
-        });
+        self.show_node_on_graph_lens(id, node, label, cx);
     }
 
     /// Pins a search as the Explore tab's text filter on `label` of database

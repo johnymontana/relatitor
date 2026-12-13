@@ -162,6 +162,7 @@ fn a_sample_holds_its_nodes_and_only_the_relationships_among_them() {
     let query = LensQuery {
         rows: compile(&filter, &Output::Nodes { limit: 10 }).unwrap(),
         count: compile(&filter, &Output::Count).ok(),
+        include: None,
     };
     let sample = sample_graph(&session, query, options).wait().unwrap();
     assert_eq!(sample.shown(), 10);
@@ -193,6 +194,7 @@ fn pages_do_not_overlap_and_the_total_is_right() {
         let query = LensQuery {
             rows: compile(&filter, &Output::Page { skip, limit: 12 }).unwrap(),
             count: compile(&filter, &Output::Count).ok(),
+            include: None,
         };
         table_page(&session, query, options).wait().unwrap()
     };
@@ -295,4 +297,161 @@ fn a_page_shows_as_a_node_and_a_typed_column_per_property() {
         Value::Null,
         "a property a node lacks is null"
     );
+}
+
+/// Reads the sample of `query` as `sample_graph` does, and every statement
+/// the job sent.
+fn sample_and_log(
+    session: &Session,
+    query: LensQuery,
+) -> (GraphSample, Vec<crate::explore::Statement>) {
+    let options = RunOptions::background(session.safe_mode());
+    session
+        .submit(move |engine, cancel| {
+            let mut runner = crate::explore::Runner::new(engine, &options, cancel);
+            let sample = read_sample(&mut runner, &query)?;
+            Ok((sample, runner.into_log()))
+        })
+        .wait()
+        .unwrap()
+}
+
+/// The id of the `Thing` whose `i` is `i`, read with a parameter.
+fn thing_id(session: &Session, i: i64) -> i64 {
+    let mut params = Params::new();
+    params.insert("i".into(), Value::Integer(i));
+    let rows = session
+        .run(
+            "MATCH (n:Thing) WHERE n.i = $i RETURN n LIMIT 1",
+            params,
+            RunOptions::background(session.safe_mode()),
+        )
+        .wait()
+        .unwrap();
+    node_ids(&rows)[0]
+}
+
+#[test]
+fn the_node_by_id_statement_takes_the_id_as_a_parameter() {
+    assert!(NODE_BY_ID.contains("id(n) = $id"));
+    assert!(NODE_BY_ID.ends_with("LIMIT 1"));
+    let compiled = node_by_id(9_007_199_254_740_993);
+    assert_eq!(compiled.statement, NODE_BY_ID);
+    assert!(!compiled.statement.contains("9007199254740993"));
+    assert_eq!(
+        compiled.params.get("id"),
+        Some(&Value::Integer(9_007_199_254_740_993))
+    );
+    assert_eq!(compiled.params.len(), 1);
+    assert_eq!(compiled.second_step, None);
+
+    // With no node to include, the query is the Graph lens's own.
+    let filter = Filter::label("Thing");
+    assert_eq!(
+        graph_query_with(&filter, None).unwrap(),
+        graph_query(&filter).unwrap()
+    );
+    assert_eq!(graph_query(&filter).unwrap().include, None);
+    assert_eq!(table_query(&filter, 0).unwrap().include, None);
+    let with = graph_query_with(&filter, Some(7)).unwrap();
+    assert_eq!(with.include, Some(node_by_id(7)));
+    assert_eq!(with.rows, graph_query(&filter).unwrap().rows);
+    assert_ne!(with, graph_query(&filter).unwrap());
+    assert_eq!(
+        graph_query_with(&Filter::label(""), Some(7)),
+        Err(FilterError::NoLabel)
+    );
+}
+
+#[test]
+fn a_node_outside_the_sample_is_read_by_its_id_and_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = chain_store(dir.path());
+    let filter = Filter::label("Thing");
+    let small = |include: Option<i64>| LensQuery {
+        rows: compile(&filter, &Output::Nodes { limit: 10 }).unwrap(),
+        count: compile(&filter, &Output::Count).ok(),
+        include: include.map(node_by_id),
+    };
+
+    // With no include, nothing changes: three statements, no NODE_BY_ID.
+    let (plain, log) = sample_and_log(&session, small(None));
+    assert_eq!(plain.shown(), 10);
+    assert!(!plain.added);
+    assert_eq!(log.len(), 3);
+    assert!(log.iter().all(|s| s.text != NODE_BY_ID));
+    let sampled: BTreeSet<i64> = node_ids(&plain.nodes).into_iter().collect();
+
+    // A node outside the sample: read by its id, a parameter, and added.
+    let outside = (0..30)
+        .map(|i| thing_id(&session, i))
+        .find(|id| !sampled.contains(id))
+        .expect("a Thing outside a sample of 10");
+    let (sample, log) = sample_and_log(&session, small(Some(outside)));
+    assert!(sample.added);
+    assert_eq!(sample.shown(), 11);
+    assert_eq!(sample.sampled(), 10);
+    assert_eq!(sample.total, Some(30));
+    assert!(node_ids(&sample.nodes).contains(&outside));
+    let by_id: Vec<_> = log.iter().filter(|s| s.text == NODE_BY_ID).collect();
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].params.get("id"), Some(&Value::Integer(outside)));
+    assert_eq!(by_id[0].params.len(), 1);
+    // The relationships are read among every node, the added one too.
+    let rels = &log.iter().find(|s| s.text == RELS_AMONG).unwrap().params;
+    match rels.get("ids") {
+        Some(Value::List(ids)) => assert!(ids.contains(&Value::Integer(outside))),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        include_words(sample.sampled(), sample.total, sample.added).as_deref(),
+        Some("10 of 30 nodes and the node you chose")
+    );
+
+    // A node the sample holds: no NODE_BY_ID, nothing added.
+    let inside = *sampled.iter().next().unwrap();
+    let (sample, log) = sample_and_log(&session, small(Some(inside)));
+    assert!(!sample.added);
+    assert_eq!(sample.shown(), 10);
+    assert!(log.iter().all(|s| s.text != NODE_BY_ID));
+
+    // A node that is not there: asked for, nothing added.
+    let (sample, log) = sample_and_log(&session, small(Some(i64::MAX)));
+    assert!(!sample.added);
+    assert_eq!(sample.shown(), 10);
+    assert_eq!(log.iter().filter(|s| s.text == NODE_BY_ID).count(), 1);
+
+    // The job sample_graph runs reads the same.
+    let sample = sample_graph(
+        &session,
+        small(Some(outside)),
+        RunOptions::background(session.safe_mode()),
+    )
+    .wait()
+    .unwrap();
+    assert!(sample.added);
+    assert_eq!(sample.nodes.query_kind, QueryKind::Read);
+}
+
+#[test]
+fn the_include_words_say_a_node_was_added() {
+    assert_eq!(
+        include_words(1_000, Some(3_965), false).as_deref(),
+        Some("1,000 of 3,965 nodes")
+    );
+    assert_eq!(include_words(12, Some(12), false), None);
+    assert_eq!(include_words(12, None, false), None);
+    assert_eq!(
+        include_words(1_000, Some(3_965), true).as_deref(),
+        Some("1,000 of 3,965 nodes and the node you chose")
+    );
+    assert_eq!(
+        include_words(12, Some(12), true).as_deref(),
+        Some("all 12 nodes and the node you chose")
+    );
+    // Never framed as protection (ADR-0048).
+    let words = include_words(12, Some(12), true).unwrap();
+    for word in ["protect", "safe", "limit"] {
+        assert!(!words.contains(word), "{word}");
+    }
 }

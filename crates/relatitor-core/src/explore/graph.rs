@@ -19,6 +19,12 @@
 //!
 //! A cap is said in words ([`cap_words`], [`page_words`]), never as
 //! protection: the statement timeout bounds the work (ADR-0048).
+//!
+//! A node chosen elsewhere, a search hit of the palette (issue #420), can be
+//! asked to be in the Graph lens's sample ([`graph_query_with`]): when the
+//! sample does not hold it, the job reads it by its id ([`NODE_BY_ID`], the id
+//! a parameter) and adds it, and the relationships among the nodes then
+//! include it. The cap words say so ([`include_words`]).
 
 use super::Runner;
 use super::filter::{CompiledFilter, Filter, FilterError, Output, compile};
@@ -43,18 +49,46 @@ pub const TABLE_PAGE: usize = EXPLORE_NODE_LIMIT;
 pub const RELS_AMONG: &str = "MATCH (a)-[r]->(b) WHERE id(a) IN $ids AND id(b) IN $ids \
                               RETURN r LIMIT $limit";
 
+/// The node whose engine id is `$id`, at most one row (column `n`).
+pub const NODE_BY_ID: &str = "MATCH (n) WHERE id(n) = $id RETURN n LIMIT 1";
+
+/// The words the cap line adds when the node chosen was not in the sample
+/// and was added to it.
+pub const INCLUDED_WORDS: &str = "and the node you chose";
+
 /// The statements a lens runs: its rows, and the count of every node that
 /// matches. The count is `None` when the filter cannot be counted in the
 /// engine (a polygon, which the engine reads as its bounding box).
+/// `include` is a node that must be in the Graph lens's sample, read when
+/// the rows do not hold it ([`node_by_id`]); the Table lens has none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensQuery {
     pub rows: CompiledFilter,
     pub count: Option<CompiledFilter>,
+    pub include: Option<CompiledFilter>,
+}
+
+/// [`NODE_BY_ID`] for the node `id`, the id a parameter, never text.
+pub fn node_by_id(id: i64) -> CompiledFilter {
+    let mut params = Params::new();
+    params.insert("id".into(), Value::Integer(id));
+    CompiledFilter {
+        statement: NODE_BY_ID.to_owned(),
+        params,
+        second_step: None,
+    }
 }
 
 /// The Graph lens's query for `filter`: at most [`GRAPH_SAMPLE`] nodes, and
 /// the count.
 pub fn graph_query(filter: &Filter) -> Result<LensQuery, FilterError> {
+    graph_query_with(filter, None)
+}
+
+/// The Graph lens's query for `filter`, with the node `include` in the
+/// sample when it is given: at most [`GRAPH_SAMPLE`] nodes, that node if the
+/// sample does not hold it, and the count.
+pub fn graph_query_with(filter: &Filter, include: Option<i64>) -> Result<LensQuery, FilterError> {
     Ok(LensQuery {
         rows: compile(
             filter,
@@ -63,6 +97,7 @@ pub fn graph_query(filter: &Filter) -> Result<LensQuery, FilterError> {
             },
         )?,
         count: compile(filter, &Output::Count).ok(),
+        include: include.map(node_by_id),
     })
 }
 
@@ -78,22 +113,32 @@ pub fn table_query(filter: &Filter, skip: usize) -> Result<LensQuery, FilterErro
             },
         )?,
         count: compile(filter, &Output::Count).ok(),
+        include: None,
     })
 }
 
 /// What the Graph lens read: the sampled nodes (column `n`), the
 /// relationships among them (column `r`), and how many nodes match in all.
+/// `added` says the node the query asked to include was not among the
+/// sampled rows, and was read and appended to `nodes`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphSample {
     pub nodes: ResultSet,
     pub relationships: ResultSet,
     pub total: Option<u64>,
+    pub added: bool,
 }
 
 impl GraphSample {
-    /// How many nodes were read.
+    /// How many nodes were read, the added one included.
     pub fn shown(&self) -> usize {
         self.nodes.rows.len()
+    }
+
+    /// How many of them the filter's sample gave: the added node not
+    /// counted.
+    pub fn sampled(&self) -> usize {
+        self.shown() - usize::from(self.added)
     }
 }
 
@@ -125,8 +170,9 @@ pub fn rels_among_params(nodes: &ResultSet, limit: usize) -> Params {
     params
 }
 
-/// Reads the Graph lens's sample: the nodes, the relationships among them,
-/// then the count. One job on the session's thread; returns at once.
+/// Reads the Graph lens's sample: the nodes, the node to include when they
+/// do not hold it, the relationships among them, then the count. One job on
+/// the session's thread; returns at once.
 pub fn sample_graph(
     session: &Session,
     query: LensQuery,
@@ -135,14 +181,50 @@ pub fn sample_graph(
     let options = options.as_background();
     session.submit(move |engine, cancel| {
         let mut runner = Runner::new(engine, &options, cancel);
-        let nodes = runner.run(&query.rows.statement, query.rows.params.clone())?;
-        let relationships = runner.run(RELS_AMONG, rels_among_params(&nodes, GRAPH_REL_LIMIT))?;
-        let total = count_of(&mut runner, query.count.as_ref())?;
-        Ok(GraphSample {
-            nodes,
-            relationships,
-            total,
-        })
+        read_sample(&mut runner, &query)
+    })
+}
+
+/// Whether a node cell of `nodes` is the node `id`.
+fn holds_node(nodes: &ResultSet, id: i64) -> bool {
+    nodes
+        .rows
+        .iter()
+        .flatten()
+        .any(|value| matches!(value, Value::Node(node) if node.id == id))
+}
+
+/// The engine id [`node_by_id`] put in `include`'s parameters.
+fn include_id(include: &CompiledFilter) -> Option<i64> {
+    match include.params.get("id") {
+        Some(Value::Integer(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The statements of [`sample_graph`], on `runner`.
+pub(crate) fn read_sample(
+    runner: &mut Runner<'_>,
+    query: &LensQuery,
+) -> Result<GraphSample, SessionError> {
+    let mut nodes = runner.run(&query.rows.statement, query.rows.params.clone())?;
+    let mut added = false;
+    if let Some(include) = &query.include
+        && include_id(include).is_some_and(|id| !holds_node(&nodes, id))
+    {
+        let found = runner.run(&include.statement, include.params.clone())?;
+        if let Some(row) = found.rows.into_iter().next() {
+            nodes.rows.push(row);
+            added = true;
+        }
+    }
+    let relationships = runner.run(RELS_AMONG, rels_among_params(&nodes, GRAPH_REL_LIMIT))?;
+    let total = count_of(runner, query.count.as_ref())?;
+    Ok(GraphSample {
+        nodes,
+        relationships,
+        total,
+        added,
     })
 }
 
@@ -184,6 +266,19 @@ pub fn cap_words(shown: usize, total: Option<u64>) -> Option<String> {
         group_thousands(shown),
         group_thousands(usize::try_from(total).unwrap_or(usize::MAX))
     ))
+}
+
+/// The Graph lens's node words when the sample was cut or a node was added:
+/// "1,000 of 3,965 nodes", "1,000 of 3,965 nodes and the node you chose",
+/// "all 12 nodes and the node you chose". `shown` counts the sampled nodes
+/// only. `None` when nothing was cut and nothing added.
+pub fn include_words(shown: usize, total: Option<u64>, added: bool) -> Option<String> {
+    let cut = cap_words(shown, total);
+    if !added {
+        return cut.map(|words| format!("{words} nodes"));
+    }
+    let nodes = cut.unwrap_or_else(|| format!("all {}", group_thousands(shown)));
+    Some(format!("{nodes} nodes {INCLUDED_WORDS}"))
 }
 
 /// The Table lens's place in the rows: "1–1,000 of 3,965" for the first
