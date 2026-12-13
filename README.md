@@ -4,6 +4,10 @@ A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open
 
 Relatitor opens databases read-only until you choose to edit, and edit mode is not built yet. The one way it lets anything write is serving a database read-write, after a confirmation, for the clients of that server.
 
+![Relatitor in the dark theme with the New York Times articles database open: the Query tab with a graph of six heat-pump articles and their topics, places, organisations and list snapshots, the labels and relationship types in the sidebar, and the selected article's typed properties in the inspector](docs/screenshots/inspector-node.png)
+
+The pictures in this README were taken on a real database, the New York Times popular-articles store (about 650 MB, 128,980 nodes). [`docs/tour.md`](docs/tour.md) has the full set, with a caption each and how they were made.
+
 ## Status
 
 **Version 0.1.0, an alpha for macOS on Apple silicon.** The app is verified on macOS only. Windows and Linux build and pass the tests in CI, and the app has never been run on them. The web build is not started.
@@ -15,15 +19,33 @@ M0 Foundations and M1 One database, read-only are built. M2 Lenses and operate i
 - **Shell.** One window with a title bar, rail, database header, tabs, side panels and a status bar with the engine version. Several databases open at once, each with its own tabs and graph surface. Dark and light themes. Window position and panel sizes are kept between runs.
 - **Opening.** A Relate database opens read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line, or from the recents on the home screen. A directory store can follow its writer live instead.
 - **Overview.** Headline counts, labels and relationship types with counts, indexes, constraints, findings with the query that shows their evidence, and a graph of the schema.
+
+  ![The Overview tab: headline counts, the schema graph of the seven labels, and the labels with counts beside the findings and indexes](docs/screenshots/overview-counts-schema.png)
 - **Schema.** Every property of every label and relationship type, with a profile of any one on request.
+
+  ![The Schema tab in the light theme, filtered to Article, with the profile of the section property](docs/screenshots/schema-profile.png)
 - **Query.** A Cypher editor with highlighting and completion from the schema. Run, Explain and Profile under visible guardrails: a timeout that is always on, safe mode and a row limit. Parameters by type. Results as a graph, a table, a plan or raw JSON. History per database, pinned results, saved queries, and a library of queries shared by every database.
+
+  ![The Query tab with a profiled statement in the Plan view: operators with estimates, rows, database hits and time](docs/screenshots/query-plan.png)
 - **Inspector.** The selected node, relationship, label or type, with typed values, vector pictures, neighbours, copy actions, and Find similar through a vector index.
+
+  ![Find similar on an article: ten neighbours through the article_embedding vector index, each with a picture of its vector and a score](docs/screenshots/inspector-find-similar.png)
 - **Explore.** A row of lenses over one shared filter (a label, text and equals conditions, a date range, an area). The Graph and Table lenses show a label's nodes. The Time lens draws a year heatmap, months, weekdays and thin periods, with a date picker shaded by the data. The Map lens draws points on a built-in Natural Earth basemap, searches by box or circle, and draws lines between places. Show Cypher shows the statement each lens runs.
+
+  ![The Time lens on Article.published for 2024: a year heatmap by day, the thin-period callout, counts by weekday and the date picker shaded by the data](docs/screenshots/time-heatmap.png)
+
+  ![The Map lens: places on the Natural Earth basemap sized by degree, with curved lines between places named by the same articles](docs/screenshots/map-lines.png)
 - **Search.** ⌘K opens a command palette of every action, database, recent, label and saved query, and searches the nodes of the database showing.
+
+  ![The command palette searching for climate: Article hits from the fulltext index, each with a snippet and a score](docs/screenshots/palette-node-search.png)
 - **Operate.** Serve the database over Bolt, HTTP and MCP on 127.0.0.1 with the installed `relate` CLI. Back up and convert to a new path, directory or `.rl` file, in Parquet, JSON or Markdown. The engine settings, read-only.
+
+  ![The Serve panel serving the database read-only over HTTP and MCP on 127.0.0.1, with the command, a masked credential, the status and the log](docs/screenshots/operate-serve.png)
 - **Settings and diagnostics.** About shows the app, engine and NVL versions and the commit a build came from. Notices and panics are kept in a log file in the settings folder.
 
-[`AGENTS.md`](AGENTS.md), "What the app does today", has the full list with issue numbers.
+  ![Settings in the light theme: theme, history, About with the app, engine and NVL versions and the build, credits and the log file](docs/screenshots/settings-about.png)
+
+[`AGENTS.md`](AGENTS.md), "What the app does today", has the full list with issue numbers. [`docs/tour.md`](docs/tour.md) shows every built area in pictures.
 
 ## Getting a build
 
@@ -78,6 +100,7 @@ See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository, for coding agents and people |
 | [`docs/architecture.md`](docs/architecture.md) | Crates, layers, the graph bridge, the Ask loop |
 | [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |
+| [`docs/tour.md`](docs/tour.md) | The app in pictures, area by area, on a real database, and how the pictures were made |
 | [`docs/release.md`](docs/release.md) | How the macOS bundle is built and released, and how to test an alpha |
 | [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
 | [`design/relatitor-design-brief/`](design/relatitor-design-brief/index.html) | The illustrated design brief: one HTML page with mockups of every screen in both themes. Download it and open it in a browser |
