@@ -2,12 +2,15 @@
 // layout settles, again if the timer fitted before that, on the first nonzero size if
 // it was hidden, and never on an ordinary resize. A layout switch and Re-run layout fit
 // again in the same way (issue #314). A viewport Rust sends takes the fit's place
-// (issue #165).
+// (issue #165). A fit zooms in on a small graph as far as it still fits whole, up to
+// NVL's natural size (issue #315).
 //
 //   npm test
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { armFit, armsFit, fitOrRestore, fitPlan, viewportOnArrival } from '../src/fit_plan.js'
+import {
+  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitOrRestore, fitPlan, fitZoom, viewportOnArrival,
+} from '../src/fit_plan.js'
 
 const SIZE = { width: 800, height: 600 }
 
@@ -266,4 +269,93 @@ test('a moment that does nothing keeps the viewport only while a fit is pending'
   assert.deepEqual(fitOrRestore({ plan: { fit: false, pending: true }, viewport: VIEW }), { action: 'none', viewport: VIEW })
   assert.deepEqual(fitOrRestore({ plan: { fit: false, pending: false }, viewport: VIEW }), { action: 'none', viewport: null })
   assert.deepEqual(fitOrRestore({ plan: { fit: true, pending: false }, viewport: null }), { action: 'fit', viewport: null })
+})
+
+// ---- how far a fit zooms (issue #315) ------------------------------------------------
+
+// Where NVL draws the bounds, radius included, in CSS pixels from the container's
+// top left: centre ((x - pan) * zoom / ratio + size / 2), radius size * zoom.
+function onScreen({ bounds, radius, width, height, pixelRatio = 1 }, view) {
+  const x = (v) => (v - view.panX) * view.zoom / pixelRatio + width / 2
+  const y = (v) => (v - view.panY) * view.zoom / pixelRatio + height / 2
+  const r = radius * view.zoom
+  return { left: x(bounds.minX) - r, right: x(bounds.maxX) + r, top: y(bounds.minY) - r, bottom: y(bounds.maxY) + r }
+}
+
+test('a small graph in a large view zooms in to the cap', () => {
+  const view = fitZoom({ bounds: { minX: -100, minY: -80, maxX: 100, maxY: 80 }, radius: 25, width: 1200, height: 800, pixelRatio: 2, current: 0.4 })
+  assert.equal(view.zoom, FIT_MAX_ZOOM)
+  assert.deepEqual([view.panX, view.panY], [0, 0])
+})
+
+test('the zoom-in shows captions where NVL needs 15.6 px of radius', () => {
+  // NVL draws a caption once size * zoom is at least about 15.6.
+  const view = fitZoom({ bounds: { minX: 0, minY: 0, maxX: 300, maxY: 200 }, radius: 25, width: 1000, height: 700, pixelRatio: 2, current: 0.45 })
+  assert.ok(25 * view.zoom >= 15.6, `zoom ${view.zoom}`)
+})
+
+test('a graph that only just fits keeps NVL\'s zoom: the fit never zooms out', () => {
+  // The 13-node result of the hand check: NVL fitted it at 0.434 in a 369 px tall view.
+  const bounds = { minX: -700, minY: -700, maxX: 700, maxY: 700 }
+  const view = fitZoom({ bounds, radius: 25, width: 700, height: 369, pixelRatio: 2, current: 0.434 })
+  assert.equal(view.zoom, 0.434)
+  const free = fitZoom({ bounds, radius: 25, width: 700, height: 369, pixelRatio: 2 })
+  assert.ok(free.zoom < 0.434, 'this graph has no room to zoom in')
+})
+
+test('every node, radius included, stays inside the margin', () => {
+  // A seeded generator, so a failure repeats.
+  let seed = 315
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  for (let i = 0; i < 2000; i++) {
+    const cx = (rand() - 0.5) * 5000, cy = (rand() - 0.5) * 5000
+    const w = rand() < 0.1 ? 0 : rand() * 4000, h = rand() < 0.1 ? 0 : rand() * 4000
+    const state = {
+      bounds: { minX: cx - w / 2, minY: cy - h / 2, maxX: cx + w / 2, maxY: cy + h / 2 },
+      radius: 20 + rand() * 40,
+      width: 200 + rand() * 1800,
+      height: 200 + rand() * 1200,
+      pixelRatio: [1, 1.5, 2, 3][Math.floor(rand() * 4)],
+    }
+    const view = fitZoom(state)
+    assert.ok(view && view.zoom > 0 && view.zoom <= FIT_MAX_ZOOM, `zoom ${view?.zoom}`)
+    const s = onScreen(state, view)
+    const eps = 1e-6
+    assert.ok(s.left >= FIT_MARGIN - eps && s.top >= FIT_MARGIN - eps, JSON.stringify({ state, view, s }))
+    assert.ok(s.right <= state.width - FIT_MARGIN + eps && s.bottom <= state.height - FIT_MARGIN + eps, JSON.stringify({ state, view, s }))
+  }
+})
+
+test('the cap holds, for one node and for a point', () => {
+  const one = fitZoom({ bounds: { minX: 5, minY: 5, maxX: 5, maxY: 5 }, radius: 25, width: 800, height: 600 })
+  assert.equal(one.zoom, FIT_MAX_ZOOM)
+  const point = fitZoom({ bounds: { minX: 5, minY: 5, maxX: 5, maxY: 5 }, radius: 0, width: 800, height: 600 })
+  assert.equal(point.zoom, FIT_MAX_ZOOM)
+  assert.equal(fitZoom({ bounds: { minX: 0, minY: 0, maxX: 10, maxY: 10 }, radius: 1, width: 800, height: 600, maxZoom: 3 }).zoom, 3)
+})
+
+test('a zero container, no room inside the margin, or no nodes gives null', () => {
+  const bounds = { minX: 0, minY: 0, maxX: 100, maxY: 100 }
+  assert.equal(fitZoom({ bounds, radius: 25, width: 0, height: 0 }), null)
+  assert.equal(fitZoom({ bounds, radius: 25, width: 800, height: 0 }), null)
+  assert.equal(fitZoom({ bounds, radius: 25, width: NaN, height: 600 }), null)
+  assert.equal(fitZoom({ bounds, radius: 25, width: 2 * FIT_MARGIN, height: 600 }), null)
+  assert.equal(fitZoom({ bounds: null, radius: 25, width: 800, height: 600 }), null)
+})
+
+test('the bounds leave out positions that are not numbers yet', () => {
+  assert.equal(fitBounds([]), null)
+  assert.equal(fitBounds([{ x: NaN, y: 1 }, { x: undefined, y: 2 }]), null)
+  assert.deepEqual(fitBounds([{ x: 3, y: -1 }, { x: NaN, y: 9 }, { x: -2, y: 4 }]), { minX: -2, minY: -1, maxX: 3, maxY: 4 })
+})
+
+test('a viewport Rust sent still wins over the fit, with no zoom-in', () => {
+  // The zoom-in belongs to the fit action only; a restore shows the viewport as sent.
+  const step = fitOrRestore({ plan: { fit: true, pending: false }, viewport: VIEW })
+  assert.equal(step.action, 'restore')
+  assert.deepEqual(VIEW, { zoom: 2.5, panX: -40, panY: 12 })
+  const small = { zoom: 0.2, panX: 0, panY: 0 }
+  assert.equal(fitOrRestore({ plan: { fit: true, pending: true }, viewport: small }).action, 'restore')
+  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
+  assert.deepEqual(run.did, ['restore@layoutDone'])
 })

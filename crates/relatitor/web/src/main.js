@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { armFit, fitOrRestore, fitPlan, viewportOnArrival } from './fit_plan.js'
+import { armFit, fitBounds, fitOrRestore, fitPlan, fitZoom, viewportOnArrival } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -312,9 +312,20 @@ new ResizeObserver(() => {
 // ---- fit -----------------------------------------------------------------------
 // A fit always shows every node it is given (issue #266). NVL draws captions only past
 // about 15.6 px of node radius, so a fitted graph of many nodes shows none until the
-// person zooms in.
+// person zooms in. A small graph is zoomed in as far as it still fits whole, up to
+// NVL's natural size (issue #315): `fitZoom` gives the fit its lowest zoom, and NVL
+// zooms to the larger of that and its own fit, in the same animation.
 function fitNodes(ids) {
-  nvl.fit(ids)
+  const set = new Set(ids)
+  const radius = ids.reduce((r, id) => Math.max(r, nodes.get(id)?.size ?? nvl.getNodeById(id)?.size ?? 25), 0)
+  const view = fitZoom({
+    bounds: fitBounds(nvl.getNodePositions().filter((p) => set.has(p.id))),
+    radius,
+    width: container.clientWidth,
+    height: container.clientHeight,
+    pixelRatio: window.devicePixelRatio || 1,
+  })
+  nvl.fit(ids, view ? { minZoom: view.zoom } : undefined)
   // The fit animates; its end reports the viewport (onZoomTransitionDone). This later
   // report covers an animation whose end never comes, as in a hidden window.
   reportViewport(FIT_REPORT_MS)

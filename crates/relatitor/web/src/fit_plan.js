@@ -34,7 +34,89 @@
 // the viewport at once (`viewportOnArrival`). The next `setGraph` drops a pending
 // viewport that was never shown: a new graph is fitted as before.
 //
+// How far a fit zooms (issue #315). NVL's own fit pads the graph by four times the
+// largest node radius plus that again times the pixel ratio, in layout units, which
+// leaves a small graph smaller than the view allows. The page asks `fitZoom` for the
+// largest zoom at which every node it fits, radius included, still lies inside the view
+// less FIT_MARGIN on each side, capped at FIT_MAX_ZOOM, and gives it to NVL's fit as the
+// fit's lowest zoom. NVL then zooms to the larger of its own fit and that, so a fit never
+// zooms out of what NVL would do, and the whole graph stays in view (the owner's
+// decision, issue #156). A viewport Rust sends for the tab still takes the fit's place
+// (`fitOrRestore`), and is never zoomed in.
+//
+// NVL 2.1.2's screen model, read from its source and checked against its own fit:
+// `getPan()` is the layout point at the centre of the container, `setZoomAndPan(zoom,
+// x, y)` takes the same point, and a node at layout (x, y) is drawn at
+// `((x, y) - pan) * zoom / devicePixelRatio + containerSize / 2` CSS pixels, with a
+// radius of `size * zoom` CSS pixels (not divided by the pixel ratio).
+//
 // Pure, so `npm test` checks it without a browser.
+
+/** The fit never zooms in past this: NVL's natural size, where a node is drawn at its
+ * own radius, so a node of the default size (25) shows its caption (past about 15.6 px).
+ * Provisional (issue #315). */
+export const FIT_MAX_ZOOM = 1
+
+/** The room a fit keeps between the graph and each edge of the view, in CSS pixels. */
+export const FIT_MARGIN = 24
+
+/**
+ * The bounds of the nodes' centres, in layout units; positions that are not numbers yet
+ * are left out.
+ *
+ * @param {{ x: number, y: number }[]} positions
+ * @returns {{ minX: number, minY: number, maxX: number, maxY: number } | null} null when
+ *   no position is known
+ */
+export function fitBounds(positions) {
+  let b = null
+  for (const p of positions ?? []) {
+    if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) continue
+    if (!b) b = { minX: p.x, minY: p.y, maxX: p.x, maxY: p.y }
+    else {
+      b.minX = Math.min(b.minX, p.x)
+      b.minY = Math.min(b.minY, p.y)
+      b.maxX = Math.max(b.maxX, p.x)
+      b.maxY = Math.max(b.maxY, p.y)
+    }
+  }
+  return b
+}
+
+/**
+ * The viewport of a fit that zooms in as far as the whole graph still fits.
+ *
+ * @param {object} view
+ * @param {{ minX: number, minY: number, maxX: number, maxY: number } | null} view.bounds -
+ *   the nodes' centres, in layout units (`fitBounds`)
+ * @param {number} [view.radius] - the largest node radius (NVL's `size`)
+ * @param {number} view.width - the container's width in CSS pixels
+ * @param {number} view.height - the container's height in CSS pixels
+ * @param {number} [view.margin] - CSS pixels kept free on each side
+ * @param {number} [view.pixelRatio] - the device pixel ratio
+ * @param {number} [view.current] - the zoom NVL's own fit gives; never gone below
+ * @param {number} [view.maxZoom] - the cap
+ * @returns {{ zoom: number, panX: number, panY: number } | null} the zoom, and the pan
+ *   in NVL's convention (the layout point at the centre); null with no nodes, or a view
+ *   with no room inside the margin
+ */
+export function fitZoom({ bounds, radius = 0, width, height, margin = FIT_MARGIN, pixelRatio = 1, current = 0, maxZoom = FIT_MAX_ZOOM }) {
+  if (!bounds) return null
+  if (![width, height].every((n) => Number.isFinite(n) && n > 0)) return null
+  const roomX = width - 2 * margin
+  const roomY = height - 2 * margin
+  if (roomX <= 0 || roomY <= 0) return null
+  const ratio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0
+  // On screen the graph takes span * zoom / ratio + 2 * radius * zoom CSS pixels.
+  const across = (span, room) => {
+    const per = span / ratio + 2 * r
+    return per > 0 ? room / per : Infinity
+  }
+  const fits = Math.min(across(bounds.maxX - bounds.minX, roomX), across(bounds.maxY - bounds.minY, roomY))
+  const zoom = Math.max(Math.min(fits, maxZoom), Number.isFinite(current) ? current : 0)
+  return { zoom, panX: (bounds.minX + bounds.maxX) / 2, panY: (bounds.minY + bounds.maxY) / 2 }
+}
 
 /** The moments at which the page may fit. */
 export const FIT_MOMENTS = Object.freeze(['layoutDone', 'timer', 'resize'])
