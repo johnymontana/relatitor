@@ -99,6 +99,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(split_panel::key_bindings());
     bindings.extend(virtual_list::key_bindings());
     bindings.extend(date_picker::key_bindings());
+    bindings.extend(map::key_bindings());
     bindings
 }
 

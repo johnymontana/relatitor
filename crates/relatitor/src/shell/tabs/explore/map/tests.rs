@@ -350,3 +350,317 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
         Some(Selected::Node(found[lisbon].id.clone()))
     );
 }
+
+/// The window position of `at` on the map of `id`.
+fn map_point(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    at: relatitor_core::basemap::projection::LonLat,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).expect("a map");
+    map.read_with(cx, |map, _| {
+        let bounds = map.bounds().expect("the map is painted");
+        let s = map.viewport().lonlat_to_screen(at);
+        bounds.origin + point(px(s.x as f32), px(s.y as f32))
+    })
+}
+
+/// A press at `from`, a move to `to` with the button held, and the release.
+fn drag(
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    cx: &mut VisualTestContext,
+) {
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    let middle = from + (to - from) / 2.;
+    cx.simulate_mouse_move(middle, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn frame_area(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<relatitor_core::explore::filter::AreaFilter> {
+    shell.read_with(cx, |s, _| {
+        s.explore_frame(id)
+            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.area.clone())
+    })
+}
+
+fn in_filter_names(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    let mut names: Vec<String> = places(shell, id, cx)
+        .into_iter()
+        .filter(|p| p.in_filter)
+        .map(|p| p.caption)
+        .collect();
+    names.sort();
+    names
+}
+
+fn filter_param(
+    filter: &relatitor_core::explore::filter::Filter,
+    name: &str,
+) -> Option<relatitor_core::result::Value> {
+    relatitor_core::explore::filter::compile(
+        filter,
+        &relatitor_core::explore::filter::Output::Count,
+    )
+    .ok()
+    .and_then(|c| c.params.get(name).cloned())
+}
+
+/// Issue #50: a box dragged with the Box tool becomes the shared filter's
+/// area; dots inside stay full and the rest fade; Escape mid-drag cancels; a
+/// corner handle resizes it; the Graph lens's query carries the same area;
+/// the statement shown runs unchanged in the Query tab with the same count;
+/// Clear area removes it.
+#[gpui::test]
+fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
+    use relatitor_core::basemap::projection::LonLat;
+    use relatitor_core::explore::area::{Handle, Shape, handles};
+    use relatitor_core::explore::filter::AreaFilter;
+
+    use crate::ui::map::MapTool;
+
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_map(&shell, &path, cx);
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.map_tool(id, cx)),
+        Some(MapTool::Select)
+    );
+    for selector in ["explore-map-tools", "explore-map-clear-area"] {
+        assert!(drawn(selector, cx), "{selector}");
+    }
+    shell.update(cx, |s, cx| s.set_map_tool(id, MapTool::Box, cx));
+    cx.run_until_parked();
+
+    // Draw from the north-west corner to the south-east corner.
+    let nw = map_point(&shell, id, LonLat::new(-30., 70.), cx);
+    let se = map_point(&shell, id, LonLat::new(40., 30.), cx);
+    drag(nw, se, cx);
+    let Some(AreaFilter::Box {
+        property,
+        west,
+        south,
+        east,
+        north,
+    }) = frame_area(&shell, id, cx)
+    else {
+        panic!("no box: {:?}", frame_area(&shell, id, cx));
+    };
+    assert_eq!(property, "location");
+    for (got, want) in [(west, -30.), (south, 30.), (east, 40.), (north, 70.)] {
+        assert!((got - want).abs() < 1., "{got} is not near {want}");
+    }
+    settle(&shell, cx, "the places in the box", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon", "Reykjavik"]);
+    settle(&shell, cx, "the faded dots", |s, cx| {
+        s.map_view(id).is_some_and(|map| {
+            map.read(cx).overlays().iter().any(|layer| {
+                matches!(&layer.shape, OverlayShape::Dots(d) if d.iter().filter(|d| d.faded).count() == 6)
+            })
+        })
+    });
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+    let shown = map.read_with(cx, |m, _| m.area());
+    assert!(matches!(shown, Some(Shape::Box(_))), "{shown:?}");
+    for selector in [
+        "explore-map-area",
+        "explore-map-in-area",
+        "explore-map-engine",
+    ] {
+        assert!(drawn(selector, cx), "{selector}");
+    }
+
+    // Escape mid-drag drops the drawing and keeps the box.
+    shell.update(cx, |s, cx| s.set_map_tool(id, MapTool::Circle, cx));
+    cx.run_until_parked();
+    let centre = map_point(&shell, id, LonLat::new(100., 0.), cx);
+    let edge = map_point(&shell, id, LonLat::new(120., 0.), cx);
+    cx.simulate_mouse_down(centre, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(map.read_with(cx, |m, _| m.is_drawing()));
+    assert!(matches!(
+        map.read_with(cx, |m, _| m.area()),
+        Some(Shape::Circle { .. })
+    ));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!map.read_with(cx, |m, _| m.is_drawing()));
+    assert!(matches!(
+        frame_area(&shell, id, cx),
+        Some(AreaFilter::Box { .. })
+    ));
+    assert!(matches!(
+        map.read_with(cx, |m, _| m.area()),
+        Some(Shape::Box(_))
+    ));
+
+    // Drag the south-east corner handle, with the Select tool, to 80, -10.
+    shell.update(cx, |s, cx| s.set_map_tool(id, MapTool::Select, cx));
+    cx.run_until_parked();
+    let corner = map.read_with(cx, |m, _| {
+        let shape = m.area().expect("an area");
+        let bounds = m.bounds().expect("painted");
+        let (_, at) = handles(&shape, m.viewport())
+            .into_iter()
+            .find(|(h, _)| *h == Handle::Corner(2))
+            .expect("a south-east corner");
+        bounds.origin + point(px(at.x as f32), px(at.y as f32))
+    });
+    let target = map_point(&shell, id, LonLat::new(80., -10.), cx);
+    drag(corner, target, cx);
+    let Some(AreaFilter::Box {
+        west,
+        south,
+        east,
+        north,
+        ..
+    }) = frame_area(&shell, id, cx)
+    else {
+        panic!("no box");
+    };
+    for (got, want) in [(west, -30.), (south, -10.), (east, 80.), (north, 70.)] {
+        assert!((got - want).abs() < 1., "{got} is not near {want}");
+    }
+    settle(&shell, cx, "the places in the larger box", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    assert_eq!(
+        in_filter_names(&shell, id, cx),
+        ["Lisbon", "Mumbai", "Nairobi", "Reykjavik"]
+    );
+
+    // The area is the shared filter's: the Graph lens's query carries it.
+    let filter = shell
+        .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone())
+        .unwrap();
+    let graph = relatitor_core::explore::graph::graph_query(&filter).unwrap();
+    assert!(graph.rows.statement.contains("point.withinBBox"));
+    assert_eq!(
+        graph.rows.params.get("east"),
+        filter_param(&filter, "east").as_ref()
+    );
+
+    // The statement shown runs unchanged in the Query tab, with the same count.
+    let statement = match shell.read_with(cx, |s, _| s.map_loaded(id)) {
+        Some(Loaded::Points(points)) => points.statement,
+        other => panic!("{other:?}"),
+    };
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            statement.statement.clone(),
+            statement.params.clone(),
+            cx,
+        );
+        s.run_query(id, relatitor_core::query::RunKind::Run, cx);
+    });
+    settle(&shell, cx, "the Query run", |s, _| {
+        !matches!(
+            s.workspace().get(id).unwrap().result(),
+            relatitor_core::shell::ResultSlot::Empty
+        )
+    });
+    let rows = shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
+        relatitor_core::shell::ResultSlot::Ready(ready) => {
+            assert_eq!(ready.request.statement, statement.statement);
+            match &ready.output {
+                relatitor_core::query::QueryOutput::Rows(rows) => rows.rows.len(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(rows, 4);
+
+    // Clear area removes it from the filter, and the map stops drawing it.
+    shell.update(cx, |s, cx| {
+        s.select_tab(relatitor_core::shell::DatabaseTab::Explore, cx);
+        s.clear_map_area(id, cx);
+    });
+    assert_eq!(frame_area(&shell, id, cx), None);
+    settle(&shell, cx, "the map without an area", |s, cx| {
+        s.map_view(id).is_some_and(|m| m.read(cx).area().is_none()) && s.map_area_settled(id, cx)
+    });
+    assert_eq!(in_filter_names(&shell, id, cx).len(), 8);
+}
+
+/// Issue #50: a circle dragged from its centre becomes a radius in metres,
+/// and a box across the antimeridian keeps the places on both sides of it.
+#[gpui::test]
+fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
+    use relatitor_core::basemap::projection::{GeoBox, LonLat, distance_m};
+    use relatitor_core::explore::area::Shape;
+    use relatitor_core::explore::filter::AreaFilter;
+
+    use crate::ui::map::MapTool;
+
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_map(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_map_tool(id, MapTool::Circle, cx));
+    cx.run_until_parked();
+    let lisbon = LonLat::new(-9.14, 38.72);
+    let centre = map_point(&shell, id, lisbon, cx);
+    let edge = map_point(&shell, id, LonLat::new(-9.14, 62.), cx);
+    drag(centre, edge, cx);
+    let Some(AreaFilter::Radius { metres, .. }) = frame_area(&shell, id, cx) else {
+        panic!("no circle: {:?}", frame_area(&shell, id, cx));
+    };
+    let want = distance_m(lisbon, LonLat::new(-9.14, 62.));
+    assert!(
+        (metres - want).abs() < want * 0.05,
+        "{metres} is not near {want}"
+    );
+    settle(&shell, cx, "the places in the circle", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
+
+    // A box across the antimeridian, through the path a finished drag takes.
+    shell
+        .update(cx, |s, cx| {
+            s.map_area_changed(id, Shape::Box(GeoBox::new(130., -40., -70., 50.)), cx)
+        })
+        .expect("the box is set");
+    settle(&shell, cx, "the places across the antimeridian", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    assert_eq!(
+        in_filter_names(&shell, id, cx),
+        ["Sydney", "Tokyo", "Toronto"]
+    );
+    let words = shell.read_with(cx, |s, _| s.map_area_summary(id)).unwrap();
+    assert!(words.starts_with("3 places, "), "{words}");
+
+    // The actions, as the palette sends them: Draw box sets the tool, Clear
+    // area removes the area.
+    cx.dispatch_action(super::MapDrawBox);
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.map_tool(id, cx)),
+        Some(MapTool::Box)
+    );
+    cx.dispatch_action(super::MapClearArea);
+    cx.run_until_parked();
+    assert_eq!(frame_area(&shell, id, cx), None);
+}

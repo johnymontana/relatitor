@@ -1,6 +1,7 @@
 //! The Map lens bar: the point property, what sizes the dots, how many places
 //! are shown and of how many, the points not on the map, the size legend and
-//! the basemap's state.
+//! the basemap's state. The search tools (issue #50): Select, Box and Circle,
+//! and Clear area.
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::catalog::Catalog;
@@ -17,10 +18,13 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::typography::SMALL;
+use crate::ui::button::Button;
 use crate::ui::list_row::ListRow;
+use crate::ui::map::MapTool;
 use crate::ui::pill::Pill;
 use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::segmented::{Segment, SegmentedControl};
 
 /// What the bar draws.
 pub struct BarModel<'a> {
@@ -36,6 +40,22 @@ pub struct BarModel<'a> {
     pub popover: Option<MapPopover>,
     /// The dots' colour slot.
     pub slot: u32,
+    /// What a press-drag on the map does.
+    pub tool: MapTool,
+    /// Whether the shared filter has an area, for Clear area.
+    pub has_area: bool,
+}
+
+/// The tools, in the order the bar shows them.
+pub const TOOLS: [MapTool; 3] = [MapTool::Select, MapTool::Box, MapTool::Circle];
+
+/// The words and icon of a tool.
+pub fn tool_title(tool: MapTool) -> (&'static str, Icon) {
+    match tool {
+        MapTool::Select => ("Select", Icon::Select),
+        MapTool::Box => ("Box", Icon::BoxSelect),
+        MapTool::Circle => ("Circle", Icon::CircleSelect),
+    }
 }
 
 /// What the bar says about how many places are shown: "1,000 of 3,965
@@ -62,6 +82,7 @@ pub fn lens_bar(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let property = property_picker(id, model, theme, cx);
+    let tools = tools(id, model, cx);
     let weight = model
         .shown
         .map(|(label, _)| weight_picker(id, label, model, theme, cx));
@@ -141,6 +162,7 @@ pub fn lens_bar(
         .border_color(theme.line)
         .child(property)
         .children(weight)
+        .child(tools)
         .children(count)
         .children(off_map)
         .child(div().flex_1())
@@ -269,6 +291,39 @@ fn weight_picker(
                         .update(cx, |shell, cx| shell.close_map_popover(id, cx))
                         .ok();
                 }),
+        )
+        .into_any_element()
+}
+
+/// Select, Box and Circle, and Clear area. Box and Circle make a press-drag
+/// on the map draw; Clear area removes the shared filter's area.
+fn tools(id: DatabaseId, model: &BarModel<'_>, cx: &mut Context<Shell>) -> AnyElement {
+    let selected = TOOLS.iter().position(|t| *t == model.tool).unwrap_or(0);
+    let entity = cx.entity().downgrade();
+    let mut segments = SegmentedControl::new("explore-map-tools").selected(selected);
+    for tool in TOOLS {
+        let (title, each) = tool_title(tool);
+        segments = segments.option(Segment::new(title).icon(each));
+    }
+    let segments = segments.on_select(move |index, _, cx| {
+        let tool = TOOLS.get(*index).copied().unwrap_or_default();
+        entity
+            .update(cx, |shell, cx| shell.set_map_tool(id, tool, cx))
+            .ok();
+    });
+    let clear = Button::icon_only("explore-map-clear-area", Icon::Close, "Clear area")
+        .disabled(!model.has_area)
+        .on_click(cx.listener(move |shell, _, _, cx| shell.clear_map_area(id, cx)));
+    div()
+        .debug_selector(|| "explore-map-tools".into())
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(segments)
+        .child(
+            div()
+                .debug_selector(|| "explore-map-clear-area".into())
+                .child(clear),
         )
         .into_any_element()
 }

@@ -526,3 +526,86 @@ fn the_graticule_closes_up_as_the_map_zooms_in() {
     assert_eq!(graticule_step(5.), 5.);
     assert_eq!(graticule_step(8.), 1.);
 }
+
+/// Issue #50: Escape cancels a drawing only in the map's own key context.
+#[test]
+fn escape_is_bound_only_in_the_map_context() {
+    let bindings = key_bindings();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(
+        bindings[0].predicate().expect("a context").to_string(),
+        CONTEXT
+    );
+}
+
+/// Issue #50: with the Box tool a drag draws instead of panning, a drag over
+/// the antimeridian onto the next copy of the world gives a box that crosses
+/// it, a click still clicks, and Escape drops a drawing under way.
+#[gpui::test]
+fn the_box_tool_draws_across_the_antimeridian(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+
+    let (map, cx) = open(cx);
+    let events: Rc<RefCell<Vec<MapEvent>>> = Rc::default();
+    let seen = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&map, move |_, event: &MapEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+    });
+    map.update(cx, |map, cx| {
+        map.set_tool(MapTool::Box, cx);
+        map.fit(GeoBox::new(140., -30., -140., 40.), cx);
+    });
+    cx.run_until_parked();
+    let before = viewport(&map, cx);
+    // 150° east, and 60° further east: 150° west, past the antimeridian.
+    let start = before.lonlat_to_screen(LonLat::new(150., -20.));
+    let end = ScreenPoint::new(
+        start.x + before.world_size() / 6.,
+        before.lonlat_to_screen(LonLat::new(-150., 30.)).y,
+    );
+    let from = window_point(&map, start, cx);
+    let to = window_point(&map, end, cx);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(map.read_with(cx, |m, _| m.is_drawing()));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    // The map did not pan.
+    assert_eq!(viewport(&map, cx).center(), before.center());
+    let drawn = events.borrow().clone();
+    let [MapEvent::AreaChanged(Shape::Box(b))] = drawn.as_slice() else {
+        panic!("{drawn:?}");
+    };
+    assert!(b.crosses_antimeridian(), "{b:?}");
+    assert!(
+        close(b.west, 150., 0.5) && close(b.east, -150., 0.5),
+        "{b:?}"
+    );
+    assert!(
+        close(b.south, -20., 0.5) && close(b.north, 30., 0.5),
+        "{b:?}"
+    );
+    assert_eq!(map.read_with(cx, |m, _| m.area()), Some(Shape::Box(*b)));
+    events.borrow_mut().clear();
+
+    // A click with the Box tool is still a click, and draws nothing.
+    cx.simulate_click(from, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), [MapEvent::Click(None)]);
+    events.borrow_mut().clear();
+
+    // Escape mid-drag: the area goes back to the one set (none here).
+    map.update(cx, |map, cx| map.set_area(None, cx));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), [MapEvent::AreaCancelled]);
+    assert_eq!(map.read_with(cx, |m, _| m.area()), None);
+    assert!(!map.read_with(cx, |m, _| m.is_drawing()));
+}

@@ -398,6 +398,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::tabs::register_overview_actions,
     super::tabs::register_explore_actions,
     super::tabs::register_operate_actions,
+    super::tabs::register_map_actions,
 ];
 
 /// The app's actions, built once from [`PROVIDERS`].

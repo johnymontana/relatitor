@@ -761,24 +761,6 @@ fn a_polygon_needs_three_points_and_returns_only_nodes() {
 }
 
 #[test]
-fn a_box_across_the_antimeridian_is_refused() {
-    let filter = Filter {
-        area: Some(AreaFilter::Box {
-            property: "location".into(),
-            west: 170.0,
-            south: -50.0,
-            east: -170.0,
-            north: -10.0,
-        }),
-        ..Filter::label("Place")
-    };
-    assert_eq!(
-        compile(&filter, &nodes()),
-        Err(FilterError::CrossesAntimeridian)
-    );
-}
-
-#[test]
 fn coordinates_must_be_finite_and_in_range() {
     let boxed = |west, south, east, north| Filter {
         area: Some(AreaFilter::Box {
@@ -902,8 +884,8 @@ fn the_fulltext_index_comes_from_the_catalog() {
 #[test]
 fn errors_read_as_sentences() {
     assert_eq!(
-        FilterError::CrossesAntimeridian.to_string(),
-        "the box crosses the antimeridian"
+        FilterError::EmptyPolygon.to_string(),
+        "the polygon has fewer than three points"
     );
 }
 
@@ -1062,4 +1044,85 @@ fn no_value_appears_in_a_places_statement() {
         }
         assert!(compiled.statement.ends_with("LIMIT $limit"));
     }
+}
+
+fn crossing_box() -> AreaFilter {
+    AreaFilter::Box {
+        property: "location".into(),
+        west: 130.0,
+        south: -40.0,
+        east: -70.0,
+        north: 50.0,
+    }
+}
+
+/// Issue #50: a box across the antimeridian is split into two boxes, the
+/// edges at ±180 passed as parameters.
+#[test]
+fn a_box_across_the_antimeridian_is_split_in_two() {
+    let filter = Filter {
+        area: Some(crossing_box()),
+        ..Filter::label("Place")
+    };
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.statement,
+        "MATCH (n:`Place`)\n\
+         WHERE (point.withinBBox(n[$areaProperty], \
+         point({longitude: $west, latitude: $south}), \
+         point({longitude: $eastEdge, latitude: $north})) \
+         OR point.withinBBox(n[$areaProperty], \
+         point({longitude: $westEdge, latitude: $south}), \
+         point({longitude: $east, latitude: $north})))\n\
+         RETURN n LIMIT $limit"
+    );
+    assert_eq!(
+        compiled.params,
+        params(&[
+            ("areaProperty", s("location")),
+            ("west", Value::Float(130.0)),
+            ("south", Value::Float(-40.0)),
+            ("east", Value::Float(-70.0)),
+            ("north", Value::Float(50.0)),
+            ("eastEdge", Value::Float(180.0)),
+            ("westEdge", Value::Float(-180.0)),
+            ("limit", Value::Integer(100)),
+        ])
+    );
+    assert!(!compiled.statement.contains("180"));
+    assert_eq!(compiled.second_step, None);
+}
+
+/// The split box is one condition: it combines with the others under `AND`
+/// and with a count.
+#[test]
+fn a_split_box_combines_with_other_conditions() {
+    let filter = Filter {
+        area: Some(crossing_box()),
+        equals: Some(equals()),
+        ..Filter::label("Place")
+    };
+    let compiled = compile(&filter, &Output::Count).unwrap();
+    let lines: Vec<&str> = compiled.statement.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", compiled.statement);
+    assert!(lines[1].starts_with("WHERE (point.withinBBox("));
+    assert!(lines[1].ends_with("})))"));
+    assert_eq!(lines[2], "  AND n[$equalsProperty] = $equalsValue");
+    assert_eq!(lines[3], "RETURN count(*) AS count LIMIT 1");
+}
+
+/// `check_box` no longer refuses a box whose west edge is east of its east
+/// edge; the other checks stand.
+#[test]
+fn check_box_accepts_west_east_of_east() {
+    assert_eq!(check_box(170.0, -50.0, -170.0, -10.0), Ok(()));
+    assert_eq!(check_box(180.0, -50.0, -180.0, -10.0), Ok(()));
+    assert_eq!(
+        check_box(170.0, 10.0, -170.0, -10.0),
+        Err(FilterError::OutOfRange)
+    );
+    assert_eq!(
+        check_box(190.0, -10.0, -170.0, 10.0),
+        Err(FilterError::OutOfRange)
+    );
 }

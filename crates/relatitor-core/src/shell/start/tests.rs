@@ -966,3 +966,63 @@ fn date_picker_words_read_and_print_as_they_read() {
         );
     }
 }
+
+#[test]
+fn map_area_words_read_and_print_as_they_read() {
+    let read = words(
+        "map-tool:box,map-tool:Circle,map-tool:select,map-box:-30:30:40:70,\
+         map-box:130:-40:-70:50,map-circle:-9.14:38.72:3000000,map-clear-area",
+    );
+    assert_eq!(
+        read,
+        vec![
+            StartWord::MapTool(StartMapTool::Box),
+            StartWord::MapTool(StartMapTool::Circle),
+            StartWord::MapTool(StartMapTool::Select),
+            StartWord::MapBox {
+                west: -30.,
+                south: 30.,
+                east: 40.,
+                north: 70.,
+            },
+            StartWord::MapBox {
+                west: 130.,
+                south: -40.,
+                east: -70.,
+                north: 50.,
+            },
+            StartWord::MapCircle {
+                longitude: -9.14,
+                latitude: 38.72,
+                metres: 3_000_000.,
+            },
+            StartWord::MapClearArea,
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    assert_eq!(
+        errors("map-tool:polygon")[0].reason,
+        "map-tool takes select, box or circle"
+    );
+    for bad in [
+        "map-box:1:2:3",
+        "map-box:1:2:3:x",
+        "map-box:1:2:3:4:5",
+        "map-box:inf:0:1:1",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "map-box needs four numbers: map-box:<west>:<south>:<east>:<north>",
+            "{bad}"
+        );
+    }
+    for bad in ["map-circle:1:2", "map-circle:a:2:3"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "map-circle needs three numbers: map-circle:<lon>:<lat>:<metres>",
+            "{bad}"
+        );
+    }
+}

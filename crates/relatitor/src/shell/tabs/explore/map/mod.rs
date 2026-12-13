@@ -19,6 +19,15 @@
 //!   follow. The selected node's dot has the selection ring (ADR-0018).
 //! - The side panel ([`side_panel`]) shows the compiled statement, the count
 //!   in view and the top places.
+//! - Search areas (issue #50, ADR-0023): the bar's tools are Select, Box and
+//!   Circle, and Clear area. A box or circle drawn on the map, or moved or
+//!   resized by its handles, becomes the shared filter's area
+//!   ([`relatitor_core::explore::area::area_filter`]) when the button comes
+//!   up; the filter compiler writes `point.withinBBox` or `point.distance`,
+//!   so every lens honours it. Dots inside are at full strength and the rest
+//!   fade, and the side panel shows the count in the area, the time the read
+//!   took and which engine predicate ran. The lens draws the shared filter's
+//!   area wherever it was set. Clear area and the chip's × remove it.
 //!
 //! Re-run rule (shared by the lenses): the lens keeps the statements it last
 //! ran and the session's snapshot time, and runs again when either differs.
@@ -30,7 +39,7 @@
 mod bar;
 mod side_panel;
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
@@ -38,7 +47,9 @@ use gpui::{
 use relatitor_core::basemap::projection::GeoBox;
 use relatitor_core::catalog::CatalogState;
 use relatitor_core::explore::TypeProfile;
-use relatitor_core::explore::filter::{Filter, PlaceWeight};
+use relatitor_core::explore::area::{Shape, area_filter, shape_of};
+use relatitor_core::explore::filter::{AreaFilter, CompiledFilter, Filter, PlaceWeight};
+use relatitor_core::explore::frame::ChipKind;
 use relatitor_core::explore::map::{
     MAP_POINT_LIMIT, MapLensState, MapPoints, MapStatements, Place, dot_radius, fit_box,
     load_points, max_weight, not_mappable_words, point_properties, resolve_property, weight_words,
@@ -51,15 +62,72 @@ use relatitor_core::shell::{DatabaseId, Selected};
 use super::state::profile_run_options;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
+use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::empty_state::EmptyState;
 use crate::ui::map::overlay::{Dot, OverlayColour, OverlayLayer, OverlayShape};
-use crate::ui::map::{MapEvent, MapView};
+use crate::ui::map::{MapEvent, MapTool, MapView};
 use crate::ui::progress::InlineProgress;
 
 /// The id of the dots' overlay layer.
 pub const PLACES_LAYER: &str = "places";
+
+gpui::actions!(
+    explore,
+    [
+        /// Draw a search box on the Map lens.
+        MapDrawBox,
+        /// Draw a search circle on the Map lens.
+        MapDrawCircle,
+        /// Remove the search area of the Explore filter.
+        MapClearArea,
+    ]
+);
+
+/// Registers the Map lens's search actions (issue #50). Listed in
+/// `shell::registry::PROVIDERS`. Drawing a box or a circle maps to the engine
+/// predicate it compiles to; clearing the area changes only the app's view.
+/// None has a shortcut.
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    let db = ActionScope::Database;
+    r.register(ActionEntry::new::<MapDrawBox>(
+        "explore.map_draw_box",
+        "Draw a search box on the map",
+        db,
+        MapsTo::Relate("point.withinBBox"),
+    ))?;
+    r.register(ActionEntry::new::<MapDrawCircle>(
+        "explore.map_draw_circle",
+        "Draw a search circle on the map",
+        db,
+        MapsTo::Relate("point.distance"),
+    ))?;
+    r.register(ActionEntry::new::<MapClearArea>(
+        "explore.map_clear_area",
+        "Clear the map's search area",
+        db,
+        MapsTo::AppOnly,
+    ))?;
+    Ok(())
+}
+
+/// The handlers of the Map lens's actions, added at the shell's root so the
+/// palette reaches them from anywhere while a database shows: drawing shows
+/// the Map lens with that tool.
+pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(cx.listener(|shell, _: &MapDrawBox, _, cx| {
+        shell.draw_on_map(MapTool::Box, cx);
+    }))
+    .on_action(cx.listener(|shell, _: &MapDrawCircle, _, cx| {
+        shell.draw_on_map(MapTool::Circle, cx);
+    }))
+    .on_action(cx.listener(|shell, _: &MapClearArea, _, cx| {
+        if let Some(id) = shell.route.workspace().active_id() {
+            shell.clear_map_area(id, cx);
+        }
+    }))
+}
 
 /// What a load ended in, for the lens to show.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +159,11 @@ pub struct MapLens {
     /// The index of the place under the pointer.
     pub(super) hovered: Option<usize>,
     pub(super) popover: Option<MapPopover>,
+    /// How long the last load took.
+    pub(super) took: Option<Duration>,
+    /// The label's places statement the view was last fitted for: a new area
+    /// reads again but keeps the view.
+    fitted: Option<CompiledFilter>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,6 +192,8 @@ impl MapLens {
             drawn: None,
             hovered: None,
             popover: None,
+            took: None,
+            fitted: None,
             _subscriptions: subscriptions,
         }
     }
@@ -190,6 +265,11 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
     start_load(shell, id, &filter, &property, cx);
     draw(shell, id, cx);
+    // The shared filter's area, wherever it was set.
+    let shape = filter.area.as_ref().and_then(shape_of);
+    if let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) {
+        lens.view.update(cx, |map, cx| map.set_area(shape, cx));
+    }
 }
 
 /// Starts reading the places unless the same statements were last sent for
@@ -257,8 +337,12 @@ fn load_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let (state, result) = lens
         .runner
         .update(cx, |r, _| (r.state().clone(), r.take_result()));
+    let mut took = None;
     let loaded = match (state, result) {
-        (RunState::Finished { .. }, Some(points)) => Loaded::Points(points),
+        (RunState::Finished { took: t }, Some(points)) => {
+            took = Some(t);
+            Loaded::Points(points)
+        }
         (RunState::Failed(err), _) => Loaded::Failed(failure_words(&err)),
         (RunState::TimedOut { limit }, _) => {
             Loaded::Failed(failure_words(&SessionError::TimedOut { limit }))
@@ -271,17 +355,25 @@ fn load_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         }
         _ => return,
     };
+    // Fit when the label's places changed, not when only the filter did, so
+    // drawing an area keeps the view.
+    let base = lens.last_run.as_ref().map(|(s, _)| s.places.clone());
+    let refit = base.is_some() && base != lens.fitted;
     let fit = match &loaded {
         Loaded::Points(points) => fit_box(&points.places),
         Loaded::Failed(_) => None,
     };
+    if refit && matches!(loaded, Loaded::Points(_)) {
+        lens.fitted = base;
+    }
+    lens.took = took;
     lens.loaded = Some(loaded);
     lens.generation += 1;
     lens.hovered = None;
     let view = lens.view.clone();
     view.update(cx, |map, cx| {
         map.set_fit_box(fit);
-        if let Some(fit) = fit {
+        if let Some(fit) = fit.filter(|_| refit) {
             map.fit(fit, cx);
         }
     });
@@ -376,6 +468,10 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
             shell.select_map_place(id, *at, cx);
         }
         MapEvent::Click(_) => {}
+        MapEvent::AreaChanged(shape) => {
+            let _ = shell.map_area_changed(id, *shape, cx);
+        }
+        MapEvent::AreaCancelled => cx.notify(),
     }
 }
 
@@ -426,6 +522,8 @@ pub(super) fn render(
             zoom: lens.view.read(cx).viewport().zoom(),
             popover: lens.popover,
             slot,
+            tool: lens.view.read(cx).tool(),
+            has_area: shown.as_ref().is_some_and(|(f, _)| f.area.is_some()),
         },
         &theme,
         cx,
@@ -454,7 +552,14 @@ pub(super) fn render(
     let busy = lens.busy(cx);
     let map = map_area(lens, busy, &filter, &property, &theme, cx);
     let selected = selected_node(shell, id);
-    let side = side_panel::side_panel(id, lens, selected.as_deref(), &theme, cx);
+    let side = side_panel::side_panel(
+        id,
+        lens,
+        selected.as_deref(),
+        filter.area.as_ref(),
+        &theme,
+        cx,
+    );
     column(
         bar,
         div()
@@ -706,6 +811,116 @@ impl Shell {
             lens.popover = None;
         }
         cx.notify();
+    }
+}
+
+/// The search areas of the Map lens (issue #50), for its tools, the start
+/// words and the tests.
+impl Shell {
+    /// What a press-drag on the Map lens of `id` does.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn map_tool(&self, id: DatabaseId, cx: &gpui::App) -> Option<MapTool> {
+        self.explore.get(id).map(|tab| tab.map.view.read(cx).tool())
+    }
+
+    /// Sets what a press-drag on the Map lens of `id` does.
+    pub(crate) fn set_map_tool(&mut self, id: DatabaseId, tool: MapTool, cx: &mut Context<Self>) {
+        if let Some(lens) = self.map_lens_mut(id) {
+            let view = lens.view.clone();
+            view.update(cx, |map, cx| map.set_tool(tool, cx));
+        }
+        cx.notify();
+    }
+
+    /// The Draw box and Draw circle actions: shows the Map lens of the
+    /// database showing, when the data supports it, with `tool`.
+    pub(crate) fn draw_on_map(&mut self, tool: MapTool, cx: &mut Context<Self>) {
+        let Some(id) = self.route.workspace().active_id() else {
+            return;
+        };
+        if self.route.tab() != relatitor_core::shell::DatabaseTab::Explore {
+            self.select_tab(relatitor_core::shell::DatabaseTab::Explore, cx);
+        }
+        if self.explore.get(id).is_none() {
+            super::state::ensure(self, id, cx);
+        }
+        self.select_lens(id, relatitor_core::settings::Lens::Map, cx);
+        self.set_map_tool(id, tool, cx);
+    }
+
+    /// A box or circle finished on the map of `id`: it becomes the shared
+    /// filter's area on the point property shown, as a drag that ends does.
+    pub(crate) fn map_area_changed(
+        &mut self,
+        id: DatabaseId,
+        shape: Shape,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let (_, property) = target(self, id).ok_or("the Map lens shows no point property")?;
+        self.set_map_area(id, Some(area_filter(&shape, &property)), cx)
+    }
+
+    /// Sets the shared filter's area of `id`, or removes it with `None`.
+    /// Refused when no label is chosen.
+    pub(crate) fn set_map_area(
+        &mut self,
+        id: DatabaseId,
+        area: Option<AreaFilter>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let Some(area) = area else {
+            self.clear_map_area(id, cx);
+            return Ok(());
+        };
+        let filter = self
+            .explore_frame_mut(id)
+            .and_then(|frame| frame.filter.as_mut())
+            .ok_or("no label is chosen in the Explore filter")?;
+        filter.area = Some(area);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Clear area, and the area chip's ×: removes the shared filter's area.
+    pub(crate) fn clear_map_area(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        self.remove_explore_chip(id, ChipKind::Area, cx);
+    }
+
+    /// Whether the Map lens of `id` has read the places for the filter as it
+    /// is now, its area included, and is not reading again.
+    pub(crate) fn map_area_settled(&self, id: DatabaseId, cx: &gpui::App) -> bool {
+        let Some((filter, property)) = target(self, id) else {
+            return false;
+        };
+        let Some(tab) = self.explore.get(id) else {
+            return false;
+        };
+        let lens = &tab.map;
+        if lens.busy(cx) {
+            return false;
+        }
+        match &lens.loaded {
+            Some(Loaded::Points(points)) => {
+                MapStatements::new(&filter, &property, &lens.state.weight, MAP_POINT_LIMIT)
+                    .is_ok_and(|s| *s.shown() == points.statement)
+            }
+            Some(Loaded::Failed(_)) => true,
+            None => false,
+        }
+    }
+
+    /// What the Map lens of `id` says about its area, for the start words:
+    /// "3 places, 12 ms", or why the places were not read.
+    pub(crate) fn map_area_summary(&self, id: DatabaseId) -> Option<String> {
+        let lens = &self.explore.get(id)?.map;
+        match lens.loaded.as_ref()? {
+            Loaded::Points(points) => {
+                let n = side_panel::in_area(&points.places);
+                let ms = lens.took.map_or(0, |t| t.as_millis());
+                Some(format!("{}, {ms} ms", side_panel::place_count_words(n)))
+            }
+            Loaded::Failed(why) => Some(why.clone()),
+        }
     }
 }
 

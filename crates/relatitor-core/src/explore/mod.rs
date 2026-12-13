@@ -27,9 +27,12 @@
 //! - [`calendar`]: the date picker (issue #44): the month grid shaded by the
 //!   Time lens's day counts, the Day, Week, Month and Range modes and their
 //!   keys, the half-open range it sets, and the summary under the grid.
+//! - [`area`]: the Map lens's search areas (issue #50): a drawn box or circle,
+//!   its handles and drags, and the shared filter's area it becomes.
 //!
 //! The other lenses' state comes later.
 
+pub mod area;
 pub mod calendar;
 pub mod document;
 pub mod filter;
