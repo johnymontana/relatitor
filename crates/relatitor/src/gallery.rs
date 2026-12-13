@@ -17,6 +17,7 @@
 mod components;
 mod editor;
 mod lists;
+mod map;
 mod values;
 mod vectors;
 
@@ -139,6 +140,11 @@ pub const SECTIONS: &[Section] = &[
         title: "Vector pictures",
         render: Draw::Live(vectors::vectors),
     },
+    Section {
+        slug: "map",
+        title: "Map element",
+        render: Draw::Live(map::map),
+    },
 ];
 
 /// The index of the section named `slug`.
@@ -171,6 +177,8 @@ pub struct Gallery {
     pub editor: editor::EditorDemo,
     /// The virtualized list's and table's state.
     pub lists: lists::ListsDemo,
+    /// The map element.
+    pub map: map::MapDemo,
     _appearance: Option<Subscription>,
 }
 
@@ -187,6 +195,7 @@ impl Gallery {
             demo: Demo::new(cx),
             editor: editor::EditorDemo::new(cx),
             lists: lists::ListsDemo::new(cx),
+            map: map::MapDemo::new(cx),
             _appearance: None,
         }
     }
@@ -706,6 +715,40 @@ mod tests {
             press("enter", cx);
             assert_eq!(last(&gallery, cx), "menu Delete node");
             assert!(gallery.read_with(cx, |g, _| g.demo.open_menu()).is_none());
+        }
+
+        #[gpui::test]
+        fn the_map_section_renders_and_its_fit_buttons_fit(cx: &mut TestAppContext) {
+            use relatitor_core::basemap::projection::LonLat;
+            let (gallery, cx) = open("map", ThemeChoice::Light, cx);
+            let map = gallery.read_with(cx, |g, _| g.map.map.clone());
+            let bounds = map
+                .read_with(cx, |m, _| m.bounds())
+                .expect("the map is painted");
+            // The element's box, less its one-pixel border.
+            assert_eq!(bounds.size.width, px(map::MAP_SIZE.0 - 2.));
+            assert_eq!(bounds.size.height, px(map::MAP_SIZE.1 - 2.));
+            assert!(map.read_with(cx, |m, _| m.overlays().len()) >= 5);
+            // The section starts on Iberia, where the sample overlays are.
+            let start = map.read_with(cx, |m, _| *m.viewport());
+            let madrid = start.lonlat_to_screen(LonLat::new(-3.7, 40.4));
+            assert!(madrid.x > 0. && madrid.x < start.width());
+            assert!(madrid.y > 0. && madrid.y < start.height());
+            let world_button = cx
+                .debug_bounds("map-fit-world")
+                .expect("the World button is drawn");
+            cx.simulate_click(world_button.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            let world = map.read_with(cx, |m, _| *m.viewport());
+            assert!((world.zoom() - world.min_zoom()).abs() < 1e-12);
+            let iberia = cx
+                .debug_bounds("map-fit-iberia")
+                .expect("the Iberia button is drawn");
+            cx.simulate_click(iberia.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            let v = map.read_with(cx, |m, _| *m.viewport());
+            assert!(v.zoom() > world.zoom() + 2., "{}", v.zoom());
+            assert_eq!(v, start);
         }
 
         #[gpui::test]

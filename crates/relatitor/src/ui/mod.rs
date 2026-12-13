@@ -40,6 +40,7 @@
 //! | Typed value, compact and expanded | [`value_view`] | `values` |
 //! | Virtualized list: fixed or measured rows | [`virtual_list`] | `lists` |
 //! | Virtualized table: sticky header, column widths | [`virtual_table`] | `lists` |
+//! | Map: Web Mercator pan, zoom, fit and data overlays | [`map`] | `map` |
 
 pub mod button;
 pub mod code_editor;
@@ -48,6 +49,7 @@ pub mod empty_state;
 pub mod interaction;
 pub mod key_value;
 pub mod list_row;
+pub mod map;
 pub mod pill;
 pub mod popover;
 pub mod progress;
