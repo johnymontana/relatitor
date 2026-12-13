@@ -1,0 +1,525 @@
+//! The filter compiler (issue #41, ADR-0020, ADR-0023).
+//!
+//! A [`Filter`] is what the Explore lenses narrow a label's nodes by: an area
+//! (a box, a centre and radius, or a polygon), a date range on a property, a
+//! text match, and a property equal to a value. [`compile`] turns a filter and
+//! an [`Output`] into one parameterized Cypher statement, returned as data
+//! ([`CompiledFilter`]) so that the app can show it and "Open in Query" can
+//! load it as it is.
+//!
+//! # What goes where
+//!
+//! - The label goes into the statement through [`quote_name`]: Cypher has no
+//!   parameter for a label.
+//! - Every property name goes in as a parameter, read with `n[$param]`.
+//! - Every value goes in as a parameter: coordinates and the radius as
+//!   floats, the dates as they are given, the text, the equality value, the
+//!   grain and the limit. No value is ever written into the statement text.
+//!
+//! The clauses come in a fixed order, one per line, so the same filter always
+//! gives the same text: the start (`MATCH`, or the fulltext index call), then
+//! the area, the dates, the text when it has no index, and the equality, each
+//! a part of one `WHERE` joined by `AND`; then the output.
+//!
+//! # Area
+//!
+//! A box uses `point.withinBBox` and a radius `point.distance`, the two
+//! spatial predicates Relate 1.6.0 has. A polygon compiles to its bounding
+//! box and is marked with [`SecondStep::PointInPolygon`]: the app tests each
+//! returned point against the ring (ADR-0023; the test itself comes with
+//! polygon search in M6). A polygon works only with [`Output::Nodes`], since
+//! counts made in the engine would count the whole box.
+//!
+//! A box whose west edge is east of its east edge crosses the antimeridian.
+//! It is refused with [`FilterError::CrossesAntimeridian`]: splitting it into
+//! two boxes is issue #50. A polygon's box is taken from its vertices, so a
+//! polygon drawn across the antimeridian is not detected here either.
+//!
+//! # Safe mode
+//!
+//! Every statement ends in a `LIMIT`, so it passes safe mode. Relate 1.6.0
+//! refuses a grouped count (`RETURN value, count(*)`) without one, so both
+//! count outputs carry a limit on the number of groups. The counts are made
+//! over every node that matches, not a sample; the statement timeout bounds
+//! the work (ADR-0048).
+
+use std::fmt;
+
+use crate::catalog::{Catalog, EntityKind, IndexKind};
+use crate::cypher::quote_name;
+use crate::result::Value;
+use crate::session::Params;
+
+/// What a lens narrows one label's nodes by. Every part but the label is
+/// optional; a filter with none of them matches every node of the label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filter {
+    pub label: String,
+    pub area: Option<AreaFilter>,
+    pub dates: Option<DateRange>,
+    pub text: Option<TextMatch>,
+    pub equals: Option<PropertyEquals>,
+}
+
+impl Filter {
+    /// A filter on `label` with no conditions.
+    pub fn label(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            area: None,
+            dates: None,
+            text: None,
+            equals: None,
+        }
+    }
+}
+
+/// An area on a point property, in WGS-84 degrees.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AreaFilter {
+    /// The points inside a box. `west` must not be east of `east`: a box
+    /// across the antimeridian is refused (issue #50 splits it).
+    Box {
+        property: String,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    },
+    /// The points within `metres` of a centre.
+    Radius {
+        property: String,
+        longitude: f64,
+        latitude: f64,
+        metres: f64,
+    },
+    /// The points inside a ring of `(longitude, latitude)` vertices, at least
+    /// three. The engine filters by the ring's bounding box; the app tests
+    /// each returned point against the ring (ADR-0023).
+    Polygon {
+        property: String,
+        ring: Vec<(f64, f64)>,
+    },
+}
+
+/// A half-open range on a date property: `from` included, `to` not. Both
+/// values are of one kind: [`Value::Date`], [`Value::LocalDateTime`] or
+/// [`Value::DateTime`], the kinds the Params panel can show as Date and
+/// Datetime.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateRange {
+    pub property: String,
+    pub from: Value,
+    pub to: Value,
+}
+
+/// A text match. With a fulltext `index` (from [`fulltext_index_for`]) the
+/// statement starts from the index and `text` is the index's query;
+/// otherwise it keeps the nodes whose `property`, as text, contains `text`,
+/// ignoring case, and `property` is needed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextMatch {
+    pub text: String,
+    pub property: Option<String>,
+    pub index: Option<String>,
+}
+
+/// A property equal to a value. The value is not null: nothing equals null.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyEquals {
+    pub property: String,
+    pub value: Value,
+}
+
+/// What a compiled statement returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// The nodes, at most `limit` of them, in column `n`.
+    Nodes { limit: usize },
+    /// How many nodes fall in each `grain` of a date property, in columns
+    /// `bucket` (the first day of each grain, a date) and `count`, oldest
+    /// first, at most `limit` buckets. Nodes without the property are left
+    /// out.
+    CountsByGrain {
+        property: String,
+        grain: Grain,
+        limit: usize,
+    },
+    /// How many nodes have each value of a property, in columns `value` and
+    /// `count`, most first, at most `limit` values. Nodes without the
+    /// property count under a null value.
+    CountsByProperty { property: String, limit: usize },
+}
+
+/// A unit of time that dates are grouped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Grain {
+    Day,
+    /// An ISO week, starting on Monday.
+    Week,
+    Month,
+    Year,
+}
+
+impl Grain {
+    /// The unit as `date.truncate` names it, passed as the parameter
+    /// `$grain`.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+            Self::Year => "year",
+        }
+    }
+}
+
+/// A compiled filter: one statement and its parameters, ready to run or to
+/// load into the Query tab, and what the app must do with the rows after.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledFilter {
+    pub statement: String,
+    pub params: Params,
+    pub second_step: Option<SecondStep>,
+}
+
+/// Work the app does on the returned rows, because the engine cannot.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SecondStep {
+    /// Keep only the points inside this ring of `(longitude, latitude)`
+    /// vertices: the engine returned those inside its bounding box
+    /// (ADR-0023).
+    PointInPolygon { ring: Vec<(f64, f64)> },
+}
+
+/// Why a filter does not compile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterError {
+    /// The label is empty.
+    NoLabel,
+    /// A property name is empty.
+    NoProperty,
+    /// A box's west edge is east of its east edge. Splitting it in two at
+    /// the antimeridian is issue #50.
+    CrossesAntimeridian,
+    /// A polygon has fewer than three vertices.
+    EmptyPolygon,
+    /// A coordinate or the radius is not a finite number.
+    NotFinite,
+    /// A latitude is outside -90 to 90, a longitude outside -180 to 180, a
+    /// box's south edge is north of its north edge, or the radius is
+    /// negative.
+    OutOfRange,
+    /// A date range's ends are not both dates, both local date-times or both
+    /// zoned date-times.
+    NotDates,
+    /// The text to match is empty.
+    NoText,
+    /// A text match with no fulltext index names no property to search.
+    NoTextProperty,
+    /// The value a property must equal is null.
+    NullValue,
+    /// A polygon was asked for with counts: the app's second step can only
+    /// test points it is given.
+    PolygonNeedsNodes,
+}
+
+impl fmt::Display for FilterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoLabel => "the filter names no label",
+            Self::NoProperty => "a property name is empty",
+            Self::CrossesAntimeridian => "the box crosses the antimeridian",
+            Self::EmptyPolygon => "the polygon has fewer than three points",
+            Self::NotFinite => "a coordinate or the radius is not a number",
+            Self::OutOfRange => "a coordinate or the radius is out of range",
+            Self::NotDates => "the date range needs two dates of the same kind",
+            Self::NoText => "the text to match is empty",
+            Self::NoTextProperty => "the text match names no property and has no index",
+            Self::NullValue => "a property cannot be matched against null",
+            Self::PolygonNeedsNodes => "a polygon can only return nodes, not counts",
+        })
+    }
+}
+
+impl std::error::Error for FilterError {}
+
+/// The name of a fulltext index on `label`'s nodes, covering `property` when
+/// one is named, from the catalog. The first by name when there are several.
+pub fn fulltext_index_for(
+    catalog: &Catalog,
+    label: &str,
+    property: Option<&str>,
+) -> Option<String> {
+    catalog
+        .indexes
+        .iter()
+        .find(|index| {
+            index.kind == IndexKind::Fulltext
+                && index.entity == EntityKind::Node
+                && index.labels_or_types.iter().any(|l| l == label)
+                && property.is_none_or(|p| index.properties.iter().any(|q| q == p))
+        })
+        .map(|index| index.name.clone())
+}
+
+/// Compiles `filter` into one statement returning `output`. See the module
+/// documentation for the statement's shape.
+pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, FilterError> {
+    if filter.label.is_empty() {
+        return Err(FilterError::NoLabel);
+    }
+    let mut params = Params::new();
+    let mut lines = Vec::new();
+    let mut conditions = Vec::new();
+    let label = quote_name(&filter.label);
+
+    // The start: the fulltext index when there is one, else the label.
+    let text_index = match &filter.text {
+        Some(text) => {
+            if text.text.is_empty() {
+                return Err(FilterError::NoText);
+            }
+            match &text.index {
+                Some(index) => {
+                    params.insert("textIndex".into(), Value::String(index.clone()));
+                    params.insert("text".into(), Value::String(text.text.clone()));
+                    true
+                }
+                None => false,
+            }
+        }
+        None => false,
+    };
+    if text_index {
+        lines.push("CALL db.index.fulltext.queryNodes($textIndex, $text) YIELD node AS n".into());
+        conditions.push(format!("n:{label}"));
+    } else {
+        lines.push(format!("MATCH (n:{label})"));
+    }
+
+    // The area.
+    let mut second_step = None;
+    if let Some(area) = &filter.area {
+        match area {
+            AreaFilter::Box {
+                property,
+                west,
+                south,
+                east,
+                north,
+            } => {
+                check_box(*west, *south, *east, *north)?;
+                push_box(
+                    &mut params,
+                    &mut conditions,
+                    property,
+                    *west,
+                    *south,
+                    *east,
+                    *north,
+                )?;
+            }
+            AreaFilter::Radius {
+                property,
+                longitude,
+                latitude,
+                metres,
+            } => {
+                check_point(*longitude, *latitude)?;
+                if !metres.is_finite() {
+                    return Err(FilterError::NotFinite);
+                }
+                if *metres < 0.0 {
+                    return Err(FilterError::OutOfRange);
+                }
+                params.insert("areaProperty".into(), property_value(property)?);
+                params.insert("longitude".into(), Value::Float(*longitude));
+                params.insert("latitude".into(), Value::Float(*latitude));
+                params.insert("metres".into(), Value::Float(*metres));
+                conditions.push(
+                    "point.distance(n[$areaProperty], \
+                     point({longitude: $longitude, latitude: $latitude})) <= $metres"
+                        .into(),
+                );
+            }
+            AreaFilter::Polygon { property, ring } => {
+                if !matches!(output, Output::Nodes { .. }) {
+                    return Err(FilterError::PolygonNeedsNodes);
+                }
+                let (west, south, east, north) = ring_bounds(ring)?;
+                push_box(
+                    &mut params,
+                    &mut conditions,
+                    property,
+                    west,
+                    south,
+                    east,
+                    north,
+                )?;
+                second_step = Some(SecondStep::PointInPolygon { ring: ring.clone() });
+            }
+        }
+    }
+
+    // The dates, half-open.
+    if let Some(dates) = &filter.dates {
+        let same_kind = matches!(
+            (&dates.from, &dates.to),
+            (Value::Date(_), Value::Date(_))
+                | (Value::LocalDateTime(_), Value::LocalDateTime(_))
+                | (Value::DateTime(_), Value::DateTime(_))
+        );
+        if !same_kind {
+            return Err(FilterError::NotDates);
+        }
+        params.insert("dateProperty".into(), property_value(&dates.property)?);
+        params.insert("from".into(), dates.from.clone());
+        params.insert("to".into(), dates.to.clone());
+        conditions.push("n[$dateProperty] >= $from".into());
+        conditions.push("n[$dateProperty] < $to".into());
+    }
+
+    // The text, when no index serves it.
+    if let Some(text) = &filter.text
+        && !text_index
+    {
+        let property = text
+            .property
+            .as_deref()
+            .ok_or(FilterError::NoTextProperty)?;
+        params.insert("textProperty".into(), property_value(property)?);
+        params.insert("text".into(), Value::String(text.text.clone()));
+        conditions.push("toLower(toString(n[$textProperty])) CONTAINS toLower($text)".into());
+    }
+
+    // The equality.
+    if let Some(equals) = &filter.equals {
+        if equals.value == Value::Null {
+            return Err(FilterError::NullValue);
+        }
+        params.insert("equalsProperty".into(), property_value(&equals.property)?);
+        params.insert("equalsValue".into(), equals.value.clone());
+        conditions.push("n[$equalsProperty] = $equalsValue".into());
+    }
+
+    if !conditions.is_empty() {
+        lines.push(format!("WHERE {}", conditions.join("\n  AND ")));
+    }
+
+    // The output.
+    match output {
+        Output::Nodes { limit } => {
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("RETURN n LIMIT $limit".into());
+        }
+        Output::CountsByGrain {
+            property,
+            grain,
+            limit,
+        } => {
+            params.insert("grain".into(), Value::String(grain.unit().into()));
+            params.insert("grainProperty".into(), property_value(property)?);
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("WITH date.truncate($grain, n[$grainProperty]) AS bucket".into());
+            lines.push("WHERE bucket IS NOT NULL".into());
+            lines.push("RETURN bucket, count(*) AS count".into());
+            lines.push("ORDER BY bucket LIMIT $limit".into());
+        }
+        Output::CountsByProperty { property, limit } => {
+            params.insert("groupProperty".into(), property_value(property)?);
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("WITH n[$groupProperty] AS value".into());
+            lines.push("RETURN value, count(*) AS count".into());
+            lines.push("ORDER BY count DESC, value LIMIT $limit".into());
+        }
+    }
+
+    Ok(CompiledFilter {
+        statement: lines.join("\n"),
+        params,
+        second_step,
+    })
+}
+
+/// Adds a box condition on `property`. The box has been checked.
+fn push_box(
+    params: &mut Params,
+    conditions: &mut Vec<String>,
+    property: &str,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+) -> Result<(), FilterError> {
+    params.insert("areaProperty".into(), property_value(property)?);
+    params.insert("west".into(), Value::Float(west));
+    params.insert("south".into(), Value::Float(south));
+    params.insert("east".into(), Value::Float(east));
+    params.insert("north".into(), Value::Float(north));
+    conditions.push(
+        "point.withinBBox(n[$areaProperty], \
+         point({longitude: $west, latitude: $south}), \
+         point({longitude: $east, latitude: $north}))"
+            .into(),
+    );
+    Ok(())
+}
+
+fn check_point(longitude: f64, latitude: f64) -> Result<(), FilterError> {
+    if !longitude.is_finite() || !latitude.is_finite() {
+        return Err(FilterError::NotFinite);
+    }
+    if !(-180.0..=180.0).contains(&longitude) || !(-90.0..=90.0).contains(&latitude) {
+        return Err(FilterError::OutOfRange);
+    }
+    Ok(())
+}
+
+fn check_box(west: f64, south: f64, east: f64, north: f64) -> Result<(), FilterError> {
+    check_point(west, south)?;
+    check_point(east, north)?;
+    if south > north {
+        return Err(FilterError::OutOfRange);
+    }
+    if west > east {
+        return Err(FilterError::CrossesAntimeridian);
+    }
+    Ok(())
+}
+
+/// A ring's bounding box: west, south, east, north.
+fn ring_bounds(ring: &[(f64, f64)]) -> Result<(f64, f64, f64, f64), FilterError> {
+    if ring.len() < 3 {
+        return Err(FilterError::EmptyPolygon);
+    }
+    let mut bounds = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for &(longitude, latitude) in ring {
+        check_point(longitude, latitude)?;
+        bounds.0 = bounds.0.min(longitude);
+        bounds.1 = bounds.1.min(latitude);
+        bounds.2 = bounds.2.max(longitude);
+        bounds.3 = bounds.3.max(latitude);
+    }
+    Ok(bounds)
+}
+
+fn property_value(property: &str) -> Result<Value, FilterError> {
+    if property.is_empty() {
+        return Err(FilterError::NoProperty);
+    }
+    Ok(Value::String(property.to_owned()))
+}
+
+fn limit_value(limit: usize) -> Value {
+    Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+#[path = "filter_tests.rs"]
+mod tests;

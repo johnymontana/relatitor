@@ -11,10 +11,13 @@
 //!   Reader lens.
 //! - [`state`]: the profile cached per open database, keyed by the snapshot
 //!   and the store's checkpoint.
+//! - [`filter`]: the filter compiler (issue #41). It turns a filter and an
+//!   output into one read-only statement and its parameters.
 //!
-//! The filter compiler (issue #41) and each lens's state come later.
+//! Each lens's state comes later.
 
 pub mod document;
+pub mod filter;
 pub mod profile;
 pub mod state;
 

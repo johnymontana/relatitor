@@ -31,3 +31,4 @@ A box or circle drawn on the map becomes one of the two predicates. A polygon se
 - Box and radius search are in the first map release. Polygon search comes later (ADR-0042).
 - Counting points per region for shading also happens in the app (ADR-0024).
 - If Relate gains a polygon predicate, the filter compiler changes and nothing else does.
+- 2026-12-12, the filter compiler is built in the core (issue #41, `explore/filter.rs`): a box compiles to `point.withinBBox` and a radius to `point.distance`, with the property name and every coordinate as parameters, and a polygon compiles to its bounding box marked with a point-in-polygon second step for the app. Relate 1.6.0 accepts both predicates on `n[$property]` with points built from float parameters, under safe mode. A box across the antimeridian is refused until issue #50 splits it. No screen uses it yet.
