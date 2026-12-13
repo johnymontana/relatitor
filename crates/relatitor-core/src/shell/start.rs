@@ -91,6 +91,11 @@ pub enum StartWord {
     /// showing as its Run button does, checked with `EXPLAIN` first, and
     /// waits for the check (issue #54).
     LibraryRun(String),
+    /// `row-menu:saved:<n>` or `row-menu:library:<n>`: opens the More menu
+    /// of saved row or library row `<n>` in the Query sidebar of the
+    /// database showing, as its More button does (issue #385). Nothing in it
+    /// runs.
+    RowMenu { library: bool, index: usize },
     /// `popover:namespace`, `popover:timeout`, `popover:safe-mode` or
     /// `popover:rows`: opens a Query toolbar popover.
     Popover(StartPopover),
@@ -337,6 +342,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "library-run" => {
             non_empty(value, "the name is empty").map(|n| StartWord::LibraryRun(n.to_owned()))
         }
+        "row-menu" => parse_row_menu(value),
         "popover" => match value.to_ascii_lowercase().as_str() {
             "namespace" => Ok(StartWord::Popover(StartPopover::Namespace)),
             "timeout" => Ok(StartWord::Popover(StartPopover::Timeout)),
@@ -388,6 +394,21 @@ fn non_empty<'a>(value: &'a str, reason: &str) -> Result<&'a str, String> {
     } else {
         Ok(value)
     }
+}
+
+fn parse_row_menu(value: &str) -> Result<StartWord, String> {
+    let reason = "row-menu needs saved or library and a row: row-menu:saved:<n>";
+    let (list, index) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let library = match list.trim().to_ascii_lowercase().as_str() {
+        "saved" => false,
+        "library" => true,
+        _ => return Err(reason.to_owned()),
+    };
+    let index = index
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| "the row is not a whole number from 0".to_owned())?;
+    Ok(StartWord::RowMenu { library, index })
 }
 
 fn parse_colour_by(value: &str) -> Result<StartWord, String> {
@@ -512,6 +533,10 @@ impl fmt::Display for StartWord {
             Self::SaveField => f.write_str("save-field"),
             Self::LibraryCopy(name) => write!(f, "library-copy:{name}"),
             Self::LibraryRun(name) => write!(f, "library-run:{name}"),
+            Self::RowMenu { library, index } => {
+                let list = if *library { "library" } else { "saved" };
+                write!(f, "row-menu:{list}:{index}")
+            }
             Self::Popover(which) => f.write_str(match which {
                 StartPopover::Namespace => "popover:namespace",
                 StartPopover::Timeout => "popover:timeout",

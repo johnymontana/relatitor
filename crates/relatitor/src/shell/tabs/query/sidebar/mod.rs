@@ -31,11 +31,14 @@
 //! The Library section under them is [`library`] (issue #54): saved queries
 //! kept for every database, which a saved statement is copied or moved into,
 //! and which run on the database showing only after an `EXPLAIN` check.
+//! A saved row's actions, and a library row's other than Run, are in the
+//! row's More menu, [`row_menu`] (issue #385).
 
 mod catalog;
 pub(in crate::shell) mod library;
 #[cfg(test)]
 mod library_tests;
+pub(in crate::shell) mod row_menu;
 mod saved;
 #[cfg(test)]
 mod tests;
@@ -112,6 +115,9 @@ pub struct SidebarState {
     /// in the settings store; on until the person first saves with it off,
     /// and always on without a settings store (issue #322).
     pub keep_values: bool,
+    /// The More menu open on a saved or library row, at most one (issue
+    /// #385).
+    pub row_menu: Option<row_menu::OpenRowMenu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -147,6 +153,7 @@ impl SidebarState {
             name_error: None,
             confirm_delete: None,
             keep_values: true,
+            row_menu: None,
             _subscriptions: subscriptions,
         }
     }

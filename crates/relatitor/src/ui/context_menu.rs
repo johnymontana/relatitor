@@ -105,6 +105,7 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     danger: bool,
     disabled: bool,
+    selector: Option<SharedString>,
     on_select: Option<SelectHandler>,
 }
 
@@ -116,6 +117,7 @@ impl MenuItem {
             shortcut: None,
             danger: false,
             disabled: false,
+            selector: None,
             on_select: None,
         }
     }
@@ -139,6 +141,12 @@ impl MenuItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The name tests find the item by (`debug_selector`).
+    pub fn selector(mut self, name: impl Into<SharedString>) -> Self {
+        self.selector = Some(name.into());
         self
     }
 
@@ -362,6 +370,9 @@ impl Render for ContextMenu {
                 })
                 .when(state == ItemState::Disabled, |this| {
                     this.opacity(DISABLED_OPACITY)
+                })
+                .when_some(item.selector.clone(), |this, name| {
+                    this.debug_selector(move || name.to_string())
                 });
             if live && !item.disabled {
                 let (hover_bg, hover_text) = item_colours(item.danger, ItemState::Hover, &theme);
