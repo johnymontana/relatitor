@@ -457,3 +457,35 @@ fn layout_words_lay_the_graph_out_and_print_as_they_read() {
         ]
     );
 }
+
+#[test]
+fn backup_takes_the_rest_of_its_word_as_the_path() {
+    assert_eq!(
+        words("open:/tmp/review/basic, operate, BACKUP: /tmp/review/out/basic copy.rl ,wait:1"),
+        vec![
+            StartWord::Open(PathBuf::from("/tmp/review/basic")),
+            StartWord::Tab(DatabaseTab::Operate),
+            StartWord::Backup(PathBuf::from("/tmp/review/out/basic copy.rl")),
+            StartWord::Wait(Duration::from_secs(1)),
+        ]
+    );
+    assert_eq!(
+        words(r"backup:C:\backups\basic"),
+        vec![StartWord::Backup(PathBuf::from(r"C:\backups\basic"))]
+    );
+    let bad = errors("backup:,backup");
+    let read: Vec<(&str, &str)> = bad
+        .iter()
+        .map(|e| (e.word.as_str(), e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("backup:", "the path is empty"),
+            ("backup", "not a start word")
+        ]
+    );
+    let word = StartWord::Backup(PathBuf::from("/tmp/out/basic.rl"));
+    assert_eq!(word.to_string(), "backup:/tmp/out/basic.rl");
+    assert_eq!(words(&word.to_string()), vec![word]);
+}

@@ -64,7 +64,7 @@ None yet.
 
 ## Operate
 
-None yet.
+- `backup:<path>` shows the Operate tab of the database showing, backs it up to that path as the Back up and convert panel's Back up button does, waits for the copy to end and prints `relatitor: start: backup: ` and what it found (the rest of the word is the path; an existing path is refused and nothing is written)
 
 ## Elsewhere
 

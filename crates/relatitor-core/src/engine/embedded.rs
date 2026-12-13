@@ -28,7 +28,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use relate::{AccessMode, Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures};
+use relate::{
+    AccessMode, CloneOptions, Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures,
+};
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
 
 use super::{ENGINE_VERSION, Engine, EngineSession, convert};
@@ -138,6 +140,39 @@ impl Engine for RelateEngine {
             handle: Some(handle),
             loaded_at: SystemTime::now(),
         }))
+    }
+
+    fn clone_store(
+        &self,
+        source: &Location,
+        target: &Path,
+        format: Option<SnapshotFormat>,
+    ) -> Result<(), SessionError> {
+        let Location::Path(source) = source else {
+            return Err(SessionError::Unsupported {
+                message: "a store in memory cannot be copied; Relate clones only stores on disk"
+                    .into(),
+            });
+        };
+        let to_snapshot_format = match format {
+            None => None,
+            Some(SnapshotFormat::Parquet) => Some(SnapshotCodecKind::Parquet),
+            Some(SnapshotFormat::Json) => Some(SnapshotCodecKind::Json),
+            Some(SnapshotFormat::Markdown) => Some(SnapshotCodecKind::Markdown),
+            Some(SnapshotFormat::Other(name)) => {
+                return Err(SessionError::Unsupported {
+                    message: format!("this build cannot write the {name} snapshot format"),
+                });
+            }
+        };
+        let options = CloneOptions {
+            to_snapshot_format,
+            ..CloneOptions::default()
+        };
+        // A lock or a missing store is the source's; anything else names the
+        // source too, as the clone opens it first.
+        Database::clone(uri(source)?, uri(target)?, options)
+            .map_err(|err| session_error(&err, Some(source)))
     }
 }
 

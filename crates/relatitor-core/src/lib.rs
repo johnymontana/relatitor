@@ -15,6 +15,7 @@ pub mod explore;
 pub mod geo;
 pub mod graph;
 pub mod inspect;
+pub mod operate;
 pub mod query;
 pub mod result;
 pub mod session;

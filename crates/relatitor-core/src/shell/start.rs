@@ -99,6 +99,10 @@ pub enum StartWord {
     Theme(ThemeChoice),
     /// `wait:<seconds>`: waits, up to [`MAX_START_WAIT`]; decimals allowed.
     Wait(Duration),
+    /// `backup:<path>`: shows the Operate tab of the database showing and
+    /// backs it up to the path, as its Back up button does, then waits for the
+    /// copy to end (issue #56). The rest of the word is the path.
+    Backup(PathBuf),
 }
 
 /// A result view a start word shows.
@@ -313,6 +317,9 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             "off" => Ok(StartWord::SafeMode(false)),
             _ => Err("safe mode is not on or off".to_owned()),
         },
+        "backup" => {
+            non_empty(value, "the path is empty").map(|p| StartWord::Backup(PathBuf::from(p)))
+        }
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -435,6 +442,7 @@ impl fmt::Display for StartWord {
                 write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())
             }
             Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
+            Self::Backup(path) => write!(f, "backup:{}", path.display()),
         }
     }
 }
