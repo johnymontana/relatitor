@@ -18,7 +18,9 @@
 //! `.rl` cannot be opened at all while a writer holds it, and a writer cannot
 //! take it while a reader has it open, so both are held only for moments. The
 //! app settings are read once, before the first window, and kept in memory.
-//! Every statement is a constant in `model.rs`; values always go in as
+//! A save writes only the fields its handle changed, merged under the writer
+//! lease with what the store holds, so it never turns back a setting another
+//! handle on the same folder saved (issue #245, `merge.rs`). Every statement is a constant in `model.rs`; values always go in as
 //! parameters.
 //!
 //! # The graph
@@ -96,6 +98,7 @@
 
 mod app;
 mod database;
+mod merge;
 mod migrate;
 mod model;
 mod notice;

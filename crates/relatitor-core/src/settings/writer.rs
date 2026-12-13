@@ -7,6 +7,13 @@
 //! queued after it. The thread takes everything queued, opens the store with its
 //! writer lease, writes it in one transaction, and closes the store, which
 //! releases the lease. While it writes, new saves gather into the next batch.
+//!
+//! The app settings and each database's preferences are queued with the copy
+//! their handle started from, and written merged by field with what the store
+//! holds, read under the same lease (`merge.rs`, issue #245): a save never
+//! turns back a field that another handle on the same folder saved and this
+//! one did not change. A store with a migration still to run, or a database
+//! this handle never loaded, has nothing to merge with, and is written whole.
 
 use std::collections::BTreeMap;
 
@@ -14,18 +21,35 @@ use super::app::AppSettings;
 use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity,
 };
+use super::merge::{merge_app, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
 use super::store::{Shared, lock, write_failure};
 use crate::session::SessionError;
 
+/// A queued change to the app settings: the copy its handle started from, and
+/// the copy to save.
+#[derive(Debug, Clone)]
+pub(super) struct AppChange {
+    pub base: AppSettings,
+    pub new: AppSettings,
+}
+
+/// A queued change to one database's preferences: the copy its handle last
+/// loaded or saved, if it did, and the copy to save.
+#[derive(Debug, Clone)]
+pub(super) struct DatabaseChange {
+    pub base: Option<DatabasePreferences>,
+    pub new: DatabasePreferences,
+}
+
 /// Saves waiting to be written.
 #[derive(Debug, Default)]
 pub(super) struct Batch {
-    pub app: Option<AppSettings>,
+    pub app: Option<AppChange>,
     /// By [`StoreIdentity::key`].
-    pub databases: BTreeMap<String, (StoreIdentity, DatabasePreferences)>,
+    pub databases: BTreeMap<String, (StoreIdentity, DatabaseChange)>,
     /// The latest guardrails per database, by [`StoreIdentity::key`]. Written
     /// after [`databases`](Self::databases), each as its own small replace.
     pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
@@ -103,12 +127,28 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
             supported: SCHEMA_VERSION,
         });
     }
+    // Only a store at this build's schema can be read as it is; one with a
+    // migration to run (a new store among them) is written whole.
+    let current = version == SCHEMA_VERSION;
     let mut statements = migrate::statements(version, MIGRATIONS);
-    if let Some(app) = &batch.app {
-        statements.extend(model::app_statements(app));
+    if let Some(AppChange { base, new }) = &batch.app {
+        let app = if current {
+            let stored = model::read_app(&session).map_err(failed)?;
+            merge_app(&stored, base, new)
+        } else {
+            new.clone()
+        };
+        statements.extend(model::app_statements(&app));
     }
-    for (id, prefs) in batch.databases.values() {
-        statements.extend(model::database_statements(id, prefs));
+    for (id, DatabaseChange { base, new }) in batch.databases.values() {
+        let prefs = match base {
+            Some(base) if current => {
+                let stored = model::read_database(&session, id).map_err(failed)?;
+                merge_database(&stored, base, new)
+            }
+            _ => new.clone(),
+        };
+        statements.extend(model::database_statements(id, &prefs));
     }
     for (id, guardrails) in batch.guardrails.values() {
         statements.extend(model::guardrails_statements(id, guardrails));

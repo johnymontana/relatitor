@@ -1469,3 +1469,221 @@ fn a_schema_3_store_is_migrated_and_its_guardrails_read_as_chosen() {
         "the guardrails are kept as they were"
     );
 }
+
+// --- Two handles on one folder (issue #245) -----------------------------------
+//
+// Each `SettingsStore::at` is its own handle, with its own copy in memory and
+// its own writer thread, as a second window's shell in tests or a second
+// running copy of the app has. A save writes only the fields its handle
+// changed, merged under the writer lease with what the store holds.
+
+fn moved_layout(app: &mut AppSettings) {
+    app.shell.window = Some(WindowPlacement {
+        bounds: Rect::new(40., 30., 1200., 800.),
+        maximized: false,
+    });
+    app.shell.sidebar.width = 310.;
+}
+
+#[test]
+fn a_setting_saved_by_one_handle_survives_another_handles_layout_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = SettingsStore::at(dir.path());
+    let b = SettingsStore::at(dir.path());
+    a.load_app();
+    b.load_app();
+
+    b.update_app(|app| app.theme = ThemeChoice::Light);
+    b.flush().unwrap();
+    // `a` still holds the theme it loaded; its layout save must not write it.
+    assert_eq!(a.load_app().theme, AppSettings::default().theme);
+    a.update_app(moved_layout);
+    a.flush().unwrap();
+    drop(a);
+    drop(b);
+
+    let loaded = SettingsStore::at(dir.path()).load_app();
+    assert_eq!(loaded.theme, ThemeChoice::Light, "b's theme is kept");
+    let mut expected = AppSettings::default();
+    moved_layout(&mut expected);
+    assert_eq!(loaded.shell, expected.shell, "a's layout is saved");
+}
+
+#[test]
+fn settings_saved_by_two_handles_on_an_existing_store_keep_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = SettingsStore::at(dir.path());
+    seed.update_app(|app| app.default_guardrails.row_limit = 77);
+    seed.flush().unwrap();
+    drop(seed);
+
+    let a = SettingsStore::at(dir.path());
+    let b = SettingsStore::at(dir.path());
+    a.load_app();
+    b.load_app();
+    b.update_app(|app| {
+        app.theme = ThemeChoice::Dark;
+        app.push_recent(dir.path().join("b.rl"));
+    });
+    b.flush().unwrap();
+    // Two changes from `a` combined into one pending save, then a third.
+    a.update_app(moved_layout);
+    a.update_app(|app| app.history_stores_values = true);
+    a.flush().unwrap();
+    a.update_app(|app| app.shell.inspector.collapsed = true);
+    a.flush().unwrap();
+    drop(a);
+    drop(b);
+
+    let loaded = SettingsStore::at(dir.path()).load_app();
+    assert_eq!(loaded.theme, ThemeChoice::Dark);
+    assert_eq!(loaded.recents, vec![dir.path().join("b.rl")]);
+    assert_eq!(loaded.default_guardrails.row_limit, 77);
+    assert!(loaded.history_stores_values);
+    assert_eq!(loaded.shell.sidebar.width, 310.);
+    assert!(loaded.shell.inspector.collapsed);
+}
+
+#[test]
+fn a_field_both_handles_changed_keeps_the_last_write() {
+    // The merge is by field: a field is one value, so when both handles
+    // change it the later save wins, whole. The recents are one field.
+    let dir = tempfile::tempdir().unwrap();
+    let a = SettingsStore::at(dir.path());
+    let b = SettingsStore::at(dir.path());
+    a.load_app();
+    b.load_app();
+    b.update_app(|app| {
+        app.theme = ThemeChoice::Light;
+        app.push_recent(dir.path().join("b.rl"));
+    });
+    b.flush().unwrap();
+    a.update_app(|app| {
+        app.theme = ThemeChoice::Dark;
+        app.push_recent(dir.path().join("a.rl"));
+    });
+    a.flush().unwrap();
+    drop(a);
+    drop(b);
+
+    let loaded = SettingsStore::at(dir.path()).load_app();
+    assert_eq!(loaded.theme, ThemeChoice::Dark);
+    assert_eq!(loaded.recents, vec![dir.path().join("a.rl")]);
+}
+
+fn saved_query(name: &str) -> SavedQuery {
+    SavedQuery {
+        name: name.into(),
+        statement: "MATCH (n) RETURN n LIMIT $n".into(),
+        parameters: vec![SavedParameter {
+            name: "n".into(),
+            value: Value::Integer(5),
+        }],
+        keeps_values: true,
+        parameter_names: Vec::new(),
+    }
+}
+
+fn chosen_lenses(prefs: &mut DatabasePreferences) {
+    prefs.lenses.last_lens = Some(Lens::Time);
+    prefs.lenses.time_date = Some(PropertyRef {
+        label: "Event".into(),
+        property: "at".into(),
+    });
+    prefs.lenses.time_grain = Some(TimeGrain::Month);
+    prefs
+        .label_colours
+        .assign("Event", ColourSlot::new(2).unwrap());
+}
+
+/// Two handles load one database's preferences. One saves another saved
+/// query; the other, from its own older copy, saves lenses and label colours.
+/// `queries_first` says which saves first. A fresh handle reads both.
+fn two_handles_save_one_database(queries_first: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let seed = SettingsStore::at(dir.path());
+    let mut start = DatabasePreferences::default();
+    start.saved_queries.push(saved_query("kept"));
+    seed.save_database(&id, &start);
+    seed.flush().unwrap();
+    drop(seed);
+
+    let a = SettingsStore::at(dir.path());
+    let b = SettingsStore::at(dir.path());
+    let mut a_prefs = a.load_database(&id).unwrap();
+    let mut b_prefs = b.load_database(&id).unwrap();
+    assert_eq!(a_prefs, start);
+    assert_eq!(b_prefs, start);
+
+    let save_query = |store: &SettingsStore, prefs: &mut DatabasePreferences| {
+        prefs.saved_queries.push(saved_query("added"));
+        store.save_database(&id, prefs);
+        store.flush().unwrap();
+    };
+    let save_lenses = |store: &SettingsStore, prefs: &mut DatabasePreferences| {
+        chosen_lenses(prefs);
+        store.save_database(&id, prefs);
+        store.flush().unwrap();
+    };
+    if queries_first {
+        save_query(&b, &mut b_prefs);
+        save_lenses(&a, &mut a_prefs);
+    } else {
+        save_lenses(&a, &mut a_prefs);
+        save_query(&b, &mut b_prefs);
+    }
+    drop(a);
+    drop(b);
+
+    let mut expected = start;
+    expected.saved_queries.push(saved_query("added"));
+    chosen_lenses(&mut expected);
+    let loaded = SettingsStore::at(dir.path()).load_database(&id).unwrap();
+    assert_eq!(loaded, expected);
+}
+
+#[test]
+fn saved_queries_and_lenses_survive_a_save_from_another_handle() {
+    two_handles_save_one_database(true);
+}
+
+#[test]
+fn lenses_and_label_colours_survive_a_saved_query_from_another_handle() {
+    two_handles_save_one_database(false);
+}
+
+#[test]
+fn a_handle_merges_against_the_preferences_it_last_saved() {
+    // `b` saves twice; `a` loads between the two saves, so its copy has the
+    // first saved query only, and its lens save keeps both.
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let b = SettingsStore::at(dir.path());
+    let mut b_prefs = DatabasePreferences::default();
+    b_prefs.saved_queries.push(saved_query("from b"));
+    b.save_database(&id, &b_prefs);
+    b.flush().unwrap();
+
+    let a = SettingsStore::at(dir.path());
+    let mut a_prefs = a.load_database(&id).unwrap();
+    assert_eq!(a_prefs, b_prefs);
+    b_prefs.saved_queries.push(saved_query("later from b"));
+    b.save_database(&id, &b_prefs);
+    b.flush().unwrap();
+    chosen_lenses(&mut a_prefs);
+    a.save_database(&id, &a_prefs);
+    a.flush().unwrap();
+    // A second save from `a`, of a field `b` never changed, keeps `b`'s too.
+    a_prefs.embedding_model = Some("a-model".into());
+    a.save_database(&id, &a_prefs);
+    a.flush().unwrap();
+    drop(a);
+    drop(b);
+
+    let loaded = SettingsStore::at(dir.path()).load_database(&id).unwrap();
+    assert_eq!(loaded.saved_queries, b_prefs.saved_queries);
+    assert_eq!(loaded.lenses, a_prefs.lenses);
+    assert_eq!(loaded.label_colours, a_prefs.label_colours);
+    assert_eq!(loaded.embedding_model.as_deref(), Some("a-model"));
+}

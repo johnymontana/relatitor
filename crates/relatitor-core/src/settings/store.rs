@@ -1,6 +1,7 @@
 //! [`SettingsStore`]: the app's own data in one single-file Relate store
 //! (ADR-0051).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -16,7 +17,7 @@ use super::database::{
 };
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
-use super::writer::{self, Batch};
+use super::writer::{self, AppChange, Batch, DatabaseChange};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
@@ -101,6 +102,10 @@ pub(super) struct State {
     /// return defaults.
     readable: bool,
     notice: Option<SettingsNotice>,
+    /// Each database's preferences as this handle last loaded or queued them,
+    /// by [`StoreIdentity::key`]: what a later save of them is merged from
+    /// (issue #245).
+    known: BTreeMap<String, DatabasePreferences>,
     pub pending: Batch,
     /// Counts of saves queued and written, for `flush`.
     pub queued: u64,
@@ -263,18 +268,30 @@ impl SettingsStore {
     /// one after another never undo each other, so the theme and the window
     /// layout can each be saved on their own. `change` runs with the store
     /// locked and must not call the store.
+    ///
+    /// Only the fields changed through this handle are written: a field that
+    /// another handle on the same folder saved meanwhile is kept (issue
+    /// #245). This handle's copy is not refreshed from the store, so it shows
+    /// its own value of such a field until the store is read again.
     pub fn update_app(&self, change: impl FnOnce(&mut AppSettings)) {
         self.ensure_loaded();
         let shared = &self.inner.shared;
         let mut state = lock(&shared.state);
-        let mut app = state.app.clone().unwrap_or_default();
+        let before = state.app.clone().unwrap_or_default();
+        let mut app = before.clone();
         change(&mut app);
-        if state.app.as_ref() == Some(&app) {
+        if app == before {
             return;
         }
         state.app = Some(app.clone());
         if state.saves_allowed() {
-            state.pending.app = Some(app);
+            // A change already queued keeps the copy it started from.
+            let base = state
+                .pending
+                .app
+                .take()
+                .map_or(before, |pending| pending.base);
+            state.pending.app = Some(AppChange { base, new: app });
             self.queue(state);
         }
     }
@@ -293,30 +310,52 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         {
             let state = lock(&shared.state);
-            if let Some((_, prefs)) = state.pending.databases.get(&id.key()) {
-                return Ok(prefs.clone());
+            if let Some((_, change)) = state.pending.databases.get(&id.key()) {
+                // `save_database` recorded it as known when it was queued.
+                return Ok(change.new.clone());
             }
             if !state.readable {
                 return Ok(DatabasePreferences::default());
             }
         }
-        if !shared.store_path().exists() {
-            return Ok(DatabasePreferences::default());
+        let prefs = if shared.store_path().exists() {
+            let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+            model::read_database(&session, id).map_err(SettingsError::Engine)?
+        } else {
+            DatabasePreferences::default()
+        };
+        let mut state = lock(&shared.state);
+        // A save queued while this read ran has recorded what it queued, and
+        // is newer; the writer cannot have taken it, as this holds `file`.
+        if !state.pending.databases.contains_key(&id.key()) {
+            state.known.insert(id.key(), prefs.clone());
         }
-        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        model::read_database(&session, id).map_err(SettingsError::Engine)
+        Ok(prefs)
     }
 
     /// Queues a save of one store's preferences. Its history and guardrails
     /// are kept.
+    ///
+    /// Only the fields changed since this handle last loaded or saved them
+    /// are written: a field that another handle on the same folder saved
+    /// meanwhile, such as a saved query, is kept (issue #245). Preferences
+    /// this handle never loaded or saved are written whole.
     pub fn save_database(&self, id: &StoreIdentity, prefs: &DatabasePreferences) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            state
-                .pending
-                .databases
-                .insert(id.key(), (id.clone(), prefs.clone()));
+            let key = id.key();
+            // A change already queued keeps the copy it started from.
+            let base = match state.pending.databases.remove(&key) {
+                Some((_, pending)) => pending.base,
+                None => state.known.get(&key).cloned(),
+            };
+            state.known.insert(key.clone(), prefs.clone());
+            let change = DatabaseChange {
+                base,
+                new: prefs.clone(),
+            };
+            state.pending.databases.insert(key, (id.clone(), change));
             self.queue(state);
         }
     }
