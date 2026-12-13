@@ -24,6 +24,12 @@
 //!   any work with a typed code. Safe mode checks a statement's shape first,
 //!   so a write it refuses on a read-only session is classified and reported
 //!   as the read-only refusal it also is.
+//! - **One state.** `Connection::begin` pins the store as it is then, also on
+//!   a session that follows its writer live, until `rollback`
+//!   ([`EngineSession::begin_read`], issue #308). While a pin is held the
+//!   follower cannot reload across a checkpoint gap, and after about 5 s it
+//!   reports a snapshot-pin error, so a read is held only for a few short
+//!   statements.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -139,6 +145,7 @@ impl Engine for RelateEngine {
             config,
             handle: Some(handle),
             loaded_at: SystemTime::now(),
+            reading: false,
         }))
     }
 
@@ -324,12 +331,22 @@ struct RelateSession {
     handle: Option<Handle>,
     /// When the store was last loaded: at open, and at each reopen.
     loaded_at: SystemTime,
+    /// Whether a read [`EngineSession::begin_read`] started is open: an
+    /// explicit transaction on the connection that pins one state.
+    reading: bool,
 }
 
 impl RelateSession {
     /// The open handle, reopened first if safe mode has to change.
     fn handle(&mut self, safe_mode: bool) -> Result<&mut Handle, SessionError> {
         if safe_mode != self.config.safe_mode || self.handle.is_none() {
+            if self.reading {
+                // Opening the store again would drop the read's state, and
+                // the statements after it would see another one.
+                return Err(SessionError::Unsupported {
+                    message: "safe mode cannot change inside a read of one state".into(),
+                });
+            }
             if !self.reopenable() && self.handle.is_some() {
                 return Err(self.cannot_reopen());
             }
@@ -356,7 +373,9 @@ impl RelateSession {
 
     /// Releases the handle and opens the store again with `safe_mode`.
     fn open_again(&mut self, safe_mode: bool) -> Result<(), SessionError> {
-        // Release the old handle before loading the store again.
+        // Release the old handle before loading the store again. A read
+        // still open ends with it: dropping the connection releases its pin.
+        self.end_read();
         self.handle = None;
         let config = self.config.with_safe_mode(safe_mode);
         self.handle = Some(Handle::open(&self.store, config)?);
@@ -500,6 +519,50 @@ impl EngineSession for RelateSession {
         conn.commit()
             .map(|_| ())
             .map_err(|err| session_error(&err, path.as_deref()))
+    }
+
+    /// An explicit transaction on the session's connection, which pins the
+    /// store as it is now (Relate 1.6.0, `Connection::begin`); on a live
+    /// session the follower goes on applying the writer's commits, and the
+    /// statements in the read do not see them until it ends. The access mode
+    /// stays as it is, so a read-only session stays read-only. The namespace
+    /// is set before the transaction starts, as the engine refuses a change
+    /// of namespace inside one.
+    fn begin_read(&mut self, options: &RunOptions) -> Result<bool, SessionError> {
+        if self.reading {
+            return Err(SessionError::Engine {
+                message: "a read of one state is already open".into(),
+            });
+        }
+        let path = self.path();
+        let handle = self.handle(options.safe_mode)?;
+        set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
+        handle
+            .conn
+            .begin()
+            .map_err(|err| session_error(&err, path.as_deref()))?;
+        self.reading = true;
+        Ok(true)
+    }
+
+    fn end_read(&mut self) {
+        if !std::mem::take(&mut self.reading) {
+            return;
+        }
+        let Some(handle) = self.handle.as_mut() else {
+            return;
+        };
+        if let Err(err) = handle.conn.rollback() {
+            log::warn!("engine: a read of one state did not end cleanly: {err}");
+        }
+    }
+}
+
+impl Drop for RelateSession {
+    fn drop(&mut self) {
+        // Dropping the connection would release the pin too; end the read
+        // first so nothing depends on the order the fields drop in.
+        self.end_read();
     }
 }
 

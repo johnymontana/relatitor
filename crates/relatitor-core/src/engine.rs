@@ -158,4 +158,25 @@ pub trait EngineSession: Send {
         statements: &[(String, Params)],
         options: &RunOptions,
     ) -> Result<(), SessionError>;
+
+    /// Starts a read that sees one state of the store for every statement
+    /// [`run`](Self::run) runs until [`end_read`](Self::end_read), even on a
+    /// session that follows its writer live (issue #308). The read uses the
+    /// safe mode and namespace of `options`; statements inside it must use
+    /// the same. It changes nothing and writes nothing.
+    ///
+    /// Returns `Ok(false)` when this engine cannot hold one state, and the
+    /// statements then run one after another as before. The default does
+    /// that. While the read is open a live session's follower cannot reload
+    /// the store across a checkpoint gap, so hold it only for a few short
+    /// statements, and always end it.
+    fn begin_read(&mut self, options: &RunOptions) -> Result<bool, SessionError> {
+        let _ = options;
+        Ok(false)
+    }
+
+    /// Ends the read [`begin_read`](Self::begin_read) started, if one is
+    /// open. Never fails the caller: a failure to end it is logged, and the
+    /// state the read held is released anyway.
+    fn end_read(&mut self) {}
 }
