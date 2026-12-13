@@ -33,8 +33,8 @@ use super::node::{
 };
 use super::schema_type::{count_text, property_text};
 use super::state::{
-    Details, GroupView, LIVE_REFRESH, PageOutcome, RelRow, missing_from, page_outcome,
-    relationship_rows, reload_count,
+    Details, GroupView, LIVE_REFRESH, PageOutcome, RelRow, groups_to_check, missing_from,
+    page_outcome, relationship_rows, reload_count,
 };
 use crate::query_runner::{POLL_INTERVAL, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings, registry};
@@ -1379,7 +1379,14 @@ fn a_failed_read_again_keeps_the_rows_and_says_why(cx: &mut TestAppContext) {
     // The count is 499, or still 500 when the live reader saw the commit
     // between the node's statements; the next round has it either way.
     assert!((499..=500).contains(&group.group.count));
-    assert_eq!(ids(&group.loaded), ids(&before), "the rows read stay");
+    // The rows read stay. They are those read before the change, or, when
+    // a round's quiet check (issue #309) saw the commit before the node's
+    // read did, the rows that check read, already without the one taken away.
+    assert_eq!(group.loaded.len(), before.len(), "the rows read stay");
+    assert!(
+        ids(&group.loaded) == ids(&before) || !ids(&group.loaded).contains(&gone[0]),
+        "the rows read stay"
+    );
     assert_eq!(
         rows[..3],
         [RelRow::Header(0), RelRow::Stale(0), RelRow::MoreError(0)]
@@ -1404,6 +1411,224 @@ fn a_failed_read_again_keeps_the_rows_and_says_why(cx: &mut TestAppContext) {
     assert!(!drawn("inspector-more-error-0".into(), cx));
 
     drop(writer);
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
+// ---- rows that change with the same count on a live store (issue #309) -----
+
+#[test]
+fn the_groups_checked_are_those_the_node_read_does_not_cover() {
+    use relatitor_core::inspect::{Neighbour, NeighbourGroup};
+    let group = |loaded: usize, stale: bool| GroupView {
+        group: NeighbourGroup {
+            rel_type: "T".into(),
+            outgoing: true,
+            count: 500,
+        },
+        open: loaded > 0,
+        loaded: (0..loaded)
+            .map(|i| Neighbour {
+                relationship: relatitor_core::result::Relationship {
+                    id: i as i64,
+                    start: 0,
+                    end: 1,
+                    rel_type: "T".into(),
+                    properties: Default::default(),
+                },
+                node: Node {
+                    id: 1,
+                    labels: Vec::new(),
+                    properties: Default::default(),
+                },
+            })
+            .collect(),
+        stale,
+    };
+    let groups = vec![
+        // Read with the node, one page: its first page covers it.
+        group(NEIGHBOUR_PAGE, false),
+        // Paged past one page.
+        group(2 * NEIGHBOUR_PAGE, false),
+        // Paged past one page, but out of date: it is read again anyway.
+        group(2 * NEIGHBOUR_PAGE, true),
+        // Not read with the node and never opened: nothing shown.
+        group(0, false),
+        // Opened by hand.
+        group(1, false),
+        // Opened by hand and out of date.
+        group(1, true),
+    ];
+    assert_eq!(groups_to_check(&groups, 3), [1, 4]);
+    // With no first pages, every group that shows rows and is current.
+    assert_eq!(groups_to_check(&groups, 0), [0, 1, 4]);
+    assert_eq!(groups_to_check(&[], 3), Vec::<usize>::new());
+}
+
+#[gpui::test]
+fn a_group_paged_past_one_page_notices_rows_changed_with_the_same_count(cx: &mut TestAppContext) {
+    let (_dir, path) = hub_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .expect("the hub");
+    follow_live(&shell, id, hub.id, cx);
+    // Show more twice: three pages.
+    for _ in 0..2 {
+        shell.update(cx, |s, cx| s.inspector_show_more(id, 0, cx));
+        read(&shell, id, cx);
+    }
+    let before = groups(&shell, id, cx)[0].loaded.clone();
+    assert_eq!(before.len(), 3 * NEIGHBOUR_PAGE);
+    let gone = ids_named(&before, &["leaf 121"]);
+    assert_eq!(gone.len(), 1);
+
+    // In one statement the writer takes away one of the third page and adds
+    // one at the end: the count stays 500 and the first page is the same, so
+    // the node read again is the same.
+    let writer = relate::Database::open(path.to_str().expect("UTF-8")).expect("open the writer");
+    write(
+        &writer,
+        "MATCH (:Hub)-[r:LINKS]->(:Leaf {name: 'leaf 121'}) DELETE r \
+         WITH count(*) AS gone \
+         MATCH (h:Hub) CREATE (h)-[:LINKS]->(:Leaf {name: 'leaf 501'})",
+    );
+    state_refreshed_until(&shell, id, cx, "the changed rows", |state| {
+        let group = &state.groups()[0];
+        // Quiet: never out of date, never Loading….
+        assert!(!group.stale, "the group is not marked out of date");
+        assert_eq!(state.loading_group, None, "nothing shows as loading");
+        group.loaded.len() == 3 * NEIGHBOUR_PAGE
+            && !group
+                .loaded
+                .iter()
+                .any(|n| gone.contains(&n.relationship.id))
+    });
+    let group = groups(&shell, id, cx)[0].clone();
+    assert_eq!(group.group.count, 500);
+    assert!(!group.stale);
+    // The same rows as a fresh read of that many.
+    let fresh = shell.read_with(cx, |s, _| {
+        let session = s.workspace().get(id).and_then(|db| db.session()).unwrap();
+        relatitor_core::inspect::reload_neighbours(
+            session,
+            hub.id,
+            &group.group,
+            3 * NEIGHBOUR_PAGE,
+            RunOptions::default(),
+        )
+    });
+    assert_eq!(group.loaded, fresh.wait().expect("a fresh read"));
+    redraw(&shell, cx);
+    assert!(!drawn("inspector-stale-0".into(), cx));
+
+    drop(writer);
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_group_opened_by_hand_notices_rows_changed_with_the_same_count(cx: &mut TestAppContext) {
+    use relatitor_core::inspect::OPEN_GROUPS;
+    // A node with more groups than are read with it.
+    let dir = TempFolder::new();
+    let path = dir.path().join("centre");
+    {
+        let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+        let mut conn = db.connect().expect("connect");
+        let statement = "CREATE (c:Centre {name: 'centre'}) \
+                         CREATE (c)-[:A]->(:Leaf {name: 'a'}), (c)-[:B]->(:Leaf {name: 'b'}), \
+                         (c)-[:C]->(:Leaf {name: 'c'}), (c)-[:D]->(:Leaf {name: 'd'})";
+        conn.query(statement)
+            .unwrap_or_else(|err| panic!("{statement}: {err}"));
+        drop(conn);
+        db.checkpoint().expect("checkpoint");
+    }
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let centre = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Centre"])
+        .expect("the centre");
+    follow_live(&shell, id, centre.id, cx);
+    let last = OPEN_GROUPS;
+    assert_eq!(groups(&shell, id, cx)[last].group.rel_type, "D");
+
+    // Opened by hand: it reads its first page.
+    shell.update(cx, |s, cx| s.inspector_toggle_group(id, last, cx));
+    read(&shell, id, cx);
+    let before = groups(&shell, id, cx)[last].loaded.clone();
+    assert_eq!(ids_named(&before, &["d"]).len(), 1);
+
+    // In one statement the writer swaps its one D for another: the count
+    // stays 1.
+    let writer = relate::Database::open(path.to_str().expect("UTF-8")).expect("open the writer");
+    write(
+        &writer,
+        "MATCH (:Centre)-[r:D]->(:Leaf {name: 'd'}) DELETE r \
+         WITH count(*) AS gone \
+         MATCH (c:Centre) CREATE (c)-[:D]->(:Leaf {name: 'd2'})",
+    );
+    state_refreshed_until(&shell, id, cx, "the new neighbour", |state| {
+        let group = &state.groups()[last];
+        assert!(!group.stale, "the group is not marked out of date");
+        assert_eq!(state.loading_group, None, "nothing shows as loading");
+        ids_named(&group.loaded, &["d2"]).len() == 1
+    });
+    let group = groups(&shell, id, cx)[last].clone();
+    assert_eq!(group.group.count, 1);
+    assert!(group.open);
+    assert_eq!(group.loaded.len(), 1);
+    assert!(
+        ids_named(&group.loaded, &["d"]).is_empty(),
+        "the old one is gone"
+    );
+    redraw(&shell, cx);
+    assert!(!drawn(format!("inspector-stale-{last}"), cx));
+
+    drop(writer);
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn show_more_during_a_check_reads_the_next_page(cx: &mut TestAppContext) {
+    let (_dir, path) = hub_store();
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .expect("the hub");
+    follow_live(&shell, id, hub.id, cx);
+    shell.update(cx, |s, cx| s.inspector_show_more(id, 0, cx));
+    read(&shell, id, cx);
+    assert_eq!(groups(&shell, id, cx)[0].loaded.len(), 2 * NEIGHBOUR_PAGE);
+
+    // The test clock comes round to a live round and its check of the group.
+    settle(&shell, cx, "a check", |s, _| {
+        s.inspector.get(id).is_some_and(|state| state.is_checking())
+    });
+    // Show more stops the check and reads the next page.
+    shell.update(cx, |s, cx| s.inspector_show_more(id, 0, cx));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().loading_group),
+        Some(0),
+        "Loading… shows"
+    );
+    read(&shell, id, cx);
+    let group = groups(&shell, id, cx)[0].clone();
+    assert_eq!(group.loaded.len(), 3 * NEIGHBOUR_PAGE);
+    assert!(!group.stale);
+    let unique: std::collections::HashSet<i64> = ids(&group.loaded).into_iter().collect();
+    assert_eq!(unique.len(), group.loaded.len());
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().loading_group),
+        None
+    );
+
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
 }
