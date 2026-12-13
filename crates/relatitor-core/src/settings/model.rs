@@ -312,9 +312,18 @@ const CREATE_AI_DATA: &str = "MATCH (d:Database {key: $key}) CREATE (d)-[:HAS_AI
      (:AiData {sample_values: $sample_values, result_rows: $result_rows})";
 
 /// Whether a saved `Database` node belongs to `id`. Two identities can share a
-/// key only through a hash collision; the other store's data is not used.
+/// key only through a hash collision; the other store's data is not used. An
+/// identity with an id is matched by the id alone, as its key is (issue #224):
+/// a moved store keeps its data, and the saved path is brought up to date by
+/// the next save. One without an id is matched by the path, and the node must
+/// have no id.
 fn same_store(id: &StoreIdentity, path: &Value, store_id: &Value) -> bool {
-    text(path).as_deref() == Some(&*id.path.to_string_lossy()) && text(store_id) == id.store_id
+    match &id.store_id {
+        Some(_) => text(store_id) == id.store_id,
+        None => {
+            text(path).as_deref() == Some(&*id.path.to_string_lossy()) && text(store_id).is_none()
+        }
+    }
 }
 
 /// The preferences saved for `id`, or defaults if none were.

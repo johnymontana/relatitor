@@ -318,16 +318,30 @@ impl SettingsStore {
                 return Ok(DatabasePreferences::default());
             }
         }
+        let mut from_path_only = false;
         let prefs = if shared.store_path().exists() {
             let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-            model::read_database(&session, id).map_err(SettingsError::Engine)?
+            let mut prefs = model::read_database(&session, id).map_err(SettingsError::Engine)?;
+            // Nothing under the id: what was saved under the path before the
+            // store reported one (issue #224).
+            if prefs == DatabasePreferences::default()
+                && let Some(path_only) = id.path_only()
+            {
+                prefs =
+                    model::read_database(&session, &path_only).map_err(SettingsError::Engine)?;
+                from_path_only = prefs != DatabasePreferences::default();
+            }
+            prefs
         } else {
             DatabasePreferences::default()
         };
         let mut state = lock(&shared.state);
         // A save queued while this read ran has recorded what it queued, and
         // is newer; the writer cannot have taken it, as this holds `file`.
-        if !state.pending.databases.contains_key(&id.key()) {
+        // Preferences found under the path alone are not recorded as known
+        // under the id: nothing is saved under the id yet, so its first save
+        // is written whole rather than merged into an empty entry.
+        if !from_path_only && !state.pending.databases.contains_key(&id.key()) {
             state.known.insert(id.key(), prefs.clone());
         }
         Ok(prefs)
@@ -385,7 +399,15 @@ impl SettingsStore {
             return Ok(None);
         }
         let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        model::read_guardrails(&session, id).map_err(SettingsError::Engine)
+        let guardrails = model::read_guardrails(&session, id).map_err(SettingsError::Engine)?;
+        // Nothing under the id: what was saved under the path before the
+        // store reported one (issue #224).
+        match (guardrails, id.path_only()) {
+            (None, Some(path_only)) => {
+                model::read_guardrails(&session, &path_only).map_err(SettingsError::Engine)
+            }
+            (guardrails, _) => Ok(guardrails),
+        }
     }
 
     /// Queues a save of one store's guardrail pills (issue #276): those that
@@ -423,7 +445,8 @@ impl SettingsStore {
 
     /// Queues the removal of one store's history: the entries saved, and those
     /// queued and not written yet. Entries recorded after this call are kept,
-    /// and so are its other preferences.
+    /// and so are its other preferences. For a store with an id, the history
+    /// saved under its path alone goes too (issue #224).
     pub fn clear_history(&self, id: &StoreIdentity) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
@@ -431,19 +454,26 @@ impl SettingsStore {
             return;
         }
         state.pending.clear_history(id);
+        if let Some(path_only) = id.path_only() {
+            state.pending.clear_history(&path_only);
+        }
         self.queue(state);
     }
 
     /// The history of one store, newest first, including entries queued and
     /// not written yet. Reads the store; call it off the UI thread.
+    ///
+    /// For a store with an id, the history saved under its path alone, before
+    /// the store reported one, follows what is saved under the id (issue
+    /// #224): it is older, as every entry is recorded under the id once there
+    /// is one.
     pub fn history(&self, id: &StoreIdentity) -> Result<Vec<HistoryEntry>, SettingsError> {
         self.ensure_loaded();
         let shared = &self.inner.shared;
         let _file = lock(&shared.file);
-        let (mut entries, readable): (Vec<HistoryEntry>, bool) = {
+        // The identities whose saved history is read, the id's first.
+        let (mut entries, to_read): (Vec<HistoryEntry>, Vec<StoreIdentity>) = {
             let state = lock(&shared.state);
-            // A clear not written yet: what the store holds is going.
-            let cleared = state.pending.cleared.contains_key(&id.key());
             let queued = state
                 .pending
                 .history
@@ -452,11 +482,19 @@ impl SettingsStore {
                 .filter(|(queued_id, _)| queued_id == id)
                 .map(|(_, entry)| entry.clone())
                 .collect();
-            (queued, state.readable && !cleared)
+            let to_read = std::iter::once(id.clone())
+                .chain(id.path_only())
+                .filter(|_| state.readable)
+                // A clear not written yet: what the store holds is going.
+                .filter(|read| !state.pending.cleared.contains_key(&read.key()))
+                .collect();
+            (queued, to_read)
         };
-        if readable && shared.store_path().exists() {
+        if !to_read.is_empty() && shared.store_path().exists() {
             let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-            entries.extend(model::read_history(&session, id).map_err(SettingsError::Engine)?);
+            for read in &to_read {
+                entries.extend(model::read_history(&session, read).map_err(SettingsError::Engine)?);
+            }
         }
         entries.truncate(MAX_HISTORY_PER_DATABASE);
         Ok(entries)

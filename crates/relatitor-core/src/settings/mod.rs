@@ -60,7 +60,9 @@
 //!
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and
 //! `store_id` are checked, so a key shared by two stores through a hash
-//! collision never gives one the other's data. Saving a database's preferences
+//! collision never gives one the other's data. An identity with a store id is
+//! keyed and matched by the id alone, and reads fall back to what was saved
+//! under its path alone (issue #224). Saving a database's preferences
 //! replaces its owned nodes in one transaction and keeps its history and its
 //! guardrails. The guardrails are saved on their own, a small write that
 //! replaces only the `QueryGuardrails` node (issue #276); it holds only the
