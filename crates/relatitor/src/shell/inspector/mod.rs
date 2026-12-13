@@ -10,6 +10,8 @@
 //!   type (vectors as stripes, ADR-0019), a note when two vector properties
 //!   are identical, the actions, and the relationships grouped by type and
 //!   direction in the shared virtual list (#132), read a page at a time.
+//!   Find similar ([`similar`], issue #52) lists its nearest neighbours
+//!   through a vector index on one of its labels.
 //! - A relationship ([`relationship`]): its type, its two ends as chips and
 //!   its properties.
 //! - A label or relationship type ([`schema_type`]): from the catalog.
@@ -21,6 +23,7 @@ mod many;
 mod node;
 mod relationship;
 mod schema_type;
+mod similar;
 mod state;
 
 #[cfg(test)]
@@ -31,6 +34,7 @@ use relatitor_core::graph::{LABEL_SLOTS, style};
 use relatitor_core::result::{self, Value};
 use relatitor_core::shell::{DatabaseTab, OpenDatabase, Selected};
 
+pub use similar::SimilarStates;
 pub use state::InspectorStates;
 pub(super) use state::prepare as prepare_state;
 
@@ -49,6 +53,8 @@ actions!(
         CopyJson,
         /// Copy a statement that matches the selected element by id.
         CopyCypher,
+        /// Find the selected node's nearest neighbours through a vector index.
+        FindSimilar,
     ]
 );
 
@@ -56,6 +62,7 @@ actions!(
 /// when it changed.
 pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
     prepare_state(shell, cx);
+    similar::prepare(shell, cx);
 }
 
 /// The colour slot of a chip for a node with `labels` (ADR-0017): its first
@@ -153,6 +160,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .pb(px(12.))
         .on_action(cx.listener(|shell, _: &CopyJson, _, cx| shell.inspector_copy_json(cx)))
         .on_action(cx.listener(|shell, _: &CopyCypher, _, cx| shell.inspector_copy_cypher(cx)))
+        .on_action(cx.listener(|shell, _: &FindSimilar, _, cx| shell.find_similar_selected(cx)))
         .child(SectionCaption::new("Inspector").rule())
         .child(body)
         .into_any_element()
@@ -185,5 +193,16 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Copy a statement that matches the selected element",
         ActionScope::Inspector,
         MapsTo::AppOnly,
+    ))
+}
+
+/// Find similar (issue #52): runs `db.index.vector.queryNodes` with the
+/// selected node's own vector. No shortcut.
+pub fn register_similar_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<FindSimilar>(
+        "inspector.find_similar",
+        "Find nodes similar to the selected node through a vector index",
+        ActionScope::Inspector,
+        MapsTo::Relate("db.index.vector.queryNodes"),
     ))
 }

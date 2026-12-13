@@ -57,6 +57,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `popover:safe-mode`
 - `popover:rows`
 - `safe-mode:on` and `safe-mode:off` set safe mode as its popover does, opening the store again, and wait
+- `similar` runs Find similar for the node the inspector shows, once the catalog lists its vector index, with the first index and the default count, and waits for the search to end (issue #52)
 
 ## Explore
 

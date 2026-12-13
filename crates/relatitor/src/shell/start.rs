@@ -499,6 +499,34 @@ async fn run_word(
             }
             ended.into()
         }
+        StartWord::Similar => {
+            // The button is on once the catalog has its indexes.
+            let mut sent = None;
+            let ready = until(this, cx, |shell, _, cx| {
+                let Some(id) = shell.open_showing() else {
+                    return true;
+                };
+                shell.find_similar_selected(cx);
+                let started = shell.similar.get(id).is_some();
+                if started {
+                    sent = Some(id);
+                }
+                started
+            })
+            .await;
+            let Some(id) = sent else {
+                return if ready {
+                    Outcome::Skipped(NO_DATABASE)
+                } else {
+                    Outcome::Skipped("no node with a vector index is selected")
+                };
+            };
+            until(this, cx, |shell, _, cx| {
+                shell.similar.get(id).is_none_or(|state| !state.is_busy(cx))
+            })
+            .await
+            .into()
+        }
     }
 }
 

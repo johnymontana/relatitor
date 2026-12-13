@@ -103,6 +103,10 @@ pub enum StartWord {
     /// backs it up to the path, as its Back up button does, then waits for the
     /// copy to end (issue #56). The rest of the word is the path.
     Backup(PathBuf),
+    /// `similar`: Find similar for the node the inspector shows, with the
+    /// first vector index and the default count, as its button does, then
+    /// waits for the search to end (issue #52).
+    Similar,
 }
 
 /// A result view a start word shows.
@@ -266,6 +270,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
         "database-menu" => Some(StartWord::DatabaseMenu),
+        "similar" => Some(StartWord::Similar),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -443,6 +448,7 @@ impl fmt::Display for StartWord {
             }
             Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
             Self::Backup(path) => write!(f, "backup:{}", path.display()),
+            Self::Similar => f.write_str("similar"),
         }
     }
 }

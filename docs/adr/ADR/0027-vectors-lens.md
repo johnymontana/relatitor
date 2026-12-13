@@ -33,3 +33,4 @@ A two-dimensional plot of a label's embeddings shows whether similar things sit 
 
 - Relate's vector indexes are exact scans, so finding similar nodes costs time in proportion to the number of indexed vectors and needs a progress state on large labels.
 - Positions are a rough guide. The interface says so wherever the plot is shown.
+- 2026-12-12, Find similar in the inspector (issue #52) shows the progress state and Stop for the exact scan, and runs `db.index.vector.queryNodes` with the index name as a parameter. Relate 1.6.0 marks the procedure deprecated in favour of the `SEARCH` clause, but `SEARCH` takes only an index name written into the statement, so the procedure is kept. On the `vectors` fixture (20 vectors of 8 dimensions) a search takes a few milliseconds; an all-zero query vector returns no rows and no error.

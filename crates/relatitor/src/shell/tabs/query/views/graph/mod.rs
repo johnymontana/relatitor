@@ -414,7 +414,7 @@ fn query_surface(shell: &Shell, id: DatabaseId) -> Option<Entity<crate::graph::G
 
 /// Brings database `id`'s Query graph, and the page when it shows it, in step
 /// with what the inspector shows.
-fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(in crate::shell) fn sync_selection(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let surface = query_surface(shell, id);
     let Some(db) = shell.route.workspace_mut().get_mut(id) else {
         return;

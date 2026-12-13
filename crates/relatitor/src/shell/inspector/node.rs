@@ -12,7 +12,7 @@ use relatitor_core::shell::{DatabaseId, OpenDatabase};
 use relatitor_core::vectors::identical_pairs;
 
 use super::state::{Details, GroupView, ROW_HEIGHT, RelRow, VISIBLE_ROWS, relationship_rows};
-use super::{caption, chip_slot, label_chip, note};
+use super::{caption, chip_slot, label_chip, note, similar};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{ActiveTheme, Theme};
@@ -24,9 +24,7 @@ use crate::ui::tooltip::Tooltip;
 use crate::ui::value_view::{ValueView, Variant};
 use crate::ui::virtual_list::VirtualList;
 
-/// What the actions not built yet say, and the issue or milestone that builds
-/// each.
-pub const FIND_SIMILAR_LATER: &str = "Arrives in M2 · Lenses and operate";
+/// What the action not built yet says, and the milestone that builds it.
 pub const EDIT_LATER: &str = "Arrives in M4 · Editing";
 
 /// The words a group's heading shows: `→ LINKS` or `← OWNS`.
@@ -82,7 +80,8 @@ pub fn render(
         .gap(px(6.))
         .child(header(db, &node, &theme))
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
-        .child(actions(id, node.id, &theme, cx))
+        .child(actions(db, &node, cx))
+        .children(similar::render(shell, id, &node, &theme, cx))
         .child(properties(
             id,
             &node.properties,
@@ -137,7 +136,34 @@ fn later(
         .child(Button::new(id, label).icon(glyph).disabled(true))
 }
 
-fn actions(id: DatabaseId, node: i64, _theme: &Theme, cx: &mut Context<Shell>) -> Div {
+/// The Find similar button (issue #52): on when a vector index covers one of
+/// the node's labels, otherwise off with the reason on hover.
+fn find_similar_button(db: &OpenDatabase, node: &result::Node, cx: &mut Context<Shell>) -> Div {
+    let id = db.id();
+    let node_id = node.id;
+    let choices = similar::choices_for(db, &node.labels);
+    let button = Button::new("inspector-find-similar", "Find similar").icon(Icon::Vectors);
+    match similar::disabled_reason(choices.as_deref()) {
+        Some(why) => div().child(
+            div()
+                .id("inspector-find-similar-tip")
+                .debug_selector(|| "inspector-find-similar".into())
+                .tooltip(Tooltip::text(why, None))
+                .child(button.disabled(true)),
+        ),
+        None => {
+            div()
+                .debug_selector(|| "inspector-find-similar".into())
+                .child(button.on_click(
+                    cx.listener(move |shell, _, _, cx| shell.find_similar(id, node_id, cx)),
+                ))
+        }
+    }
+}
+
+fn actions(db: &OpenDatabase, node: &result::Node, cx: &mut Context<Shell>) -> Div {
+    let id = db.id();
+    let node_id = node.id;
     div()
         .flex()
         .flex_wrap()
@@ -148,16 +174,11 @@ fn actions(id: DatabaseId, node: i64, _theme: &Theme, cx: &mut Context<Shell>) -
                 Button::new("inspector-expand", "Expand neighbours")
                     .icon(Icon::Expand)
                     .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.expand_node(id, ExpandRequest::all(node), cx)
+                        shell.expand_node(id, ExpandRequest::all(node_id), cx)
                     })),
             ),
         )
-        .child(later(
-            "inspector-find-similar",
-            "Find similar",
-            Icon::Vectors,
-            FIND_SIMILAR_LATER,
-        ))
+        .child(find_similar_button(db, node, cx))
         .child(later("inspector-edit", "Edit", Icon::Edit, EDIT_LATER))
         .child(
             div().debug_selector(|| "inspector-copy-json".into()).child(
