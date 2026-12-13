@@ -102,7 +102,6 @@ impl ParamsPanel {
 
     /// Replaces every row with `rows`, as when a statement is loaded from the
     /// history or a finding.
-    #[cfg_attr(not(test), allow(dead_code))] // Through open_in_query (#18, #29).
     pub fn set_rows(&mut self, rows: &[ParamRow], cx: &mut App) {
         self.rows = rows
             .iter()
@@ -168,9 +167,9 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                         .ok();
                 }
             });
-            // Nine kinds are wider than the room beside a name and a value, so
+            // Ten kinds are wider than the room beside a name and a value, so
             // they take their own line under the row, from its left edge
-            // (issue #193).
+            // (issues #193, #351).
             div()
                 .flex()
                 .flex_col()
@@ -193,7 +192,24 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                             )),
                         ),
                 )
-                .child(div().flex().child(div().flex_none().child(kinds)))
+                // Ten kinds are wider than the narrowest Query tab, so the
+                // line scrolls sideways inside the panel there rather than
+                // running past it (issue #351).
+                .child(
+                    div()
+                        .id(("param-kinds", at))
+                        .debug_selector(move || format!("param-kinds-{at}"))
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(
+                            div().flex().child(
+                                div()
+                                    .debug_selector(move || format!("param-kinds-line-{at}"))
+                                    .flex_none()
+                                    .child(kinds),
+                            ),
+                        ),
+                )
         });
     div()
         .debug_selector(|| "query-params-panel".into())

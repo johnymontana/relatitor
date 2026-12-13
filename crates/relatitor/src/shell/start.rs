@@ -220,6 +220,7 @@ async fn run_word(
             | StartWord::RowMenu { .. }
             | StartWord::Popover(_)
             | StartWord::SafeMode(_)
+            | StartWord::Param { .. }
     );
     if needs_query_tab {
         let ready = until(this, cx, |shell, _, _| {
@@ -1131,6 +1132,30 @@ async fn run_word(
             }
             Outcome::Done
         }
+        StartWord::Param { name, kind, text } => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            let tab = shell
+                .query
+                .get_mut(id)
+                .ok_or("the Query tab is not ready")?;
+            let row = relatitor_core::query::ParamRow {
+                name: name.clone(),
+                kind: *kind,
+                text: text.clone(),
+            };
+            let mut rows = tab.params.to_rows(cx);
+            rows.retain(|old| old.clean_name() != row.clean_name());
+            rows.push(row);
+            tab.params.set_rows(&rows, cx);
+            tab.params.set_open(true);
+            cx.notify();
+            eprintln!(
+                "relatitor: start: param: ${} = {text} ({})",
+                name.trim().trim_start_matches('$'),
+                kind.title()
+            );
+            Ok(())
+        }),
     }
 }
 
@@ -1520,7 +1545,15 @@ async fn run_statement(
     let mut sent = None;
     let started = update(this, cx, |shell, _, cx| {
         let id = shell.open_showing().ok_or(NO_DATABASE)?;
-        shell.open_in_query(id, statement.to_owned(), Params::new(), cx);
+        // A statement already in the editor keeps the Params rows, so a
+        // `param:` word between two runs of it is used (issue #351).
+        let loaded = shell
+            .query
+            .get(id)
+            .is_some_and(|tab| tab.editor.read(cx).text() == statement);
+        if !loaded {
+            shell.open_in_query(id, statement.to_owned(), Params::new(), cx);
+        }
         shell.run_query(id, kind, cx);
         let busy = shell.query.get(id).is_some_and(|tab| tab.is_busy(cx));
         if !busy {

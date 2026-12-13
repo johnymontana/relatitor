@@ -1042,3 +1042,39 @@ fn map_lines_reads_and_prints_as_it_reads() {
         );
     }
 }
+
+#[test]
+fn the_param_word_reads_a_name_a_kind_and_the_rest_as_text() {
+    let read = words("param:p:Time:09:30+02:00, PARAM:$n:integer:7, param:s:string:");
+    assert_eq!(
+        read,
+        vec![
+            StartWord::Param {
+                name: "p".into(),
+                kind: ParamKind::Time,
+                text: "09:30+02:00".into(),
+            },
+            StartWord::Param {
+                name: "$n".into(),
+                kind: ParamKind::Integer,
+                text: "7".into(),
+            },
+            StartWord::Param {
+                name: "s".into(),
+                kind: ParamKind::String,
+                text: String::new(),
+            },
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    let reason = "param needs a name, a kind and a text: param:<name>:<kind>:<text>";
+    for bad in ["param:p", "param:p:time", "param::time:09:30"] {
+        assert_eq!(errors(bad)[0].reason, reason, "{bad}");
+    }
+    assert_eq!(
+        errors("param:p:clock:09:30")[0].reason,
+        "the kind is not one the Params panel offers"
+    );
+}

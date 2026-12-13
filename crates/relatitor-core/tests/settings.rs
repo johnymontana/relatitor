@@ -1692,3 +1692,53 @@ fn a_handle_merges_against_the_preferences_it_last_saved() {
     assert_eq!(loaded.label_colours, a_prefs.label_colours);
     assert_eq!(loaded.embedding_model.as_deref(), Some("a-model"));
 }
+
+/// A saved query with a zoned and a local time of day comes back from the
+/// store with the same values, and loads into the Params panel as two Time
+/// rows (issue #351).
+#[test]
+fn a_saved_query_with_times_loads_with_the_time_kind() {
+    use relatitor_core::query::saved::param_rows_of;
+    use relatitor_core::query::{ParamKind, params_from_rows};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("a.rl"), None);
+    let params = relatitor_core::session::Params::from([
+        (
+            "at".to_owned(),
+            Value::Time(Time {
+                time: sample_time(),
+                offset_seconds: 5 * 3600 + 45 * 60,
+            }),
+        ),
+        ("local".to_owned(), Value::LocalTime(sample_time())),
+    ]);
+    let store = SettingsStore::at(dir.path());
+    let mut prefs = DatabasePreferences::default();
+    prefs.saved_queries.push(new_saved_query(
+        "Times".into(),
+        "RETURN $at, $local".into(),
+        &params,
+        true,
+    ));
+    store.save_database(&id, &prefs);
+    store.flush().unwrap();
+    drop(store);
+
+    let loaded = SettingsStore::at(dir.path()).load_database(&id).unwrap();
+    let query = &loaded.saved_queries[0];
+    assert_eq!(params_of(query), params);
+    let rows = param_rows_of(query);
+    let kinds: Vec<(&str, ParamKind, &str)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.kind, row.text.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("at", ParamKind::Time, "09:30:05.12+05:45"),
+            ("local", ParamKind::Time, "09:30:05.12"),
+        ]
+    );
+    assert_eq!(params_from_rows(&rows), Ok(params));
+}

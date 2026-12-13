@@ -612,10 +612,21 @@ fn a_temporal_param_row_gives_its_value_back() {
             "{row:?}"
         );
     }
-    // A time of day has no kind of its own yet: it stays a string.
+    // A time of day has its own kind, zoned or local (issue #351).
     assert_eq!(
         param_row("t", &Value::LocalTime(noon)).kind,
-        ParamKind::String
+        ParamKind::Time
+    );
+    assert_eq!(
+        param_row(
+            "t",
+            &Value::Time(crate::result::Time {
+                time: noon,
+                offset_seconds: 7200
+            })
+        )
+        .kind,
+        ParamKind::Time
     );
 }
 
@@ -671,7 +682,8 @@ fn the_kinds_come_in_the_panels_order() {
     assert_eq!(
         titles,
         [
-            "String", "Integer", "Float", "Boolean", "Date", "Datetime", "Duration", "Null", "JSON"
+            "String", "Integer", "Float", "Boolean", "Date", "Datetime", "Time", "Duration",
+            "Null", "JSON"
         ]
     );
 }
@@ -769,4 +781,84 @@ fn explain_plans_in_the_namespace_run_uses() {
     )
     .expect("explain plans an unknown label");
     assert!(warns_unknown_label(&unknown), "{unknown:?}");
+}
+
+/// A time of day, zoned or local, reads back from its row as the same value,
+/// to the nanosecond and with offset 0 (issue #351).
+#[test]
+fn a_time_param_row_gives_its_value_back() {
+    use crate::result::{LocalTime, Time};
+    let at = |hour, minute, second, nanosecond| LocalTime {
+        hour,
+        minute,
+        second,
+        nanosecond,
+    };
+    let zoned = |time, offset_seconds| {
+        Value::Time(Time {
+            time,
+            offset_seconds,
+        })
+    };
+    let cases = [
+        Value::LocalTime(at(0, 0, 0, 0)),
+        Value::LocalTime(at(9, 30, 0, 0)),
+        Value::LocalTime(at(23, 59, 59, 999_999_999)),
+        Value::LocalTime(at(12, 0, 1, 1)),
+        zoned(at(9, 30, 0, 0), 7200),
+        zoned(at(9, 30, 15, 250_000_000), 0),
+        zoned(at(23, 59, 58, 123_456_789), -(5 * 3600 + 30 * 60)),
+        zoned(at(6, 0, 0, 0), 5 * 3600 + 45 * 60),
+        zoned(at(6, 0, 0, 0), -(3 * 3600 + 30 * 60 + 15)),
+        zoned(at(6, 0, 0, 0), 18 * 3600),
+    ];
+    for value in cases {
+        let row = param_row("p", &value);
+        assert_eq!(row.kind, ParamKind::Time, "{row:?}");
+        assert_eq!(
+            parse_param(row.kind, &row.text),
+            Ok(value.clone()),
+            "{row:?}"
+        );
+    }
+}
+
+/// The Time kind reads its example and says what it wants; a bad Time row
+/// stops the rows, naming it (issue #351).
+#[test]
+fn the_time_kind_reads_its_text_or_says_what_it_wants() {
+    use crate::result::{LocalTime, Time};
+    let example = ParamKind::Time.example().expect("an example");
+    assert_eq!(
+        parse_param(ParamKind::Time, example),
+        Ok(Value::Time(Time {
+            time: LocalTime {
+                hour: 9,
+                minute: 30,
+                second: 0,
+                nanosecond: 0
+            },
+            offset_seconds: 7200
+        }))
+    );
+    assert_eq!(
+        parse_param(ParamKind::Time, " 09:30 "),
+        Ok(Value::LocalTime(LocalTime {
+            hour: 9,
+            minute: 30,
+            second: 0,
+            nanosecond: 0
+        }))
+    );
+    assert_eq!(
+        ParamError::NotATime.to_string(),
+        "is not a time, such as 09:30:00+02:00"
+    );
+    assert_eq!(
+        params_from_rows(&[
+            row("a", ParamKind::Integer, "1"),
+            row("t", ParamKind::Time, "25:00"),
+        ]),
+        Err((1, ParamError::NotATime))
+    );
 }

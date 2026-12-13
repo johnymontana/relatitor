@@ -414,4 +414,46 @@ mod tests {
         assert_ne!(back["int"], back["float"]);
         assert!(params_of(&saved("none")).is_empty());
     }
+
+    /// A kept time of day, zoned or local, loads as a Time row, and the rows
+    /// give the same values back (issue #351).
+    #[test]
+    fn a_kept_time_loads_as_a_time_row_and_runs_as_a_time() {
+        use crate::result::{LocalTime, Time};
+        let at = LocalTime {
+            hour: 9,
+            minute: 30,
+            second: 15,
+            nanosecond: 250_000_000,
+        };
+        let params = Params::from([
+            (
+                "at".to_owned(),
+                Value::Time(Time {
+                    time: at,
+                    offset_seconds: 7200,
+                }),
+            ),
+            ("local".to_owned(), Value::LocalTime(at)),
+        ]);
+        let kept = new_saved_query("t".into(), "RETURN $at, $local".into(), &params, true);
+        let rows = param_rows_of(&kept);
+        assert_eq!(
+            rows,
+            [
+                ParamRow {
+                    name: "at".into(),
+                    kind: ParamKind::Time,
+                    text: "09:30:15.25+02:00".into(),
+                },
+                ParamRow {
+                    name: "local".into(),
+                    kind: ParamKind::Time,
+                    text: "09:30:15.25".into(),
+                },
+            ]
+        );
+        assert_eq!(super::super::params_from_rows(&rows), Ok(params_of(&kept)));
+        assert_eq!(params_of(&kept), params);
+    }
 }

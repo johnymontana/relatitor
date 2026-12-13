@@ -68,6 +68,10 @@ pub enum ParamKind {
     /// with `Z` or an offset, and a zone's name in brackets after it if
     /// wanted; local without.
     Datetime,
+    /// A time of day, such as `09:30:00+02:00`: zoned with `Z` or an offset,
+    /// local without. A time zone's name is refused, since a time of day has
+    /// no date to fix its offset.
+    Time,
     /// An ISO 8601 duration, such as `P1DT2H30M`.
     Duration,
     /// No value. The text is ignored.
@@ -79,13 +83,14 @@ pub enum ParamKind {
 
 impl ParamKind {
     /// Every kind, in the order the panel offers them.
-    pub const ALL: [ParamKind; 9] = [
+    pub const ALL: [ParamKind; 10] = [
         ParamKind::String,
         ParamKind::Integer,
         ParamKind::Float,
         ParamKind::Boolean,
         ParamKind::Date,
         ParamKind::Datetime,
+        ParamKind::Time,
         ParamKind::Duration,
         ParamKind::Null,
         ParamKind::Json,
@@ -100,6 +105,7 @@ impl ParamKind {
             Self::Boolean => "Boolean",
             Self::Date => "Date",
             Self::Datetime => "Datetime",
+            Self::Time => "Time",
             Self::Duration => "Duration",
             Self::Null => "Null",
             Self::Json => "JSON",
@@ -112,6 +118,7 @@ impl ParamKind {
         match self {
             Self::Date => Some("2024-05-01"),
             Self::Datetime => Some("2024-05-01T09:30:00+02:00"),
+            Self::Time => Some("09:30:00+02:00"),
             Self::Duration => Some("P1DT2H30M"),
             _ => None,
         }
@@ -126,6 +133,7 @@ pub enum ParamError {
     NotABoolean,
     NotADate,
     NotADatetime,
+    NotATime,
     NotADuration,
     /// A datetime names a time zone that is not in the IANA database.
     UnknownZone(String),
@@ -150,6 +158,7 @@ impl fmt::Display for ParamError {
             Self::NotABoolean => f.write_str("is not true or false"),
             Self::NotADate => example(f, "a date", ParamKind::Date),
             Self::NotADatetime => example(f, "a datetime", ParamKind::Datetime),
+            Self::NotATime => example(f, "a time", ParamKind::Time),
             Self::NotADuration => example(f, "a duration", ParamKind::Duration),
             Self::UnknownZone(zone) => write!(f, "names an unknown time zone, {zone}"),
             Self::ZoneWithoutOffset => f.write_str(
@@ -178,7 +187,7 @@ fn example(f: &mut fmt::Formatter<'_>, what: &str, kind: ParamKind) -> fmt::Resu
 impl std::error::Error for ParamError {}
 
 /// The value `text` gives as `kind`. Spaces around a number, a boolean, a
-/// date, a datetime or a duration are ignored; a string is kept as typed.
+/// date, a datetime, a time or a duration are ignored; a string is kept as typed.
 pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
     let trimmed = text.trim();
     match kind {
@@ -202,6 +211,7 @@ pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
             .map(Value::Date)
             .ok_or(ParamError::NotADate),
         ParamKind::Datetime => temporal_text::parse_datetime(trimmed),
+        ParamKind::Time => temporal_text::parse_time_of_day(trimmed),
         ParamKind::Duration => temporal_text::parse_duration(trimmed)
             .map(Value::Duration)
             .ok_or(ParamError::NotADuration),
@@ -251,9 +261,9 @@ impl ParamRow {
 
 /// The Params panel row that gives `value` back, for a statement loaded from
 /// elsewhere, such as the history or a finding. Numbers, booleans, null,
-/// strings, dates, datetimes (zoned and local), durations, and lists and maps
-/// of numbers, booleans, null and strings round-trip. A time of day or
-/// another value with no kind of its own yet becomes its text, as a string.
+/// strings, dates, datetimes and times of day (zoned and local), durations,
+/// and lists and maps of numbers, booleans, null and strings round-trip.
+/// Another value with no kind of its own yet becomes its text, as a string.
 pub fn param_row(name: &str, value: &Value) -> ParamRow {
     let (kind, text) = match value {
         Value::Null => (ParamKind::Null, String::new()),
@@ -264,6 +274,8 @@ pub fn param_row(name: &str, value: &Value) -> ParamRow {
         Value::Date(d) => (ParamKind::Date, d.to_string()),
         Value::DateTime(dt) => (ParamKind::Datetime, dt.to_string()),
         Value::LocalDateTime(dt) => (ParamKind::Datetime, dt.to_string()),
+        Value::Time(t) => (ParamKind::Time, t.to_string()),
+        Value::LocalTime(t) => (ParamKind::Time, t.to_string()),
         Value::Duration(d) => (ParamKind::Duration, d.to_string()),
         Value::List(_) | Value::Map(_) => match to_json(value) {
             Some(json) => (ParamKind::Json, json.to_string()),
@@ -301,8 +313,6 @@ fn to_json(value: &Value) -> Option<serde_json::Value> {
 /// The text of a value that has no parameter kind of its own.
 fn value_text(value: &Value) -> String {
     match value {
-        Value::Time(t) => t.to_string(),
-        Value::LocalTime(t) => t.to_string(),
         Value::Uuid(u) => u.to_string(),
         other => serde_json::to_string(other).unwrap_or_default(),
     }

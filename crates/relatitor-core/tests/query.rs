@@ -409,3 +409,68 @@ fn temporal_param_rows_bind_as_temporal_values() {
         }
     }
 }
+
+/// Issue #351's first acceptance criterion: a Time row binds as the engine's
+/// `ZONED TIME` with `Z` or an offset and as its `LOCAL TIME` without, and
+/// reads back as the same value and the text it was typed as.
+#[test]
+fn time_param_rows_bind_as_zoned_and_local_time() {
+    use relatitor_core::query::{ParamKind, ParamRow, params_from_rows};
+
+    let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+    let cases: [(&str, &str, &str); 6] = [
+        ("09:30:00+02:00", "09:30:00+02:00", "ZONED TIME"),
+        ("09:30Z", "09:30:00Z", "ZONED TIME"),
+        (
+            "23:59:58.123456789-05:30",
+            "23:59:58.123456789-05:30",
+            "ZONED TIME",
+        ),
+        ("09:30", "09:30:00", "LOCAL TIME"),
+        ("09:30:15", "09:30:15", "LOCAL TIME"),
+        ("09:30:15.25", "09:30:15.25", "LOCAL TIME"),
+    ];
+    for (typed, text, type_name) in cases {
+        let rows = [ParamRow {
+            name: "p".into(),
+            kind: ParamKind::Time,
+            text: typed.into(),
+        }];
+        let params = params_from_rows(&rows).expect("the row reads");
+        let sent = params["p"].clone();
+        let mut r = request(
+            &session,
+            "RETURN $p AS p, toString($p) AS text, valueType($p) AS type",
+            RunKind::Run,
+            QueryGuardrails::default(),
+        );
+        r.params = params;
+        let Ok(QueryOutput::Rows(result)) = run(&session, &r) else {
+            panic!("{typed} runs");
+        };
+        let [row] = result.rows.as_slice() else {
+            panic!("one row for {typed}");
+        };
+        let matches_kind = match type_name {
+            "ZONED TIME" => matches!(row[0], Value::Time(_)),
+            _ => matches!(row[0], Value::LocalTime(_)),
+        };
+        assert!(matches_kind, "{typed} came back as {:?}", row[0]);
+        assert_eq!(row[0], sent, "{typed}");
+        assert_eq!(row[1], Value::String(text.into()), "{typed}");
+        match &row[2] {
+            Value::String(t) => assert_eq!(t, &format!("{type_name} NOT NULL"), "{typed}"),
+            other => panic!("{typed}: valueType gave {other:?}"),
+        }
+    }
+    // Text that is not a time is refused before anything runs.
+    let bad = [ParamRow {
+        name: "p".into(),
+        kind: ParamKind::Time,
+        text: "25:00".into(),
+    }];
+    assert_eq!(
+        params_from_rows(&bad),
+        Err((0, relatitor_core::query::ParamError::NotATime))
+    );
+}
