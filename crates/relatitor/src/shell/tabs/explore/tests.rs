@@ -1208,3 +1208,122 @@ fn a_label_without_dates_disables_the_date_control(cx: &mut TestAppContext) {
             .is_err()
     );
 }
+
+fn focus_requests(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<(String, usize)> {
+    shell.read_with(cx, |s, _| {
+        s.explore_graph_focus_requests(id)
+            .map(|(node, times)| (node.to_owned(), times))
+    })
+}
+
+fn graph_ran_for(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Option<relatitor_core::explore::graph::LensQuery> {
+    shell.read_with(cx, |s, _| {
+        s.explore
+            .get(id)
+            .and_then(|tab| tab.graph.ran_for().cloned())
+    })
+}
+
+/// Issue #436: once the sample holds a search hit's node, the lens asks the
+/// graph surface to bring it into view; headless there is no surface, so the
+/// request is recorded and nothing waits on an answer.
+#[gpui::test]
+fn a_search_hit_asks_the_graph_to_bring_its_node_into_view(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    // A sample without a hit asks for nothing.
+    assert_eq!(focus_requests(&shell, id, cx), None);
+    let sample = explore_node_ids(&shell, id, cx);
+    let node = node_outside(&shell, id, "Member", &sample, cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    // Not before the sample holds the node.
+    assert_eq!(focus_requests(&shell, id, cx), None);
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    settle(&shell, cx, "the focus request", |s, _| {
+        s.explore_graph_focus_requested(id).is_some()
+    });
+    assert!(explore_node_ids(&shell, id, cx).contains(&node));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .explore_graph_focus_requested(id)
+            .map(str::to_owned)),
+        Some(node.clone())
+    );
+    assert_eq!(focus_requests(&shell, id, cx), Some((node, 1)));
+}
+
+/// Issue #436: the same hit chosen again reads nothing new, and still asks
+/// for the node to be brought into view again.
+#[gpui::test]
+fn the_same_hit_twice_asks_again(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let sample = explore_node_ids(&shell, id, cx);
+    let node = node_outside(&shell, id, "Member", &sample, cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    settle(&shell, cx, "the first focus request", |s, _| {
+        s.explore_graph_focus_requests(id).map(|(_, n)| n) == Some(1)
+    });
+    let ran = graph_ran_for(&shell, id, cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle(&shell, cx, "the second focus request", |s, _| {
+        s.explore_graph_focus_requests(id).map(|(_, n)| n) == Some(2)
+    });
+    // No new read: the sample already held the node.
+    assert_eq!(graph_ran_for(&shell, id, cx), ran);
+    assert_eq!(focus_requests(&shell, id, cx), Some((node, 2)));
+}
+
+/// Issue #436: a new sample that comes without a hit (a condition changed)
+/// asks for no focus; the hit's request is not repeated.
+#[gpui::test]
+fn a_new_sample_without_a_hit_asks_for_no_focus(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle_lens(&shell, id, cx, "the Member sample");
+    let sample = explore_node_ids(&shell, id, cx);
+    let node = node_outside(&shell, id, "Member", &sample, cx);
+    shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Member", cx));
+    settle_lens(&shell, id, cx, "the sample with the hit");
+    settle(&shell, cx, "the focus request", |s, _| {
+        s.explore_graph_focus_requested(id).is_some()
+    });
+    let ran = graph_ran_for(&shell, id, cx);
+    shell
+        .update(cx, |s, cx| s.set_explore_text(id, "name", "1", cx))
+        .unwrap();
+    settle(&shell, cx, "the narrowed sample", |s, cx| {
+        s.explore_lens_settled(id, cx)
+            && s.explore.get(id).and_then(|tab| tab.graph.ran_for()) != ran.as_ref()
+    });
+    // A few more frames, which would ask again if anything were waiting.
+    for _ in 0..5 {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    assert_eq!(focus_requests(&shell, id, cx), Some((node, 1)));
+}

@@ -44,6 +44,17 @@
 // decision, issue #156). A viewport Rust sends for the tab still takes the fit's place
 // (`fitOrRestore`), and is never zoomed in.
 //
+// A node in the fit's place (issue #436). When a search hit opens on the Explore Graph
+// lens, Rust sends the hit's new sample and then `focus` with the node's id. The page
+// keeps it as the pending focus, and at every moment the plan says to fit, it centres
+// that node at FIT_MAX_ZOOM (NVL's natural size, where captions show) instead of fitting
+// or showing a pending viewport (`fitOrRestore` with `focus`, `focusView`); the node
+// moves while the layout runs, so the timer's early step centres it and `layoutDone`
+// centres it again, as the fit does. A focus replaces a pending viewport. When no fit
+// is waiting, the page centres the node at once. The next `setGraph` drops a pending
+// focus, and a node the page does not hold (no position) is not focused: the page does
+// what it would have done without the focus.
+//
 // NVL 2.1.2's screen model, read from its source and checked against its own fit:
 // `getPan()` is the layout point at the centre of the container, `setZoomAndPan(zoom,
 // x, y)` takes the same point, and a node at layout (x, y) is drawn at
@@ -183,17 +194,41 @@ export function viewportOnArrival({ pending, viewport }) {
 }
 
 /**
+ * The viewport that centres one node at NVL's natural size (issue #436).
+ *
+ * @param {object} node
+ * @param {{ x: number, y: number } | null | undefined} node.position - the node's
+ *   position in layout units, as `getNodePositions` gives it
+ * @param {number} [node.zoom] - the zoom to show it at
+ * @returns {{ zoom: number, panX: number, panY: number } | null} the zoom, and the pan in
+ *   NVL's convention (the layout point at the centre); null when the position is not
+ *   known
+ */
+export function focusView({ position, zoom = FIT_MAX_ZOOM }) {
+  if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y)) return null
+  return { zoom, panX: position.x, panY: position.y }
+}
+
+/**
  * What the page does at a moment the plan has decided: fit, show the pending viewport
- * in the fit's place, or nothing.
+ * in the fit's place, centre the pending focus in the fit's place, or nothing.
  *
  * @param {object} state
  * @param {{ fit: boolean, pending: boolean }} state.plan - what `fitPlan` said
  * @param {object | null} state.viewport - the pending viewport, if Rust sent one
- * @returns {{ action: 'fit' | 'restore' | 'none', viewport: object | null }} what to do
- *   now, and the pending viewport afterwards: kept while a fit is still pending, so a
- *   later moment that fits again shows it again
+ * @param {string | null} [state.focus] - the pending focus (a node id), if Rust sent one
+ *   (issue #436); left out, the result has no `focus`
+ * @returns {{ action: 'fit' | 'restore' | 'focus' | 'none', viewport: object | null,
+ *   focus?: string | null }} what to do now, and the pending viewport and focus
+ *   afterwards: kept while a fit is still pending, so a later moment that fits again
+ *   shows them again. A focus wins over a viewport.
  */
-export function fitOrRestore({ plan, viewport }) {
+export function fitOrRestore({ plan, viewport, focus }) {
+  if (focus !== undefined) {
+    const keepFocus = plan.pending ? focus : null
+    if (plan.fit && focus) return { action: 'focus', viewport: plan.pending ? viewport : null, focus: keepFocus }
+    return { ...fitOrRestore({ plan, viewport }), focus: keepFocus }
+  }
   const keep = plan.pending ? viewport : null
   if (!plan.fit) return { action: 'none', viewport: keep }
   return viewport ? { action: 'restore', viewport: keep } : { action: 'fit', viewport: null }

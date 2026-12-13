@@ -20,7 +20,9 @@
 //! label, the hit's node is kept in the sample while that label is chosen
 //! (the core reads it by its id when the sample does not hold it), and the
 //! node is selected, so the inspector shows it. The cap line then says the
-//! node was added.
+//! node was added. Once the sample holds the node, the lens asks the surface
+//! to centre it at a readable zoom in the place of the sample's fit
+//! (`ToPage::Focus`, issue #436).
 
 use std::time::SystemTime;
 
@@ -66,6 +68,15 @@ pub struct GraphLens {
     include: Option<(String, i64)>,
     /// The last sample added the node to include: it was not in the sample.
     added: bool,
+    /// A search hit's node (its element id) waiting for the sample that holds
+    /// it, to be brought into view then (issue #436).
+    focus: Option<String>,
+    /// A node the sample holds that the surface is to centre, not sent yet
+    /// because the surface did not hold the Explore graph; sent once it does.
+    focus_unsent: Option<String>,
+    /// The node the lens last asked the surface to bring into view, and how
+    /// many times it has asked, sent or not (for tests).
+    focus_requested: Option<(String, usize)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +108,9 @@ impl GraphLens {
             counts: None,
             include: None,
             added: false,
+            focus: None,
+            focus_unsent: None,
+            focus_requested: None,
             _subscriptions: subscriptions,
         }
     }
@@ -154,6 +168,9 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .is_some_and(|(label, _)| *label != filter.label)
     {
         tab.graph.include = None;
+        // So is a hit's node still waiting to be brought into view.
+        tab.graph.focus = None;
+        tab.graph.focus_unsent = None;
     }
     let Ok(query) = tab.graph.query_for(&filter) else {
         return;
@@ -187,6 +204,72 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
     restyle(shell, id, cx);
     sync_selection(shell, id, cx);
+    // The sample already matches (the same hit chosen again): a hit waiting is
+    // brought into view now, unless a read for it is still running.
+    if !lens_busy(shell, id, cx) {
+        ask_focus(shell, id);
+    }
+    send_focus(shell, id, cx);
+}
+
+fn lens_busy(shell: &Shell, id: DatabaseId, cx: &gpui::App) -> bool {
+    shell
+        .explore
+        .get(id)
+        .is_some_and(|tab| tab.graph.is_busy(cx))
+}
+
+/// When the Explore graph of `id` holds the search hit's node waiting to be
+/// brought into view (issue #436), asks for it: the request is recorded, and
+/// sent by [`send_focus`].
+fn ask_focus(shell: &mut Shell, id: DatabaseId) {
+    let holds = |node: &str| {
+        shell
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Explore))
+            .is_some_and(|model| model.node(node).is_some())
+    };
+    let Some(node) = shell
+        .explore
+        .get(id)
+        .and_then(|tab| tab.graph.focus.clone())
+        .filter(|node| holds(node))
+    else {
+        return;
+    };
+    let Some(tab) = shell.explore.get_mut(id) else {
+        return;
+    };
+    let lens = &mut tab.graph;
+    lens.focus = None;
+    let asked = match lens.focus_requested.take() {
+        Some((_, times)) => times + 1,
+        None => 1,
+    };
+    lens.focus_requested = Some((node.clone(), asked));
+    lens.focus_unsent = Some(node);
+}
+
+/// Sends the focus asked for to the surface of `id` once it holds the
+/// Explore graph. The page centres the node where it would have fitted the
+/// sample just sent, so the hit wins over that fit (issue #315) and over a
+/// viewport the tab kept (issue #165), once; the page then reports the
+/// focused viewport, and the tab keeps that.
+fn send_focus(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(node) = shell
+        .explore
+        .get(id)
+        .and_then(|tab| tab.graph.focus_unsent.clone())
+    else {
+        return;
+    };
+    if shell.focus_graph_node(id, DatabaseTab::Explore, &node, cx)
+        && let Some(tab) = shell.explore.get_mut(id)
+    {
+        tab.graph.focus_unsent = None;
+    }
 }
 
 /// A sample ended: its model becomes the Explore tab's graph, or the lens
@@ -222,9 +305,14 @@ fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.coloured_for = prefs.map(|p| p.label_colours);
         tab.graph.elements = Some(elements);
+        // A focus not sent was for the sample this one replaces.
+        tab.graph.focus_unsent = None;
     }
     shell.set_graph(id, DatabaseTab::Explore, model, cx);
     sync_selection(shell, id, cx);
+    // The hit's node arrived: bring it into view (issue #436).
+    ask_focus(shell, id);
+    send_focus(shell, id, cx);
 }
 
 /// Gives the drawn sample the database's label colours when they changed
@@ -445,6 +533,8 @@ impl Shell {
         self.set_explore_label(id, label, cx);
         if let Some(tab) = self.explore.get_mut(id) {
             tab.graph.include = parse_element_id(node).map(|n| (label.to_owned(), n));
+            // Brought into view once the sample holds it (issue #436).
+            tab.graph.focus = Some(node.to_owned());
         }
         self.select_result_element(id, Some(Selected::Node(node.to_owned())), cx);
         cx.notify();
@@ -454,6 +544,22 @@ impl Shell {
     /// include, because the sample did not hold it.
     pub(crate) fn explore_graph_added(&self, id: DatabaseId) -> bool {
         self.explore.get(id).is_some_and(|tab| tab.graph.added)
+    }
+
+    /// The node the Graph lens of `id` last asked the surface to bring into
+    /// view after a search hit (issue #436), sent or not: none before any.
+    pub(crate) fn explore_graph_focus_requested(&self, id: DatabaseId) -> Option<&str> {
+        self.explore_graph_focus_requests(id).map(|(node, _)| node)
+    }
+
+    /// That node, and how many times the lens has asked to bring a hit into
+    /// view.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn explore_graph_focus_requests(&self, id: DatabaseId) -> Option<(&str, usize)> {
+        self.explore
+            .get(id)
+            .and_then(|tab| tab.graph.focus_requested.as_ref())
+            .map(|(node, times)| (node.as_str(), *times))
     }
 }
 

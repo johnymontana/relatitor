@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 6;
+pub const BRIDGE_VERSION: u32 = 7;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +95,15 @@ pub enum ToPage {
         pan_x: f64,
         pan_y: f64,
     },
+    /// Centre this node at NVL's natural size (zoom 1) in the next fit's place
+    /// (issue #436): when the graph last sent waits for its fit, the page centres the
+    /// node once its layout settles instead of fitting the whole graph; when no fit
+    /// is waiting, at once. It replaces a viewport waiting from
+    /// [`ToPage::SetViewport`]. A node the page does not hold is ignored (the page
+    /// fits as it would have).
+    Focus {
+        node: String,
+    },
     /// What a drag on the canvas does.
     SetMode {
         mode: Mode,
@@ -137,7 +146,7 @@ pub enum ToPage {
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 21] = [
+    pub const KINDS: [&'static str; 22] = [
         "setGraph",
         "add",
         "update",
@@ -150,6 +159,7 @@ impl ToPage {
         "zoom",
         "zoomBy",
         "setViewport",
+        "focus",
         "setMode",
         "setTheme",
         "selftestClick",
@@ -184,6 +194,7 @@ impl ToPage {
             | Self::Zoom { .. }
             | Self::ZoomBy { .. }
             | Self::SetViewport { .. }
+            | Self::Focus { .. }
             | Self::SetMode { .. }
             | Self::SetTheme { .. } => false,
         }
@@ -204,6 +215,7 @@ impl ToPage {
             Self::Zoom { .. } => "zoom",
             Self::ZoomBy { .. } => "zoomBy",
             Self::SetViewport { .. } => "setViewport",
+            Self::Focus { .. } => "focus",
             Self::SetMode { .. } => "setMode",
             Self::SetTheme { .. } => "setTheme",
             Self::SelftestClick { .. } => "selftestClick",
@@ -593,6 +605,7 @@ pub mod samples {
                 pan_x: -120.5,
                 pan_y: 48.,
             },
+            ToPage::Focus { node: "2".into() },
             ToPage::SetMode { mode: Mode::Draw },
             ToPage::SetTheme {
                 // Placeholders: the app fills these from its theme tokens.
@@ -842,7 +855,7 @@ mod tests {
         assert_eq!(cmd["nodes"][1]["pinned"], json!({ "x": 12.5, "y": -3.0 }));
         assert_eq!(cmd["relationships"][0]["type"], "LIVES_IN");
         assert_eq!(cmd["selection"]["relationships"], json!(["10"]));
-        let theme = serde_json::to_value(&samples::to_page()[13]).unwrap();
+        let theme = serde_json::to_value(&samples::to_page()[14]).unwrap();
         assert!(theme["theme"]["selectHalo"].is_string());
         assert!(theme["theme"]["labelFills"].is_array());
         assert!(theme["theme"]["amountFills"].is_array());
@@ -1017,5 +1030,24 @@ mod tests {
             doc["fromPage"].as_array().unwrap().len(),
             FromPage::KINDS.len()
         );
+    }
+
+    #[test]
+    fn a_focus_travels_with_its_node_id_and_round_trips() {
+        let focus = Command {
+            req_id: Some(9),
+            body: ToPage::Focus {
+                node: "9007199254740993".into(),
+            },
+        };
+        let value = serde_json::to_value(&focus).unwrap();
+        assert_eq!(
+            value,
+            json!({ "cmd": "focus", "reqId": 9, "node": "9007199254740993" })
+        );
+        let back: Command = serde_json::from_value(value).unwrap();
+        assert_eq!(back, focus);
+        assert_eq!(focus.body.name(), "focus");
+        assert!(!focus.body.is_debug_only());
     }
 }

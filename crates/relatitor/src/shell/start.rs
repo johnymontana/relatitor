@@ -1136,9 +1136,18 @@ async fn search_hit(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, n: us
     if !shown {
         return Outcome::TimedOut;
     }
-    if let Ok(added) = this.read_with(cx, |shell, _| shell.explore_graph_added(db)) {
+    if let Ok((added, focused)) = this.read_with(cx, |shell, _| {
+        (
+            shell.explore_graph_added(db),
+            shell.explore_graph_focus_requested(db) == Some(node.as_str()),
+        )
+    }) {
         let place = if added { "added" } else { "in sample" };
-        eprintln!("relatitor: start: search hit: {label} {caption} on the Graph lens ({place})");
+        // The lens asked the surface to bring the node into view (issue #436).
+        let focused = if focused { ", focused" } else { "" };
+        eprintln!(
+            "relatitor: start: search hit: {label} {caption} on the Graph lens ({place}{focused})"
+        );
     }
     Outcome::Done
 }
