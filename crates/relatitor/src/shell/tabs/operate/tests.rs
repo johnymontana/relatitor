@@ -18,6 +18,8 @@ use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
 
 use super::backup::{self, failure_words};
+use super::engine_settings;
+use crate::shell::tabs::query::namespace::settings_viewer;
 use crate::shell::{MapsTo, Shell, SurfacePolicy, key_bindings, registry};
 use crate::theme;
 use crate::ui;
@@ -387,6 +389,247 @@ fn the_action_shows_the_panel_with_its_path_focused(cx: &mut TestAppContext) {
             .is_focused(window)
     });
     assert!(focused, "the path field has the focus");
+}
+
+/// Whether the Limits and durability panel of `id` has read its settings.
+fn settings_read(id: DatabaseId) -> impl Fn(&Shell, &gpui::App) -> bool {
+    move |s, cx| {
+        s.operate
+            .engine_settings
+            .get(id)
+            .is_some_and(|p| !p.is_loading(cx) && !p.settings.is_empty())
+    }
+}
+
+fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// Puts `text` in the panel's search field.
+fn search_for(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
+    let input = shell.read_with(cx, |s, _| {
+        s.operate
+            .engine_settings
+            .get(id)
+            .expect("a panel")
+            .search
+            .clone()
+    });
+    input.update(cx, |input, cx| input.set_text(text, cx));
+    redraw(shell, cx);
+}
+
+/// Issue #232: the panel lists the settings after the read, the headline
+/// settings and the preview features first, with the preview mark beside the
+/// ontology preview, which app sessions open with (ADR-0035).
+#[gpui::test]
+fn the_limits_panel_lists_the_engine_settings(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        settle(&shell, cx, "the settings read", settings_read(id));
+        redraw(&shell, cx);
+        assert!(drawn("limits-panel", cx));
+        assert!(
+            drawn("engine-settings", cx),
+            "the full viewer is in the panel"
+        );
+        assert!(drawn("engine-setting-db.format", cx));
+        assert!(drawn("engine-setting-relate.preview.ontology", cx));
+        assert!(drawn("engine-setting-preview-relate.preview.ontology", cx));
+        assert!(!drawn("engine-setting-preview-db.format", cx));
+        for name in relatitor_core::query::show::HEADLINE_SETTINGS
+            .iter()
+            .map(|(n, _)| *n)
+        {
+            let selector: &'static str = Box::leak(format!("limits-{name}").into_boxed_str());
+            assert!(drawn(selector, cx), "{name} is a headline line");
+        }
+        assert!(drawn("limits-preview-on", cx));
+        assert!(!drawn("limits-preview-none", cx));
+        assert!(!drawn("engine-settings-empty", cx));
+        let (words, count) = shell.read_with(cx, |s, _| {
+            let panel = s.operate.engine_settings.get(id).expect("a panel");
+            (
+                engine_settings::preview_words(&panel.settings),
+                panel.settings.len(),
+            )
+        });
+        assert_eq!(words, "ontology");
+        assert_eq!(count, 16);
+        // Showing the panel changed nothing in the store: it was only read.
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.workspace().get(id).map(|d| d.state().clone())),
+            Some(OpenState::Open)
+        );
+    }
+}
+
+#[gpui::test]
+fn the_limits_panel_search_filters_the_settings(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_operate(&shell, &store, cx);
+    settle(&shell, cx, "the settings read", settings_read(id));
+    search_for(&shell, id, "checkpoint", cx);
+    assert!(drawn("engine-setting-db.checkpoint", cx));
+    assert!(drawn("engine-setting-db.checkpoint.interval.tx", cx));
+    assert!(!drawn("engine-setting-db.format", cx));
+    assert!(!drawn("engine-setting-relate.preview.ontology", cx));
+    // The headline lines stay: the search narrows only the full list.
+    assert!(drawn("limits-db.format", cx));
+    search_for(&shell, id, "PREVIEW", cx);
+    assert!(drawn("engine-setting-relate.preview.ontology", cx));
+    assert!(!drawn("engine-setting-db.checkpoint", cx));
+    search_for(&shell, id, "-nothing-matches-", cx);
+    assert!(drawn("engine-settings-empty", cx));
+    search_for(&shell, id, "", cx);
+    assert!(drawn("engine-setting-db.format", cx));
+    assert!(!drawn("engine-settings-empty", cx));
+}
+
+/// A read that fails shows why, in the list's place, and no headline lines.
+#[gpui::test]
+fn a_failed_settings_read_shows_the_reason(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_operate(&shell, &store, cx);
+    settle(&shell, cx, "the settings read", settings_read(id));
+    let limit = Duration::from_secs(30);
+    let ended = shell.update(cx, |s, _| {
+        let panel = s.operate.engine_settings.get_mut(id).expect("a panel");
+        panel.settings.clear();
+        engine_settings::take_outcome(
+            panel,
+            crate::query_runner::RunState::TimedOut { limit },
+            None,
+        )
+    });
+    assert!(ended);
+    redraw(&shell, cx);
+    assert!(drawn("engine-settings-empty", cx));
+    assert!(!drawn("limits-db.format", cx));
+    assert!(!drawn("limits-preview-on", cx));
+    let words = cx.update(|_, cx| {
+        let panel = shell
+            .read(cx)
+            .operate
+            .engine_settings
+            .get(id)
+            .expect("a panel");
+        assert_eq!(panel.error, Some(SessionError::TimedOut { limit }));
+        let search = panel.search.clone();
+        let viewer = settings_viewer::SettingsViewer {
+            settings: &panel.settings,
+            error: panel.error.as_ref(),
+            loading: false,
+            search: &search,
+            needle: "",
+            max_height: engine_settings::LIST_HEIGHT,
+        };
+        settings_viewer::placeholder(&viewer, 0).expect("words")
+    });
+    assert!(
+        words.starts_with("The settings could not be read: "),
+        "{words}"
+    );
+    // A state that is not an end leaves the panel as it is.
+    let ended = shell.update(cx, |s, _| {
+        let panel = s.operate.engine_settings.get_mut(id).expect("a panel");
+        engine_settings::take_outcome(panel, crate::query_runner::RunState::Idle, None)
+    });
+    assert!(!ended);
+}
+
+/// A safe-mode reopen gives the session a new snapshot time, and the panel
+/// reads the settings again for it.
+#[gpui::test]
+fn a_safe_mode_reopen_reads_the_settings_again(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_operate(&shell, &store, cx);
+    settle(&shell, cx, "the settings read", settings_read(id));
+    let before = shell.read_with(cx, |s, _| {
+        s.operate
+            .engine_settings
+            .get(id)
+            .and_then(|p| p.loaded_for())
+    });
+    assert!(before.is_some());
+    search_for(&shell, id, "checkpoint", cx);
+    // Forget the settings, so that seeing them again shows they were read
+    // again.
+    shell.update(cx, |s, _| {
+        s.operate
+            .engine_settings
+            .get_mut(id)
+            .expect("a panel")
+            .settings
+            .clear()
+    });
+
+    // The Query tab's safe mode pill opens the store again.
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    redraw(&shell, cx);
+    shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+    settle(&shell, cx, "the reopen", |s, cx| {
+        let session = s.workspace().get(id).unwrap().session().unwrap();
+        !session.safe_mode() && !s.query.get(id).unwrap().reopen.read(cx).is_busy()
+    });
+
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Operate, cx));
+    redraw(&shell, cx);
+    settle(&shell, cx, "the second read", settings_read(id));
+    let (after, now, needle) = cx.update(|_, cx| {
+        let s = shell.read(cx);
+        let panel = s.operate.engine_settings.get(id).expect("a panel");
+        (
+            panel.loaded_for(),
+            s.workspace()
+                .get(id)
+                .and_then(|d| d.session())
+                .map(|session| session.snapshot_time()),
+            panel.search.read(cx).text().to_owned(),
+        )
+    });
+    assert_ne!(after, before, "read again for the new snapshot");
+    assert_eq!(after, now);
+    assert_eq!(needle, "checkpoint", "the search is kept across reads");
+}
+
+#[test]
+fn the_preview_words_name_each_feature_on_or_say_none() {
+    use relatitor_core::query::show::EngineSetting;
+    let setting = |name: &str, preview: bool| EngineSetting {
+        name: name.to_owned(),
+        value: preview.to_string(),
+        default_value: "false".to_owned(),
+        description: String::new(),
+        dynamic: false,
+        preview,
+    };
+    assert_eq!(engine_settings::preview_words(&[]), "none");
+    assert_eq!(
+        engine_settings::preview_words(&[setting("relate.preview.ontology", false)]),
+        "none"
+    );
+    assert_eq!(
+        engine_settings::preview_words(&[
+            setting("relate.preview.ontology", true),
+            setting("relate.preview.vectors", true),
+        ]),
+        "ontology, vectors"
+    );
 }
 
 #[test]

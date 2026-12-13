@@ -178,6 +178,60 @@ fn the_ontology_preview_has_a_setting_only_when_it_is_on() {
     assert!(!settings.iter().any(|s| s.name == ONTOLOGY_PREVIEW));
 }
 
+/// The Operate tab's headline settings (issue #232) are all ones Relate
+/// 1.6.0 reports, with these values on a new store, and the preview features
+/// follow the open options. The settings-only load keeps no row limit.
+#[test]
+fn the_headline_settings_and_preview_features_come_from_a_real_store() {
+    let (_dir, with) = open(true);
+    let options = RunOptions {
+        safe_mode: with.safe_mode(),
+        row_limit: Some(1),
+        ..RunOptions::default()
+    };
+    let settings = show::load_settings(&with, options).wait().expect("load");
+    assert_eq!(settings.len(), 16, "no row limit");
+    let headline: Vec<(&str, &str, &str)> = show::headline_settings(&settings)
+        .into_iter()
+        .map(|(words, s)| (words, s.name.as_str(), s.value.as_str()))
+        .collect();
+    assert_eq!(
+        headline,
+        [
+            ("Checkpoints", "db.checkpoint", "PERIODIC"),
+            (
+                "Checkpoint after time",
+                "db.checkpoint.interval.time",
+                "15m"
+            ),
+            (
+                "Checkpoint after transactions",
+                "db.checkpoint.interval.tx",
+                "100000"
+            ),
+            (
+                "Checkpoint after log volume",
+                "db.checkpoint.interval.volume",
+                "250.00MiB"
+            ),
+            ("Store format", "db.format", "block"),
+        ],
+        "every headline setting is reported"
+    );
+    assert_eq!(show::preview_features_on(&settings), ["ontology"]);
+
+    let (_dir, without) = open(false);
+    let settings = show::load_settings(&without, RunOptions::default())
+        .wait()
+        .expect("load");
+    assert_eq!(settings.len(), 15);
+    assert_eq!(
+        show::headline_settings(&settings).len(),
+        show::HEADLINE_SETTINGS.len()
+    );
+    assert!(show::preview_features_on(&settings).is_empty());
+}
+
 /// The acceptance check of issue #35 in the core: in the system namespace,
 /// `SHOW DATABASES` returns rows.
 #[test]

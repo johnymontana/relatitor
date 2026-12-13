@@ -11,7 +11,10 @@
 //! - `SHOW SETTINGS`: `name`, `value`, `isDynamic`, `defaultValue`,
 //!   `description`. Every value is text. A preview feature switched on at open
 //!   has a row of its own, such as `relate.preview.ontology` with the value
-//!   `true`; with no preview on there is no such row.
+//!   `true`; with no preview on there is no such row. The other fifteen rows
+//!   include `db.checkpoint`, its three `db.checkpoint.interval.*` rows and
+//!   `db.format` ([`HEADLINE_SETTINGS`]); none is a size, depth or memory
+//!   limit.
 //! - `SHOW FUNCTIONS`: `name`, `category`, `description`.
 //! - `SHOW PROCEDURES`: `name`, `description`, `mode`, `worksOnSystem`.
 //! - `SHOW INDEXES` and `SHOW CONSTRAINTS`: the columns the catalog reads
@@ -207,6 +210,52 @@ pub fn preview_on(settings: &[EngineSetting], setting: &str) -> bool {
     settings.iter().any(|s| s.preview && s.name == setting)
 }
 
+/// The settings the Operate tab's "Limits and durability" panel shows first
+/// (issue #232), each with its words, in this order. Only settings Relate
+/// 1.6.0 reports in `SHOW SETTINGS` are here (pinned by `tests/show.rs`):
+/// how the store checkpoints, which is what makes a write durable, and its
+/// format. Relate 1.6.0 reports no graph size limit, traversal depth or
+/// memory limit in `SHOW SETTINGS`, so the panel shows none.
+pub const HEADLINE_SETTINGS: &[(&str, &str)] = &[
+    ("db.checkpoint", "Checkpoints"),
+    ("db.checkpoint.interval.time", "Checkpoint after time"),
+    ("db.checkpoint.interval.tx", "Checkpoint after transactions"),
+    (
+        "db.checkpoint.interval.volume",
+        "Checkpoint after log volume",
+    ),
+    ("db.format", "Store format"),
+];
+
+/// The headline settings found in `all`, as [`HEADLINE_SETTINGS`] orders
+/// them, each with its words. One the engine did not report is left out.
+pub fn headline_settings(all: &[EngineSetting]) -> Vec<(&'static str, &EngineSetting)> {
+    HEADLINE_SETTINGS
+        .iter()
+        .filter_map(|(name, words)| {
+            all.iter()
+                .find(|setting| setting.name == *name)
+                .map(|setting| (*words, setting))
+        })
+        .collect()
+}
+
+/// The preview features switched on in `all`, by their short name (the
+/// setting's name after [`PREVIEW_PREFIX`], such as `ontology`), in the
+/// engine's order.
+pub fn preview_features_on(all: &[EngineSetting]) -> Vec<String> {
+    all.iter()
+        .filter(|setting| setting.preview)
+        .map(|setting| {
+            setting
+                .name
+                .strip_prefix(PREVIEW_PREFIX)
+                .unwrap_or(&setting.name)
+                .to_owned()
+        })
+        .collect()
+}
+
 /// One namespace the namespace pill offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NamespaceChoice {
@@ -272,6 +321,24 @@ pub fn load(
             cancel,
         )?;
         Ok((namespaces_from(&databases), settings_from(&settings)))
+    })
+}
+
+/// The engine's settings alone (`SHOW SETTINGS`), in one job on the
+/// session's thread, for the Operate tab (issue #232). Returns at once. The
+/// same guarantees as [`load`]: a background read with the caller's timeout
+/// (always one, ADR-0048) and the session's own safe mode, so the store is
+/// not opened again.
+pub fn load_settings(session: &Session, options: RunOptions) -> Pending<Vec<EngineSetting>> {
+    let options = options.as_background();
+    session.submit(move |engine, cancel| {
+        let settings = engine.run(
+            ShowCommand::Settings.statement(),
+            &Params::new(),
+            &options,
+            cancel,
+        )?;
+        Ok(settings_from(&settings))
     })
 }
 
@@ -455,6 +522,56 @@ mod tests {
         assert_eq!(names("WHAT IT").len(), 4);
         assert_eq!(names(" cache "), ["server.db.query_cache_size"]);
         assert!(names("nothing like this").is_empty());
+    }
+
+    fn setting(name: &str, value: &str) -> EngineSetting {
+        let rows = result(&["name", "value"], vec![vec![s(name), s(value)]]);
+        settings_from(&rows).remove(0)
+    }
+
+    #[test]
+    fn the_headline_settings_keep_their_order_and_skip_what_is_missing() {
+        let all = vec![
+            setting("db.format", "block"),
+            setting("server.bolt.enabled", "true"),
+            setting("db.checkpoint.interval.tx", "100000"),
+            setting("db.checkpoint", "PERIODIC"),
+        ];
+        let headline: Vec<(&str, &str, &str)> = headline_settings(&all)
+            .into_iter()
+            .map(|(words, s)| (words, s.name.as_str(), s.value.as_str()))
+            .collect();
+        assert_eq!(
+            headline,
+            [
+                ("Checkpoints", "db.checkpoint", "PERIODIC"),
+                (
+                    "Checkpoint after transactions",
+                    "db.checkpoint.interval.tx",
+                    "100000"
+                ),
+                ("Store format", "db.format", "block"),
+            ]
+        );
+        assert!(headline_settings(&[]).is_empty());
+        // Every headline setting has words, and none is listed twice.
+        let mut names: Vec<&str> = HEADLINE_SETTINGS.iter().map(|(n, _)| *n).collect();
+        assert!(HEADLINE_SETTINGS.iter().all(|(_, words)| !words.is_empty()));
+        names.dedup();
+        assert_eq!(names.len(), HEADLINE_SETTINGS.len());
+    }
+
+    #[test]
+    fn the_preview_features_on_are_named_without_their_prefix() {
+        let settings = settings_from(&settings_rows());
+        assert_eq!(preview_features_on(&settings), ["ontology"]);
+        assert!(preview_features_on(&[]).is_empty());
+        let all = vec![
+            setting("relate.preview.vectors", "TRUE"),
+            setting("relate.preview.ontology", "false"),
+            setting("relate.preview.ontology", "true"),
+        ];
+        assert_eq!(preview_features_on(&all), ["vectors", "ontology"]);
     }
 
     #[test]

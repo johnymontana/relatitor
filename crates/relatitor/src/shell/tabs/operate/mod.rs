@@ -11,6 +11,7 @@
 //! `operate.serve` shows it.
 
 mod backup;
+mod engine_settings;
 mod serve;
 
 use gpui::{AnyElement, Context, Focusable as _, Window, actions, div, prelude::*, px};
@@ -147,7 +148,8 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .p(px(16.))
                 .max_w(px(960.))
                 .child(serve::panel(shell, id, cx))
-                .child(backup::panel(shell, id, cx)),
+                .child(backup::panel(shell, id, cx))
+                .child(engine_settings::panel(shell, id, window, cx)),
         )
         .into_any_element()
 }
