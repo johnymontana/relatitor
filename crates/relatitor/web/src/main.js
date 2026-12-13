@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { armFit, fitPlan } from './fit_plan.js'
+import { armFit, fitOrRestore, fitPlan, viewportOnArrival } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -104,6 +104,8 @@ const computedColour = (css) => {
 let fitPending = false // a new graph waits for its fit (see fitIfPending)
 let layoutSettled = false // the current graph's first layout has settled
 let fitTimer = null // the fallback fit after a layout switch or Re-run layout
+let pendingViewport = null // a viewport Rust sent to show in the fit's place (issue #165)
+let viewportTimer = null // the viewport report waiting for the zoom or pan to rest
 const container = document.getElementById('viz')
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
@@ -117,6 +119,8 @@ const nvl = new NVL(container, [], [], {
     fitIfPending('layoutDone')
     checkRendered('layoutDone')
   },
+  // A fit's animation has ended: report where it left the viewport.
+  onZoomTransitionDone: () => reportViewport(),
   onError: (e) => toHost({ t: 'error', message: `nvl: ${e?.message ?? e}` }),
 })
 
@@ -144,7 +148,7 @@ const reportMoved = (ids, trusted) => {
   toHost({ t: 'nodesMoved', positions, trusted })
 }
 
-new ZoomInteraction(nvl)
+new ZoomInteraction(nvl).updateCallback('onZoomAndPan', () => reportViewport())
 
 let hovered = null
 const hover = new HoverInteraction(nvl, { drawShadowOnHover: true })
@@ -270,7 +274,9 @@ const setMode = (mode) => {
   modeHandlers.forEach((h) => h.destroy())
   modeHandlers = []
   if (mode === 'pan') {
-    modeHandlers.push(new PanInteraction(nvl), dragHandler())
+    const pan = new PanInteraction(nvl)
+    pan.updateCallback('onPan', () => reportViewport())
+    modeHandlers.push(pan, dragHandler())
   } else if (mode === 'select') {
     const box = new BoxSelectInteraction(nvl, { selectOnRelease: true })
     box.updateCallback('onBoxSelect', () => toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'box' }))
@@ -309,6 +315,37 @@ new ResizeObserver(() => {
 // person zooms in.
 function fitNodes(ids) {
   nvl.fit(ids)
+  // The fit animates; its end reports the viewport (onZoomTransitionDone). This later
+  // report covers an animation whose end never comes, as in a hidden window.
+  reportViewport(FIT_REPORT_MS)
+}
+
+// ---- viewport (issue #165) -------------------------------------------------------
+// The page tells Rust its zoom and pan after any change, once the change has rested
+// for VIEWPORT_REST_MS, so Rust can give each graph tab back the viewport it was left
+// with. Rust sends that viewport with `setViewport` after the tab's graph, and the page
+// shows it where it would have fitted the graph (./fit_plan.js, fitOrRestore).
+const VIEWPORT_REST_MS = 150
+const FIT_REPORT_MS = 1000
+function sendViewport() {
+  clearTimeout(viewportTimer)
+  viewportTimer = null
+  const zoom = nvl.getScale()
+  const pan = nvl.getPan()
+  if (![zoom, pan?.x, pan?.y].every(Number.isFinite)) return
+  toHost({ t: 'viewport', zoom, panX: pan.x, panY: pan.y })
+}
+function reportViewport(delay = VIEWPORT_REST_MS) {
+  clearTimeout(viewportTimer)
+  viewportTimer = setTimeout(sendViewport, delay)
+}
+// A report still waiting goes out now: before a new graph replaces the one it is about.
+function flushViewport() {
+  if (viewportTimer !== null) sendViewport()
+}
+function showViewport(v) {
+  nvl.setZoomAndPan(v.zoom, v.panX, v.panY)
+  reportViewport()
 }
 
 // A new graph is fitted whole once its first layout settles, without pressing Fit, and
@@ -321,7 +358,12 @@ function fitIfPending(why) {
   const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
   const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
   fitPending = plan.pending
-  if (plan.fit) fitNodes(nvl.getNodes().map((n) => n.id))
+  // A viewport Rust sent for this graph is shown in the fit's place (issue #165).
+  const viewport = pendingViewport
+  const step = fitOrRestore({ plan, viewport })
+  pendingViewport = step.viewport
+  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id))
+  else if (step.action === 'restore') showViewport(viewport)
 }
 
 // Arms the fit for a layout that is about to start. Called before NVL is told to lay
@@ -392,6 +434,9 @@ function checkRendered(why) {
 
 // ---- commands ------------------------------------------------------------------
 function setGraph(m) {
+  // A viewport report still waiting is about the graph going away: it goes first, so
+  // Rust files it under the tab being left (issue #165).
+  flushViewport()
   nvl.removeRelationshipsWithIds(nvl.getRelationships().map((r) => r.id))
   nvl.removeNodesWithIds(nvl.getNodes().map((n) => n.id))
   nodes.clear()
@@ -403,6 +448,8 @@ function setGraph(m) {
   renderPending = m.nodes.length > 0
   fitPending = m.nodes.length > 0
   layoutSettled = false
+  // A viewport sent for the graph before is never shown on this one.
+  pendingViewport = null
   // A layout switch's fallback fit does not carry over to a new graph.
   clearTimeout(fitTimer)
   fitTimer = null
@@ -559,8 +606,15 @@ const handlers = {
       setTimeout(() => report(false), 200)
     })
   },
-  zoom: (m) => { nvl.setZoom(m.scale); return { scale: nvl.getScale() } },
-  zoomBy: (m) => { nvl.setZoom(nvl.getScale() * m.factor); return { scale: nvl.getScale() } },
+  zoom: (m) => { nvl.setZoom(m.scale); reportViewport(); return { scale: nvl.getScale() } },
+  zoomBy: (m) => { nvl.setZoom(nvl.getScale() * m.factor); reportViewport(); return { scale: nvl.getScale() } },
+  setViewport: (m) => {
+    const viewport = { zoom: m.zoom, panX: m.panX, panY: m.panY }
+    const arrival = viewportOnArrival({ pending: fitPending, viewport })
+    pendingViewport = arrival.viewport
+    if (arrival.show) showViewport(viewport)
+    return { shown: arrival.show, scale: nvl.getScale() }
+  },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
   setTheme: (m) => setTheme(m.theme),
   selftestClick: (m) => selftestClick(m.node),

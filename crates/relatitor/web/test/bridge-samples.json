@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "toPage": [
     {
       "reqId": 1,
@@ -183,11 +183,18 @@
     },
     {
       "reqId": 12,
+      "cmd": "setViewport",
+      "zoom": 2.5,
+      "panX": -120.5,
+      "panY": 48.0
+    },
+    {
+      "reqId": 13,
       "cmd": "setMode",
       "mode": "draw"
     },
     {
-      "reqId": 13,
+      "reqId": 14,
       "cmd": "setTheme",
       "theme": {
         "appearance": "dark",
@@ -207,29 +214,29 @@
       }
     },
     {
-      "reqId": 14,
+      "reqId": 15,
       "cmd": "selftestClick",
       "node": "2"
     },
     {
-      "reqId": 15,
+      "reqId": 16,
       "cmd": "selftestDrag"
     },
     {
-      "reqId": 16,
+      "reqId": 17,
       "cmd": "selftestReload"
     },
     {
-      "reqId": 17,
+      "reqId": 18,
       "cmd": "selftestThrow",
       "asynchronous": true
     },
     {
-      "reqId": 18,
+      "reqId": 19,
       "cmd": "offlineReport"
     },
     {
-      "reqId": 19,
+      "reqId": 20,
       "cmd": "keyProbe",
       "field": true,
       "preventDefault": false
@@ -242,7 +249,7 @@
   "fromPage": [
     {
       "t": "ready",
-      "version": 5,
+      "version": 6,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,
@@ -370,6 +377,12 @@
       "t": "resized",
       "width": 640.0,
       "height": 480.0
+    },
+    {
+      "t": "viewport",
+      "zoom": 0.75,
+      "panX": 12.25,
+      "panY": -30.0
     },
     {
       "t": "ack",
