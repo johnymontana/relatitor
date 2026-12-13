@@ -309,6 +309,20 @@ fn catalog_counts_match_the_fixture_table() {
                         "{at}"
                     );
                 }
+                "lens" => {
+                    counts(
+                        &catalog,
+                        &[("City", 12), ("Record", 24), ("Member", 2000), ("Hub", 1)],
+                        &[
+                            ("ROAD", 14),
+                            ("ABOUT", 24),
+                            ("LINKS", 4000),
+                            ("IN_HUB", 125),
+                        ],
+                    );
+                    assert!(catalog.indexes.is_empty(), "{at}");
+                    assert!(catalog.constraints.is_empty(), "{at}");
+                }
                 other => panic!("fixtures/README.md lists {other}, which this test does not know"),
             }
         }

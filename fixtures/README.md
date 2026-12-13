@@ -8,7 +8,7 @@ Small, deterministic Relate databases for tests and manual checks. The sample da
 scripts/build-fixtures.sh
 ```
 
-The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB. At the end it prints the counts the engine reads back from every store.
+The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB except `lens`, about 120 KB in either form. At the end it prints the counts the engine reads back from every store.
 
 How it builds, in `crates/relatitor-core/tests/support/builder.rs`, which the example and the tests share:
 
@@ -29,6 +29,7 @@ The counts are what `relate info --database fixtures/out/<name>` reports, for th
 | document | 17 | 33 | 0 | 0 |
 | ontology | 50 | 120 | 2 | 1 |
 | findings | 40 | 60 | 3 | 1 |
+| lens | 2037 | 4163 | 0 | 0 |
 
 ### basic
 
@@ -81,6 +82,25 @@ Source: [`src/findings.cypher`](src/findings.cypher). The catalog-level problems
 - Range index `station_name` on `:Station(name)`.
 - Vector index `sensor_embedding` on `:Sensor(embedding)`, 4 dimensions, cosine. Sensors 0 to 3 store 4-dimensional vectors; sensors 4 and 5 store 3-dimensional ones, which Relate 1.6.0 accepts.
 - `Reading` has no index at all. It is far below the Overview's threshold for an unindexed label; tests use a lower one.
+
+### lens
+
+Source: [`src/lens.cypher`](src/lens.cypher). What the M2 lenses need and the other fixtures lack (issue #335). No index or constraint.
+
+- `City` (12): `name`, and `location`, a `POINT`. Eleven are WGS-84 points in Portugal and Spain; one, `Gridtown`, is the Cartesian point `point({x: 3.0, y: 4.0})`, a place that cannot be mapped. No point index.
+- `ROAD` (14), city to city: a chain through all twelve cities and three shortcuts, so place-to-place paths of three roads and more exist. `km` is a float and `opened` a `DATE`, a dated relationship property.
+- `Record` (24): `on` is a `DATE` from 2020 to 2023, `year` its integer year, and `noted` a date stored as text. Eighteen `noted` values are the ISO date of `on`; six do not parse: `spring 2024`, `31/02/2024`, `2024-13-01`, `2023-02-29`, `n.d.` and the empty string. `ABOUT` (24): each record to one city.
+- `Member` (2,000): `id` and `name`, joined by `LINKS` (4,000), member `i` to `(i + 1) % 2000` and to `(i * 5 + 3) % 2000`. One connected graph, with no self loop and no repeated pair.
+- `Hub` (1): 125 members, those whose `id` is a multiple of 16, point to it by `IN_HUB`, so it has more than 100 neighbours (the large-expansion notice).
+
+The members are there to see a force layout that takes longer than the 3 s render check, and the refit when it settles (issues #266, #293). A few hundred nodes are not enough for that on an Apple-silicon Mac: 300 and 700 nodes settled in about 2 s, 2,000 in about 5 s. The run used for the check:
+
+```sh
+RELATITOR_SHELL_START='open:fixtures/out/lens,query,run:MATCH p=(:Member)-[:LINKS]->(:Member) WITH p LIMIT 4000 RETURN collect(p) AS paths;wait:1,wait:8' \
+  cargo run -p relatitor -- --settings-dir "$(mktemp -d)" --theme dark
+```
+
+The paths come back in one row, so the "Show first 1,000 rows" limit does not cut them. About 2.5 s after the run the graph is still spreading past the view; the 3 s timer fits it; when the layout settles, at about 5 s, the page fits it again, whole and with a margin.
 
 ## In tests
 

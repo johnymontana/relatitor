@@ -9,6 +9,12 @@
 
 mod support;
 
+use std::path::Path;
+
+use relatitor_core::catalog::reads_as_date;
+use relatitor_core::engine::RelateEngine;
+use relatitor_core::result::{Point, ResultSet, Value};
+use relatitor_core::session::{Location, Params, RunOptions, Session};
 use support::builder::{FIXTURES, engine_counts};
 use support::{Counts, fixture, fixture_rl, fixtures_dir, info_counts, readme_counts, relate_cli};
 
@@ -35,6 +41,7 @@ fn every_fixture_has_a_source() {
         "document.cypher",
         "ontology.yaml",
         "findings.cypher",
+        "lens.cypher",
     ] {
         assert!(src.join(file).is_file(), "fixtures/src/{file} is missing");
     }
@@ -90,6 +97,145 @@ fn relate_info_matches_readme_counts() {
                 store.display()
             );
         }
+    }
+}
+
+/// Place-to-place paths of three roads.
+const ROAD_PATHS: &str = "MATCH p = (:City)-[:ROAD*3]->(:City) RETURN count(p) AS n";
+const CITY_LOCATIONS: &str =
+    "MATCH (c:City) RETURN c.name AS name, c.location AS location LIMIT 100";
+const RECORD_NOTED: &str = "MATCH (r:Record) RETURN r.noted AS noted, r.year AS year LIMIT 100";
+/// The engine's own reading of a text date. A text that does not parse fails
+/// the statement or gives null.
+const PARSE_DATE: &str = "RETURN date($text) AS d";
+const ROAD_OPENED: &str = "MATCH ()-[r:ROAD]->() RETURN r.opened AS opened LIMIT 100";
+const HUB_NEIGHBOURS: &str = "MATCH (:Hub)--(m) RETURN count(DISTINCT m) AS n";
+const MEMBERS: &str = "MATCH (m:Member) RETURN count(m) AS n";
+/// The ring that joins every member: each one links to the next, round to 0,
+/// so all of them form one connected graph.
+const MEMBER_RING: &str = "MATCH (m:Member) WITH count(m) AS total \
+     MATCH (a:Member)-[:LINKS]->(b:Member) WHERE b.id = (a.id + 1) % total \
+     RETURN count(DISTINCT a) AS n";
+const MEMBER_SELF_LOOPS: &str = "MATCH (m:Member)-[:LINKS]->(m) RETURN count(m) AS n";
+const MEMBER_REPEATED_PAIRS: &str = "MATCH (a:Member)-[r:LINKS]->(b:Member) \
+     WITH a, b, count(r) AS links WHERE links > 1 RETURN count(*) AS n";
+
+fn run(session: &Session, statement: &str, params: Params) -> ResultSet {
+    session
+        .run(statement, params, RunOptions::default())
+        .wait()
+        .unwrap_or_else(|err| panic!("{statement}: {err}"))
+}
+
+fn single_integer(session: &Session, statement: &str) -> i64 {
+    match run(session, statement, Params::new()).rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Value::Integer(n)] => *n,
+            other => panic!("{statement}: expected one integer, got {other:?}"),
+        },
+        other => panic!("{statement}: expected one row, got {other:?}"),
+    }
+}
+
+/// Whether the engine's `date()` reads `text` as a date.
+fn engine_parses_date(session: &Session, text: &str) -> bool {
+    let params = Params::from([("text".to_owned(), Value::String(text.to_owned()))]);
+    match session
+        .run(PARSE_DATE, params, RunOptions::default())
+        .wait()
+    {
+        Ok(result) => {
+            matches!(result.rows.as_slice(), [row] if matches!(row.as_slice(), [Value::Date(_)]))
+        }
+        Err(_) => false,
+    }
+}
+
+fn check_lens(store: &Path) {
+    let at = store.display();
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(store))
+        .unwrap_or_else(|err| panic!("open {at}: {err}"));
+
+    // Place-to-place paths of three roads and more (#51).
+    assert!(
+        single_integer(&session, ROAD_PATHS) > 0,
+        "{at}: no ROAD*3 path"
+    );
+
+    // Exactly one Cartesian point among the WGS-84 ones (#49).
+    let cities = run(&session, CITY_LOCATIONS, Params::new());
+    let srids: Vec<i32> = cities
+        .rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [_, Value::Point(point)] => point.srid,
+            other => panic!("{at}: City.location is not a point: {other:?}"),
+        })
+        .collect();
+    assert_eq!(srids.len(), 12, "{at}");
+    let count = |srid: i32| srids.iter().filter(|&&s| s == srid).count();
+    assert_eq!(count(Point::SRID_WGS84), 11, "{at}: {srids:?}");
+    assert_eq!(count(Point::SRID_CARTESIAN), 1, "{at}: {srids:?}");
+
+    // Text dates of which some do not parse, and integer years (#336). The
+    // engine's date() and the core's own check agree on every value.
+    let records = run(&session, RECORD_NOTED, Params::new());
+    assert_eq!(records.rows.len(), 24, "{at}");
+    let mut unparsed = Vec::new();
+    for row in &records.rows {
+        let [Value::String(noted), Value::Integer(year)] = row.as_slice() else {
+            panic!("{at}: unexpected Record row {row:?}");
+        };
+        assert!((2020..=2023).contains(year), "{at}: year {year}");
+        let parses = engine_parses_date(&session, noted);
+        assert_eq!(
+            parses,
+            reads_as_date(noted),
+            "{at}: the engine and reads_as_date differ on {noted:?}"
+        );
+        if !parses {
+            unparsed.push(noted.clone());
+        }
+    }
+    unparsed.sort();
+    assert_eq!(
+        unparsed,
+        [
+            "",
+            "2023-02-29",
+            "2024-13-01",
+            "31/02/2024",
+            "n.d.",
+            "spring 2024"
+        ],
+        "{at}"
+    );
+
+    // A relationship with a date property (#336).
+    let roads = run(&session, ROAD_OPENED, Params::new());
+    assert_eq!(roads.rows.len(), 14, "{at}");
+    for row in &roads.rows {
+        assert!(
+            matches!(row.as_slice(), [Value::Date(_)]),
+            "{at}: ROAD.opened is not a DATE: {row:?}"
+        );
+    }
+
+    // Enough connected nodes for a slow force layout, and one node with over
+    // 100 neighbours (#293).
+    assert_eq!(single_integer(&session, MEMBERS), 2000, "{at}");
+    assert_eq!(single_integer(&session, MEMBER_RING), 2000, "{at}");
+    assert_eq!(single_integer(&session, MEMBER_SELF_LOOPS), 0, "{at}");
+    assert_eq!(single_integer(&session, MEMBER_REPEATED_PAIRS), 0, "{at}");
+    assert_eq!(single_integer(&session, HUB_NEIGHBOURS), 125, "{at}");
+}
+
+/// The `lens` fixture holds what the M2 lenses need and the other fixtures
+/// lack (issue #335), as `fixtures/README.md` describes.
+#[test]
+fn lens_has_what_the_lenses_need() {
+    for store in [fixture("lens"), fixture_rl("lens")].into_iter().flatten() {
+        check_lens(&store);
     }
 }
 
