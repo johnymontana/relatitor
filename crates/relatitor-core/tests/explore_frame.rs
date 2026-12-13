@@ -51,14 +51,15 @@ fn stores(name: &str) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// Acceptance 1: with `basic` only Graph and Table are offered.
+/// Acceptance 1: with `basic` only Graph and Table are offered, and Time
+/// for `Company.founded`, integer years read as inferred dates (issue #336).
 #[test]
 fn basic_offers_only_graph_and_table() {
     for store in stores("basic") {
         let profile = profile_of(&open(&store));
         assert_eq!(
             offered(&profile),
-            [Lens::Graph, Lens::Table],
+            [Lens::Graph, Lens::Table, Lens::Time],
             "{}",
             store.display()
         );

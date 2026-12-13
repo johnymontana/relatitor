@@ -51,7 +51,7 @@ pub const CHECKING: &str = "Checking the data…";
 /// Why the Map lens is not offered.
 pub const NO_POINTS: &str = "No label has a point property.";
 /// Why the Time lens is not offered.
-pub const NO_DATES: &str = "No label has a date property.";
+pub const NO_DATES: &str = "No label has a date, a date stored as text or a year.";
 /// Why the Vectors lens is not offered.
 pub const NO_VECTORS: &str = "No label has a vector property.";
 /// Why the Reader lens is not offered.
@@ -91,9 +91,9 @@ impl Availability {
 /// The rule:
 /// - Graph and Table: always.
 /// - Map: a property holds points ([`TypeProfile::points`]).
-/// - Time: a property holds real dates or date-times
-///   ([`TypeProfile::dates`]); text that reads as a date and integer years do
-///   not count yet.
+/// - Time: a label's property holds real dates or date-times
+///   ([`TypeProfile::dates`]), text that reads as a date or integer years
+///   (read for viewing and marked inferred, issue #336; [`time::lens_properties`]).
 /// - Vectors: a property holds vectors ([`TypeProfile::vectors`]).
 /// - Reader: a document shape scores at least [`READER_MIN_CONFIDENCE`].
 pub fn lens_availability(profile: Option<&TypeProfile>) -> [(Lens, Availability); 6] {
@@ -112,7 +112,7 @@ fn availability_of(lens: Lens, profile: Option<&TypeProfile>) -> Availability {
         (Lens::Graph | Lens::Table, _) => Availability::Offered,
         (_, None) => Availability::Checking,
         (Lens::Map, Some(p)) => offered_if(p.points().next().is_some(), NO_POINTS),
-        (Lens::Time, Some(p)) => offered_if(p.dates().next().is_some(), NO_DATES),
+        (Lens::Time, Some(p)) => offered_if(!time::lens_properties(p, None).is_empty(), NO_DATES),
         (Lens::Vectors, Some(p)) => offered_if(p.vectors().next().is_some(), NO_VECTORS),
         (Lens::Reader, Some(p)) => offered_if(
             p.document
@@ -477,10 +477,11 @@ pub enum LensChoice {
 ///
 /// - [`LensChoice::Nodes`]: the frame's filter compiled for
 ///   [`lens_output`].
-/// - [`LensChoice::Time`]: the count per year with the Year grain or while no
+/// - [`LensChoice::Time`]: [`time::lens_statement`], over
+///   [`time::lens_filter`]: the count per year with the Year grain or while no
 ///   year is known, else the count per day of the year shown (Day, Week and
-///   Month are all regrouped from the days), over [`time::lens_filter`]; the
-///   shared date range is left out, as the lens does.
+///   Month are all regrouped from the days), and for an inferred property the
+///   count per value; the shared date range is left out, as the lens does.
 pub fn show_cypher_for(
     frame: &ExploreFrame,
     choice: &LensChoice,
@@ -494,12 +495,7 @@ pub fn show_cypher_for(
             year,
         } => {
             let f = time::lens_filter(Some(filter), property);
-            match (grain, year) {
-                (TimeGrain::Year, _) | (_, None) => time::years_statement(&f, &property.property),
-                (_, Some(year)) => {
-                    time::year_statement(&f, &property.property, &property.kind, *year)
-                }
-            }
+            time::lens_statement(&f, property, *grain, *year)
         }
     })
 }

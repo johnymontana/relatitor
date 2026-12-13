@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::explore::filter::{Filter, TextMatch, compile};
 use relatitor_core::explore::frame::{
-    ChipKind, NO_DATES, NO_POINTS, NO_VECTORS, availability_in, lens_output,
+    ChipKind, NO_POINTS, NO_VECTORS, availability_in, lens_output,
 };
 use relatitor_core::query::param_row;
 use relatitor_core::settings::{Guardrails, Lens, SettingsStore, ThemeChoice};
@@ -218,8 +218,9 @@ fn the_profile_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
     assert!(KEY_RECHECK >= Duration::from_secs(1));
 }
 
-/// Acceptance 1, `basic`: only Graph and Table are offered; the others are
-/// drawn disabled with their reasons.
+/// Acceptance 1, `basic`: only Graph and Table are offered, and Time for
+/// `Company.founded`, integer years (issue #336); the others are drawn
+/// disabled with their reasons.
 #[gpui::test]
 fn basic_offers_only_graph_and_table(cx: &mut TestAppContext) {
     let Some((_dir, path, _)) = copy_of("basic") else {
@@ -227,10 +228,12 @@ fn basic_offers_only_graph_and_table(cx: &mut TestAppContext) {
     };
     let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
     let id = open_explore(&shell, &path, cx);
-    assert_eq!(offered(&shell, id, cx), [Lens::Graph, Lens::Table]);
+    assert_eq!(
+        offered(&shell, id, cx),
+        [Lens::Graph, Lens::Table, Lens::Time]
+    );
     let row = shell.read_with(cx, |s, _| s.explore_lenses(id));
     assert_eq!(availability_in(&row, Lens::Map).reason(), Some(NO_POINTS));
-    assert_eq!(availability_in(&row, Lens::Time).reason(), Some(NO_DATES));
     assert_eq!(
         availability_in(&row, Lens::Vectors).reason(),
         Some(NO_VECTORS)

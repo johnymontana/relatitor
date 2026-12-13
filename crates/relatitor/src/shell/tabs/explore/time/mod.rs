@@ -28,11 +28,24 @@
 //! (`frame::show_cypher_for`, issue #410): the days of the year shown, or
 //! the years with the Year grain or before the years are read, with their
 //! parameters; Open in Query runs it.
+//!
+//! Inferred dates (issue #336): the picker also lists each label's text
+//! dates and integer years ([`lens_properties`]), after its real dates. For
+//! one of those the lens reads every value once, counted per value in the
+//! engine ([`relatitor_core::explore::time::inferred_statement`]), and the
+//! core reads the days from them; the charts are the same. The lens bar says
+//! "Inferred", a note says the dates cannot be filtered in the engine, and a
+//! callout lists the values that were not read. Days cannot be selected and
+//! the right panel offers no date picker, since both set a filter the engine
+//! runs. A year property shows the Year grain only. In the right panel, a
+//! sparkline draws a relationship property over time for the selected node
+//! ([`spark`]).
 
 mod bars;
 mod gap;
 mod heatmap;
 mod months;
+mod spark;
 mod weekday;
 
 use gpui::{
@@ -43,8 +56,10 @@ use relatitor_core::explore::TypeProfile;
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::frame::filter_error_words;
 use relatitor_core::explore::time::{
-    Ask, Basis, Gap, MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, busiest_words,
-    count_words, day_range, gap_words, gaps, lens_filter, selected_days, time_properties,
+    Ask, Basis, Gap, INFERRED_CUT, INFERRED_NO_PICKER, INFERRED_NO_SELECTION, INFERRED_NOTE,
+    MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, YEAR_ONLY, busiest_words,
+    count_words, day_range, gap_words, gaps, grain_offered, lens_filter, lens_properties,
+    selected_days, unparsed_words,
 };
 use relatitor_core::result::{Date, ResultSet};
 use relatitor_core::shell::{DatabaseId, OpenState};
@@ -52,15 +67,15 @@ use relatitor_core::shell::{DatabaseId, OpenState};
 pub use weekday::system_first_weekday;
 
 use super::state::profile_run_options;
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
 use crate::theme::{ActiveTheme, Theme};
-use crate::typography::{HEADING, MONO, SMALL};
+use crate::typography::{BODY, HEADING, MONO, SMALL};
 use crate::ui::button::Button;
 use crate::ui::empty_state::EmptyState;
 use crate::ui::list_row::ListRow;
-use crate::ui::pill::Pill;
+use crate::ui::pill::{Pill, PillTone};
 use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::progress::InlineProgress;
 use crate::ui::section_caption::SectionCaption;
@@ -81,6 +96,11 @@ pub struct TimeLens {
     /// A drag across days: where it started and where it is now.
     drag: Option<(Date, Date)>,
     picker_open: bool,
+    /// A click or a drag on the days of an inferred property was refused:
+    /// the note says why.
+    refused: bool,
+    /// The sparkline of the selected node (issue #336).
+    pub(crate) spark: spark::Spark,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,6 +122,8 @@ impl TimeLens {
             first: None,
             drag: None,
             picker_open: false,
+            refused: false,
+            spark: spark::Spark::new(id, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -136,6 +158,7 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
 /// counts for the basis, and starts the next count the lens needs. A count
 /// still running for something else is stopped first.
 fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    spark::ensure(shell, id, cx);
     let defaults = shell.default_guardrails();
     let profile = profile_of(shell, id);
     let Some(db) = shell.route().workspace().get(id) else {
@@ -161,7 +184,7 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     };
     // The property follows the filter's label.
     let label = frame_filter.as_ref().map(|f| f.label.clone());
-    let properties = time_properties(&profile, label.as_deref());
+    let properties = lens_properties(&profile, label.as_deref());
     let keep = lens
         .state
         .property
@@ -176,6 +199,26 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(property) = lens.state.property.clone() else {
         return;
     };
+    // The engine cannot filter an inferred date: a range on it, which only a
+    // start word or a stray pick can set, is dropped.
+    if property.is_inferred()
+        && frame_filter
+            .as_ref()
+            .and_then(|f| f.dates.as_ref())
+            .is_some_and(|r| r.property == property.property)
+    {
+        lens.refused = true;
+        if let Some(f) = shell
+            .route
+            .workspace_mut()
+            .get_mut(id)
+            .and_then(|db| db.explore_mut().frame.filter.as_mut())
+        {
+            f.dates = None;
+        }
+        cx.notify();
+        return;
+    }
     let basis = Basis {
         snapshot,
         filter: lens_filter(frame_filter.as_ref(), &property),
@@ -276,7 +319,7 @@ pub(super) fn render(
     let lens = &tab.time;
     let filter = db.explore().frame.filter.as_ref();
     let label = filter.map(|f| f.label.clone());
-    let properties = time_properties(&profile, label.as_deref());
+    let properties = lens_properties(&profile, label.as_deref());
     let selected = match (filter.and_then(|f| f.dates.as_ref()), &lens.state.property) {
         (Some(range), Some(p)) if Some(&p.label) == label.as_ref() => {
             selected_days(range, &p.property)
@@ -296,8 +339,8 @@ pub(super) fn render(
         (Some(label), None) => {
             EmptyState::new(Icon::Calendar, format!("{label} has no date property"))
                 .message(
-                    "The Time lens needs a DATE or ZONED DATETIME property. Choose another \
-                     label's date property above.",
+                    "The Time lens needs a DATE or ZONED DATETIME property, a date stored as \
+                     text or an integer year. Choose another label's date property above.",
                 )
                 .into_any_element()
         }
@@ -334,9 +377,177 @@ pub(super) fn render(
                         .p(px(16.))
                         .child(body),
                 )
-                .child(super::dates::time_panel(shell, id, cx)),
+                .child(right_panel(shell, id, &theme, cx)),
         )
         .into_any_element()
+}
+
+/// The right panel: the date picker (issue #44), or for an inferred
+/// property why there is none, and under it the sparkline (issue #336).
+fn right_panel(
+    shell: &Shell,
+    id: DatabaseId,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let property = shell
+        .time_lens(id)
+        .and_then(|lens| lens.state.property.clone());
+    let label = shell
+        .explore_frame(id)
+        .and_then(|f| f.filter.as_ref())
+        .map(|f| f.label.clone());
+    let showing = property
+        .as_ref()
+        .is_some_and(|p| Some(&p.label) == label.as_ref());
+    let spark = spark::spark_section(shell, id, theme);
+    let inferred = property.as_ref().is_some_and(|p| p.is_inferred());
+    if showing && !inferred && spark.is_none() {
+        return super::dates::time_panel(shell, id, cx);
+    }
+    if !showing && spark.is_none() {
+        return div().into_any_element();
+    }
+    let top: Option<AnyElement> = match (showing, inferred) {
+        (true, false) => Some(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(super::dates::time_panel(shell, id, cx))
+                .into_any_element(),
+        ),
+        (true, true) => Some(
+            div()
+                .debug_selector(|| "explore-time-no-picker".into())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(SectionCaption::new("Date picker"))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.muted)
+                        .child(INFERRED_NO_PICKER),
+                )
+                .into_any_element(),
+        ),
+        _ => None,
+    };
+    let picker_shown = showing && !inferred;
+    div()
+        .id("explore-time-right")
+        .flex_none()
+        .w(px(300.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .when(!picker_shown, |this| {
+            this.gap(px(16.))
+                .p(px(16.))
+                .border_l_1()
+                .border_color(theme.line)
+                .overflow_y_scroll()
+        })
+        .children(top)
+        .children(spark.map(|spark| {
+            div()
+                .when(picker_shown, |this| {
+                    this.flex_none()
+                        .p(px(16.))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(theme.line)
+                })
+                .child(spark)
+        }))
+        .into_any_element()
+}
+
+/// Above the chart of an inferred property: the note, what was cut, and the
+/// values not read (issue #336). The note carries the info icon and the
+/// warning colour, never colour alone.
+fn inferred_callout(lens: &TimeLens, theme: &Theme) -> Option<AnyElement> {
+    let property = lens.state.property.as_ref().filter(|p| p.is_inferred())?;
+    let counts = lens.state.inferred();
+    let (ink, ground, border) = inferred_colours(theme);
+    let line = |selector: &'static str, words: String| {
+        SMALL
+            .apply(div())
+            .debug_selector(move || selector.into())
+            .text_color(theme.text)
+            .child(words)
+    };
+    let refused = lens.refused.then(|| {
+        line(
+            "explore-time-inferred-refused",
+            INFERRED_NO_SELECTION.to_owned(),
+        )
+    });
+    let cut = counts
+        .filter(|c| c.cut)
+        .map(|_| line("explore-time-inferred-cut", INFERRED_CUT.to_owned()));
+    let year = property
+        .is_year()
+        .then(|| line("explore-time-year-only", YEAR_ONLY.to_owned()));
+    let unparsed = counts.filter(|c| c.unparsed.count > 0).map(|c| {
+        div()
+            .debug_selector(|| "explore-time-unparsed".into())
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_color(ink)
+                    .child(icon(Icon::Warning).size(px(14.))),
+            )
+            .child(
+                SMALL
+                    .apply(div())
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme.text)
+                    .child(unparsed_words(&c.unparsed)),
+            )
+    });
+    Some(
+        div()
+            .debug_selector(|| "explore-time-inferred-note".into())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(12.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(ground)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().text_color(ink).child(icon(Icon::Info).size(px(14.))))
+                    .child(
+                        BODY.apply(div())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.text)
+                            .child(INFERRED_NOTE),
+                    ),
+            )
+            .children(refused)
+            .children(year)
+            .children(cut)
+            .children(unparsed)
+            .into_any_element(),
+    )
+}
+
+/// The inferred note's colours: its icons, its ground and its border.
+pub fn inferred_colours(theme: &Theme) -> (gpui::Rgba, gpui::Rgba, gpui::Rgba) {
+    (theme.warn, theme.raised, theme.line)
 }
 
 fn progress(words: &'static str) -> AnyElement {
@@ -384,6 +595,7 @@ fn time_body(
     div()
         .flex()
         .flex_col()
+        .children(inferred_callout(lens, theme))
         .children(callout)
         .child(grain)
         .children(months)
@@ -424,8 +636,20 @@ fn grain_body(
                 _ => bars::month_bars(id, days, selected, theme, cx),
             },
             None if lens.state.years().is_some_and(|y| y.is_empty()) => {
+                let message = if lens.state.inferred().is_some() {
+                    "None of the nodes the filter keeps has a value that reads as a date."
+                } else {
+                    "None of the nodes the filter keeps has a value for it."
+                };
                 EmptyState::new(Icon::Calendar, "No node has this property")
-                    .message("None of the nodes the filter keeps has a value for it.")
+                    .message(message)
+                    .into_any_element()
+            }
+            // An inferred property's years are read at once; a year with no
+            // days kept (a span over the year cap) is empty.
+            None if lens.state.inferred().is_some() => {
+                EmptyState::new(Icon::Calendar, "No node in this year")
+                    .message("None of the values read falls in the year shown.")
                     .into_any_element()
             }
             None => progress("Counting…"),
@@ -492,17 +716,35 @@ fn lens_bar(
                     })),
             ),
         );
-    let grain = SegmentedControl::new("explore-time-grain")
-        .option(Segment::new(TimeGrain::Day.title()))
-        .option(Segment::new(TimeGrain::Week.title()))
-        .option(Segment::new(TimeGrain::Month.title()))
-        .option(Segment::new(TimeGrain::Year.title()))
+    let kind = lens.state.property.as_ref().map(|p| p.kind.clone());
+    let offered = |grain: TimeGrain| kind.as_ref().is_none_or(|k| grain_offered(k, grain));
+    let grain = TimeGrain::ALL
+        .into_iter()
+        .fold(SegmentedControl::new("explore-time-grain"), |control, g| {
+            control.option(Segment::new(g.title()).disabled(!offered(g)))
+        })
         .selected(lens.state.grain.index())
         .on_select(cx.listener(move |shell, at: &usize, _, cx| {
             if let Some(grain) = TimeGrain::ALL.get(*at).copied() {
                 shell.set_time_grain(id, grain, cx);
             }
         }));
+    // An inferred property is marked in words with an icon, in the warning
+    // colour, never by colour alone.
+    let inferred = lens
+        .state
+        .property
+        .as_ref()
+        .filter(|p| p.is_inferred())
+        .map(|_| {
+            div()
+                .debug_selector(|| "explore-time-inferred".into())
+                .child(
+                    Pill::new("explore-time-inferred", "Inferred")
+                        .icon(Icon::Info)
+                        .tone(PillTone::Warning),
+                )
+        });
     div()
         .debug_selector(|| "explore-time-bar".into())
         .flex()
@@ -515,6 +757,7 @@ fn lens_bar(
         .border_color(theme.line)
         .child(stepper)
         .child(property_picker(id, lens, properties, theme, cx))
+        .children(inferred)
         .child(div().flex_1())
         .children(total.map(|words| {
             MONO.apply(div())
@@ -549,7 +792,12 @@ fn property_picker(
         .enumerate()
         .map(|(at, p)| {
             let pick = p.clone();
-            ListRow::new(("explore-time-property", at), p.name())
+            let name = if p.is_inferred() {
+                format!("{} · {}", p.name(), p.kind_words())
+            } else {
+                p.name()
+            };
+            ListRow::new(("explore-time-property", at), name)
                 .icon(Icon::Calendar)
                 .selected(chosen == Some(p))
                 .on_click(cx.listener(move |shell, _, _, cx| {
@@ -562,7 +810,7 @@ fn property_picker(
         SMALL
             .apply(div())
             .text_color(theme.muted)
-            .child("No label has a date property.")
+            .child("No label has a date, a date stored as text or a year.")
     });
     let entity = cx.entity().downgrade();
     div()
@@ -649,6 +897,7 @@ impl Shell {
         if let Some(lens) = self.time_lens_mut(id) {
             lens.state.set_property(property);
             lens.picker_open = false;
+            lens.refused = false;
         }
         cx.notify();
     }
@@ -661,7 +910,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let profile = profile_of(self, id).ok_or("the data has not been checked yet")?;
-        let property = time_properties(&profile, None)
+        let property = lens_properties(&profile, None)
             .into_iter()
             .find(|p| p.name() == name)
             .ok_or("no label has that date property")?;
@@ -703,7 +952,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(lens) = self.time_lens_mut(id) {
-            lens.state.grain = grain;
+            // Integer years have no day: only the Year grain.
+            let offered = lens
+                .state
+                .property
+                .as_ref()
+                .is_none_or(|p| grain_offered(&p.kind, grain));
+            if offered {
+                lens.state.grain = grain;
+            }
         }
         cx.notify();
     }
@@ -735,6 +992,14 @@ impl Shell {
             .time_lens(id)
             .and_then(|lens| lens.state.property.clone())
             .ok_or("the Time lens shows no date property")?;
+        if property.is_inferred() {
+            // The engine cannot filter an inferred date: the note says so.
+            if let Some(lens) = self.time_lens_mut(id) {
+                lens.refused = true;
+            }
+            cx.notify();
+            return Err("inferred dates cannot be filtered in the engine");
+        }
         let range = day_range(&property.property, from, to, &property.kind);
         let filter = self
             .route
@@ -749,9 +1014,19 @@ impl Shell {
     }
 
     /// A press on a day starts a drag there.
+    /// On an inferred property nothing is dragged: the note says why.
     pub(crate) fn time_begin_drag(&mut self, id: DatabaseId, day: Date, cx: &mut Context<Self>) {
         if let Some(lens) = self.time_lens_mut(id) {
-            lens.drag = Some((day, day));
+            if lens
+                .state
+                .property
+                .as_ref()
+                .is_some_and(|p| p.is_inferred())
+            {
+                lens.refused = true;
+            } else {
+                lens.drag = Some((day, day));
+            }
         }
         cx.notify();
     }

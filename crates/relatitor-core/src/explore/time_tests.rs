@@ -872,3 +872,564 @@ fn weekday_counts_follow_the_week_start() {
         assert_eq!(order.iter().map(|(_, c)| c).sum::<u64>(), days.total());
     }
 }
+
+// Issue #336: inferred dates and the sparkline.
+
+fn typed_entry(owner: Owner, property: &str, kind: PropertyKind) -> PropertyType {
+    PropertyType {
+        owner,
+        property: property.into(),
+        kind,
+        sampled: 1,
+        present: 1,
+        share: 1.0,
+        date_range: None,
+    }
+}
+
+const TEXT_DATE: PropertyKind = PropertyKind::TextDate { unparsed: 6 };
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn value_row(value: Value, count: i64) -> Vec<Value> {
+    vec![value, Value::Integer(count)]
+}
+
+#[test]
+fn text_dates_parse_in_the_profilers_formats() {
+    for (text, day) in [
+        ("2024-03-01", d(2024, 3, 1)),
+        ("2024-02-29", d(2024, 2, 29)),
+        ("2024-03-01T10:15", d(2024, 3, 1)),
+        ("2024-03-01 10:15:30", d(2024, 3, 1)),
+        ("2024-03-01T10:15:30.123Z", d(2024, 3, 1)),
+        ("2024-03-01T23:30:00-05:00", d(2024, 3, 1)),
+        ("2024-03-01T00:30+01:00[Europe/Lisbon]", d(2024, 3, 1)),
+    ] {
+        assert_eq!(parse_text_date(text), Some(day), "{text}");
+    }
+}
+
+#[test]
+fn the_fixtures_six_unparsed_values_do_not_parse() {
+    for text in [
+        "spring 2024",
+        "31/02/2024",
+        "2024-13-01",
+        "2023-02-29",
+        "n.d.",
+        "",
+    ] {
+        assert_eq!(parse_text_date(text), None, "{text:?}");
+    }
+    for text in ["2024-3-1", " 2024-03-01", "2024-03-01T25:00", "2024-03-01x"] {
+        assert_eq!(parse_text_date(text), None, "{text:?}");
+    }
+}
+
+/// Every string the profiler counts as a text date parses, and no other.
+#[test]
+fn every_text_date_the_profiler_counts_parses() {
+    use crate::catalog::reads_as_date;
+    use crate::explore::profile::classify_strings;
+    let mut samples: Vec<String> = Vec::new();
+    for year in ["1999", "2000", "2023", "2024"] {
+        for month in ["00", "01", "02", "12", "13"] {
+            for day in ["00", "01", "28", "29", "30", "31", "32"] {
+                let date = format!("{year}-{month}-{day}");
+                for tail in [
+                    "",
+                    "T08:00",
+                    " 08:00:59",
+                    "T08:00:00.5Z",
+                    "T08:00+02:00",
+                    "Tx",
+                ] {
+                    samples.push(format!("{date}{tail}"));
+                }
+            }
+        }
+    }
+    samples.extend(["spring 2024", "n.d.", "", "2024", "31/02/2024"].map(String::from));
+    for s in &samples {
+        assert_eq!(reads_as_date(s), parse_text_date(s).is_some(), "{s:?}");
+    }
+    // A property the profiler calls a text date: its dates all parse.
+    let fixture = [
+        "2020-01-01",
+        "2020-06-04",
+        "2020-11-07",
+        "spring 2024",
+        "2021-04-10",
+        "",
+    ];
+    let PropertyKind::TextDate { unparsed } = classify_strings(&fixture) else {
+        panic!("a text date");
+    };
+    let parsed = fixture
+        .iter()
+        .filter(|s| parse_text_date(s).is_some())
+        .count();
+    assert_eq!(parsed as u64 + unparsed, fixture.len() as u64);
+}
+
+#[test]
+fn years_are_integers_from_1000_to_2100() {
+    assert_eq!(parse_year(&Value::Integer(1000)), Some(1000));
+    assert_eq!(parse_year(&Value::Integer(2100)), Some(2100));
+    assert_eq!(parse_year(&Value::Integer(2024)), Some(2024));
+    assert_eq!(parse_year(&Value::Integer(999)), None);
+    assert_eq!(parse_year(&Value::Integer(2101)), None);
+    assert_eq!(parse_year(&text("2024")), None);
+    assert_eq!(parse_year(&Value::Float(2024.0)), None);
+    assert_eq!(parse_year(&Value::Null), None);
+}
+
+#[test]
+fn inferred_counts_read_days_years_and_unparsed_values() {
+    let rows = vec![
+        value_row(text("2024-03-01"), 3),
+        value_row(Value::Null, 9),
+        value_row(text(""), 2),
+        value_row(text("2024-03-01T10:00Z"), 1),
+        value_row(text("2023-12-31"), 1),
+        value_row(text("n.d."), 2),
+        value_row(text("spring 2024"), 1),
+        value_row(Value::Integer(7), 1),
+        value_row(text("2023-02-29"), 1),
+        value_row(text("31/02/2024"), 1),
+        vec![text("2022-01-01")],
+    ];
+    let counts = inferred_counts(&rows, &TEXT_DATE);
+    assert_eq!(
+        counts
+            .days
+            .iter()
+            .map(|(d, c)| (*d, *c))
+            .collect::<Vec<_>>(),
+        [(d(2023, 12, 31), 1), (d(2024, 3, 1), 4)]
+    );
+    assert_eq!(counts.years, [(2023, 1), (2024, 4)]);
+    assert_eq!(counts.total(), 5);
+    assert_eq!(counts.unparsed.count, 8);
+    assert_eq!(counts.unparsed.values, 6);
+    // The commonest first, at most five; ties keep the rows' order.
+    assert_eq!(
+        counts.unparsed.samples,
+        ["", "n.d.", "spring 2024", "7", "2023-02-29"]
+    );
+    assert!(!counts.cut);
+    assert_eq!(
+        unparsed_words(&counts.unparsed),
+        "8 nodes hold 6 values that were not read: (empty text), ‘n.d.’, ‘spring 2024’, \
+         ‘7’, ‘2023-02-29’ and 1 more value"
+    );
+    assert_eq!(
+        unparsed_words(&Unparsed::default()),
+        "Every value was read."
+    );
+
+    let years = inferred_counts(
+        &[
+            value_row(Value::Integer(2021), 4),
+            value_row(Value::Integer(2020), 2),
+            value_row(Value::Integer(42), 1),
+            value_row(text("2020"), 1),
+        ],
+        &PropertyKind::YearInteger,
+    );
+    assert_eq!(years.years, [(2020, 2), (2021, 4)]);
+    assert!(years.days.is_empty());
+    assert_eq!(years.unparsed.count, 2);
+    assert_eq!(years.unparsed.samples, ["42", "2020"]);
+}
+
+#[test]
+fn inferred_counts_are_cut_at_the_limit() {
+    let rows: Vec<Vec<Value>> = (0..INFERRED_LIMIT)
+        .map(|i| value_row(text(&format!("v{i}")), 1))
+        .collect();
+    let counts = inferred_counts(&rows, &TEXT_DATE);
+    assert!(counts.cut);
+    assert_eq!(counts.unparsed.samples.len(), UNPARSED_SAMPLES);
+    assert!(!inferred_counts(&rows[..10], &TEXT_DATE).cut);
+}
+
+#[test]
+fn inferred_days_feed_the_heatmap_and_the_months() {
+    let inferred = inferred_counts(
+        &[
+            value_row(text("2024-03-01"), 2),
+            value_row(text("2024-03-02"), 1),
+            value_row(text("2023-07-04"), 5),
+        ],
+        &TEXT_DATE,
+    );
+    let days = day_counts_from(&inferred, 2024);
+    assert_eq!(
+        days,
+        counts(2024, &[(d(2024, 3, 1), 2), (d(2024, 3, 2), 1)])
+    );
+    let cells = heatmap(&days, Weekday::Monday);
+    assert_eq!(cells.len(), 366);
+    let march1 = cells.iter().find(|c| c.date == d(2024, 3, 1)).unwrap();
+    assert_eq!((march1.count, march1.band), (2, Some(3)));
+    assert_eq!(day_counts_from(&inferred, 2022).total(), 0);
+    assert_eq!(
+        inferred_months(&inferred),
+        [
+            MonthCount {
+                year: 2023,
+                month: 7,
+                count: 5
+            },
+            MonthCount {
+                year: 2024,
+                month: 3,
+                count: 3
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_inferred_statement_counts_by_value_with_parameters() {
+    let mut filter = Filter::label("Record");
+    filter.dates = Some(DateRange {
+        property: "on".into(),
+        from: Value::Date(d(2024, 1, 1)),
+        to: Value::Date(d(2025, 1, 1)),
+    });
+    let compiled = inferred_statement(&filter, "noted").unwrap();
+    let expected = compile(
+        &Filter::label("Record"),
+        &Output::CountsByProperty {
+            property: "noted".into(),
+            limit: INFERRED_LIMIT,
+        },
+    )
+    .unwrap();
+    assert_eq!(compiled, expected);
+    assert!(!compiled.statement.contains("noted"));
+    assert!(!compiled.statement.contains("10000"));
+    assert!(compiled.params.values().any(|v| v == &text("noted")));
+    assert!(
+        compiled
+            .params
+            .values()
+            .any(|v| v == &Value::Integer(INFERRED_LIMIT as i64))
+    );
+    assert!(compiled.statement.ends_with("LIMIT $limit"));
+}
+
+#[test]
+fn the_lens_statement_follows_the_kind() {
+    let filter = Filter::label("Record");
+    let noted = prop("Record", "noted", TEXT_DATE);
+    for (grain, year) in [(TimeGrain::Day, Some(2024)), (TimeGrain::Year, None)] {
+        assert_eq!(
+            lens_statement(&filter, &noted, grain, year),
+            inferred_statement(&filter, "noted")
+        );
+    }
+    let year = prop("Record", "year", PropertyKind::YearInteger);
+    assert_eq!(
+        lens_statement(&filter, &year, TimeGrain::Year, Some(2020)),
+        inferred_statement(&filter, "year")
+    );
+    let on = prop("Record", "on", PropertyKind::Date);
+    assert_eq!(
+        lens_statement(&filter, &on, TimeGrain::Day, Some(2024)),
+        year_statement(&filter, "on", &PropertyKind::Date, 2024)
+    );
+    assert_eq!(
+        lens_statement(&filter, &on, TimeGrain::Week, None),
+        years_statement(&filter, "on")
+    );
+}
+
+#[test]
+fn show_cypher_for_an_inferred_property_is_the_inferred_statement() {
+    use crate::explore::frame::{ExploreFrame, LensChoice, show_cypher_for};
+    use crate::settings::Lens;
+    let frame = ExploreFrame {
+        lens: Lens::Time,
+        filter: Some(Filter::label("Record")),
+    };
+    let property = prop("Record", "noted", TEXT_DATE);
+    let shown = show_cypher_for(
+        &frame,
+        &LensChoice::Time {
+            property: property.clone(),
+            grain: TimeGrain::Day,
+            year: Some(2021),
+        },
+    );
+    let expected = inferred_statement(&lens_filter(frame.filter.as_ref(), &property), "noted");
+    assert_eq!(shown, Some(expected));
+}
+
+#[test]
+fn the_lens_lists_inferred_properties_after_real_dates() {
+    let profile = TypeProfile {
+        properties: vec![
+            typed_entry(Owner::Label("Article".into()), "noted", TEXT_DATE),
+            typed_entry(
+                Owner::Label("Event".into()),
+                "year",
+                PropertyKind::YearInteger,
+            ),
+            typed_entry(Owner::Label("Event".into()), "title", PropertyKind::Plain),
+            typed_entry(Owner::Label("Event".into()), "on", PropertyKind::Date),
+            typed_entry(Owner::RelationshipType("RANKED".into()), "noted", TEXT_DATE),
+        ],
+        document: None,
+    };
+    let names = |label: Option<&str>| {
+        lens_properties(&profile, label)
+            .iter()
+            .map(|p| (p.name(), p.kind_words(), p.is_inferred()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(None),
+        [
+            ("Article.noted".to_owned(), "TEXT · inferred", true),
+            ("Event.on".to_owned(), "DATE", false),
+            ("Event.year".to_owned(), "INTEGER YEAR · inferred", true),
+        ]
+    );
+    assert_eq!(names(Some("Event"))[0].0, "Event.on");
+    assert_eq!(names(Some("Event"))[2].0, "Article.noted");
+    // The filter bar's date control keeps real dates only.
+    assert_eq!(time_properties(&profile, None).len(), 1);
+}
+
+#[test]
+fn the_time_lens_is_offered_for_a_text_date_or_a_year_alone() {
+    use crate::explore::frame::{NO_DATES, lens_availability};
+    use crate::settings::Lens;
+    let time_of = |profile: &TypeProfile| {
+        lens_availability(Some(profile))
+            .into_iter()
+            .find(|(l, _)| *l == Lens::Time)
+            .unwrap()
+            .1
+    };
+    for kind in [TEXT_DATE, PropertyKind::YearInteger, PropertyKind::Date] {
+        let profile = TypeProfile {
+            properties: vec![typed_entry(Owner::Label("Record".into()), "noted", kind)],
+            document: None,
+        };
+        assert!(time_of(&profile).is_offered());
+    }
+    let plain = TypeProfile {
+        properties: vec![
+            typed_entry(Owner::Label("Record".into()), "title", PropertyKind::Plain),
+            typed_entry(Owner::RelationshipType("R".into()), "noted", TEXT_DATE),
+        ],
+        document: None,
+    };
+    assert_eq!(time_of(&plain).reason(), Some(NO_DATES));
+}
+
+#[test]
+fn an_inferred_property_needs_one_read() {
+    let mut state = TimeLensState::new();
+    let noted = prop("Record", "noted", TEXT_DATE);
+    state.set_property(noted.clone());
+    let ask = state.next_ask().unwrap();
+    assert_eq!(
+        ask,
+        Ask::Inferred {
+            property: noted.clone()
+        }
+    );
+    let rows = vec![
+        value_row(text("2021-05-04"), 2),
+        value_row(text("2023-01-02"), 1),
+        value_row(text("n.d."), 1),
+    ];
+    state.store(&ask, &rows);
+    assert_eq!(state.next_ask(), None);
+    assert_eq!(state.years().unwrap().as_slice(), [(2021, 2), (2023, 1)]);
+    assert_eq!(state.year_shown(), Some(2023));
+    assert_eq!(state.days().unwrap().total(), 1);
+    // A year between with no data has its days, empty.
+    state.year = Some(2022);
+    assert_eq!(state.days().unwrap().total(), 0);
+    assert_eq!(state.months().unwrap().len(), 2);
+    assert_eq!(state.inferred().unwrap().unparsed.count, 1);
+    // Every grain is offered for text dates.
+    assert!(
+        TimeGrain::ALL
+            .iter()
+            .all(|g| grain_offered(&noted.kind, *g))
+    );
+
+    // A year property: the Year grain, years only.
+    let year = prop("Record", "year", PropertyKind::YearInteger);
+    state.set_property(year.clone());
+    assert_eq!(state.grain, TimeGrain::Year);
+    let ask = state.next_ask().unwrap();
+    state.store(&ask, &[value_row(Value::Integer(2020), 6)]);
+    assert_eq!(state.next_ask(), None);
+    assert_eq!(state.years().unwrap().as_slice(), [(2020, 6)]);
+    assert!(state.days().is_none());
+    assert!(state.months().is_none());
+    assert!(grain_offered(&year.kind, TimeGrain::Year));
+    assert!(!grain_offered(&year.kind, TimeGrain::Day));
+    // A new basis drops the inferred counts.
+    state.rebase(Basis {
+        snapshot: SystemTime::UNIX_EPOCH,
+        filter: Filter::label("Record"),
+    });
+    assert!(state.inferred().is_none());
+}
+
+fn spark_catalog() -> Catalog {
+    use crate::catalog::{CatalogSource, Count, PropertyEntry, RelationshipTypeEntry};
+    let property = |name: &str, types: &[&str]| PropertyEntry {
+        name: name.into(),
+        types: types.iter().map(|t| (*t).to_owned()).collect(),
+        mandatory: None,
+    };
+    let rel = |name: &str, properties: Vec<PropertyEntry>| RelationshipTypeEntry {
+        name: name.into(),
+        count: Count::Known(1),
+        properties,
+    };
+    Catalog {
+        source: CatalogSource::Open,
+        nodes: Count::Known(1),
+        relationships: Count::Known(3),
+        labels: Vec::new(),
+        relationship_types: vec![
+            rel("ABOUT", vec![property("since", &["DATE"])]),
+            rel(
+                "RANKED",
+                vec![
+                    property("at", &["DATE NOT NULL"]),
+                    property("note", &["STRING"]),
+                    property("rank", &["INTEGER NOT NULL"]),
+                ],
+            ),
+            rel(
+                "ROAD",
+                vec![property("km", &["FLOAT"]), property("opened", &["DATE"])],
+            ),
+            rel("SEEN", vec![property("count", &["INTEGER"])]),
+        ],
+        indexes: Vec::new(),
+        constraints: Vec::new(),
+    }
+}
+
+#[test]
+fn spark_series_need_a_date_and_a_number() {
+    let rel = |t: &str| Owner::RelationshipType(t.into());
+    let profile = TypeProfile {
+        properties: vec![
+            typed_entry(rel("ABOUT"), "since", PropertyKind::Date),
+            typed_entry(rel("RANKED"), "at", PropertyKind::Date),
+            typed_entry(rel("ROAD"), "opened", PropertyKind::Date),
+            typed_entry(Owner::Label("City".into()), "founded", PropertyKind::Date),
+        ],
+        document: None,
+    };
+    let series = spark_series(&profile, &spark_catalog());
+    assert_eq!(
+        series,
+        [
+            SparkSeries {
+                relationship_type: "RANKED".into(),
+                date_property: "at".into(),
+                value_property: "rank".into(),
+            },
+            SparkSeries {
+                relationship_type: "ROAD".into(),
+                date_property: "opened".into(),
+                value_property: "km".into(),
+            },
+        ]
+    );
+    assert!(spark_series(&TypeProfile::default(), &spark_catalog()).is_empty());
+}
+
+fn road() -> SparkSeries {
+    SparkSeries {
+        relationship_type: "ROAD".into(),
+        date_property: "opened".into(),
+        value_property: "km".into(),
+    }
+}
+
+#[test]
+fn the_spark_statement_takes_every_value_as_a_parameter() {
+    let (statement, params) = spark_statement(42, &road());
+    assert_eq!(statement, SPARK_STATEMENT);
+    for word in ["42", "ROAD", "opened", "km", "500"] {
+        assert!(!statement.contains(word), "{word} in {statement}");
+    }
+    assert_eq!(params.get("id"), Some(&Value::Integer(42)));
+    assert_eq!(params.get("type"), Some(&text("ROAD")));
+    assert_eq!(params.get("date"), Some(&text("opened")));
+    assert_eq!(params.get("value"), Some(&text("km")));
+    assert_eq!(
+        params.get("limit"),
+        Some(&Value::Integer(SPARK_LIMIT as i64))
+    );
+    assert!(statement.ends_with("LIMIT $limit"));
+}
+
+#[test]
+fn spark_points_are_oldest_first_and_have_words() {
+    let zoned = Value::DateTime(DateTime {
+        date: d(2001, 5, 6),
+        time: LocalTime {
+            hour: 23,
+            minute: 30,
+            second: 0,
+            nanosecond: 0,
+        },
+        offset_seconds: -5 * 3600,
+        zone: None,
+    });
+    let rows = vec![
+        vec![Value::Date(d(2014, 3, 13)), Value::Float(5.0)],
+        vec![zoned, Value::Integer(100)],
+        vec![Value::Date(d(1990, 1, 2)), Value::Float(402.3)],
+        vec![text("1995-01-01"), Value::Float(1.0)],
+        vec![Value::Date(d(1999, 1, 1)), Value::Null],
+    ];
+    let points = spark_points(&rows);
+    assert_eq!(
+        points,
+        [
+            (d(1990, 1, 2), 402.3),
+            (d(2001, 5, 6), 100.0),
+            (d(2014, 3, 13), 5.0)
+        ]
+    );
+    assert_eq!(
+        spark_words(&points, &road()),
+        "3 ROAD relationships · 2 Jan 1990 to 13 Mar 2014 · km 5.0 to 402.3"
+    );
+    assert_eq!(
+        spark_words(&points[..1], &road()),
+        "1 ROAD relationship · 2 Jan 1990 · km 402.3"
+    );
+    assert_eq!(
+        spark_words(&[], &road()),
+        "This node has no ROAD with opened and km"
+    );
+    assert_eq!(spark_caption(&road()), "ROAD km over opened");
+    let positions = spark_positions(&points);
+    assert_eq!(positions[0], (0.0, 1.0));
+    assert_eq!(positions[2], (1.0, 0.0));
+    assert!(positions[1].0 > 0.0 && positions[1].0 < 1.0);
+    // One point sits in the middle.
+    assert_eq!(spark_positions(&points[..1]), [(0.5, 0.5)]);
+}
