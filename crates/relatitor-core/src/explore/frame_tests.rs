@@ -429,3 +429,130 @@ fn a_filter_that_does_not_compile_shows_its_words() {
         "The filter does not compile: The text to match is empty."
     );
 }
+
+fn on_property() -> TimeProperty {
+    TimeProperty {
+        label: "Event".into(),
+        property: "on".into(),
+        kind: PropertyKind::Date,
+    }
+}
+
+fn time_choice(grain: TimeGrain, year: Option<i32>) -> LensChoice {
+    LensChoice::Time {
+        property: on_property(),
+        grain,
+        year,
+    }
+}
+
+fn frame_on(lens: Lens, filter: Filter) -> ExploreFrame {
+    ExploreFrame {
+        lens,
+        filter: Some(filter),
+    }
+}
+
+#[test]
+fn show_cypher_on_time_by_day_is_the_year_shown_s_day_statement() {
+    let frame = frame_on(Lens::Time, full_filter());
+    let lens_filter = time::lens_filter(Some(&full_filter()), &on_property());
+    let expected = time::year_statement(&lens_filter, "on", &PropertyKind::Date, 2024);
+    for grain in [TimeGrain::Day, TimeGrain::Week, TimeGrain::Month] {
+        let shown =
+            show_cypher_for(&frame, &time_choice(grain, Some(2024))).expect("a label is chosen");
+        assert_eq!(shown, expected);
+    }
+    let compiled = expected.expect("the filter compiles");
+    assert!(compiled.statement.ends_with("LIMIT $limit"));
+    // The other conditions of the frame stay, as parameters.
+    assert!(!compiled.statement.contains("ada"));
+    assert!(
+        compiled
+            .params
+            .values()
+            .any(|v| v == &Value::String("ada".into()))
+    );
+}
+
+#[test]
+fn show_cypher_on_time_by_year_or_before_a_year_is_known_is_the_years_statement() {
+    let frame = frame_on(Lens::Time, full_filter());
+    let lens_filter = time::lens_filter(Some(&full_filter()), &on_property());
+    let expected = time::years_statement(&lens_filter, "on");
+    assert_eq!(
+        show_cypher_for(&frame, &time_choice(TimeGrain::Year, Some(2024))),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        show_cypher_for(&frame, &time_choice(TimeGrain::Day, None)),
+        Some(expected)
+    );
+}
+
+#[test]
+fn show_cypher_on_time_leaves_the_shared_date_range_out() {
+    let mut with_dates = Filter::label("Event");
+    with_dates.dates = Some(DateRange {
+        property: "on".into(),
+        from: date(2024, 3, 1),
+        to: date(2024, 3, 8),
+    });
+    let without = Filter::label("Event");
+    for (grain, year) in [(TimeGrain::Day, Some(2024)), (TimeGrain::Year, None)] {
+        let choice = time_choice(grain, year);
+        assert_eq!(
+            show_cypher_for(&frame_on(Lens::Time, with_dates.clone()), &choice),
+            show_cypher_for(&frame_on(Lens::Time, without.clone()), &choice),
+        );
+    }
+    // The day statement asks for the whole year, not the shared week.
+    let compiled = show_cypher_for(
+        &frame_on(Lens::Time, with_dates),
+        &time_choice(TimeGrain::Day, Some(2024)),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!compiled.params.values().any(|v| v == &date(2024, 3, 8)));
+    assert!(compiled.params.values().any(|v| v == &date(2024, 1, 1)));
+}
+
+#[test]
+fn show_cypher_on_time_with_the_frame_on_another_label_counts_that_label_alone() {
+    let mut other = full_filter();
+    other.label = "Person".into();
+    let shown = show_cypher_for(
+        &frame_on(Lens::Time, other),
+        &time_choice(TimeGrain::Year, None),
+    );
+    assert_eq!(
+        shown,
+        Some(time::years_statement(&Filter::label("Event"), "on"))
+    );
+}
+
+#[test]
+fn show_cypher_for_nodes_is_the_frame_s_nodes_statement() {
+    for lens in LENSES {
+        let frame = frame_on(lens, full_filter());
+        assert_eq!(
+            show_cypher_for(&frame, &LensChoice::Nodes),
+            Some(compile(&full_filter(), &lens_output(lens)))
+        );
+        assert_eq!(
+            show_cypher_for(&frame, &LensChoice::Nodes),
+            show_cypher(&frame)
+        );
+    }
+}
+
+#[test]
+fn show_cypher_for_any_choice_is_none_until_a_label_is_chosen() {
+    let frame = ExploreFrame {
+        lens: Lens::Time,
+        filter: None,
+    };
+    for choice in [LensChoice::Nodes, time_choice(TimeGrain::Day, Some(2024))] {
+        assert_eq!(show_cypher_for(&frame, &choice), None);
+    }
+}

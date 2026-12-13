@@ -10,12 +10,16 @@
 //!   kept per open database in [`ExploreState`](super::ExploreState), so it is
 //!   dropped when the database closes.
 //! - [`chips`] gives the words of each part of the filter, and
-//!   [`show_cypher`] compiles the frame's filter with the filter compiler for
-//!   the lens showing. The app never builds Cypher: it shows what this gives.
+//!   [`show_cypher_for`] gives the statement the lens showing runs: the
+//!   frame's nodes statement for Graph and Table (and the lenses whose own
+//!   output is not built), and the count statement of the year or the years
+//!   on the Time lens (issue #410). The app never builds Cypher: it shows
+//!   what this gives.
 
 use super::TypeProfile;
 use super::filter::{AreaFilter, CompiledFilter, Filter, FilterError, Output, compile};
 use super::state::{ProfileKey, ProfileState};
+use super::time::{self, TimeGrain, TimeProperty};
 use crate::query::param_row;
 use crate::result::Value;
 use crate::settings::Lens;
@@ -430,11 +434,13 @@ fn value_words(value: &Value) -> String {
     }
 }
 
-/// The output Show Cypher compiles for a lens: its nodes, at most
-/// [`EXPLORE_NODE_LIMIT`]. The Graph lens runs exactly this, then the
-/// relationships among the nodes; the Table lens runs the same filter a page
-/// at a time ([`super::graph::table_query`]). The other lenses ask for nodes
-/// until their own issues define their output.
+/// The nodes output a lens asks for: at most [`EXPLORE_NODE_LIMIT`]. The
+/// Graph lens runs exactly this, then the relationships among the nodes; the
+/// Table lens runs the same filter a page at a time
+/// ([`super::graph::table_query`]). Show Cypher compiles it for
+/// [`LensChoice::Nodes`]; the Time lens shows its own statements instead
+/// ([`show_cypher_for`]), and the other lenses ask for nodes until their own
+/// issues define their output.
 pub fn lens_output(lens: Lens) -> Output {
     let nodes = Output::Nodes {
         limit: EXPLORE_NODE_LIMIT,
@@ -449,11 +455,60 @@ pub fn lens_output(lens: Lens) -> Output {
     }
 }
 
-/// The statement "Show Cypher" shows for `frame`: its filter compiled for the
-/// lens showing. `None` until a label is chosen.
-pub fn show_cypher(frame: &ExploreFrame) -> Option<Result<CompiledFilter, FilterError>> {
+/// What the lens showing has chosen, as far as its statement depends on it:
+/// the app reads it from the lens's own state and the core builds the
+/// statement ([`show_cypher_for`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LensChoice {
+    /// Graph, Table, Map, Vectors, Reader, or a lens that has not settled.
+    Nodes,
+    /// The Time lens: its property, its grain and the year shown, `None`
+    /// until the years are read.
+    Time {
+        property: TimeProperty,
+        grain: TimeGrain,
+        year: Option<i32>,
+    },
+}
+
+/// The statement "Show Cypher" shows for `frame` while the lens showing has
+/// chosen `choice`: exactly the statement that lens runs, with its
+/// parameters. `None` until a label is chosen.
+///
+/// - [`LensChoice::Nodes`]: the frame's filter compiled for
+///   [`lens_output`].
+/// - [`LensChoice::Time`]: the count per year with the Year grain or while no
+///   year is known, else the count per day of the year shown (Day, Week and
+///   Month are all regrouped from the days), over [`time::lens_filter`]; the
+///   shared date range is left out, as the lens does.
+pub fn show_cypher_for(
+    frame: &ExploreFrame,
+    choice: &LensChoice,
+) -> Option<Result<CompiledFilter, FilterError>> {
     let filter = frame.filter.as_ref()?;
-    Some(compile(filter, &lens_output(frame.lens)))
+    Some(match choice {
+        LensChoice::Nodes => compile(filter, &lens_output(frame.lens)),
+        LensChoice::Time {
+            property,
+            grain,
+            year,
+        } => {
+            let f = time::lens_filter(Some(filter), property);
+            match (grain, year) {
+                (TimeGrain::Year, _) | (_, None) => time::years_statement(&f, &property.property),
+                (_, Some(year)) => {
+                    time::year_statement(&f, &property.property, &property.kind, *year)
+                }
+            }
+        }
+    })
+}
+
+/// The frame's nodes statement: [`show_cypher_for`] with
+/// [`LensChoice::Nodes`], the filter compiled for [`lens_output`]. `None`
+/// until a label is chosen.
+pub fn show_cypher(frame: &ExploreFrame) -> Option<Result<CompiledFilter, FilterError>> {
+    show_cypher_for(frame, &LensChoice::Nodes)
 }
 
 /// The words "Show Cypher" shows when the filter does not compile.

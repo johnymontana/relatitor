@@ -51,8 +51,8 @@ use std::time::SystemTime;
 
 use relatitor_core::explore::filter::{CompiledFilter, Filter, FilterError, TextMatch};
 use relatitor_core::explore::frame::{
-    Availability, ChipKind, ExploreFrame, availability_in, filter_error_words, lens_builder,
-    lens_title, show_cypher,
+    Availability, ChipKind, ExploreFrame, LensChoice, availability_in, filter_error_words,
+    lens_builder, lens_title, show_cypher_for,
 };
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope, Selected};
@@ -192,7 +192,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         CatalogState::Loaded(catalog) => Some(catalog.as_ref()),
         _ => None,
     };
-    let shown = show_cypher(frame);
+    let shown = show_cypher_for(frame, &lens_choice(shell, id));
     let lenses = lens_row::lens_row(id, &row, frame.lens, cx);
     let bar = filter_bar::filter_bar(
         id,
@@ -348,6 +348,29 @@ fn selected_node_ids(shell: &Shell, id: DatabaseId) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// What the lens showing on database `id` has chosen, for Show Cypher: the
+/// Time lens's property, grain and year shown, else the frame's nodes. The
+/// core builds the statement from it.
+fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
+    let Some(lens) = shell.explore_frame(id).map(|frame| frame.lens) else {
+        return LensChoice::Nodes;
+    };
+    match lens {
+        Lens::Time => shell
+            .time_lens(id)
+            .and_then(|time| {
+                let state = &time.state;
+                Some(LensChoice::Time {
+                    property: state.property.clone()?,
+                    grain: state.grain,
+                    year: state.year_shown(),
+                })
+            })
+            .unwrap_or(LensChoice::Nodes),
+        _ => LensChoice::Nodes,
+    }
 }
 
 /// What the Explore tab of a database does, for its controls, its actions,
@@ -549,7 +572,9 @@ impl Shell {
             tab.popover = Some(ExplorePopover::Cypher);
         }
         cx.notify();
-        self.explore_frame(id).and_then(show_cypher)
+        let choice = lens_choice(self, id);
+        self.explore_frame(id)
+            .and_then(|frame| show_cypher_for(frame, &choice))
     }
 }
 

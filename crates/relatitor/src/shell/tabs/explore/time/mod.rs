@@ -24,8 +24,10 @@
 //!   other lenses honour. The lens draws that range as the selection and
 //!   does not narrow its own counts by it.
 //!
-//! Show Cypher keeps showing the frame's nodes statement on this lens; the
-//! lens's own count statements are not shown there yet.
+//! Show Cypher on this lens shows the count statement it runs, from the core
+//! (`frame::show_cypher_for`, issue #410): the days of the year shown, or
+//! the years with the Year grain or before the years are read, with their
+//! parameters; Open in Query runs it.
 
 mod bars;
 mod gap;
