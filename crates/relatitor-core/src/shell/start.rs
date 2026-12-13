@@ -188,6 +188,10 @@ pub enum StartWord {
     /// last search, as Enter does, and waits until it shows on the Explore
     /// tab's Graph lens (issue #420).
     SearchHit(usize),
+    /// `time-gap`: once the Time lens has read its months, presses the gaps
+    /// callout's Show, and prints the callout's words or that there is no
+    /// gap (issue #45).
+    TimeGap,
 }
 
 /// A result view a start word shows.
@@ -357,6 +361,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "serve-stop" => Some(StartWord::ServeStop),
         "show-cypher" => Some(StartWord::ShowCypher),
         "inspector-open-query" => Some(StartWord::InspectorOpenQuery),
+        "time-gap" => Some(StartWord::TimeGap),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -701,6 +706,7 @@ impl fmt::Display for StartWord {
             Self::MapSelect(at) => write!(f, "map-select:{at}"),
             Self::InspectorOpenQuery => f.write_str("inspector-open-query"),
             Self::SearchHit(n) => write!(f, "search-hit:{n}"),
+            Self::TimeGap => f.write_str("time-gap"),
         }
     }
 }

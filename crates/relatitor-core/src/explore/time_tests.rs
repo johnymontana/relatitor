@@ -545,8 +545,15 @@ fn the_state_asks_for_years_then_days_and_caches_them() {
     };
     assert_eq!(state.next_ask(), Some(days.clone()));
     state.store(&days, &[row(d(2025, 3, 4), 1)]);
+    // Then the months of the whole range.
+    let months = Ask::Months {
+        property: on.clone(),
+    };
+    assert_eq!(state.next_ask(), Some(months.clone()));
+    state.store(&months, &[row(d(2024, 5, 1), 8), row(d(2025, 3, 1), 12)]);
     assert_eq!(state.next_ask(), None);
     assert_eq!(state.days().unwrap().total(), 1);
+    assert_eq!(state.months().unwrap().len(), 2);
 
     // The stepper moves a year at a time within the years with data.
     assert_eq!(state.next_year(), None);
@@ -572,6 +579,7 @@ fn the_state_asks_for_years_then_days_and_caches_them() {
     assert!(state.rebase(basis(2, Filter::label("Event"))));
     assert!(state.years().is_none());
     assert!(state.days().is_none());
+    assert!(state.months().is_none());
     assert_eq!(state.next_ask(), Some(years.clone()));
 }
 
@@ -630,4 +638,237 @@ fn month_names_and_moving_days() {
     assert_eq!(add_days(d(2024, 2, 28), 1), d(2024, 2, 29));
     assert_eq!(add_days(d(2024, 3, 1), -1), d(2024, 2, 29));
     assert_eq!(add_days(d(2023, 12, 31), 1), d(2024, 1, 1));
+}
+
+fn m(year: i32, month: u8, count: u64) -> MonthCount {
+    MonthCount { year, month, count }
+}
+
+/// Monthly counts from January of `year`, one per value.
+fn run(year: i32, counts: &[u64]) -> Vec<MonthCount> {
+    counts
+        .iter()
+        .enumerate()
+        .map(|(i, c)| m(year + (i / 12) as i32, (i % 12) as u8 + 1, *c))
+        .collect()
+}
+
+#[test]
+fn the_months_statement_counts_by_month_without_the_date_range() {
+    let mut filter = Filter::label("Event");
+    filter.dates = Some(day_range(
+        "on",
+        d(2024, 3, 1),
+        d(2024, 3, 9),
+        &PropertyKind::Date,
+    ));
+    let compiled = months_statement(&filter, "on").unwrap();
+    assert!(!compiled.params.contains_key("from"));
+    assert!(!compiled.statement.contains("$from"));
+    assert_eq!(param(&compiled, "grain"), &Value::String("month".into()));
+    assert_eq!(
+        param(&compiled, "grainProperty"),
+        &Value::String("on".into())
+    );
+    assert_eq!(
+        param(&compiled, "limit"),
+        &Value::Integer(MONTH_LIMIT as i64)
+    );
+    assert_eq!(MONTH_LIMIT, 6000);
+    assert!(
+        compiled
+            .statement
+            .contains("date.truncate($grain, n[$grainProperty])")
+    );
+    assert!(compiled.statement.ends_with("LIMIT $limit"));
+    no_values_in(&compiled.statement);
+    assert!(!compiled.statement.contains("6000"));
+    assert!(!compiled.statement.contains("'month'"));
+    assert_eq!(
+        Ask::Months {
+            property: prop("Event", "on", PropertyKind::Date)
+        }
+        .statement(&filter),
+        months_statement(&filter, "on")
+    );
+}
+
+#[test]
+fn month_counts_read_rows_and_all_months_fill_the_empty_ones() {
+    let rows = vec![
+        row(d(2025, 2, 1), 3),
+        row(d(2024, 11, 1), 2),
+        vec![Value::Integer(1), Value::Integer(2)],
+        row(d(2024, 11, 1), 1),
+    ];
+    let counts = month_counts(&rows);
+    assert_eq!(counts, [m(2024, 11, 3), m(2025, 2, 3)]);
+    assert_eq!(
+        all_months(&counts),
+        [m(2024, 11, 3), m(2024, 12, 0), m(2025, 1, 0), m(2025, 2, 3)]
+    );
+    assert!(all_months(&[]).is_empty());
+    assert_eq!(all_months(&[m(2024, 5, 1)]), [m(2024, 5, 1)]);
+    // Over the cap, only the months with data.
+    let far = [m(1000, 1, 1), m(1600, 1, 1)];
+    assert_eq!(all_months(&far), far);
+    // Within the cap, every month.
+    let near = [m(1000, 1, 1), m(1499, 12, 1)];
+    assert_eq!(all_months(&near).len(), MONTH_LIMIT);
+    // The days of a month.
+    assert_eq!(m(2024, 2, 0).first_day(), d(2024, 2, 1));
+    assert_eq!(m(2024, 2, 0).last_day(), d(2024, 2, 29));
+    assert_eq!(m(2024, 12, 0).last_day(), d(2024, 12, 31));
+    assert_eq!(m(2024, 12, 0).words(), "Dec 2024");
+}
+
+/// Acceptance 1 in the core: the `typed` shape, one event a month from
+/// January 2024 to December 2025 with none from July to October 2024, has
+/// exactly one gap.
+#[test]
+fn the_typed_shape_has_one_gap_from_july_to_october_2024() {
+    let months: Vec<MonthCount> = run(2024, &[1; 24])
+        .into_iter()
+        .filter(|m| !(m.year == 2024 && (7..=10).contains(&m.month)))
+        .collect();
+    assert_eq!(months.len(), 20);
+    let found = gaps(&months);
+    assert_eq!(
+        found,
+        [Gap {
+            first: (2024, 7),
+            last: (2024, 10),
+            most: 0,
+            total: 0,
+            before: 1,
+            after: 1,
+        }]
+    );
+    assert_eq!(found[0].months(), 4);
+    assert_eq!(
+        gap_words(&found[0]),
+        "No nodes from Jul to Oct 2024, against 1 a month before and after"
+    );
+}
+
+#[test]
+fn a_thin_run_at_either_end_is_not_a_gap() {
+    assert!(gaps(&run(2024, &[1, 10, 10, 10, 10])).is_empty());
+    assert!(gaps(&run(2024, &[10, 10, 10, 10, 1])).is_empty());
+    assert!(gaps(&run(2024, &[10, 10, 10, 10, 1, 0, 2])).is_empty());
+    // Months before the first with data are not in the range at all.
+    assert!(gaps(&[m(2024, 1, 10), m(2024, 2, 10), m(2024, 3, 10)]).is_empty());
+}
+
+#[test]
+fn a_dip_that_is_not_thin_enough_is_not_a_gap() {
+    // A quarter of the typical month or more is not thin.
+    assert!(gaps(&run(2024, &[40, 40, 40, 10, 40, 40, 40])).is_empty());
+    assert!(gaps(&run(2024, &[40, 40, 40, 20, 40, 40, 40])).is_empty());
+    // Thin against the whole range but not against its neighbours: the
+    // months around it hold less than four times its count.
+    let mut counts = vec![100; 6];
+    counts.extend([30, 30, 30, 10, 30, 30, 30]);
+    counts.extend([100; 6]);
+    assert!(gaps(&run(2024, &counts)).is_empty());
+}
+
+#[test]
+fn a_single_thin_month_with_some_nodes_is_a_gap() {
+    let found = gaps(&run(2023, &[40, 40, 40, 3, 40, 38, 36]));
+    assert_eq!(
+        found,
+        [Gap {
+            first: (2023, 4),
+            last: (2023, 4),
+            most: 3,
+            total: 3,
+            before: 40,
+            after: 38,
+        }]
+    );
+    assert_eq!(
+        gap_words(&found[0]),
+        "Only 3 nodes in Apr 2023, against 40 a month before and 38 after"
+    );
+    let one = Gap {
+        total: 1,
+        most: 1,
+        ..found[0]
+    };
+    assert!(gap_words(&one).starts_with("Only 1 node in Apr 2023"));
+}
+
+#[test]
+fn flat_data_has_no_gap() {
+    assert!(gaps(&run(2024, &[5; 24])).is_empty());
+    assert!(gaps(&[]).is_empty());
+    assert!(gaps(&run(2024, &[0, 0, 0])).is_empty());
+}
+
+#[test]
+fn gaps_are_longest_first_then_earliest_and_span_years() {
+    let mut counts = vec![20; 3];
+    counts.push(0); // Apr 2024, one month
+    counts.extend([20; 3]);
+    counts.extend([0, 0]); // Aug and Sep 2024
+    counts.extend([20; 3]);
+    counts.push(0); // Jan 2025, one month
+    counts.extend([20; 3]);
+    counts.extend([0, 0]); // May and Jun 2025
+    counts.extend([20; 3]);
+    let found = gaps(&run(2024, &counts));
+    let spans: Vec<_> = found.iter().map(|g| (g.first, g.last)).collect();
+    assert_eq!(
+        spans,
+        [
+            ((2024, 8), (2024, 9)),
+            ((2025, 5), (2025, 6)),
+            ((2024, 4), (2024, 4)),
+            ((2025, 1), (2025, 1)),
+        ]
+    );
+    // A gap across the new year names both years.
+    let found = gaps(&run(
+        2024,
+        &[9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 0, 9, 9, 9],
+    ));
+    assert_eq!(
+        gap_words(&found[0]),
+        "No nodes from Nov 2024 to Jan 2025, against 9 a month before and after"
+    );
+}
+
+#[test]
+fn weekday_counts_follow_the_week_start() {
+    // 1 January 2024 is a Monday; 7 January a Sunday.
+    let days = counts(
+        2024,
+        &[
+            (d(2024, 1, 1), 2),
+            (d(2024, 1, 8), 3),
+            (d(2024, 1, 7), 5),
+            (d(2024, 1, 3), 1),
+        ],
+    );
+    let monday = weekday_counts(&days, Weekday::Monday);
+    assert_eq!(
+        monday,
+        [
+            (Weekday::Monday, 5),
+            (Weekday::Tuesday, 0),
+            (Weekday::Wednesday, 1),
+            (Weekday::Thursday, 0),
+            (Weekday::Friday, 0),
+            (Weekday::Saturday, 0),
+            (Weekday::Sunday, 5),
+        ]
+    );
+    let sunday = weekday_counts(&days, Weekday::Sunday);
+    assert_eq!(sunday[0], (Weekday::Sunday, 5));
+    assert_eq!(sunday[1], (Weekday::Monday, 5));
+    assert_eq!(sunday[6], (Weekday::Saturday, 0));
+    for order in [monday, sunday] {
+        assert_eq!(order.iter().map(|(_, c)| c).sum::<u64>(), days.total());
+    }
 }

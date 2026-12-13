@@ -1,16 +1,21 @@
 //! The Time lens (issue #43, ADR-0026; `docs/design/screens.md`, "J. Time
 //! lens"): a label's nodes counted per day of a date property, drawn as a
 //! year heatmap ([`heatmap`]), or as bars per week, month or year ([`bars`]).
+//! Above the chart, a callout names a period that is thin compared with its
+//! neighbours ([`gap`]); under it, every month of the whole range
+//! ([`months`]) and the counts by weekday of the year in view (issue #45).
 //!
 //! - The lens bar holds the year stepper, the property picker (every date
 //!   and date-time property the profiler found, the filter's label first)
 //!   and the grain: Day, Week, Month, Year.
 //! - The counts come from the core ([`relatitor_core::explore::time`]): the
-//!   years with data, then the days of the year shown, each one statement
-//!   from the filter compiler, run on the lens's own [`QueryRunner`] with the
-//!   session's safe mode and the default guardrails' timeout. Weeks and
-//!   months are regrouped from the days in the core, by the week start the
-//!   system says ([`weekday`]).
+//!   years with data, then the days of the year shown, then the months of
+//!   the whole range, each one statement from the filter compiler, run on
+//!   the lens's own [`QueryRunner`] with the session's safe mode and the
+//!   default guardrails' timeout. Weeks, the months of a year and the
+//!   weekdays are regrouped from the days in the core, by the week start the
+//!   system says ([`weekday`]). The gaps are found in the core from the
+//!   months, by a stated rule.
 //! - The counts are cached per property and year for one basis: the
 //!   session's snapshot and the frame's filter without its date range. When
 //!   either changes the lens stops what it runs and reads again.
@@ -23,7 +28,9 @@
 //! lens's own count statements are not shown there yet.
 
 mod bars;
+mod gap;
 mod heatmap;
+mod months;
 mod weekday;
 
 use gpui::{
@@ -34,8 +41,8 @@ use relatitor_core::explore::TypeProfile;
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::frame::filter_error_words;
 use relatitor_core::explore::time::{
-    Ask, Basis, TimeGrain, TimeLensState, TimeProperty, Weekday, busiest_words, count_words,
-    day_range, lens_filter, selected_days, time_properties,
+    Ask, Basis, Gap, MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, busiest_words,
+    count_words, day_range, gap_words, gaps, lens_filter, selected_days, time_properties,
 };
 use relatitor_core::result::{Date, ResultSet};
 use relatitor_core::shell::{DatabaseId, OpenState};
@@ -296,7 +303,7 @@ pub(super) fn render(
             Some(why) => EmptyState::new(Icon::Warning, "The counts could not be read")
                 .message(why.to_owned())
                 .into_any_element(),
-            None => grain_body(id, lens, selected, &theme, cx),
+            None => time_body(id, lens, selected, &theme, cx),
         },
     };
 
@@ -326,6 +333,60 @@ fn progress(words: &'static str) -> AnyElement {
         .items_center()
         .justify_center()
         .child(InlineProgress::new("explore-time-progress", words))
+        .into_any_element()
+}
+
+/// The gaps callout, the chart of the grain shown, and under it the months
+/// of the whole range and the counts by weekday, each once its counts are
+/// read.
+fn time_body(
+    id: DatabaseId,
+    lens: &TimeLens,
+    selected: Option<(Date, Date)>,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let callout = lens
+        .state
+        .months()
+        .and_then(|months| gap::gap_callout(id, &gaps(months), theme, cx));
+    let grain = grain_body(id, lens, selected, theme, cx);
+    let months = lens.state.months().filter(|m| !m.is_empty()).map(|months| {
+        section(
+            "All months",
+            months::months_chart(id, months, lens.state.year_shown(), theme, cx),
+        )
+    });
+    let weekdays = match (lens.state.grain, lens.state.days()) {
+        (TimeGrain::Year, _) | (_, None) => None,
+        (_, Some(days)) => Some(
+            div()
+                .debug_selector(|| "explore-time-weekdays".into())
+                .child(section(
+                    format!("By weekday in {}", days.year),
+                    bars::weekday_bars(id, days, lens.first_weekday(), theme, cx),
+                )),
+        ),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .children(callout)
+        .child(grain)
+        .children(months)
+        .children(weekdays)
+        .into_any_element()
+}
+
+/// A chart under the grain's, with its caption.
+fn section(caption: impl Into<gpui::SharedString>, chart: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .mt(px(20.))
+        .child(SectionCaption::new(caption))
+        .child(chart)
         .into_any_element()
 }
 
@@ -717,6 +778,40 @@ impl Shell {
             lens.picker_open = false;
         }
         cx.notify();
+    }
+
+    /// The thin periods of the property shown, longest first, once its
+    /// months are read; `None` before.
+    pub(crate) fn time_gaps(&self, id: DatabaseId) -> Option<Vec<Gap>> {
+        Some(gaps(self.time_lens(id)?.state.months()?))
+    }
+
+    /// What the callout's Show does: shows the first gap's year at the
+    /// Month grain, leaving the shared filter as it is (provisional).
+    /// Returns the callout's words, or `None` when there is no gap.
+    pub(crate) fn time_show_gap(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let gap = self.time_gaps(id)?.into_iter().next()?;
+        self.set_time_year(id, gap.first.0, cx);
+        self.set_time_grain(id, TimeGrain::Month, cx);
+        Some(gap_words(&gap))
+    }
+
+    /// What a click on a month of the all-months chart does: shows its year
+    /// and selects its days.
+    pub(crate) fn time_show_month(
+        &mut self,
+        id: DatabaseId,
+        month: MonthCount,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_time_year(id, month.year, cx);
+        if let Err(why) = self.time_select_days(id, month.first_day(), month.last_day(), cx) {
+            log::warn!("explore: the month was not selected: {why}");
+        }
     }
 }
 

@@ -31,6 +31,21 @@
 //! cache is for one [`Basis`]: the session's snapshot time and the filter the
 //! counts were made over. A new snapshot or another filter clears it, so the
 //! lens runs again; that is the lenses' one re-run rule.
+//!
+//! # Months, gaps and weekdays (issue #45)
+//!
+//! [`months_statement`] counts per month over the whole range, grouped in
+//! Cypher like the years, with the filter's date range left out, at most
+//! [`MONTH_LIMIT`] months; [`all_months`] fills the empty months between the
+//! first and the last. [`gaps`] finds the periods that are thin compared with
+//! their neighbours by a stated rule (provisional): the typical month is the
+//! median of the months with data; a month is thin when it holds less than a
+//! [`GAP_SHARE`]th of that; a run of thin months that touches neither end of
+//! the range is a gap when the median of up to [`GAP_CONTEXT`] months on each
+//! side holds at least one node and at least [`GAP_SHARE`] times the run's
+//! busiest month. [`weekday_counts`] counts by weekday over the year in view,
+//! from the day counts already read, so they need no statement of their own
+//! and agree with the heatmap (provisional).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -657,6 +672,9 @@ pub enum Ask {
     Years { property: TimeProperty },
     /// The days of one year.
     Days { property: TimeProperty, year: i32 },
+    /// The months with data over the whole range, for the all-months chart
+    /// and the gaps.
+    Months { property: TimeProperty },
 }
 
 impl Ask {
@@ -667,6 +685,7 @@ impl Ask {
             Self::Days { property, year } => {
                 year_statement(filter, &property.property, &property.kind, *year)
             }
+            Self::Months { property } => months_statement(filter, &property.property),
         }
     }
 }
@@ -682,6 +701,8 @@ pub struct TimeLensState {
     basis: Option<Basis>,
     years: HashMap<String, Arc<Vec<(i32, u64)>>>,
     days: HashMap<(String, i32), Arc<DayCounts>>,
+    /// The months with data per property, oldest first.
+    months: HashMap<String, Arc<Vec<MonthCount>>>,
     /// A count that failed, and why, so it is not asked for again until the
     /// basis changes.
     failed: Option<(Ask, String)>,
@@ -709,6 +730,7 @@ impl TimeLensState {
         self.basis = Some(basis);
         self.years.clear();
         self.days.clear();
+        self.months.clear();
         self.failed = None;
         true
     }
@@ -734,24 +756,34 @@ impl TimeLensState {
         self.days.get(&(property.name(), self.year_shown()?))
     }
 
+    /// The months with data of the property shown, oldest first, once read.
+    /// [`all_months`] fills the empty ones between.
+    pub fn months(&self) -> Option<&Arc<Vec<MonthCount>>> {
+        self.months.get(&self.property.as_ref()?.name())
+    }
+
     /// Why the last count failed, while the basis is unchanged.
     pub fn failure(&self) -> Option<&str> {
         self.failed.as_ref().map(|(_, why)| why.as_str())
     }
 
     /// The next count to read for what is shown, if any: the years first,
-    /// then the days of the year shown, unless the grain is Year. A count
-    /// that failed is not asked for again.
+    /// then the days of the year shown, unless the grain is Year, then the
+    /// months of the whole range. Nothing more once the years are read and
+    /// there are none. A count that failed is not asked for again.
     pub fn next_ask(&self) -> Option<Ask> {
         let property = self.property.clone()?;
         let ask = if self.years().is_none() {
             Ask::Years { property }
         } else {
             let year = self.year_shown()?;
-            if self.grain == TimeGrain::Year || self.days().is_some() {
+            if self.grain != TimeGrain::Year && self.days().is_none() {
+                Ask::Days { property, year }
+            } else if self.months().is_none() {
+                Ask::Months { property }
+            } else {
                 return None;
             }
-            Ask::Days { property, year }
         };
         match &self.failed {
             Some((failed, _)) if *failed == ask => None,
@@ -769,6 +801,10 @@ impl TimeLensState {
             Ask::Days { property, year } => {
                 self.days
                     .insert((property.name(), *year), Arc::new(day_counts(*year, rows)));
+            }
+            Ask::Months { property } => {
+                self.months
+                    .insert(property.name(), Arc::new(month_counts(rows)));
             }
         }
     }
@@ -799,6 +835,289 @@ impl TimeLensState {
         let year = self.year_shown()?;
         (year < last).then(|| year + 1)
     }
+}
+
+/// At most this many month buckets are asked for: as many years as the year
+/// list holds.
+pub const MONTH_LIMIT: usize = YEAR_LIMIT * 12;
+
+/// The statement that counts `filter`'s nodes per month of `property` over
+/// the whole range, at most [`MONTH_LIMIT`] months, oldest first. The
+/// filter's date range is left out, as in [`years_statement`].
+pub fn months_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
+    let mut filter = filter.clone();
+    filter.dates = None;
+    compile(
+        &filter,
+        &Output::CountsByGrain {
+            property: property.to_owned(),
+            grain: Grain::Month,
+            limit: MONTH_LIMIT,
+        },
+    )
+}
+
+/// How many nodes fall in one month.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MonthCount {
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+    pub count: u64,
+}
+
+impl MonthCount {
+    /// Months since January of year 0: consecutive months differ by one.
+    fn index(&self) -> i64 {
+        i64::from(self.year) * 12 + i64::from(self.month) - 1
+    }
+
+    fn at(index: i64, count: u64) -> Option<Self> {
+        Some(Self {
+            year: i32::try_from(index.div_euclid(12)).ok()?,
+            month: (index.rem_euclid(12) + 1) as u8,
+            count,
+        })
+    }
+
+    /// The month's first day.
+    pub fn first_day(&self) -> Date {
+        date(i64::from(self.year), self.month, 1)
+    }
+
+    /// The month's last day.
+    pub fn last_day(&self) -> Date {
+        let next = match Self::at(self.index() + 1, 0) {
+            Some(next) => next.first_day(),
+            None => return date(i64::from(self.year), self.month, 28),
+        };
+        add_days(next, -1)
+    }
+
+    /// The month in words: `Mar 2024`.
+    pub fn words(&self) -> String {
+        format!("{} {}", month_name(self.month), self.year)
+    }
+}
+
+/// The months with data and their counts, oldest first, from the rows of
+/// [`months_statement`]: a date (the month's first day) and a count each.
+/// Rows that are not a date and a count are dropped; two rows of one month
+/// are added up.
+pub fn month_counts(rows: &[Vec<Value>]) -> Vec<MonthCount> {
+    let mut by_month: BTreeMap<(i32, u8), u64> = BTreeMap::new();
+    for (day, count) in rows.iter().filter_map(|row| bucket(row)) {
+        let Ok(year) = i32::try_from(day.year) else {
+            continue;
+        };
+        if !(1..=12).contains(&day.month) {
+            continue;
+        }
+        *by_month.entry((year, day.month)).or_default() += count;
+    }
+    by_month
+        .into_iter()
+        .map(|((year, month), count)| MonthCount { year, month, count })
+        .collect()
+}
+
+/// Every month from the first to the last with data, with 0 for the months
+/// in between that have none, for the all-months chart. When the span is
+/// more than [`MONTH_LIMIT`] months, only the months with data.
+pub fn all_months(counts: &[MonthCount]) -> Vec<MonthCount> {
+    let mut sorted = counts.to_vec();
+    sorted.sort();
+    let (Some(first), Some(last)) = (sorted.first(), sorted.last()) else {
+        return Vec::new();
+    };
+    let span = last.index() - first.index() + 1;
+    if span > MONTH_LIMIT as i64 {
+        return sorted;
+    }
+    let by_index: HashMap<i64, u64> = sorted.iter().map(|m| (m.index(), m.count)).collect();
+    (first.index()..=last.index())
+        .filter_map(|i| MonthCount::at(i, by_index.get(&i).copied().unwrap_or(0)))
+        .collect()
+}
+
+/// The count of each weekday over the year in view, from its day counts, in
+/// the order of a week that starts on `first` ([`weekday_order`]). The counts
+/// come from the days already read, so they agree with the heatmap and need
+/// no statement of their own (provisional).
+pub fn weekday_counts(days: &DayCounts, first: Weekday) -> [(Weekday, u64); 7] {
+    let mut by_day = [0u64; 7];
+    for (day, count) in &days.by_day {
+        if let Some(d) = to_naive(*day) {
+            by_day[usize::from(Weekday::of(d).from_monday())] += count;
+        }
+    }
+    weekday_order(first).map(|w| (w, by_day[usize::from(w.from_monday())]))
+}
+
+/// A month is thin when it holds less than one `GAP_SHARE`th of the typical
+/// month, and a thin run is a gap only when its neighbours hold at least
+/// `GAP_SHARE` times its busiest month (provisional, see [`gaps`]).
+pub const GAP_SHARE: u64 = 4;
+
+/// How many months on each side of a thin run are its neighbours.
+pub const GAP_CONTEXT: usize = 3;
+
+/// A period that is thin compared with its neighbours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    /// The first month, as year and month.
+    pub first: (i32, u8),
+    /// The last month, as year and month.
+    pub last: (i32, u8),
+    /// The highest count of a month in the run.
+    pub most: u64,
+    /// Every node in the run.
+    pub total: u64,
+    /// The median count of the months right before the run.
+    pub before: u64,
+    /// The median count of the months right after the run.
+    pub after: u64,
+}
+
+impl Gap {
+    /// How many months the run spans.
+    pub fn months(&self) -> i64 {
+        let index = |(y, m): (i32, u8)| i64::from(y) * 12 + i64::from(m);
+        index(self.last) - index(self.first) + 1
+    }
+
+    /// The gap's first month, as a count of 0, for the Show button.
+    pub fn first_month(&self) -> MonthCount {
+        MonthCount {
+            year: self.first.0,
+            month: self.first.1,
+            count: 0,
+        }
+    }
+}
+
+/// The median of `values`: the middle one, or the mean of the two middle
+/// ones, rounded down. 0 for none.
+fn median(values: &mut [u64]) -> u64 {
+    values.sort_unstable();
+    let n = values.len();
+    match n {
+        0 => 0,
+        _ if n % 2 == 1 => values[n / 2],
+        _ => ((u128::from(values[n / 2 - 1]) + u128::from(values[n / 2])) / 2) as u64,
+    }
+}
+
+/// The periods that are thin compared with their neighbours, longest first,
+/// then earliest. The rule (provisional, issue #45), over [`all_months`]:
+///
+/// 1. The typical month is the median of the months with at least one node.
+/// 2. A month is thin when `count × GAP_SHARE < typical`.
+/// 3. A run of consecutive thin months, as long as it goes, is a candidate
+///    when it touches neither the first nor the last month of the range: an
+///    end may be data that has not started or has stopped.
+/// 4. It is a gap when the median of up to [`GAP_CONTEXT`] months that are
+///    not thin right before it, and the same right after it, are each at
+///    least 1 and at least `GAP_SHARE` times the run's busiest month.
+pub fn gaps(months: &[MonthCount]) -> Vec<Gap> {
+    let all = all_months(months);
+    let mut nonzero: Vec<u64> = all.iter().map(|m| m.count).filter(|c| *c > 0).collect();
+    if nonzero.is_empty() {
+        return Vec::new();
+    }
+    let typical = median(&mut nonzero);
+    let thin: Vec<bool> = all
+        .iter()
+        .map(|m| m.count.saturating_mul(GAP_SHARE) < typical)
+        .collect();
+    let consecutive = |a: usize, b: usize| all[b].index() - all[a].index() == 1;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        if !thin[at] {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at + 1 < all.len() && thin[at + 1] && consecutive(at, at + 1) {
+            at += 1;
+        }
+        let end = at;
+        at += 1;
+        if start == 0 || end + 1 == all.len() {
+            continue;
+        }
+        let mut before: Vec<u64> = (0..start)
+            .rev()
+            .take_while(|&i| !thin[i])
+            .take(GAP_CONTEXT)
+            .map(|i| all[i].count)
+            .collect();
+        let mut after: Vec<u64> = (end + 1..all.len())
+            .take_while(|&i| !thin[i])
+            .take(GAP_CONTEXT)
+            .map(|i| all[i].count)
+            .collect();
+        let run = &all[start..=end];
+        let most = run.iter().map(|m| m.count).max().unwrap_or(0);
+        let total = run.iter().map(|m| m.count).sum();
+        let (before, after) = (median(&mut before), median(&mut after));
+        let enough = |side: u64| side >= 1 && side >= most.saturating_mul(GAP_SHARE);
+        if enough(before) && enough(after) {
+            found.push(Gap {
+                first: (all[start].year, all[start].month),
+                last: (all[end].year, all[end].month),
+                most,
+                total,
+                before,
+                after,
+            });
+        }
+    }
+    found.sort_by(|a, b| b.months().cmp(&a.months()).then(a.first.cmp(&b.first)));
+    found
+}
+
+/// A gap's months in words: `Mar 2023`, `Jul to Oct 2024` or
+/// `Nov 2024 to Feb 2025`.
+fn gap_months_words(g: &Gap) -> String {
+    let (first, last) = (g.first, g.last);
+    if first == last {
+        format!("in {} {}", month_name(first.1), first.0)
+    } else if first.0 == last.0 {
+        format!(
+            "from {} to {} {}",
+            month_name(first.1),
+            month_name(last.1),
+            last.0
+        )
+    } else {
+        format!(
+            "from {} {} to {} {}",
+            month_name(first.1),
+            first.0,
+            month_name(last.1),
+            last.0
+        )
+    }
+}
+
+/// What the callout says about a gap: `No nodes from Jul to Oct 2024,
+/// against 1 a month before and after`, or `Only 3 nodes in Mar 2023,
+/// against 40 a month before and 38 after`.
+pub fn gap_words(g: &Gap) -> String {
+    let what = if g.total == 0 {
+        "No nodes".to_owned()
+    } else {
+        format!("Only {}", count_words(g.total))
+    };
+    let n = |c: u64| group_thousands(usize::try_from(c).unwrap_or(usize::MAX));
+    let context = if g.before == g.after {
+        format!("{} a month before and after", n(g.before))
+    } else {
+        format!("{} a month before and {} after", n(g.before), n(g.after))
+    };
+    format!("{what} {}, against {context}", gap_months_words(g))
 }
 
 #[cfg(test)]

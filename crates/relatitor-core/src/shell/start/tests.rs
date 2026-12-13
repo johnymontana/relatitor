@@ -903,3 +903,19 @@ fn search_hit_reads_and_prints_as_it_reads() {
         );
     }
 }
+
+#[test]
+fn the_time_gap_word_reads_and_prints_as_it_reads() {
+    let read = words("lens:time,time-gap, TIME-GAP ");
+    assert_eq!(
+        read,
+        vec![
+            StartWord::Lens(Lens::Time),
+            StartWord::TimeGap,
+            StartWord::TimeGap
+        ]
+    );
+    assert_eq!(StartWord::TimeGap.to_string(), "time-gap");
+    assert_eq!(words(&StartWord::TimeGap.to_string()), [StartWord::TimeGap]);
+    assert_eq!(errors("time-gap:1")[0].reason, "not a start word");
+}
