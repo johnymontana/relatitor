@@ -1,6 +1,6 @@
 # Contributing
 
-Work is planned as GitHub issues grouped into milestones M0 to M6. Each issue is written to be picked up on its own. New issues use the task template in `.github/ISSUE_TEMPLATE/task.md`.
+Work is planned as GitHub issues grouped into milestones M0 to M6 and a Windows milestone. Each issue is written to be picked up on its own. New issues use the task template in `.github/ISSUE_TEMPLATE/task.md`.
 
 1. Pick an issue whose dependencies are closed.
 2. Read [AGENTS.md](AGENTS.md), the ADRs the issue names and the design sections it names.

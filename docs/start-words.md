@@ -14,7 +14,7 @@ Each word has a line below, under its area; words the text describes together sh
 
 ## Route
 
-- Any tab title
+- Any database tab's title, in any case: `overview`, `query`, `ask`, `explore`, `ontology`, `schema`, `operate`
 - `fleet`
 - `settings`
 - `ask-panel`
@@ -40,7 +40,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `view:table`
 - `view:plan`
 - `view:raw`
-- `select:node:<n>` and `select:rel:<n>` (the n-th node or relationship of the Query graph, from 0)
+- `select:node:<n>` and `select:rel:<n>`, also written `select:relationship:<n>` (the n-th node or relationship of the Query graph, from 0)
 - `select:label:<Label>`
 - `select:type:<TYPE>`
 - `style` opens the style panel
@@ -63,7 +63,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `row-menu:saved:<n>` and `row-menu:library:<n>` open the More menu of that saved or library row (from 0) in the Query sidebar of the database showing, as its More button does, once the library and the saved statements are read; nothing in it runs (issue #385)
 - `zoom:<scale>` sets the zoom of the graph surface of the database showing (1 is NVL's natural size), waits for the page to report its viewport, and prints `relatitor: start: viewport: <Tab> zoom=… pan=…,…`; `viewport` prints the same for the tab whose graph the surface holds, or `none reported` (issue #165)
 - `inspector-open-query` runs Open in Query for the node or relationship the inspector shows, as its button does: the Query tab shows the matching statement with the id as `$id` in the Params panel, nothing runs, and it prints `relatitor: start: open in query: <statement> ($id = <n>)` (issue #243)
-- `param:<name>:<kind>:<text>` puts a row with that name, kind (a kind's title, such as `time` or `datetime`, any case) and text into the Params panel of the database showing, replacing a row of that name, opens the panel and prints `relatitor: start: param: $<name> = <text> (<Kind>)`; the text is the rest of the word, so it may hold `:` but not `,`; a `run:` word whose statement is already in the editor keeps the panel's rows, so `run:RETURN $p;,param:p:time:09:30+02:00,run:RETURN $p;` runs it with the value (issue #351)
+- `param:<name>:<kind>:<text>` puts a row with that name, kind (a kind's title, any case: `string`, `integer`, `float`, `boolean`, `date`, `datetime`, `time`, `duration`, `null` or `json`) and text into the Params panel of the database showing, replacing a row of that name, opens the panel and prints `relatitor: start: param: $<name> = <text> (<Kind>)`; the text is the rest of the word, so it may hold `:` but not `,`; a `run:` word whose statement is already in the editor keeps the panel's rows, so `run:RETURN $p;,param:p:time:09:30+02:00,run:RETURN $p;` runs it with the value (issue #351)
 
 ## Explore
 
@@ -75,16 +75,19 @@ Each word has a line below, under its area; words the text describes together sh
 - `time-property:<Label>.<property>`, `time-year:<yyyy>`, `time-grain:<day|week|month|year>` and `time-select:<yyyy-mm-dd>[:<yyyy-mm-dd>]` drive the Time lens: the date property (which sets the filter's label when it differs), the year, the grain, and the day or days selected, which set the shared date filter as a click or a drag does; each waits for the data to be checked, and `time-select` and `time-year` print `relatitor: start: time: ` with the year shown, its count and the busiest day once the counts are read (issue #43)
 - `map-property:<Label>.<property>` shows the Map lens on that label's point property, as its picker does, waits for the places and prints `relatitor: start: map: ` with what the lens bar says, for example `City.location: 11 places; 1 point is not on the map: it is not a WGS-84 point` (issue #49)
 - `map-select:<n>` waits for the Map lens's places, selects the node of the n-th place, heaviest first from 0, as a click on its dot does, and prints `relatitor: start: map: selected ` and its caption; skipped when the Map lens is not showing
-- `time-gap` waits until the Time lens has read the months of its whole range, presses the gaps callout's Show (the gap's first year at the Month grain; the shared filter is unchanged) and prints `relatitor: start: time: gap: ` and the callout's words, or `relatitor: start: time: no gap` (issue #45) - `date-picker` shows the Explore tab, waits for the data to be checked and opens the filter bar's date popover; skipped, printing why, when the date control is disabled (issue #44)
-- `date-pick:<day|week|month|range>:<yyyy-mm-dd>[:<yyyy-mm-dd>]` chooses in the date picker as the keyboard does: that mode, the cursor on the first day and Enter, and in Range mode the cursor on the second day and Enter again; it uses the Time lens's right panel when the Time lens shows, else the filter bar's popover, which it opens, and prints `relatitor: start: dates: ` with the range in words (issue #44) - `map-tool:<select|box|circle>` waits for the Map lens's places and sets its tool, as the tool buttons do (issue #50)
+- `time-gap` waits until the Time lens has read the months of its whole range, presses the gaps callout's Show (the gap's first year at the Month grain; the shared filter is unchanged) and prints `relatitor: start: time: gap: ` and the callout's words, or `relatitor: start: time: no gap` (issue #45)
+- `date-picker` shows the Explore tab, waits for the data to be checked and opens the filter bar's date popover; skipped, printing why, when the date control is disabled (issue #44)
+- `date-pick:<day|week|month|range>:<yyyy-mm-dd>[:<yyyy-mm-dd>]` chooses in the date picker as the keyboard does: that mode, the cursor on the first day and Enter, and in Range mode the cursor on the second day and Enter again; it uses the Time lens's right panel when the Time lens shows, else the filter bar's popover, which it opens, and prints `relatitor: start: dates: ` with the range in words (issue #44)
+- `map-tool:<select|box|circle>` waits for the Map lens's places and sets its tool, as the tool buttons do (issue #50)
 - `map-box:<west>:<south>:<east>:<north>` and `map-circle:<lon>:<lat>:<metres>` wait for the Map lens's places, set a search box or circle through the same path as a finished drag (a west edge east of the east edge crosses the antimeridian), wait for the places of the new filter and print `relatitor: start: map: area: <n> places, <ms> ms`; `map-clear-area` removes the area, as Clear area does, and prints the same. The values are separated by `:`, since `,` separates the words (issue #50)
-- `map-lines:<n>` waits for the Map lens's places and its Lines picker, draws lines for the n-th path the picker offers, from 0, waits for the pairs and prints `relatitor: start: map: lines: ` with the path and the pairs, for example `City -ROAD-> City: 13 pairs`, or the cap words (issue #51) - `explore-add` waits for the data to be checked and opens the filter bar's Add popover on its menu; `explore-add:text:<property>:<text>` and `explore-add:equals:<property>:<value>` add a text or an equals condition on the filter's label through the Add control, as its Add button does (the value read as the property's kind), and print `relatitor: start: explore-add: not added: ` and why when it refuses; each needs a label first (issue #396)
+- `map-lines:<n>` waits for the Map lens's places and its Lines picker, draws lines for the n-th path the picker offers, from 0, waits for the pairs and prints `relatitor: start: map: lines: ` with the path and the pairs, for example `City -ROAD-> City: 13 pairs`, or the cap words (issue #51)
+- `explore-add` waits for the data to be checked and opens the filter bar's Add popover on its menu; `explore-add:text:<property>:<text>` and `explore-add:equals:<property>:<value>` add a text or an equals condition on the filter's label through the Add control, as its Add button does (the value read as the property's kind), and print `relatitor: start: explore-add: not added: ` and why when it refuses; each needs a label first (issue #396)
 
 ## Operate
 
 - `backup:<path>` shows the Operate tab of the database showing, backs it up to that path as the Back up and convert panel's Back up button does, waits for the copy to end and prints `relatitor: start: backup: ` and what it found (the rest of the word is the path; an existing path is refused and nothing is written)
 - `serve:<bolt|http|mcp>:<port>` shows the Operate tab and turns that surface of the Serve panel on, with that port (issue #332)
-- `serve-start` starts serving the database showing read-only, as the Serve panel's Start button does, waits until every port answers or it fails, and prints `relatitor: start: serve: running on 127.0.0.1:<ports>` or why not; `serve-start:read-write` serves read-write, the word standing in for the confirmation. It runs only with `RELATITOR_SECRETS=memory`, so a start word never touches the keychain, and it never prints the credential
+- `serve-start` starts serving the database showing read-only, as the Serve panel's Start button does, waits until every port answers or it fails, and prints `relatitor: start: serve: running on 127.0.0.1:<ports>` or why not; `serve-start:read-only` is the same as `serve-start`, and `serve-start:read-write` serves read-write, the word standing in for the confirmation. It runs only with `RELATITOR_SECRETS=memory`, so a start word never touches the keychain, and it never prints the credential
 - `serve-stop` stops serving the database showing, waits and prints how it ended
 - `scroll:<panel>` scrolls the tab showing until the panel is in view, for capturing panels below the fold, once the panels above it have their content; on the Operate tab the panels are `serve-panel`, `backup-panel` and `limits-panel`; any other name, or a tab with no panels to scroll to, is skipped with the list (issue #392)
 
