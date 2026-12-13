@@ -63,7 +63,10 @@ Each word has a line below, under its area; words the text describes together sh
 
 ## Explore
 
-None yet.
+- `lens:graph`, `lens:table`, `lens:map`, `lens:time`, `lens:vectors`, `lens:reader` show the Explore tab on that lens, once the data is checked; a lens the data does not support is skipped with the reason (issue #42)
+- `filter-label:<Label>` shows the Explore tab and sets the filter's label, as the label pill does, once the catalog lists it
+- `filter-text:<property>:<text>` keeps the nodes whose property contains the text, for checking the chips; it needs a label first
+- `show-cypher` shows the Explore tab, opens Show Cypher and prints `relatitor: start: show cypher: ` and the statement's first line with its number of parameters, or why there is none
 
 ## Operate
 

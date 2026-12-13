@@ -14,7 +14,8 @@
 //!
 //! The bar is controlled: it draws the tab its owner says is selected and reports
 //! a choice through `on_select`. Each tab is a tab stop; Enter or Space selects
-//! the focused tab.
+//! the focused tab. A tab can carry a tooltip, such as the reason a disabled
+//! lens is not offered.
 
 use std::rc::Rc;
 
@@ -26,6 +27,7 @@ use crate::typography::{BODY, SMALL};
 
 use super::button::HOVER_MIX;
 use super::interaction::{Interaction, Interactive, Look};
+use super::tooltip::Tooltip;
 
 /// Which row of tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,6 +99,7 @@ pub struct Tab {
     label: SharedString,
     icon: Option<Icon>,
     disabled: bool,
+    tooltip: Option<SharedString>,
     preview: Option<Interaction>,
 }
 
@@ -106,6 +109,7 @@ impl Tab {
             label: label.into(),
             icon: None,
             disabled: false,
+            tooltip: None,
             preview: None,
         }
     }
@@ -118,6 +122,12 @@ impl Tab {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Words shown on hover, also while the tab is disabled.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -211,6 +221,9 @@ impl RenderOnce for TabBar {
                     TabBarKind::Secondary => this.px(px(10.)).h(px(24.)).border_1().rounded(px(5.)),
                 })
                 .when_some(tab.icon, |this, each| this.child(icon(each).size(px(14.))))
+                .when_some(tab.tooltip, |this, text| {
+                    this.tooltip(Tooltip::text(text, None))
+                })
                 .child(tab.label);
             let element = mode.apply(
                 element,

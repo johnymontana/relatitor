@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::TypeProfile;
+use super::frame::ExploreFrame;
 use crate::engine::Engine;
 use crate::session::{Session, SessionError, SessionKind};
 
@@ -67,11 +68,14 @@ impl ProfileState {
     }
 }
 
-/// What the Explore tab keeps about one open database. Issue #42 adds each
-/// lens's state.
+/// What the Explore tab keeps about one open database: the type profile, and
+/// the frame (issue #42): the lens showing and the filter the lenses share.
+/// Each lens's own state comes with its issue.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExploreState {
     profile: ProfileState,
+    /// The lens showing and the shared filter. Dropped with the database.
+    pub frame: ExploreFrame,
 }
 
 impl ExploreState {

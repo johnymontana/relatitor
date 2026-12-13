@@ -24,12 +24,16 @@
 //! button does, then waits and prints what the copy found. `serve:` turns a
 //! surface of the Serve panel on, `serve-start` starts serving (only with
 //! secrets kept in memory) and waits until it answers, and `serve-stop` stops
-//! it. On macOS
+//! it. `lens:`, `filter-label:`, `filter-text:` and `show-cypher` drive the
+//! Explore tab's lens row and filter bar; `show-cypher` prints the statement's
+//! first line and how many parameters it has (issue #42). On macOS
 //! the window's number is printed first, for `screencapture -l`.
 
 use std::time::Duration;
 
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use relatitor_core::catalog::CatalogState;
+use relatitor_core::explore::frame::{Availability, availability_in, filter_error_words};
 use relatitor_core::graph::bridge::Layout;
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
@@ -632,6 +636,91 @@ async fn run_word(
             .await
             .into()
         }
+        StartWord::Lens(lens) => {
+            let lens = *lens;
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            // A lens is offered or not once the data is checked.
+            let checked = until(this, cx, |shell, _, _| {
+                shell.open_showing().is_none_or(|id| {
+                    availability_in(&shell.explore_lenses(id), lens) != Availability::Checking
+                })
+            })
+            .await;
+            if !checked {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if shell.select_lens(id, lens, cx) {
+                    Ok(())
+                } else {
+                    Err("the data does not support that lens")
+                }
+            })
+        }
+        StartWord::FilterLabel(label) => {
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            // The label is checked against the catalog.
+            let loaded = until(this, cx, |shell, _, _| {
+                shell.open_showing().is_none_or(|id| {
+                    shell.route.workspace().get(id).is_none_or(|db| {
+                        matches!(
+                            db.catalog(),
+                            CatalogState::Loaded(_) | CatalogState::Failed { .. }
+                        )
+                    })
+                })
+            })
+            .await;
+            if !loaded {
+                return Outcome::TimedOut;
+            }
+            update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                let known = shell.route.workspace().get(id).is_some_and(|db| {
+                    matches!(db.catalog(), CatalogState::Loaded(c) if c.label(label).is_some())
+                });
+                if !known {
+                    return Err("the database has no such label");
+                }
+                shell.set_explore_label(id, label, cx);
+                Ok(())
+            })
+        }
+        StartWord::FilterText { property, text } => update(this, cx, |shell, _, cx| {
+            let id = shell.open_showing().ok_or(NO_DATABASE)?;
+            shell.set_explore_text(id, property, text, cx)
+        }),
+        StartWord::ShowCypher => {
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            let mut words = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                words = Some(match shell.open_show_cypher(id, cx) {
+                    None => "no label is chosen".to_owned(),
+                    Some(Ok(compiled)) => format!(
+                        "{} ({} parameters)",
+                        compiled.statement.lines().next().unwrap_or_default(),
+                        compiled.params.len()
+                    ),
+                    Some(Err(err)) => filter_error_words(&err),
+                });
+                Ok(())
+            });
+            if let Some(words) = words {
+                eprintln!("relatitor: start: show cypher: {words}");
+            }
+            outcome
+        }
     }
 }
 
@@ -686,6 +775,27 @@ async fn serve_start(
         eprintln!("relatitor: start: serve: {words}");
     }
     settled.into()
+}
+
+/// Shows the Explore tab of the database showing, and waits until it has
+/// drawn once, so its state is there.
+async fn show_explore(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
+    let shown = update(this, cx, |shell, _, cx| {
+        shell.open_showing().ok_or(NO_DATABASE)?;
+        shell.route.select_tab(DatabaseTab::Explore);
+        cx.notify();
+        Ok(())
+    });
+    if !matches!(shown, Outcome::Done) {
+        return shown;
+    }
+    until(this, cx, |shell, _, _| {
+        shell
+            .open_showing()
+            .is_none_or(|id| shell.explore.get(id).is_some())
+    })
+    .await
+    .into()
 }
 
 /// Why a word that needs a database did nothing.

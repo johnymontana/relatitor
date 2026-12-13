@@ -59,6 +59,7 @@ pub use complete::{
     AcceptCompletion, COMPLETING_CONTEXT, CloseCompletion, CompletionNext, CompletionPrevious,
     ShowCompletions, preview_list,
 };
+pub use element::token_colour;
 
 use crate::icons::{Icon, icon};
 use crate::theme::ActiveTheme;

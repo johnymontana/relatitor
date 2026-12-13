@@ -13,11 +13,15 @@
 //!   and the store's checkpoint.
 //! - [`filter`]: the filter compiler (issue #41). It turns a filter and an
 //!   output into one read-only statement and its parameters.
+//! - [`frame`]: the Explore tab's frame (issue #42): which lenses the data
+//!   supports, the shared filter and its chips, and the statement "Show
+//!   Cypher" shows.
 //!
 //! Each lens's state comes later.
 
 pub mod document;
 pub mod filter;
+pub mod frame;
 pub mod profile;
 pub mod state;
 

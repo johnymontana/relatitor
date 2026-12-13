@@ -128,7 +128,16 @@ None yet. The Overview's Reload, `overview.reload`, runs Relate statements, so i
 
 ### Explore
 
-None yet.
+| Action id | Title | Shortcut |
+|---|---|---|
+| `explore.show_cypher` | Show the Explore filter as Cypher: the statement the filter compiler made for the lens showing, its parameters, Copy and Open in Query, which loads it into the Query tab and runs nothing (issue #42) | none |
+| `explore.clear_filter` | Remove every condition of the Explore filter; the label stays (issue #42) | none |
+| `explore.lens_graph` | Show the Graph lens of the Explore tab (issue #42) | none |
+| `explore.lens_table` | Show the Table lens of the Explore tab (issue #42) | none |
+| `explore.lens_map` | Show the Map lens, when the data has a point property (issue #42) | none |
+| `explore.lens_time` | Show the Time lens, when the data has a date property (issue #42) | none |
+| `explore.lens_vectors` | Show the Vectors lens, when the data has a vector property (issue #42) | none |
+| `explore.lens_reader` | Show the Reader lens, when the data has a document shape (issue #42) | none |
 
 ### Operate
 
