@@ -197,6 +197,7 @@ Nodes with a date, counted per day. ADR-0026.
 - Right panel: the date picker. A month grid where each day is shaded by how much data it holds. Day, Week, Month and Range modes. Under it, what the selected day holds.
 - A relationship property over time is drawn as a sparkline.
 - Selecting a day or dragging across several sets the date filter `>= $from AND < $to`.
+- Built so far (issue #43): the lens bar, the year heatmap with its legend and busiest day, bars for Week, Month and Year, hover, and click and drag selection. The heatmap's columns are weeks, with each month named above the column it starts in, as in the brief. A day of a zoned date-time is its day on its own clock; a selected day on a zoned property is filtered from midnight UTC to midnight UTC (provisional). The thin-period callout, the all-months chart, the counts by weekday and the sparkline are issue #45; the date picker is issue #44.
 
 ## K. Vectors lens
 

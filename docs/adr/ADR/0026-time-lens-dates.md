@@ -32,3 +32,4 @@ Relate can compare and group only real dates. Sample data held dates as text and
 
 - An inferred date can be viewed but cannot be filtered in the engine until it is converted.
 - Selecting days sets the same filter the Map lens shows as a brush.
+- 2026-12-13, the Time lens's year heatmap and grains are built (issue #43): counts per year and per day are grouped in Cypher by the filter compiler, and weeks and months are regrouped from the days in the core, so a week starts on the system's day and not on the ISO Monday that `date.truncate('week')` gives. On macOS the week start is read from the current calendar's `firstWeekday`; on Windows and Linux the lens starts weeks on Monday until how to read the setting there is decided. The day of a zoned date-time is its day on its own clock. Selecting days sets the shared date filter; text dates are not offered yet.

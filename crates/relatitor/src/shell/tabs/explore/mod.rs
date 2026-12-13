@@ -17,6 +17,7 @@
 //!   the result table, with typed cells (issue #337). Both share the filter
 //!   and the database's one selection, which the inspector shows. The other
 //!   lenses' bodies are an empty state naming the issue that builds them.
+//! - The Time lens's body is [`time`] (issue #43).
 //!
 //! Every lens follows one rule to know when to read: it keeps the statement
 //! it last ran and the session's snapshot time, and when the frame's filter
@@ -38,6 +39,7 @@ mod graph;
 mod lens_row;
 mod state;
 mod table;
+mod time;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*};
 use relatitor_core::catalog::CatalogState;
@@ -200,6 +202,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     let body = match frame.lens {
         Lens::Graph => graph::render(shell, id, window, cx),
         Lens::Table => table::render(shell, id, window, cx),
+        Lens::Time => time::render(shell, id, window, cx),
         lens => lens_placeholder(lens),
     };
 

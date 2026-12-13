@@ -81,6 +81,8 @@ pub struct ExploreTab {
     checked_at: Option<Instant>,
     /// A checkpoint read is in flight.
     checking: bool,
+    /// The Time lens: its property, year, grain and counts.
+    pub(super) time: super::time::TimeLens,
     /// The saved lens has been shown, or passed over as not offered.
     pub(super) restored: bool,
     pub(super) popover: Option<ExplorePopover>,
@@ -125,6 +127,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             checked_for: None,
             checked_at: None,
             checking: false,
+            time: super::time::TimeLens::new(id, cx),
             restored: false,
             popover: None,
             graph: super::graph::GraphLens::new(id, cx),
