@@ -128,7 +128,7 @@ To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `
 ## Not yet done
 
 - Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
-- Units for the scale bar: it is metric only for now (provisional).
+- Units for the scale bar: it is metric only for now. The owner decided on 13 Dec 2026 that it should follow the system's units (issue #324, item 30); that is not built yet (issue #393).
 - Where the unrepaired intersections after simplifying lie (463 in tier A, 9,909 in tier B): line layers such as roads and rivers cross by nature, but a crossing in a polygon ring could affect shading.
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.

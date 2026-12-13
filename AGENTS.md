@@ -8,9 +8,106 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 One database, read-only is built, and is verified on macOS only; what is left of it needs the owner at the Mac: #119 (the rest of the hands-on input pass) and #154 (the self-test's exit 12 with the screen really locked). M2 Lenses and operate is in progress, in the GitHub milestone M2. The Windows graph host is in M2 (#37, ADR-0050); the rest of the Windows work, packaging included, is in the Windows milestone. The build plan is in GitHub milestones M0 to M6, the Windows milestone, and their issues. `docs/architecture.md`, "What exists", says which parts are built, area by area.
+The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 One database, read-only is built, and is verified on macOS only; what is left of it needs the owner at the Mac: #119 (the rest of the hands-on input pass) and #154 (the self-test's exit 12 with the screen really locked). M2 Lenses and operate is in progress, in the GitHub milestone M2. Feature work was paused on 13 Dec 2026 for the owner's testing and a design review. Version 0.1.0 is an alpha for macOS on Apple silicon; `docs/release.md` says how it is built and released. The Windows graph host is in M2 (#37, ADR-0050); the rest of the Windows work, packaging included, is in the Windows milestone. The build plan is in GitHub milestones M0 to M6, the Windows milestone, and their issues. `docs/architecture.md`, "What exists", says which parts are built, area by area.
 
-What the app does today: it opens the shell with a status bar along the bottom with the engine version (ADR-0049); the tabs not built yet (Ask, Ontology) and fleet home show empty states that name the milestone each arrives in. Settings live in a Relate store, `settings.rl` (ADR-0051). Vector pictures exist and are shown in the gallery. The Overview tab shows headline counts and the catalog (issue #18). The Schema tab lists every property of each label and relationship type and profiles one on request (issue #20). The Query tab has the Cypher editor (issue #21) with completion from the schema (issue #22), and runs, explains and profiles statements under visible guardrails, with a Params panel (issue #23); its namespace pill lists the store's namespaces and holds a read-only viewer of the engine settings (issue #35); its results show in the Graph, Table, Plan and Raw views (issues #24, #25, #27, #28). It keeps a history per database in the settings store, listed in the Query sidebar with search and Clear, and a result can be pinned into a tab of its own (issue #29); parameter values are kept in the history only with the Settings switch, off by default. It opens a Relate database read-only, as a snapshot, by the open dialog (⌘O, or the Open… button on the home screen), by dropping a folder or a `.rl` file on the window, from a path on the command line, and from the recents on the home screen (issue #17). Recents are kept in the settings store; those whose path is gone are dropped when the list loads. A directory store can switch to following its writer live from the mode pill. ⌘K (Ctrl+K on Windows and Linux) opens the command palette under the title-bar search field: every registered action, the open databases, the recents, and the labels and saved queries of the database showing; Settings ends with the keyboard shortcuts, drawn from the action registry (issue #36). The inspector's Find similar lists a node's nearest neighbours through a vector index on its label, with Stop, a warning for an all-zero or sparse vector, Show as graph, Select all, Compare and the statement that ran (issue #52). Several databases can be open at once, each with its own tab, selection and graph surface (issue #130). The database name in the header opens a menu to switch between them or close one (issue #166). A debug build can also open stores, run statements and put the window into other states from `RELATITOR_SHELL_START` (see the table below and `docs/start-words.md`). The Query tab no longer shows a sample graph unless that variable asks for it. The graph surface is hosted on macOS, and on Windows in a WebView2 child window that is built and tested in CI but has never been run (issue #37). Linux builds and passes the tests in CI and draws a labelled placeholder where the graph goes. The app has not been run on Windows or Linux. The Operate tab backs up the database showing to a new path, as a directory or a `.rl` file, keeping its snapshot format or converting it to Parquet, JSON or Markdown, with the embedded engine's clone; it shows the equivalent `relate clone` command and the time passed, checks the counts of the copy against the source, and never overwrites an existing path (issue #56). Its Serve panel, first on the tab, serves the database showing over Bolt, HTTP and MCP with the installed `relate serve`, on 127.0.0.1 only, read-only by default or read-write after a confirmation (the app then follows the store live and the header says it is served read-write), with a credential the app makes and keeps in the system keychain and gives the child only in its environment; it shows the command, the status and the log, offers snippets to copy, and stops every child on Stop, on closing the database and on quit (issue #332). The Query sidebar's Library keeps saved queries for every database: a saved statement is copied or moved into it, a library query is copied into a database, imported from or exported to versioned JSON, or exported as Cypher, and it runs on the database showing only after an `EXPLAIN` check, whose warnings, or safe mode's refusal, wait for Run anyway (issue #54). The Operate tab's Limits and durability panel shows the engine settings read-only: the checkpoint and format settings, the preview features that are on, and every setting from `SHOW SETTINGS` in the same searchable viewer as the namespace popover (issue #232). The map element draws the Natural Earth basemap from tiers embedded in the app: land, lakes, rivers, borders, roads and labels by zoom, with a scale bar and the credit, shown in the gallery's `map` section and under the Map lens (issue #333). The Explore tab has its frame (issue #42): a row of lenses, Graph, Table, Map, Time, Vectors and Reader, each offered only when the type profile finds what it needs and otherwise drawn disabled with the reason on hover, and a shared filter bar with a label pill, removable chips and Show Cypher, which shows the statement the filter compiler made, with Copy and Open in Query; a lens not built yet shows an empty state naming the issue that builds it. Typing two or more characters into the command palette also searches the nodes of the database showing (issue #53): a Nodes group lists hits by label with a snippet, and a score when they come from a fulltext index; a store with no fulltext index says so and falls back to a bounded, slower `CONTAINS` search on name-like properties; choosing a hit selects the node, and a row under each label pins the search as the Explore tab's text filter. Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (issue #165). The Explore tab's Graph lens draws a bounded sample of the chosen label's nodes on the database's graph surface, and its Table lens pages through them in the result table; both honour the shared filter and share one selection with the inspector (issue #337). The Time lens counts a label's nodes per day of a date property and draws a year heatmap with weekday rows in the system's week order, or bars per week, month or year; clicking a day or dragging across several sets the shared date filter (issue #43). The Map lens draws the filter's label's WGS-84 points on the basemap as dots sized by degree or a numeric property, at most 5,000 with the cap stated in words, fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (issue #49). The inspector's Open in Query, beside Copy Cypher, loads a statement that matches the selected node or relationship into the Query tab with its id as the `$id` parameter in the Params panel (issue #243). A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (issue #315). Choosing a node hit in the command palette opens it on the Explore tab's Graph lens, selected and in the inspector: the filter's label becomes the hit's label, and the node is added to the sample when the sample does not hold it (issue #420, provisional). The Time lens says when a period is thin compared with its neighbours, with a button to show it, and draws every month of the whole range and the counts by weekday of the year in view (issue #45). The date picker is a month grid shaded by the Time lens's day counts, with Day, Week, Month and Range modes and full keyboard use, shown as the filter bar's date control on every lens, as the Time lens's right panel and in the gallery's `date-picker` section; the half-open range it chooses is the shared date filter, so the same chip shows on every lens, and under the grid it shows the range's count and its top values by a property (issue #44). On the Time lens, Show Cypher shows the statement the lens runs, the day or year counts, and Open in Query runs it (issue #410). The Map lens searches by area (issue #50): its Box and Circle tools draw a box or a circle, moved and resized by handles, that becomes the shared filter's area, compiled to `point.withinBBox` or `point.distance` (a box across the antimeridian is split in two), and the side panel shows the count in the area, the time and which predicate ran. The Map lens's Lines pill draws relationships between places as curved lines for a path the user picks from the schema (direct, or through up to two other labels), one line per pair of places, each bending to the right of its direction, its width following how many paths join the pair, at most 500 pairs with the cap stated; hover names both places and the count, and a click lists the paths behind a line (issue #51). About, at the end of Settings, shows a Build row with the commit the binary was built from, `-dirty` when tracked files had changes and `unknown` when built without git (issue #461).␞ The notices the app prints to standard error, and any panic, are also kept in `relatitor.log` in the settings folder of the run, rotated to `relatitor.log.1` past 1 MiB at start, and About shows its path with a Copy button (issue #462). The Params panel has a Time kind for a time of day, zoned with an offset or local without (issue #351). With a label or relationship type selected, the inspector's Show on schema graph shows the Overview with it selected on the schema graph, and Open in Schema shows the Schema tab filtered to it (issue #252). The filter bar's Add control adds a text, an equals, a date or an area condition, each shown as a removable chip: Text and Equals pick a property of the label and take a value, Equals lists the 20 commonest values, Date opens the date picker and Area the Map lens's Box and Circle tools; a text match uses a fulltext index when one covers the property, else contains, ignoring case, provisionally (issue #396). The Time lens also reads dates stored as text and integer years for viewing (issue #336): it marks them "Inferred", lists the values it could not read with a count and samples, says they cannot be filtered in the engine until converted in edit mode (M4), and does not let days be selected on them; under its right panel a sparkline draws a relationship property over time, such as a city's roads' `km` by `opened`, for the selected node. The app finds the installed `relate` CLI on `PATH`, then in the usual install folders (`~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `%LOCALAPPDATA%\Programs\relate` on Windows, a provisional order), so the Serve panel works in an app opened from Finder, and the panel's command shows the full path of the CLI found (issue #460).
+### What the app does today
+
+One short entry per feature, by area, with its issue. `docs/design/screens.md` has the details of each screen. "Decided" marks a choice the owner settled on 13 Dec 2026 (the "Owner decisions, 2026-12-13" comment on #324).
+
+**Shell and windows**
+
+- One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
+- The tabs not built yet (Ask, Ontology), the Ask panel and fleet home show empty states that name the milestone each arrives in.
+- Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
+- Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
+- A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (#315). A layout switch or Re-run layout fits again (#314).
+- Dark and light themes, following the system or pinned in Settings; `--theme` pins one for a run.
+- A popover that took the focus gives it back when it closes (#185).
+
+**Opening databases**
+
+- A Relate database opens read-only, as a snapshot: by the open dialog (⌘O, or the Open… button on the home screen), by dropping a folder or a `.rl` file on the window, from a path on the command line, and from the recents on the home screen (#17).
+- Recents are kept in the settings store; those whose path is gone are dropped when the list loads.
+- A directory store can switch to following its writer live from the mode pill (`Read-only · snapshot`, `Read-only · live`).
+- A store locked by a writer names the lock and offers Retry; a store in a newer format names both versions; a path with no store, or a file that is not a store, says so (#282).
+
+**Overview**
+
+- Headline counts, size on disk, labels and relationship types with counts, indexes by kind, constraints, and findings, each finding with Open in Query for its evidence (#18). Reload reads it all again.
+- The schema graph draws labels as nodes and relationship types as arrows, in the labels' colours; a click shows the label or type in the inspector (#19).
+
+**Schema**
+
+- The Schema tab lists every property of each label and relationship type, with its types and marks, and profiles one on request (#20).
+- After a profile, Open in Query loads its statement and parameters into the Query tab and runs nothing (#231). Zoned date-times in a profile show on the device's clock (#294). Profiles use the timeout of the default guardrails (#350, decided).
+
+**Query**
+
+- The Cypher editor: highlighting, line numbers, bracket matching, find, undo, and the engine's syntax error underlined (#21), with completion from the schema, the functions, the procedures and the parameters (#22).
+- Run, Explain and Profile under visible guardrails: a statement timeout that is always on, safe mode, a row limit that is a display limit, and the namespace (#23, ADR-0048). A guardrail pill changed for a database is kept for that database, each pill on its own (#276, #321).
+- The Params panel takes String, Integer, Float, Boolean, Date, Datetime, Time, Duration, Null and JSON values (#23, #193). Datetime text with no offset is a local date-time (#346, decided). Time takes a time of day, zoned with an offset or local without, in one kind (#351, decided).
+- The namespace pill lists the store's namespaces and holds a read-only viewer of the engine settings (#35). The `SHOW` actions load their statement and run it.
+- Results show in the Graph, Table, Plan and Raw views (#24, #25, #27, #28). A zoned date-time shows on the device's clock, with the stored value on hover (#278).
+- The Graph view has a legend and tools: zoom, fit, pan or select, search by caption, Expand, Remove from view, Force or Hierarchy, Re-run layout and Reset view (#24, #33). Hidden labels stay hidden across results (#281).
+- Label colours come from eight slots saved per database, and the Style panel sets captions, sizes, widths and colour by a property (#30, ADR-0017).
+- The Table view sorts, resizes columns, copies, and exports CSV and JSON (#25).
+- The selection is cleared when a different result arrives, unless the element is in the new result; a failed statement keeps it (#320, #327, decided).
+- History per database in the settings store, listed in the Query sidebar with search and Clear; a result can be pinned into a tab of its own (#29). Parameter values are kept in the history only with the Settings switch "Keep parameter values in history", off by default.
+- The Query sidebar lists the labels and relationship types with counts (a click runs a bounded sample, Option-click inserts the name) and the saved queries (#34). Save has a Keep parameter values switch, which opens as it was at the last save (#273, #322).
+- The Library keeps saved queries for every database: a saved statement is copied or moved into it, a library query is copied into a database, imported from or exported to versioned JSON, or exported as Cypher, and it runs on the database showing only after an `EXPLAIN` check, whose warnings, or safe mode's refusal, wait for Run anyway (#54; the check and the import limits decided, #387). A row's other actions are in its More menu (#385).
+
+**Inspector**
+
+- The inspector shows what is selected: a node with its properties as typed values, vector pictures, and its relationships by type and direction, neighbours 50 at a time; a relationship with its two ends; a label or type with its count, properties, indexes and constraints; several elements as a list (#31, #32, #409).
+- Copy value, Copy as JSON and Copy Cypher (#277, #242). Open in Query, beside Copy Cypher, loads a statement that matches the selected node or relationship into the Query tab with its id as the `$id` parameter in the Params panel (#243).
+- Expand neighbours, and each group's Expand, add to the Query graph (#33).
+- With a label or relationship type selected, Show on schema graph shows the Overview with it selected on the schema graph, and Open in Schema shows the Schema tab filtered to it (#252).
+- On a store followed live, the inspector reads the element shown again every 2 s, as one consistent state, and marks the neighbour groups that changed (#248, #271, #308, #309).
+- Find similar lists a node's nearest neighbours through a vector index on its label, with Stop, a warning for an all-zero or sparse vector, Show as graph, Select all, Compare and the statement that ran (#52).
+
+**Explore**
+
+- The frame (#42): a row of lenses, Graph, Table, Map, Time, Vectors and Reader, each offered only when the type profile (#40) finds what it needs, and otherwise drawn disabled with the reason on hover. A shared filter bar has the label pill, the date control, the Add control, removable chips, Clear and Show Cypher, which shows the statement the lens showing runs, with Copy and Open in Query. The lens picked is remembered per database.
+- The Explore actions work from the command palette wherever the focus is (#395).
+- The Add control adds a text, an equals, a date or an area condition, each a removable chip: Text and Equals pick a property of the label and take a value, Equals lists the 20 commonest values, Date opens the date picker and Area the Map lens's Box and Circle tools; a text match uses a fulltext index when one covers the property, else contains, ignoring case (#396, decided).
+- The Graph lens draws a bounded sample of the chosen label's nodes, at most 1,000 (decided), on the database's graph surface, and the Table lens pages through them in the result table; both honour the shared filter and share one selection with the inspector (#337).
+- The Time lens counts a label's nodes per day of a date property and draws a year heatmap with weekday rows, or bars per week, month or year; clicking a day or dragging across several sets the shared date filter (#43). The weekday rows start on the system's first day of the week on macOS and on Monday on Windows and Linux; following the system on every platform is decided and not built (#412). A selected day on a zoned date-time is filtered from midnight to midnight UTC; filtering on the value's own day is decided and not built (#411).
+- The Time lens says when a period is thin compared with its neighbours, with a button to show it, and draws every month of the whole range and the counts by weekday of the year in view (#45). Show Cypher shows the statement the lens runs, the day or year counts, and Open in Query runs it (#410).
+- The Time lens also reads dates stored as text (ISO forms) and integer years, for viewing only (#336, decided): it marks them "Inferred", lists the values it could not read, says they cannot be filtered in the engine until edit mode converts them (M4), and lets no day be selected on them. Under its right panel a sparkline draws a relationship property over time for the selected node; a picker for its series comes later (#457).
+- The date picker is a month grid shaded by the Time lens's day counts, with Day, Week, Month and Range modes and full keyboard use, shown as the filter bar's date control on every lens, as the Time lens's right panel and in the gallery's `date-picker` section; the half-open range it chooses is the shared date filter, so the same chip shows on every lens, and under the grid it shows the range's count and its top values by a property (#44).
+- The Map lens draws the filter's label's WGS-84 points on the basemap as dots in the label's colour, sized by degree or a numeric property, at most 5,000 with the cap stated in words; it fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (#49).
+- The map draws the Natural Earth basemap from tiers embedded in the app: land, lakes, rivers, borders, roads and labels by zoom, the labels on a halo, with a metric scale bar and the credit; the gallery's `map` section shows it too (#333, #394). A scale bar in the system's units is decided and not built (#393).
+- The Map lens searches by area (#50): its Box and Circle tools draw a box or a circle, moved and resized by handles, that becomes the shared filter's area, compiled to `point.withinBBox` or `point.distance` (a box across the antimeridian is split in two), and the side panel shows the count in the area, the time and which predicate ran.
+- The Map lens's Lines pill draws relationships between places as curved lines for a path the user picks from the schema (direct, or through up to two other labels), one line per pair of places, each bending to the right of its direction, its width following how many paths join the pair, at most 500 pairs with the cap stated; hover names both places and the count, and a click lists the paths behind a line (#51). Dots in the label's own colour, and lines and their ends in the first and second colours, are decided (ADR-0024).
+- The Vectors and Reader lenses are not built: each shows an empty state naming its issue (#92, #94).
+
+**Search and the command palette**
+
+- ⌘K (Ctrl+K on Windows and Linux) opens the command palette under the title-bar search field: every registered action, the open databases, the recents, and the labels and saved queries of the database showing (#36).
+- Typing two or more characters also searches the nodes of the database showing (#53): a Nodes group lists hits by label with a snippet, and a score when they come from a fulltext index; a store with no fulltext index says so and falls back to a bounded, slower `CONTAINS` search on name-like properties. A row under each label pins the search as the Explore tab's text filter.
+- Choosing a node hit opens it on the Explore tab's Graph lens, selected and in the inspector: the filter's label becomes the hit's label, the node is added to the sample when the sample does not hold it, and it is centred at zoom 1 (#420, #436, decided). Choosing another label drops it again (#437).
+
+**Operate**
+
+- The Serve panel, first on the tab, serves the database showing over Bolt, HTTP and MCP with the installed `relate serve`, on 127.0.0.1 only, read-only by default or read-write after a confirmation (the app then follows the store live and the header says "Served read-write"), with a credential the app makes and keeps in the system keychain and gives the child only in its environment; it shows the command, the status and the log, offers snippets to copy, and stops every child on Stop, on closing the database and on quit (#332). Every child also ends when the app dies, a crash included (#358, #375).
+- The app finds the installed `relate` CLI on `PATH`, then in the usual install folders (`~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `%LOCALAPPDATA%\Programs\relate` on Windows, a provisional order), so the Serve panel works in an app opened from Finder, and the panel's command shows the full path of the CLI found (#460).
+- Back up and convert copies the database showing to a new path, as a directory or a `.rl` file, keeping its snapshot format or converting it to Parquet, JSON or Markdown, with the embedded engine's clone; it shows the equivalent `relate clone` command and the time passed, checks the counts of the copy against the source, and never overwrites an existing path (#56).
+- The Limits and durability panel shows the engine settings read-only: the checkpoint and format settings, the preview features that are on, and every setting from `SHOW SETTINGS` in the same searchable viewer as the namespace popover (#232).
+
+**Settings and diagnostics**
+
+- Everything the app keeps about itself is in one Relate store, `settings.rl` (ADR-0051). The settings page has the theme and the history switch, then the keyboard shortcuts, drawn from the action registry (#36), then About.
+- About, at the end of Settings and from the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
+- The notices the app prints to standard error, and any panic, are also kept in `relatitor.log` in the settings folder of the run, rotated to `relatitor.log.1` past 1 MiB at start (#462).
+- The gallery (`--gallery`) shows every colour token and component, the typed values, the vector pictures (#32), the editor, the map and the date picker.
+- A debug build can open stores, run statements and put the window into other states from `RELATITOR_SHELL_START` (see the table below and `docs/start-words.md`). The Query tab shows a sample graph only when that variable asks for it.
+
+**Platforms**
+
+- macOS: built and run, with the graph surface in a WKWebView. Verified on macOS only.
+- Windows: builds and passes the tests in CI, with the graph surface in a WebView2 child window; never run (#37).
+- Linux: builds and passes the tests in CI, and draws a labelled placeholder where the graph goes; never run.
+- Web: not started (M6).
 
 Work left open by M0 is in issues #119 (what is left of the hands-on input pass on macOS) and #120 (copy, paste and undo in in-page text fields). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
 
@@ -46,33 +143,62 @@ assets/
   icons/                  the icon set: stroke SVGs on a 24 px grid, drawn in the text colour
 crates/
   relatitor/              the GPUI app (binary)
-    src/shell/            the main window's frame: title bar, rail, header, tabs, panels
-    src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, the map element, the date picker)
-    src/graph/            the graph surface: web view host, bridge, keys, self-test, key probe
+    build.rs, build/      embeds the web bundle, reads the NVL version and the build's commit (build/commit.rs)
+    src/main.rs           arguments and the main window, the gallery or a debug mode
+    src/window.rs         the main window
+    src/shell/            the main window's frame and its tabs:
+      chrome.rs, pages.rs, panel.rs     title bar, rail, header, side panels, the settings page
+      home.rs, open.rs                  the home screen, and opening stores (dialog, drop, command line, recents)
+      database_menu.rs                  the menu of open databases
+      registry.rs, shortcuts.rs         the action registry, and the shortcuts section of Settings
+      palette/                          the command palette and its Nodes search
+      surfaces.rs                       one graph surface per open database
+      status_bar.rs, about.rs           the status bar, and the About section
+      start.rs                          runs the RELATITOR_SHELL_START words (debug builds)
+      style.rs                          label colours and graph style per database
+      inspector/                        the inspector, with Find similar (similar/)
+      tabs/overview/, tabs/schema/      the Overview and Schema tabs
+      tabs/query/                       the Query tab: toolbar, editor, params, namespace, sidebar (library, row menu), history and pins, views (graph, table, plan, raw)
+      tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
+      tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
+      tabs/ask.rs, tabs/ontology.rs     the empty states of tabs not built yet
+    src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
+    src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
-    src/gallery.rs        the theme and component gallery (--gallery)
+    src/typography.rs, typography/, icons.rs, assets.rs   fonts, text styles, icons and embedded assets
+    src/query_runner.rs, query_runner/   one pending statement polled as a GPUI task
+    src/device_zone.rs    the device's time zone, read once at start
+    src/build_info.rs     the app's version and the commit it was built from
+    src/gallery.rs, gallery/   the theme and component gallery (--gallery) and its sections
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
     src/log_file.rs       the log file in the settings folder: notices and panics
     src/services.rs       the secret store and the relate CLI check, as globals of the main window (RELATITOR_SECRETS)
     examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
-    tests/                bridge schema, colour literals, graph self-test (ignored by default)
+    tests/                bridge schema, colour literals, guarded run options, and runs of the app binary: the settings folder and the graph self-test (ignored by default)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
     src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
-    src/cli/                 the installed relate CLI as a subprocess: find it, check its version, run it, supervise long-running children (ADR-0046, ADR-0053)
-    src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions
     src/session.rs, session/ open a store, run and explain statements on a session thread
-    src/result.rs, result/   the typed result model: values, result sets, plans, notifications
+    src/result.rs, result/   the typed result model: values, result sets, plans, notifications, table sort and export
+    src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
+    src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
+    src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
+    src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
+    src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages
+    src/vectors.rs           numbers for the vector pictures
+    src/geo.rs               the land mask for point locators
+    src/about.rs             names, versions and credits for About
     src/settings/            the settings store (settings.rl, its graph model, migrations, writer thread), and the keychain for secrets
-    src/graph/               the graph model Rust owns, and the bridge messages
-    src/operate/             the Operate panels without UI: back up and convert on the engine's clone
-    src/serve.rs, serve/     serving a database with relate serve: the plan and its checks, the command with the credential in RELATE_AUTH, the credential, ports, readiness, snippets (#332)
-    src/shell.rs, shell/     the shell's route and layout, and the command palette's ranking, without UI
+    src/shell.rs, shell/     the shell's route, workspace and layout, the command palette's ranking, the start words' parser, without UI
     src/search.rs, search/   node search for the command palette: fulltext indexes, or a bounded CONTAINS fallback
-    src/explore/             the Explore type profiler and its cache per database (#40), the filter compiler (#41), and the date picker's grid and ranges (#44)
-    src/basemap/             the basemap tier reader (RBT1, ADR-0055), and the Web Mercator projection and viewport (#48)
-    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/)
+    src/explore/             the Explore lenses without UI: the type profiler and its cache (#40), the filter compiler and conditions (#41, #396), the frame (#42), the Graph and Table reads (#337), the Time lens (#43, #45, #336), the date picker's grid and ranges (#44), the Map lens's places, areas and lines (#49, #50, #51)
+    src/basemap/             the basemap without UI: the RBT1 tier reader (#357, ADR-0055), the Web Mercator projection and viewport (#48), and tiers by zoom, culling, simplifying, borders, labels and the scale bar (#333)
+    src/cli/                 the installed relate CLI as a subprocess: find it (PATH, then install folders), check its version, run it, supervise long-running children, end them when the app dies (guard/) (ADR-0046, ADR-0053)
+    src/serve.rs, serve/     serving a database with relate serve: the plan and its checks, the command with the credential in RELATE_AUTH, the credential, ports, readiness, snippets (#332)
+    src/operate/             the Operate panels without UI: back up and convert on the engine's clone
+    examples/build_fixtures.rs  builds fixtures/out with the embedded engine
+    tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, one file per feature (catalog, query, inspector, explore lenses, map, time, search, serve, clone, …), the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/) and every committed tier
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
@@ -194,6 +320,8 @@ Environment variables:
 | `RELATITOR_REQUIRE_RELATE_CLI=1` | A missing `relate` CLI fails the checks that compare with the CLI instead of skipping them |
 | `RELATITOR_SETTINGS_DIR=/tmp/rt-settings` | Keeps settings in this folder for the run, as `--settings-dir` does; the flag wins when both are given. An empty value is ignored |
 | `RELATITOR_SECRETS=memory` | Debug builds only. Keeps secrets, such as the Serve panel's credential, in memory for the run instead of the system keychain, so checks by hand and agent runs never touch the real keychain. The start word `serve-start` runs only with it. Release builds ignore it |
+
+Two more variables are set by `crates/relatitor/build.rs` for the compiler and are not for the user to set: `RELATITOR_BUILD_COMMIT` (the commit About's Build row shows) and `RELATITOR_NVL_VERSION`.
 
 The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS and Windows. The bundle, `dist/` and `node_modules/` are never committed. On macOS and Windows, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Linux does not host the graph surface yet: it builds a labelled placeholder and needs no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
 

@@ -1,6 +1,6 @@
 # Releasing Relatitor
 
-How the macOS app bundle is built, signed and released (issues #38, #272). Windows packaging is issue #135 (M2). There are no Linux packages yet.
+How the macOS app bundle is built, signed and released (issues #38, #272). Windows packaging is issue #135, in the Windows milestone. There are no Linux packages yet.
 
 ## What a build is
 

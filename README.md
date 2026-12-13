@@ -1,50 +1,61 @@
 # Relatitor
 
-A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and edit it, or step back and manage every Relate database on your device.
+A workbench for [Relate](https://relatedb.ai), the embedded graph database. Open one database to explore, query and, later, edit it, or step back and manage every Relate database on your device. It is written in Rust with GPUI and targets macOS, Windows, Linux and the web.
 
-**Status: M0 Foundations and M1 are built; M2 is in progress.** M1, verified on macOS only, built the Overview and Schema tabs, the inspector and the Query tab, with its Cypher editor, completion, guardrails, parameters and the Graph, Table, Plan and Raw result views. In M0, the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping are in. The build plan is in GitHub milestones M0 to M6. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
+Relatitor opens databases read-only until you choose to edit, and edit mode is not built yet. The one way it lets anything write is serving a database read-write, after a confirmation, for the clients of that server.
 
-## What works today
+## Status
 
-- The app opens its main window: title bar, rail, database header, tabs, side panels and a status bar with the engine version. The Overview, Query and Schema tabs work; the tabs not built yet (Explore, Ask, Ontology, Operate) and fleet home show an empty state that names the milestone they arrive in.
-- It opens a Relate database read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line (`relatitor PATH`), or from the recents on the home screen. The mode pill shows `Read-only · snapshot`; a directory store can switch to `Read-only · live` to follow its writer. Several databases can be open at once, each with its own tabs and graph surface. The core crate opens a store read-only and runs parameterized Cypher with timeouts, row limits and safe mode, and its tests do.
-- Settings ends with an About section: the app, engine and NVL versions, and the credits. The app menu's About Relatitor shows it.
-- Dark and light themes, following the system or pinned in Settings. Window position and panel sizes are kept between runs.
-- A gallery of every colour token and component, and debug modes that check the graph surface: see [`AGENTS.md`](AGENTS.md), "Commands".
+**Version 0.1.0, an alpha for macOS on Apple silicon.** The app is verified on macOS only. Windows and Linux build and pass the tests in CI, and the app has never been run on them. The web build is not started.
 
-## Platforms
+M0 Foundations and M1 One database, read-only are built. M2 Lenses and operate is in progress; feature work is paused while the owner tests the alpha and reviews the design. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
 
-| Platform | State |
-|---|---|
-| macOS | Builds, runs and hosts the graph surface. Checked by the self-test and probes, which use events made inside the app, and by a first pass with keys and pointer events from outside it. What that pass could not check is in issue #119 |
-| Windows | Builds and passes the tests in CI, with the graph surface in a WebView2 child window. Never run |
-| Linux | Builds and passes the tests in CI. Draws a labelled placeholder where the graph goes. Never run |
-| Web | Not started (M6) |
+## What it does today
 
-## Build and run
+- **Shell.** One window with a title bar, rail, database header, tabs, side panels and a status bar with the engine version. Several databases open at once, each with its own tabs and graph surface. Dark and light themes. Window position and panel sizes are kept between runs.
+- **Opening.** A Relate database opens read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line, or from the recents on the home screen. A directory store can follow its writer live instead.
+- **Overview.** Headline counts, labels and relationship types with counts, indexes, constraints, findings with the query that shows their evidence, and a graph of the schema.
+- **Schema.** Every property of every label and relationship type, with a profile of any one on request.
+- **Query.** A Cypher editor with highlighting and completion from the schema. Run, Explain and Profile under visible guardrails: a timeout that is always on, safe mode and a row limit. Parameters by type. Results as a graph, a table, a plan or raw JSON. History per database, pinned results, saved queries, and a library of queries shared by every database.
+- **Inspector.** The selected node, relationship, label or type, with typed values, vector pictures, neighbours, copy actions, and Find similar through a vector index.
+- **Explore.** A row of lenses over one shared filter (a label, text and equals conditions, a date range, an area). The Graph and Table lenses show a label's nodes. The Time lens draws a year heatmap, months, weekdays and thin periods, with a date picker shaded by the data. The Map lens draws points on a built-in Natural Earth basemap, searches by box or circle, and draws lines between places. Show Cypher shows the statement each lens runs.
+- **Search.** ⌘K opens a command palette of every action, database, recent, label and saved query, and searches the nodes of the database showing.
+- **Operate.** Serve the database over Bolt, HTTP and MCP on 127.0.0.1 with the installed `relate` CLI. Back up and convert to a new path, directory or `.rl` file, in Parquet, JSON or Markdown. The engine settings, read-only.
+- **Settings and diagnostics.** About shows the app, engine and NVL versions and the commit a build came from. Notices and panics are kept in a log file in the settings folder.
+
+[`AGENTS.md`](AGENTS.md), "What the app does today", has the full list with issue numbers.
+
+## Getting a build
+
+Alpha builds of the macOS app bundle are made by the release workflow; [`docs/release.md`](docs/release.md) says how they are made and how to open one on another Mac. You can also build the bundle yourself with `scripts/package-macos.sh`, or run the app from source as below.
+
+The Serve panel needs the `relate` CLI, version 1.6.0, installed. Nothing else needs it.
+
+## Build and run from source
 
 You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on macOS and Windows Node and npm for the graph surface page. From the repository root:
 
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)  # macOS and Windows: the graph surface page
 cargo run -p relatitor                                 # open the app
+cargo run -p relatitor -- PATH                         # open the store at PATH (a folder or a .rl file)
+cargo run -p relatitor -- --settings-dir /tmp/rt-try   # try it without touching your own settings
 cargo test --workspace                                 # run the tests
 ```
 
-On macOS, `scripts/package-macos.sh` builds `dist/Relatitor.app` and a zip of it; [`docs/release.md`](docs/release.md) covers signing and releases.
+The app keeps its settings in `settings.rl` in the platform config folder (`~/Library/Application Support/Relatitor/` on macOS). `--settings-dir` puts them, and the log, in another folder for one run.
 
 [`AGENTS.md`](AGENTS.md) lists every command, the debug modes and what each needs.
 
 ## What it will do
 
-- **Query.** Write Cypher with completion from the schema. Read results as a graph, a table, a plan or raw JSON. Timeouts, row limits and safe mode are on by default.
-- **See data by its type.** Points on a map with a bundled basemap, dates on a calendar, embeddings as pictures and as a scatter plot, source documents beside what was extracted from them.
 - **Ask.** Plain-language questions become Cypher that is planned with `EXPLAIN` and repaired before it runs. Bring your own Anthropic or OpenAI key.
 - **Model.** View and edit the ontology as a graph and as its document.
 - **Edit.** Staged changes, reviewed as Cypher, committed in one transaction.
 - **Manage a fleet.** Find, compare, query across, back up and serve many databases.
-
-Relatitor opens databases read-only until you choose to edit. It is written in Rust with GPUI and targets macOS, Windows, Linux and the web.
+- **Import and sync.** CSV and Parquet import, and pull from and push to Neo4j.
+- **More lenses.** Embeddings as a scatter plot (Vectors), source documents beside what was extracted from them (Reader), polygon search and shading by region on the map.
+- **The web.** The app in a browser, with Relate compiled to WebAssembly.
 
 ## Build plan
 
@@ -67,10 +78,11 @@ See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository, for coding agents and people |
 | [`docs/architecture.md`](docs/architecture.md) | Crates, layers, the graph bridge, the Ask loop |
 | [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |
+| [`docs/release.md`](docs/release.md) | How the macOS bundle is built and released, and how to test an alpha |
 | [`docs/design/`](docs/design/README.md) | Screens, colour tokens, basemap, user stories, CLI mapping |
 | [`design/relatitor-design-brief/`](design/relatitor-design-brief/index.html) | The illustrated design brief: one HTML page with mockups of every screen in both themes. Download it and open it in a browser |
 | [`crates/relatitor/`](crates/relatitor) | The GPUI app: shell, components, theme and the graph surface, with its web page in `web/` |
-| [`crates/relatitor-core/`](crates/relatitor-core) | Everything with no UI: engine, sessions, results, settings, the graph model and bridge, the shell's state |
+| [`crates/relatitor-core/`](crates/relatitor-core) | Everything with no UI: engine, sessions, results, catalog, query, inspector reads, the Explore lenses' statements, the basemap reader, the CLI runner and serve, settings, the graph model and bridge, the shell's state |
 | [`fixtures/`](fixtures/README.md) | Sources of the small test databases, and how to build them |
 | [`spikes/nvl-gpui-desktop/`](spikes/nvl-gpui-desktop/README.md) | The first prototype of the graph surface, kept as a record. The app's surface replaced it |
 | [`assets/brand/`](assets/brand/README.md) | The Relate logo and app icon the app uses. Relate brand files, not covered by the Apache licence |
