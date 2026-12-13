@@ -609,3 +609,95 @@ fn the_box_tool_draws_across_the_antimeridian(cx: &mut TestAppContext) {
     assert_eq!(map.read_with(cx, |m, _| m.area()), None);
     assert!(!map.read_with(cx, |m, _| m.is_drawing()));
 }
+
+/// Issues #50 and #51 together: a line and a search area show at once; with
+/// the Select tool hover and click name the line under the pointer, and with
+/// the Box tool a press-drag that starts on a line draws a box instead of
+/// panning or clicking the line.
+#[gpui::test]
+fn lines_and_the_search_tools_share_the_map(cx: &mut TestAppContext) {
+    use super::overlay::ArcLine;
+    use std::cell::RefCell;
+
+    let (map, cx) = open(cx);
+    let events: Rc<RefCell<Vec<MapEvent>>> = Rc::default();
+    let seen = events.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&map, move |_, event: &MapEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+    });
+    // A search box in the south, clear of the line further north.
+    let area = Shape::Box(GeoBox::new(-6., 36.5, -4., 37.5));
+    map.update(cx, |map, cx| {
+        map.set_overlays(
+            vec![OverlayLayer::new(
+                "lines",
+                OverlayShape::Arcs(vec![ArcLine {
+                    from: LISBON,
+                    to: MADRID,
+                    width: 6.,
+                }]),
+                OverlayColour::LabelSlot(0),
+            )],
+            cx,
+        );
+        map.set_area(Some(area), cx);
+        map.fit(IBERIA, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(map.read_with(cx, |m, _| m.area()), Some(area));
+    let arcs = map.read_with(cx, |m, _| m.painted_arcs());
+    let [(a, c, b)] = arcs.as_slice() else {
+        panic!("{arcs:?}");
+    };
+    let mid = point(
+        a.x * 0.25 + c.x * 0.5 + b.x * 0.25,
+        a.y * 0.25 + c.y * 0.5 + b.y * 0.25,
+    );
+
+    // The Select tool: hover and click name the line.
+    cx.simulate_mouse_move(mid, None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        map.read_with(cx, |m, _| m.hovered().cloned()),
+        Some(("lines".into(), 0))
+    );
+    cx.simulate_click(mid, Modifiers::none());
+    cx.run_until_parked();
+    let clicks: Vec<MapEvent> = events
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, MapEvent::Click(_)))
+        .cloned()
+        .collect();
+    assert_eq!(clicks, [MapEvent::Click(Some(("lines".into(), 0)))]);
+    // A click on the line leaves the area as it was.
+    assert_eq!(map.read_with(cx, |m, _| m.area()), Some(area));
+    events.borrow_mut().clear();
+
+    // The Box tool: a drag from the line draws a box; the map does not pan
+    // and the line is not clicked.
+    map.update(cx, |map, cx| map.set_tool(MapTool::Box, cx));
+    let before = viewport(&map, cx);
+    let to = mid + point(px(60.), px(40.));
+    cx.simulate_mouse_down(mid, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(map.read_with(cx, |m, _| m.is_drawing()));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(viewport(&map, cx).center(), before.center());
+    let seen: Vec<MapEvent> = events
+        .borrow()
+        .iter()
+        .filter(|e| !matches!(e, MapEvent::Hover(_)))
+        .cloned()
+        .collect();
+    assert!(
+        matches!(seen.as_slice(), [MapEvent::AreaChanged(Shape::Box(_))]),
+        "{seen:?}"
+    );
+    // The line is still drawn with the new area.
+    assert_eq!(map.read_with(cx, |m, _| m.overlays().len()), 1);
+}

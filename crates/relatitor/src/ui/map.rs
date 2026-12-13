@@ -34,6 +34,9 @@
 //! context only (ADR-0010), drops a drawing under way
 //! ([`MapEvent::AreaCancelled`]). The geometry is the core's
 //! ([`relatitor_core::explore::area`]); the view builds no Cypher.
+//! Lines (issue #51): when no dot is under the pointer, the line of an
+//! [`OverlayShape::Arcs`](overlay::OverlayShape::Arcs) layer under it is, so
+//! the same events carry lines too, as `(layer, line index)`.
 
 pub mod basemap;
 pub mod overlay;
@@ -55,6 +58,7 @@ use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
 use relatitor_core::explore::area::{
     self, HANDLE_SIZE, Handle, Shape, box_from_drag, circle_from, drag_handle, hit_handle,
 };
+use relatitor_core::explore::lines::line_hit;
 use relatitor_core::explore::map::hit;
 
 use crate::icons::Icon;
@@ -63,8 +67,8 @@ use crate::theme::{ActiveTheme, Theme, with_alpha};
 use super::button::Button;
 use basemap::BasemapState;
 use overlay::{
-    OverlayColour, OverlayLayer, OverlayShape, dots_on_screen, occupied_rects, overlays_box,
-    paint_layer,
+    OverlayColour, OverlayLayer, OverlayShape, arcs_on_screen, dots_on_screen, occupied_rects,
+    overlays_box, paint_layer,
 };
 
 /// The view's size before it is first laid out.
@@ -181,7 +185,15 @@ pub struct MapView {
     painted_labels: Rc<std::cell::RefCell<Vec<basemap::PlacedLabel>>>,
     #[cfg(test)]
     painted_scale: Rc<std::cell::RefCell<Option<String>>>,
+    /// Each arc's start, control point and end at the last paint, in window
+    /// coordinates, for tests (issue #51).
+    #[cfg(test)]
+    painted_arcs: Rc<std::cell::RefCell<Vec<ArcControl>>>,
 }
+
+/// An arc's start, control point and end, in window coordinates.
+#[cfg(test)]
+pub type ArcControl = (Point<Pixels>, Point<Pixels>, Point<Pixels>);
 
 impl MapView {
     /// A map showing the whole world, with no overlays.
@@ -208,6 +220,8 @@ impl MapView {
             painted_labels: Rc::default(),
             #[cfg(test)]
             painted_scale: Rc::default(),
+            #[cfg(test)]
+            painted_arcs: Rc::default(),
         }
     }
 
@@ -476,9 +490,17 @@ impl MapView {
         let at = self.local(position);
         let on_screen = dots_on_screen(&self.overlays, &self.viewport);
         let points: Vec<(f64, f64, f32)> = on_screen.iter().map(|(_, _, p)| *p).collect();
-        let found = hit(&points, (at.x, at.y))?;
-        let (layer, dot, _) = on_screen[found];
-        Some((self.overlays[layer].id.clone(), dot))
+        if let Some(found) = hit(&points, (at.x, at.y)) {
+            let (layer, dot, _) = on_screen[found];
+            return Some((self.overlays[layer].id.clone(), dot));
+        }
+        // Under the dots, a line between places (issue #51).
+        let arcs = arcs_on_screen(&self.overlays, &self.viewport);
+        let curves: Vec<(Vec<(f64, f64)>, f32)> =
+            arcs.iter().map(|(_, _, p, w)| (p.clone(), *w)).collect();
+        let found = line_hit(&curves, (at.x, at.y))?;
+        let (layer, arc, _, _) = &arcs[found];
+        Some((self.overlays[*layer].id.clone(), *arc))
     }
 
     /// The pointer moved: unless the map is being dragged, tells the owner
@@ -571,6 +593,13 @@ impl MapView {
     #[cfg(test)]
     pub fn painted_scale(&self) -> Option<String> {
         self.painted_scale.borrow().clone()
+    }
+
+    /// Each arc's start, control point and end at the last paint, in window
+    /// coordinates.
+    #[cfg(test)]
+    pub fn painted_arcs(&self) -> Vec<ArcControl> {
+        self.painted_arcs.borrow().clone()
     }
 }
 
@@ -682,6 +711,8 @@ impl Render for MapView {
             self.painted_labels.clone(),
             self.painted_scale.clone(),
         );
+        #[cfg(test)]
+        let painted_arcs = self.painted_arcs.clone();
         let paint_theme = theme.clone();
         let map = canvas(
             {
@@ -725,6 +756,12 @@ impl Render for MapView {
                         *painted.borrow_mut() = centres;
                         *painted_labels.borrow_mut() = labels.unwrap_or_default();
                         *painted_scale.borrow_mut() = scale.map(|s| s.label);
+                        let window_at =
+                            |(x, y): (f64, f64)| bounds.origin + point(px(x as f32), px(y as f32));
+                        *painted_arcs.borrow_mut() = overlay::arc_controls(&overlays, &viewport)
+                            .into_iter()
+                            .map(|(a, c, b)| (window_at(a), window_at(c), window_at(b)))
+                            .collect();
                     }
                     #[cfg(not(test))]
                     let _ = (centres, labels, scale);

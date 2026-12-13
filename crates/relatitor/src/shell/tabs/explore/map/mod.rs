@@ -37,6 +37,7 @@
 //! already fades the dots outside it.
 
 mod bar;
+mod lines;
 mod side_panel;
 
 use std::time::{Duration, SystemTime};
@@ -141,6 +142,7 @@ pub enum Loaded {
 pub enum MapPopover {
     Property,
     Weight,
+    Lines,
 }
 
 /// The Map lens of one database.
@@ -154,8 +156,9 @@ pub struct MapLens {
     pub(super) loaded: Option<Loaded>,
     /// Bumped on every new load, so the overlays are built again.
     generation: u64,
-    /// What the overlays were last built from: the load and the selection.
-    drawn: Option<(u64, Option<String>)>,
+    /// What the overlays were last built from: the load, the selection and
+    /// the lines.
+    drawn: Option<(u64, Option<String>, u64)>,
     /// The index of the place under the pointer.
     pub(super) hovered: Option<usize>,
     pub(super) popover: Option<MapPopover>,
@@ -164,6 +167,8 @@ pub struct MapLens {
     /// The label's places statement the view was last fitted for: a new area
     /// reads again but keeps the view.
     fitted: Option<CompiledFilter>,
+    /// Lines between places (issue #51).
+    pub(super) lines: lines::LinesLens,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -194,6 +199,7 @@ impl MapLens {
             popover: None,
             took: None,
             fitted: None,
+            lines: lines::LinesLens::new(id, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -270,6 +276,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) {
         lens.view.update(cx, |map, cx| map.set_area(shape, cx));
     }
+    lines::prepare(shell, id, cx);
 }
 
 /// Starts reading the places unless the same statements were last sent for
@@ -432,19 +439,23 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
         return;
     };
-    let now = (lens.generation, selected.clone());
+    let now = (lens.generation, selected.clone(), lens.lines.generation);
     if lens.drawn.as_ref() == Some(&now) {
         return;
     }
     lens.drawn = Some(now);
-    let layers = match &lens.loaded {
-        Some(Loaded::Points(points)) if !points.places.is_empty() => vec![OverlayLayer::new(
+    let (under, over) = lines::layers(&lens.lines);
+    let mut layers = under;
+    if let Some(Loaded::Points(points)) = &lens.loaded
+        && !points.places.is_empty()
+    {
+        layers.push(OverlayLayer::new(
             PLACES_LAYER,
             OverlayShape::Dots(dots(&points.places, selected.as_deref())),
             OverlayColour::LabelSlot(slot),
-        )],
-        _ => Vec::new(),
-    };
+        ));
+    }
+    layers.extend(over);
     lens.view.update(cx, |map, cx| map.set_overlays(layers, cx));
 }
 
@@ -463,9 +474,15 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
                 lens.hovered = hovered;
                 cx.notify();
             }
+            if lines::hover(lens, over.as_ref()) {
+                cx.notify();
+            }
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == PLACES_LAYER => {
             shell.select_map_place(id, *at, cx);
+        }
+        MapEvent::Click(Some((layer, at))) if layer.as_ref() == lines::LINES_LAYER => {
+            shell.click_map_line(id, *at, cx);
         }
         MapEvent::Click(_) => {}
         MapEvent::AreaChanged(shape) => {
@@ -524,6 +541,7 @@ pub(super) fn render(
             slot,
             tool: lens.view.read(cx).tool(),
             has_area: shown.as_ref().is_some_and(|(f, _)| f.area.is_some()),
+            lines: lines::LinesPill::of(shell, id),
         },
         &theme,
         cx,
@@ -660,6 +678,7 @@ fn map_area(
         .size_full()
         .child(lens.view.clone())
         .children(tooltip)
+        .children(lines::tooltip(lens, theme, cx))
         .children(status.map(|status| {
             div()
                 .absolute()

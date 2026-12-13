@@ -154,4 +154,4 @@ To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `
 - **Dots.** One per place, sized by count. Faded outside a search area.
 - **Search.** Box becomes `point.withinBBox`. Circle becomes `point.distance`. Polygon sends its bounding box to the engine and tests the returned points in the app.
 - **Shading.** Counts points inside each country or state in the app and fills with the amounts scale in fixed bands. Dots hide.
-- **Lines.** One curved line per pair of places joined by a path the user picks. Every line bends the same way, so direction reads without arrowheads.
+- **Lines.** One curved line per pair of places joined by a path the user picks. Every line bends the same way, so direction reads without arrowheads. Built (issue #51): each line is a quadratic curve whose control point is a fifth of the chord away from its middle, to the right of the way from start to end; width follows the pair's path count on a square-root scale from 1 to 6 px; lines are drawn under the dots and labels may sit over them.

@@ -44,6 +44,8 @@ pub struct BarModel<'a> {
     pub tool: MapTool,
     /// Whether the shared filter has an area, for Clear area.
     pub has_area: bool,
+    /// The Lines pill (issue #51).
+    pub lines: super::lines::LinesPill,
 }
 
 /// The tools, in the order the bar shows them.
@@ -69,10 +71,11 @@ pub fn count_words(points: &MapPoints) -> String {
     }
 }
 
-/// The words of the basemap's state: its zoom, and the toggles that come
-/// later.
-pub fn basemap_words(zoom: f64) -> String {
-    format!("Zoom {zoom:.1} · Shading later · Lines later")
+/// The words of the basemap's state: its zoom, shading, which comes later,
+/// and whether lines are on.
+pub fn basemap_words(zoom: f64, lines: bool) -> String {
+    let lines = if lines { "on" } else { "off" };
+    format!("Zoom {zoom:.1} · Shading later · Lines {lines}")
 }
 
 pub fn lens_bar(
@@ -86,6 +89,10 @@ pub fn lens_bar(
     let weight = model
         .shown
         .map(|(label, _)| weight_picker(id, label, model, theme, cx));
+    let open = model.popover == Some(MapPopover::Lines);
+    let lines = model
+        .shown
+        .map(|_| super::lines::lines_pill(id, &model.lines, open, theme, cx));
     let count = model.loaded.map(|points| {
         SMALL
             .apply(div())
@@ -147,7 +154,7 @@ pub fn lens_bar(
         .apply(div())
         .debug_selector(|| "explore-map-basemap".into())
         .text_color(theme.muted)
-        .child(basemap_words(model.zoom));
+        .child(basemap_words(model.zoom, model.lines.chosen.is_some()));
 
     div()
         .debug_selector(|| "explore-map-bar".into())
@@ -163,6 +170,7 @@ pub fn lens_bar(
         .child(property)
         .children(weight)
         .child(tools)
+        .children(lines)
         .children(count)
         .children(off_map)
         .child(div().flex_1())
