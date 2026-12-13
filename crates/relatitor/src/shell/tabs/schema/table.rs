@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, SharedString, WeakEntity, div, prelude::*, px};
 use relatitor_core::catalog::{
     Count, Mark, Owner, Profile, marks_with, profile_details, share_text,
 };
@@ -136,6 +136,29 @@ fn marks_cell(marks: &[Mark], theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// Open in Query for row `at` of `id`, once its profile has ended: loads the
+/// profile's first statement and its parameters into the Query tab, running
+/// nothing (issue #231).
+fn open_in_query_button(id: DatabaseId, at: usize, shell: WeakEntity<Shell>) -> gpui::Div {
+    div()
+        .flex_none()
+        .debug_selector(move || format!("schema-open-query-{at}"))
+        .child(
+            Button::icon_only(
+                ("schema-open-query", at),
+                Icon::Code,
+                "Open the profile's first statement in Query",
+            )
+            .on_click(move |_, _, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        state::open_profile_in_query(shell, id, at, cx)
+                    })
+                    .ok();
+            }),
+        )
+}
+
 /// What the table needs of the tab, copied once per frame.
 struct Snapshot {
     rows: Rc<state::Rows>,
@@ -235,16 +258,21 @@ pub fn table(
                         // Once a profile has ended the button gives its room
                         // to the result: its icon only, its words a tooltip
                         // (issue #311).
-                        let button = if s.profiles.contains_key(&at) {
+                        let ended = s.profiles.contains_key(&at);
+                        let profile_entity = entity.clone();
+                        let button = if ended {
                             Button::icon_only(("schema-profile", at), Icon::Gauge, "Profile again")
                         } else {
                             Button::new(("schema-profile", at), "Profile").icon(Icon::Gauge)
                         }
                         .on_click(move |_, _, cx| {
-                            entity
+                            profile_entity
                                 .update(cx, |shell, cx| state::start_profile(shell, id, at, cx))
                                 .ok();
                         });
+                        // An ended profile's first statement opens in Query,
+                        // with its parameters, running nothing (issue #231).
+                        let open = ended.then(|| open_in_query_button(id, at, entity));
                         let found = match s.profiles.get(&at) {
                             Some(Ok(p)) => {
                                 let count =
@@ -294,6 +322,7 @@ pub fn table(
                                     .debug_selector(move || format!("schema-profile-{at}"))
                                     .child(button),
                             )
+                            .children(open)
                             .children(found)
                             .into_any_element()
                     }
