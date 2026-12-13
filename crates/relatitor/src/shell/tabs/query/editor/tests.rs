@@ -146,6 +146,33 @@ fn open_for_completion(
     id
 }
 
+/// Opens `path` on `tab` and waits until it has opened.
+fn open_on(
+    shell: &Entity<Shell>,
+    path: &Path,
+    tab: DatabaseTab,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| {
+        let id = s.open_database(DatabaseRef::from_path(path), cx);
+        s.select_tab(tab, cx);
+        id
+    });
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, _| {
+            s.workspace().get(id).map(|db| db.state().clone()) != Some(OpenState::Opening)
+        })
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .map(|db| db.state().clone())),
+        Some(OpenState::Open)
+    );
+    id
+}
+
 fn items(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Vec<String> {
     let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
     editor.read_with(cx, |e, _| {
@@ -226,4 +253,78 @@ fn functions_and_parameters_complete(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_input("$");
     assert_eq!(items(&shell, id, cx), vec!["limit".to_owned()]);
+}
+
+/// A database opened straight on the Query tab, its Overview never shown,
+/// offers its labels once the catalog has loaded (issue #226).
+#[gpui::test]
+fn a_database_opened_on_the_query_tab_offers_its_labels(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_on(&shell, &path, DatabaseTab::Query, cx);
+    settle(cx, |cx| {
+        shell.update(cx, |_, cx| cx.notify());
+        shell.read_with(cx, |s, cx| {
+            s.workspace()
+                .get(id)
+                .is_some_and(|db| db.catalog().is_loaded())
+                && s.query
+                    .get(id)
+                    .is_some_and(|tab| !tab.completion.is_loading(cx))
+        })
+    });
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query,
+        "the Overview never showed"
+    );
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    editor.update(cx, |editor, cx| editor.set_text("", cx));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    // A frame, so the shell pushes the source in.
+    cx.update(|window, _| window.refresh());
+    settle(cx, |cx| {
+        editor.read_with(cx, |e, _| e.completion_fingerprint().is_some())
+    });
+    cx.simulate_input("MATCH (m:");
+    let labels = items(&shell, id, cx);
+    for label in ["City", "Company", "Person"] {
+        assert!(labels.contains(&label.to_owned()), "{label} in {labels:?}");
+    }
+}
+
+/// Completion asks for the catalog itself: `sync` alone starts the load, with
+/// no Query tab made and no sidebar to start it (issue #226).
+#[gpui::test]
+fn sync_alone_starts_the_catalog(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    // Ask reads no catalog itself, so nothing else starts the load.
+    let id = open_on(&shell, &path, DatabaseTab::Ask, cx);
+    cx.run_until_parked();
+    let catalog_loaded = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .is_some_and(|db| db.catalog().is_loaded())
+        })
+    };
+    assert!(shell.read_with(cx, |s, _| s.overview.get(id).is_none()));
+    assert!(shell.read_with(cx, |s, _| s.query.get(id).is_none()));
+    assert!(!catalog_loaded(cx));
+
+    shell.update(cx, |s, cx| super::sync(s, id, cx));
+    assert!(
+        shell.read_with(cx, |s, _| s.overview.get(id).is_some()),
+        "sync started the catalog load"
+    );
+    settle(cx, catalog_loaded);
+    assert!(
+        shell.read_with(cx, |s, _| s.query.get(id).is_none()),
+        "no Query tab was made"
+    );
 }
