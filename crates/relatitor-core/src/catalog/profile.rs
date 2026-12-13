@@ -404,8 +404,9 @@ const TEMPORAL_TESTS: [(&str, &str); 5] = [
 ];
 
 /// The start of every profile statement: at most `$sample` of the owner's
-/// nodes or relationships, bound to `n`.
-fn head(owner: &Owner) -> String {
+/// nodes or relationships, bound to `n`. The Explore type profiler
+/// (`explore::profile`) starts its statements the same way.
+pub(crate) fn head(owner: &Owner) -> String {
     let name = quote_name(owner.name());
     match owner {
         Owner::Label(_) => format!("MATCH (n:{name}) WITH n LIMIT $sample"),

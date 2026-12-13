@@ -64,7 +64,8 @@ crates/
     src/settings/            the settings store (settings.rl, its graph model, migrations, writer thread), and the keychain for secrets
     src/graph/               the graph model Rust owns, and the bridge messages
     src/shell.rs, shell/     the shell's route and layout, and the command palette's ranking, without UI
-    src/explore/, basemap/   empty modules for the Explore lenses (#40) and the Map lens basemap (#48)
+    src/explore/             the Explore type profiler and its cache per database (#40)
+    src/basemap/             an empty module for the Map lens basemap (#48)
     tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, the CLI runner against a stub CLI (tests/stub/)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop

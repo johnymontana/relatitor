@@ -58,6 +58,19 @@ pub trait Engine: Send + Sync {
         Ok(None)
     }
 
+    /// The log sequence number of the store's last checkpoint, read the way
+    /// [`describe`](Self::describe) reads, without opening the store or
+    /// taking a lock. It changes when a writer checkpoints, so a cache of
+    /// what the store holds (the Explore type profile, issue #40) can tell
+    /// when to read again. Commits a writer has made since its last
+    /// checkpoint, still in the write-ahead log, do not change it.
+    /// `Ok(None)` for a store in memory or a store with no checkpoint yet.
+    /// The default is `Ok(None)`, for an engine with no cold read.
+    fn checkpoint(&self, location: &Location) -> Result<Option<u64>, SessionError> {
+        let _ = location;
+        Ok(None)
+    }
+
     /// Opens a store that [`describe`](Self::describe) returned.
     ///
     /// A [`SessionKind::Writer`](crate::session::SessionKind::Writer)

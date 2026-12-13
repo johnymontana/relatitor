@@ -22,6 +22,7 @@ use super::route::{DatabaseRef, DatabaseTab, Mode, Selected};
 use super::selection::SelectedElements;
 use crate::catalog::CatalogState;
 use crate::engine::Engine;
+use crate::explore::ExploreState;
 use crate::graph::GraphModel;
 use crate::query::{QueryFailure, QueryResult};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
@@ -95,6 +96,8 @@ pub struct OpenDatabase {
     catalog: CatalogState,
     /// This store's saved preferences: label colours and graph style (issue #30).
     preferences: PreferencesState,
+    /// What the Explore tab keeps: the type profile (issue #40).
+    explore: ExploreState,
 }
 
 impl OpenDatabase {
@@ -112,6 +115,7 @@ impl OpenDatabase {
             query_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
             preferences: PreferencesState::NotLoaded,
+            explore: ExploreState::new(),
         }
     }
 
@@ -227,6 +231,16 @@ impl OpenDatabase {
 
     pub fn set_catalog(&mut self, state: CatalogState) {
         self.catalog = state;
+    }
+
+    /// What the Explore tab keeps about this store: the type profile and
+    /// the key it was read for (issue #40).
+    pub fn explore(&self) -> &ExploreState {
+        &self.explore
+    }
+
+    pub fn explore_mut(&mut self) -> &mut ExploreState {
+        &mut self.explore
     }
 
     /// Where reading this store's saved preferences stands (issue #30).

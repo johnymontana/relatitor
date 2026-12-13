@@ -71,6 +71,7 @@ pub use schema_graph::{
 pub use state::CatalogState;
 
 pub(crate) use model::split_manifest_property;
+pub(crate) use profile::head as sample_head;
 
 use crate::engine::Engine;
 use crate::session::{Location, Pending, RunOptions, Session, SessionError};

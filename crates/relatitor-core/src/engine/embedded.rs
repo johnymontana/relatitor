@@ -110,6 +110,22 @@ impl Engine for RelateEngine {
         }
     }
 
+    fn checkpoint(&self, location: &Location) -> Result<Option<u64>, SessionError> {
+        let Location::Path(path) = location else {
+            return Ok(None);
+        };
+        if !path.exists() {
+            return Err(SessionError::NotFound { path: path.clone() });
+        }
+        let info = relate_storage::store_info_uri(uri(path)?)
+            .map_err(|err| session_error(&err, Some(path)))?;
+        Ok(match &info.snapshot {
+            StoreSnapshot::Parquet(manifest) => Some(manifest.checkpoint_lsn),
+            StoreSnapshot::Envelope { checkpoint_lsn, .. } => Some(*checkpoint_lsn),
+            StoreSnapshot::None => None,
+        })
+    }
+
     fn open(
         &self,
         store: &Store,
