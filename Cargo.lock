@@ -5742,7 +5742,7 @@ dependencies = [
 
 [[package]]
 name = "relatitor"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
@@ -5762,7 +5762,7 @@ dependencies = [
 
 [[package]]
 name = "relatitor-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
