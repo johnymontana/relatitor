@@ -147,6 +147,15 @@ impl GraphLens {
     pub(super) fn counts(&self) -> Option<Counts> {
         self.counts
     }
+
+    /// Drops the node to include unless it was chosen under `label`: called
+    /// whenever the filter's label changes, whichever lens shows (issue
+    /// #437).
+    pub(super) fn forget_include_unless(&mut self, label: &str) {
+        if self.include.as_ref().is_some_and(|(l, _)| l != label) {
+            self.include = None;
+        }
+    }
 }
 
 /// After the frame, while the Graph lens of `id` shows: reads the sample

@@ -437,6 +437,11 @@ impl Shell {
         if let Some(frame) = self.explore_frame_mut(id) {
             frame.set_label(label);
         }
+        // Another label drops a search hit's node, whichever lens shows
+        // (issue #437).
+        if let Some(tab) = self.explore.get_mut(id) {
+            tab.graph.forget_include_unless(label);
+        }
         self.close_explore_popover(id, cx);
         cx.notify();
     }
