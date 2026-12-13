@@ -919,3 +919,50 @@ fn the_time_gap_word_reads_and_prints_as_it_reads() {
     assert_eq!(words(&StartWord::TimeGap.to_string()), [StartWord::TimeGap]);
     assert_eq!(errors("time-gap:1")[0].reason, "not a start word");
 }
+
+#[test]
+fn date_picker_words_read_and_print_as_they_read() {
+    let day = |year, month, day| crate::result::Date { year, month, day };
+    let read = words(
+        "date-picker,date-pick:day:2024-03-01,date-pick:WEEK:2024-03-13,\
+         date-pick:range:2024-03-09:2024-03-01",
+    );
+    assert_eq!(
+        read,
+        vec![
+            StartWord::DatePicker,
+            StartWord::DatePick {
+                mode: PickMode::Day,
+                from: day(2024, 3, 1),
+                to: day(2024, 3, 1),
+            },
+            StartWord::DatePick {
+                mode: PickMode::Week,
+                from: day(2024, 3, 13),
+                to: day(2024, 3, 13),
+            },
+            StartWord::DatePick {
+                mode: PickMode::Range,
+                from: day(2024, 3, 9),
+                to: day(2024, 3, 1),
+            },
+        ]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in [
+        "date-pick:",
+        "date-pick:day",
+        "date-pick:year:2024-03-01",
+        "date-pick:day:2024-02-30",
+        "date-pick:range:2024-03-01:soon",
+    ] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "date-pick needs a mode and a day or two: \
+             date-pick:<day|week|month|range>:<yyyy-mm-dd>[:<yyyy-mm-dd>]",
+            "{bad}"
+        );
+    }
+}

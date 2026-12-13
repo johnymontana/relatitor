@@ -315,13 +315,24 @@ pub(super) fn render(
         .flex_col()
         .child(bar)
         .child(
+            // The body, and on the right the date picker (issue #44).
             div()
-                .id("explore-time-body")
+                .flex()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .p(px(16.))
-                .child(body),
+                .child(
+                    div()
+                        .id("explore-time-body")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        // Sideways too: beside the panel a year can be wider
+                        // than the body.
+                        .overflow_scroll()
+                        .p(px(16.))
+                        .child(body),
+                )
+                .child(super::dates::time_panel(shell, id, cx)),
         )
         .into_any_element()
 }

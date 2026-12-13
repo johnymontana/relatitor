@@ -15,6 +15,7 @@
 //! activates the focused control, and the line at the top says which one did.
 
 mod components;
+mod date_picker;
 mod editor;
 mod lists;
 mod map;
@@ -145,6 +146,11 @@ pub const SECTIONS: &[Section] = &[
         title: "Map element",
         render: Draw::Live(map::map),
     },
+    Section {
+        slug: "date-picker",
+        title: "Date picker, shaded by data",
+        render: Draw::Live(date_picker::date_picker),
+    },
 ];
 
 /// The index of the section named `slug`.
@@ -179,6 +185,8 @@ pub struct Gallery {
     pub lists: lists::ListsDemo,
     /// The map element.
     pub map: map::MapDemo,
+    /// The date pickers, one per mode.
+    pub date_picker: date_picker::DatePickerDemo,
     _appearance: Option<Subscription>,
 }
 
@@ -196,6 +204,7 @@ impl Gallery {
             editor: editor::EditorDemo::new(cx),
             lists: lists::ListsDemo::new(cx),
             map: map::MapDemo::new(cx),
+            date_picker: date_picker::DatePickerDemo::new(cx),
             _appearance: None,
         }
     }
@@ -762,6 +771,35 @@ mod tests {
             press("escape", cx);
             assert!(gallery.read_with(cx, |g, _| g.demo.open_menu()).is_none());
             assert_eq!(last(&gallery, cx), "nothing yet");
+        }
+
+        #[gpui::test]
+        fn the_date_picker_section_shows_every_mode_and_answers_the_keys(cx: &mut TestAppContext) {
+            use relatitor_core::explore::calendar::PickMode;
+            let (gallery, cx) = open("date-picker", ThemeChoice::Dark, cx);
+            for mode in PickMode::ALL {
+                let name = date_picker::picker_name(mode);
+                assert!(cx.debug_bounds(name).is_some(), "{name}");
+            }
+            // 18 to 24 March hold no data; the busy spell does.
+            assert!(
+                cx.debug_bounds("gallery-date-day-empty-2024-03-20")
+                    .is_some()
+            );
+            assert!(
+                cx.debug_bounds("gallery-date-day-empty-2024-03-13")
+                    .is_none()
+            );
+            let day = gallery
+                .read_with(cx, |g, _| g.date_picker.picker(PickMode::Day).cloned())
+                .expect("the Day picker");
+            cx.update(|window, cx| {
+                let focus = gpui::Focusable::focus_handle(day.read(cx), cx);
+                window.focus(&focus, cx);
+            });
+            press("right", cx);
+            press("enter", cx);
+            assert_eq!(last(&gallery, cx), "date picker Thu 14 Mar 2024");
         }
     }
 

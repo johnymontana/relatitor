@@ -1,7 +1,8 @@
-//! The shared filter bar: the label pill with its list of labels, a chip for
-//! each condition with an × to remove it, Clear, and on the right Show
-//! Cypher, which opens the statement the filter compiler made for the lens
-//! showing, its parameters, Copy and Open in Query.
+//! The shared filter bar: the label pill with its list of labels, the date
+//! control with its picker (issue #44, [`super::dates`]), a chip for each
+//! condition with an × to remove it, Clear, and on the right Show Cypher,
+//! which opens the statement the filter compiler made for the lens showing,
+//! its parameters, Copy and Open in Query.
 //!
 //! The statement and its parameters come from the core
 //! ([`relatitor_core::explore::frame::show_cypher`]); this only draws them.
@@ -19,6 +20,7 @@ use relatitor_core::query::param_row;
 use relatitor_core::settings::LabelColours;
 use relatitor_core::shell::DatabaseId;
 
+use super::dates::DateControl;
 use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -30,6 +32,7 @@ use crate::ui::list_row::ListRow;
 use crate::ui::pill::Pill;
 use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::tooltip::Tooltip;
 
 /// What the label pill says before a label is chosen.
 pub const CHOOSE_LABEL: &str = "Choose a label";
@@ -38,6 +41,7 @@ pub const CHOOSE_LABEL: &str = "Choose a label";
 pub const NO_LABEL_YET: &str = "Choose a label to see the statement.";
 
 /// The filter bar of database `id`.
+#[allow(clippy::too_many_arguments)]
 pub fn filter_bar(
     id: DatabaseId,
     frame: &ExploreFrame,
@@ -45,9 +49,11 @@ pub fn filter_bar(
     colours: Option<&LabelColours>,
     popover: Option<ExplorePopover>,
     shown: Option<&Result<CompiledFilter, FilterError>>,
+    dates: DateControl,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    let dates = date_picker_control(id, dates, &theme, cx);
     let chips = frame.filter.as_ref().map(chips).unwrap_or_default();
     let label = chips.first().map(|chip| chip.text.clone());
 
@@ -87,6 +93,7 @@ pub fn filter_bar(
                 .child(icon(Icon::Filter).size(px(14.))),
         )
         .child(label_pill)
+        .child(dates)
         .child(
             div()
                 .flex()
@@ -166,6 +173,68 @@ fn label_picker(
                         .child(SectionCaption::new("Label"))
                         .children(rows)
                         .children(empty),
+                )
+                .on_dismiss(move |_, cx| {
+                    entity
+                        .update(cx, |shell, cx| shell.close_explore_popover(id, cx))
+                        .ok();
+                }),
+        )
+        .into_any_element()
+}
+
+/// The date control: a pill with the range in words, or "Any date", and
+/// while open its popover with the picker and the summary. Disabled, with
+/// the reason on hover, when the filter's label has no date property.
+fn date_picker_control(
+    id: DatabaseId,
+    dates: DateControl,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let DateControl {
+        words,
+        disabled,
+        open,
+        body,
+    } = dates;
+    let pill = Pill::new("explore-dates", words)
+        .icon(Icon::Calendar)
+        .disabled(disabled.is_some())
+        .on_click(cx.listener(move |shell, _, _, cx| {
+            shell.toggle_explore_popover(id, ExplorePopover::Dates, cx)
+        }));
+    let trigger = div()
+        .id("explore-dates-trigger")
+        .debug_selector(|| "explore-dates".into())
+        .child(pill)
+        .when_some(disabled, |this, why| {
+            this.relative()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .debug_selector(|| "explore-dates-disabled".into()),
+                )
+                .tooltip(Tooltip::text(why, None))
+        });
+    let entity = cx.entity().downgrade();
+    div()
+        .flex_none()
+        .child(
+            Popover::new("explore-dates-popover", open)
+                .trigger(trigger)
+                .content(
+                    popover_panel(theme)
+                        .id("explore-dates-popover")
+                        .debug_selector(|| "explore-dates-popover".into())
+                        .w(px(296.))
+                        .max_h(px(620.))
+                        .overflow_y_scroll()
+                        .gap(px(8.))
+                        .children(body),
                 )
                 .on_dismiss(move |_, cx| {
                     entity

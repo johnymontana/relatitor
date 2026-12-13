@@ -411,3 +411,52 @@ fn nvl_caption_contrast_on_amounts_is_as_recorded() {
         assert_eq!(below_aa, expected, "{:?}", theme.appearance);
     }
 }
+
+/// The date picker's day numbers on the amounts scale (issue #44): `text` on
+/// `h1` and `h2`, `on-h3` on `h3`, `on-h4` on `h4`
+/// (`crate::ui::date_picker::band_ink`). Every step reaches 3 to 1, WCAG AA
+/// for large text and for interface parts, in both themes; every step but
+/// `h2` in the dark theme reaches 4.5 to 1, AA for body text. On dark `h2`
+/// neither `text` nor `on-h3` reaches 4.5, so the day keeps `text`, the
+/// better of the two, as recorded in `docs/design/tokens.md`.
+#[test]
+fn date_picker_day_numbers_are_readable_on_every_step() {
+    use crate::ui::date_picker::{band_fill, band_ink};
+    for theme in [Theme::dark(), Theme::light()] {
+        let ratios: Vec<f32> = (0..4u8)
+            .map(|band| contrast(band_fill(&theme, band), band_ink(&theme, band)))
+            .collect();
+        for (band, ratio) in ratios.iter().enumerate() {
+            assert!(
+                *ratio >= 3.,
+                "h{} in {:?}: {ratio}",
+                band + 1,
+                theme.appearance
+            );
+        }
+        let below_aa: Vec<usize> = ratios
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| **r < 4.5)
+            .map(|(band, _)| band + 1)
+            .collect();
+        let expected: &[usize] = match theme.appearance {
+            Appearance::Dark => &[2],
+            Appearance::Light => &[],
+        };
+        assert_eq!(below_aa, expected, "{:?}: {ratios:?}", theme.appearance);
+        // On dark h2 the ink chosen is the more readable of the two.
+        if theme.appearance == Appearance::Dark {
+            assert!(contrast(theme.h2, theme.text) > contrast(theme.h2, theme.on_h3));
+        }
+        // An empty day's muted number is readable on the surfaces the picker
+        // sits on: a popover (`raised`) and the lens's panel (`deep`).
+        for surface in [theme.raised, theme.deep] {
+            assert!(
+                contrast(surface, theme.muted) >= 4.5,
+                "{:?}",
+                theme.appearance
+            );
+        }
+    }
+}

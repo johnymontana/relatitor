@@ -68,6 +68,8 @@ impl ExploreTabs {
 pub enum ExplorePopover {
     Label,
     Cypher,
+    /// The date control's picker (issue #44).
+    Dates,
 }
 
 /// One database's Explore tab.
@@ -93,6 +95,9 @@ pub struct ExploreTab {
     /// The Table lens: its page and the read that fills it (issue #337).
     pub(super) table: super::table::TableLens,
     pub(super) focus: FocusHandle,
+    /// The date pickers: the filter bar's popover and the Time lens's panel
+    /// (issue #44).
+    pub(super) dates: super::dates::DatesPopover,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,6 +141,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             graph: super::graph::GraphLens::new(id, cx),
             table: super::table::TableLens::new(id, cx),
             focus: cx.focus_handle(),
+            dates: super::dates::DatesPopover::new(id, cx),
             _subscriptions: subscriptions,
         },
     );

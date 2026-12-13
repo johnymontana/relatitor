@@ -232,3 +232,5 @@ A label coloured by a number (issue #30) draws its nodes in the amounts scale, `
 | 4 | `#8fe3e8` | `#1A1B1D` | 11.8 | `#064163` | `#FFFFFF` | 10.8 |
 
 Below 4.5 to 1: step 2 in dark. None falls below 3 to 1 in either theme. `crates/relatitor/src/theme/token_tests.rs` checks this table's numbers.
+
+The date picker (issue #44) fills each day with data with its step of the amounts scale and draws the day's number in `--text` on `--h1` and `--h2`, in `--on-h3` on `--h3` and in `--on-h4` on `--h4`. A day with no data has no fill, a `--line` outline and its number in `--muted`. Every step reaches 3 to 1 in both themes, and 4.5 to 1 except `--h2` in dark, where `--text` gives about 3.9 and `--on-h3` about 3.5; the picker keeps `--text` there and draws the number of the two strong steps semibold. `token_tests.rs` checks these.

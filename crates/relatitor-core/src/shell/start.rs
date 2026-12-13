@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::DatabaseTab;
+use crate::explore::calendar::PickMode;
 use crate::explore::frame::{lens_from_word, lens_word};
 use crate::explore::time::TimeGrain;
 use crate::query::RunKind;
@@ -192,6 +193,18 @@ pub enum StartWord {
     /// callout's Show, and prints the callout's words or that there is no
     /// gap (issue #45).
     TimeGap,
+    /// `date-picker`: opens the date popover of the Explore filter bar
+    /// (issue #44).
+    DatePicker,
+    /// `date-pick:<day|week|month|range>:<yyyy-mm-dd>[:<yyyy-mm-dd>]`: chooses
+    /// in the date picker as the keyboard does, in that mode, on the first
+    /// day (Range: from the first day to the second, or to the first when
+    /// there is no second), and sets the shared date filter.
+    DatePick {
+        mode: PickMode,
+        from: Date,
+        to: Date,
+    },
 }
 
 /// A result view a start word shows.
@@ -362,6 +375,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "show-cypher" => Some(StartWord::ShowCypher),
         "inspector-open-query" => Some(StartWord::InspectorOpenQuery),
         "time-gap" => Some(StartWord::TimeGap),
+        "date-picker" => Some(StartWord::DatePicker),
         other => DatabaseTab::ALL
             .into_iter()
             .find(|tab| tab.title().eq_ignore_ascii_case(other))
@@ -474,6 +488,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .parse::<usize>()
             .map(StartWord::SearchHit)
             .map_err(|_| "search-hit needs a hit number from 0: search-hit:<n>".to_owned()),
+        "date-pick" => parse_date_pick(value),
         _ => Err("not a start word".to_owned()),
     }
 }
@@ -583,6 +598,16 @@ fn parse_time_select(value: &str) -> Result<StartWord, String> {
         }
     };
     Ok(StartWord::TimeSelect { from, to })
+}
+
+fn parse_date_pick(value: &str) -> Result<StartWord, String> {
+    let reason = "date-pick needs a mode and a day or two: date-pick:<day|week|month|range>:<yyyy-mm-dd>[:<yyyy-mm-dd>]";
+    let (mode, days) = value.split_once(':').ok_or_else(|| reason.to_owned())?;
+    let mode = PickMode::from_word(mode).ok_or_else(|| reason.to_owned())?;
+    match parse_time_select(days).map_err(|_| reason.to_owned())? {
+        StartWord::TimeSelect { from, to } => Ok(StartWord::DatePick { mode, from, to }),
+        _ => Err(reason.to_owned()),
+    }
 }
 
 fn parse_select(value: &str) -> Result<StartSelect, String> {
@@ -707,6 +732,13 @@ impl fmt::Display for StartWord {
             Self::InspectorOpenQuery => f.write_str("inspector-open-query"),
             Self::SearchHit(n) => write!(f, "search-hit:{n}"),
             Self::TimeGap => f.write_str("time-gap"),
+            Self::DatePicker => f.write_str("date-picker"),
+            Self::DatePick { mode, from, to } if from == to => {
+                write!(f, "date-pick:{}:{from}", mode.word())
+            }
+            Self::DatePick { mode, from, to } => {
+                write!(f, "date-pick:{}:{from}:{to}", mode.word())
+            }
         }
     }
 }

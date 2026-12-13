@@ -980,6 +980,78 @@ async fn run_word(
             }
             outcome
         }
+        StartWord::DatePicker => {
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            let checked = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.explore_profile_settled(id))
+            })
+            .await;
+            if !checked {
+                return Outcome::TimedOut;
+            }
+            let mut why = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if let Err(reason) = shell.open_explore_dates(id, cx) {
+                    why = Some(reason);
+                }
+                Ok(())
+            });
+            match why {
+                Some(why) => {
+                    eprintln!("relatitor: start: dates: the date control is disabled: {why}");
+                    Outcome::Skipped("the date control is disabled")
+                }
+                None => outcome,
+            }
+        }
+        StartWord::DatePick { mode, from, to } => {
+            let (mode, from, to) = (*mode, *from, *to);
+            let shown = show_explore(this, cx).await;
+            if !matches!(shown, Outcome::Done) {
+                return shown;
+            }
+            let checked = until(this, cx, |shell, _, _| {
+                shell
+                    .open_showing()
+                    .is_none_or(|id| shell.explore_profile_settled(id))
+            })
+            .await;
+            if !checked {
+                return Outcome::TimedOut;
+            }
+            let mut why = None;
+            let outcome = update(this, cx, |shell, _, cx| {
+                let id = shell.open_showing().ok_or(NO_DATABASE)?;
+                if let Err(reason) = shell.date_pick(id, mode, from, to, cx) {
+                    why = Some(reason);
+                }
+                Ok(())
+            });
+            if let Some(why) = why {
+                eprintln!("relatitor: start: dates: nothing was chosen: {why}");
+                return Outcome::Skipped("the date picker could not choose");
+            }
+            if !matches!(outcome, Outcome::Done) {
+                return outcome;
+            }
+            if let Ok(words) = this.read_with(cx, |shell, _| {
+                shell
+                    .open_showing()
+                    .and_then(|id| shell.explore_dates_words(id))
+            }) {
+                eprintln!(
+                    "relatitor: start: dates: {}",
+                    words.unwrap_or_else(|| "no range is set".to_owned())
+                );
+            }
+            Outcome::Done
+        }
     }
 }
 
