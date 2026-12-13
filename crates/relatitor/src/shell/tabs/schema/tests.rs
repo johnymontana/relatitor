@@ -755,3 +755,135 @@ fn every_header_title_fits_its_column() {
         );
     }
 }
+
+/// Profiles row `owner`.`property` of `id`, filtered to its owner so the row
+/// is in view, waits until the profile ends and redraws. Returns the row.
+fn profiled(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    owner: &str,
+    property: &str,
+    cx: &mut VisualTestContext,
+) -> usize {
+    let at = shell
+        .update(cx, |s, cx| s.start_schema_profile(id, owner, property, cx))
+        .expect("the profile starts");
+    settle(shell, cx, "the profile", move |s, _| {
+        s.schema_profile_ended(id)
+    });
+    redraw(shell, cx);
+    at
+}
+
+#[gpui::test]
+fn open_in_query_loads_the_first_profile_statement_without_running(cx: &mut TestAppContext) {
+    use crate::query_runner::RunState;
+    use relatitor_core::catalog::profile_statements;
+    use relatitor_core::query::{ParamKind, param_row};
+    use relatitor_core::shell::ResultSlot;
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        let at = profiled(&shell, id, "Event", "reported", cx);
+        assert!(
+            shell.read_with(cx, |s, _| s.schema.get(id).unwrap().profiles[&at].is_ok()),
+            "{choice:?}: the profile finishes"
+        );
+        let (statement, params) = shell.read_with(cx, |s, _| {
+            let row = &s.schema.get(id).unwrap().rows()[at];
+            profile_statements(row)
+                .into_iter()
+                .next()
+                .expect("a profile runs at least one statement")
+        });
+        let expected: Vec<(String, ParamKind, String)> = params
+            .iter()
+            .map(|(name, value)| {
+                let row = param_row(name, value);
+                (row.name, row.kind, row.text)
+            })
+            .collect();
+        assert_eq!(
+            expected
+                .iter()
+                .map(|(name, kind, _)| (name.as_str(), *kind))
+                .collect::<Vec<_>>(),
+            [
+                ("property", ParamKind::String),
+                ("sample", ParamKind::Integer)
+            ],
+            "{choice:?}: the first statement takes the property and the sample"
+        );
+
+        click(sel(format!("schema-open-query-{at}")), cx);
+        let shown = shell.read_with(cx, |s, cx| {
+            let tab = s.query.get(id).expect("Open in Query makes the Query tab");
+            (
+                s.route().tab(),
+                tab.editor.read(cx).text().to_owned(),
+                tab.params
+                    .to_rows(cx)
+                    .into_iter()
+                    .map(|row| (row.name, row.kind, row.text))
+                    .collect::<Vec<_>>(),
+                tab.params.is_open(),
+                *tab.runner.read(cx).state() == RunState::Idle,
+                *s.workspace().get(id).unwrap().result() == ResultSlot::Empty,
+            )
+        });
+        let (tab, text, rows, params_open, idle, empty) = shown;
+        assert_eq!(tab, DatabaseTab::Query, "{choice:?}");
+        assert_eq!(text, statement, "{choice:?}: the first statement");
+        assert_eq!(rows, expected, "{choice:?}: its parameters are bound");
+        assert!(params_open, "{choice:?}: the Params panel shows them");
+        assert!(idle && empty, "{choice:?}: nothing ran");
+        redraw(&shell, cx);
+        assert!(drawn("query-editor", cx) && drawn("query-params", cx));
+    }
+}
+
+#[gpui::test]
+fn the_open_in_query_button_shows_only_after_a_profile(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    shell.update(cx, |s, cx| {
+        super::state::set_owner_filter(s, id, Some("Event".into()), cx)
+    });
+    redraw(&shell, cx);
+    let code = row_of(&shell, id, "Event", "code", cx);
+    assert!(drawn(sel(format!("schema-profile-{code}")), cx));
+    for row in visible(&shell, id, cx) {
+        assert!(
+            !drawn(sel(format!("schema-open-query-{row}")), cx),
+            "row {row}: no Open in Query before a profile"
+        );
+    }
+
+    let at = profiled(&shell, id, "Event", "code", cx);
+    assert_eq!(at, code);
+    let open = sel(format!("schema-open-query-{at}"));
+    assert!(drawn(open, cx), "Open in Query shows once the profile ends");
+    // Profile again, then Open in Query, then the words.
+    let again = cx
+        .debug_bounds(sel(format!("schema-profile-{at}")))
+        .unwrap();
+    let button = cx.debug_bounds(open).unwrap();
+    assert!(again.right() <= button.left(), "{again:?} then {button:?}");
+    if let Some(found) = cx.debug_bounds(sel(format!("schema-found-{at}"))) {
+        assert!(button.right() <= found.left(), "{button:?} then {found:?}");
+    }
+    let others = visible(&shell, id, cx)
+        .into_iter()
+        .filter(|&row| row != at)
+        .filter(|&row| drawn(sel(format!("schema-open-query-{row}")), cx))
+        .count();
+    assert_eq!(others, 0, "only the profiled row has it");
+}

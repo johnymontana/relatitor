@@ -17,7 +17,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
     Catalog, CatalogState, Count, EntityKind, Profile, PropertyRow, filter_rows, profile,
-    property_rows,
+    profile_statements, property_rows,
 };
 use relatitor_core::session::{RunOptions, Session, SessionError};
 use relatitor_core::settings::Guardrails;
@@ -319,4 +319,27 @@ fn profile_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     tab.profiles.insert(at, outcome);
     tab.notice = None;
     cx.notify();
+}
+
+/// Loads the first statement of row `at`'s profile, with its parameters, into
+/// the Query tab of `id`, and shows it, running nothing (issue #231,
+/// ADR-0020). The statement and its values come from the core's
+/// [`profile_statements`]. A row that is gone (the rows were rebuilt) does
+/// nothing.
+pub(super) fn open_profile_in_query(
+    shell: &mut Shell,
+    id: DatabaseId,
+    at: usize,
+    cx: &mut Context<Shell>,
+) {
+    let Some(first) = shell
+        .schema
+        .get(id)
+        .and_then(|tab| tab.rows.rows.get(at))
+        .and_then(|row| profile_statements(row).into_iter().next())
+    else {
+        return;
+    };
+    let (statement, params) = first;
+    shell.open_in_query(id, statement, params, cx);
 }
