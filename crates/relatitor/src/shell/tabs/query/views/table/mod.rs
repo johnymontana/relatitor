@@ -304,6 +304,7 @@ impl ResultTable {
             TableSelection::Rows { anchor, .. } => Some(*anchor),
             TableSelection::None => None,
         };
+        let was_rows = matches!(self.selection, TableSelection::Rows { .. });
         self.selection = if modifiers.shift {
             let anchor = anchor.unwrap_or(row);
             let (from, to) = {
@@ -331,6 +332,25 @@ impl ResultTable {
         } else {
             TableSelection::Cell { row, column }
         };
+        // Keep ordinary table selection local. In edit mode a row
+        // selection is also the target of Bulk edit. A plain click after
+        // selecting rows must clear the previous targets.
+        if was_rows || matches!(self.selection, TableSelection::Rows { .. }) {
+            self.shell
+                .update(cx, |shell, cx| {
+                    if shell.edits.stage(self.database).is_some()
+                        && let Some(db) = shell.route.workspace_mut().get_mut(self.database)
+                    {
+                        db.select_many(relatitor_core::edit::bulk::row_selection(
+                            self.selected_rows()
+                                .iter()
+                                .filter_map(|&row| self.result.rows.get(row).map(Vec::as_slice)),
+                        ));
+                        cx.notify();
+                    }
+                })
+                .ok();
+        }
         cx.notify();
     }
 

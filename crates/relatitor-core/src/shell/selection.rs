@@ -33,11 +33,15 @@ impl SelectedElements {
 
     /// The elements of `items`, in order, each kept once.
     pub fn from_items(items: impl IntoIterator<Item = Selected>) -> Self {
-        let mut elements = Self::none();
-        for item in items {
-            elements.push(item);
+        // A bulk table selection can include thousands of rows with
+        // repeated endpoints. Keep first appearance in linear time.
+        let mut seen = std::collections::HashSet::new();
+        Self {
+            items: items
+                .into_iter()
+                .filter(|item| seen.insert(item.clone()))
+                .collect(),
         }
-        elements
     }
 
     /// Every node of a graph selection, then every relationship, in the

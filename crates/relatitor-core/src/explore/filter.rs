@@ -153,6 +153,8 @@ pub enum Output {
     /// One page of the nodes, in column `n`: at most `limit` of them after
     /// the first `skip`, in engine id order, so pages do not overlap.
     Page { skip: usize, limit: usize },
+    /// One page of distinct matching ids for a bulk edit, in id order.
+    IdPage { skip: usize, limit: usize },
     /// How many nodes fall in each `grain` of a date property, in columns
     /// `bucket` (the first day of each grain, a date) and `count`, oldest
     /// first, at most `limit` buckets. Nodes without the property are left
@@ -608,6 +610,11 @@ fn append_output(
         }
         Output::Count => {
             lines.push("RETURN count(*) AS count LIMIT 1".into());
+        }
+        Output::IdPage { skip, limit } => {
+            params.insert("skip".into(), limit_value(*skip));
+            params.insert("limit".into(), limit_value(*limit));
+            lines.push("RETURN DISTINCT id(n) AS id ORDER BY id SKIP $skip LIMIT $limit".into());
         }
         Output::Page { skip, limit } => {
             params.insert("skip".into(), limit_value(*skip));

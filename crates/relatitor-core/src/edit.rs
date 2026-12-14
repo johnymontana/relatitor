@@ -2,6 +2,7 @@
 //! the user reviews and commits it (ADR-0036). Every change has one Cypher
 //! statement, including changes to elements created in this same transaction.
 
+pub mod bulk;
 mod commit;
 mod compile;
 mod validation;

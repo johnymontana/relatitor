@@ -30,6 +30,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Recents are kept in the settings store; those whose path is gone are dropped when the list loads.
 - Edit in the header takes the writer lease for one open database, with an offer to release it after 15 idle minutes. Leave edit mode returns to the previous reader. Ordinary queries remain read-only (#66).
 - Staged changes are checked against constraints and the stored ontology. Constraints block commit. Overriding ontology warnings applies only to the reviewed revision (#73).
+- In Edit mode, Bulk edit groups one change per selected graph or table element or per node matching the Explore filter. More than 25 changes, or deleting incident relationships, needs confirmation (#71).
 - A directory store can switch to following its writer live from the mode pill (`Read-only · snapshot`, `Read-only · live`).
 - A store locked by a writer names the lock and offers Retry; a store in a newer format names both versions; a path with no store, or a file that is not a store, says so (#282).
 

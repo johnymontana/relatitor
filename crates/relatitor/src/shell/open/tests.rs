@@ -831,3 +831,114 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[gpui::test]
+fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut TestAppContext) {
+    use crate::query_runner::POLL_INTERVAL;
+    use crate::shell::tabs::query::ResultView;
+    use relatitor_core::query::RunKind;
+    use relatitor_core::shell::{DatabaseTab, ResultSlot};
+    let dir = scratch("bulk");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        shell.update(cx, |s, cx| {
+            s.open_in_query(
+                id,
+                "MATCH (p:Person) RETURN p LIMIT 5".into(),
+                Default::default(),
+                cx,
+            );
+            s.run_query(id, RunKind::Run, cx);
+        });
+        for _ in 0..250 {
+            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.run_until_parked();
+            if shell.read_with(cx, |s, _| {
+                matches!(
+                    s.workspace().get(id).unwrap().result(),
+                    ResultSlot::Ready(_)
+                )
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
+        redraw(&shell, cx);
+        click("chip-0-0", cx);
+        let at = cx.debug_bounds("chip-2-0").expect("third node").center();
+        cx.simulate_click(
+            at,
+            Modifiers {
+                shift: true,
+                ..Modifiers::none()
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |s, _| s
+                .workspace()
+                .get(id)
+                .unwrap()
+                .selected_elements()
+                .len()),
+            3
+        );
+        click("bulk-open", cx);
+        click("bulk-name", cx);
+        cx.simulate_keystrokes("r a n k");
+        click("bulk-value", cx);
+        cx.simulate_keystrokes("a");
+        click("bulk-stage", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            3
+        );
+        click("bulk-remove-group", cx);
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+
+        shell.update(cx, |s, cx| {
+            s.select_tab(DatabaseTab::Explore, cx);
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .explore_mut()
+                .frame
+                .set_label("Person");
+        });
+        redraw(&shell, cx);
+        shell.update(cx, |s, cx| s.open_bulk(true, cx));
+        for _ in 0..250 {
+            cx.run_until_parked();
+            if drawn("bulk-stage", cx) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        click("bulk-name", cx);
+        cx.simulate_keystrokes("r a n k");
+        click("bulk-value", cx);
+        cx.simulate_keystrokes("b");
+        click("bulk-stage", cx);
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        click("bulk-confirm", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            30
+        );
+        click("bulk-remove-group", cx);
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

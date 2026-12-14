@@ -723,6 +723,12 @@ impl Render for Shell {
         )
         .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
         .on_action(
+            cx.listener(|shell, _: &edit::bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)),
+        )
+        .on_action(
+            cx.listener(|shell, _: &edit::bulk::BulkFilter, _, cx| shell.open_bulk(true, cx)),
+        )
+        .on_action(
             cx.listener(|this, _: &ShowOverview, _, cx| this.select_tab(DatabaseTab::Overview, cx)),
         )
         .on_action(
