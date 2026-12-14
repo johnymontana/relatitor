@@ -66,7 +66,7 @@ pub const TICK: Duration = Duration::from_millis(250);
 /// How many log lines the panel keeps.
 pub const KEPT_LOG: usize = 200;
 
-/// How many log lines the panel shows.
+/// How many lines the short log shows after folding CLI hints.
 const SHOWN_LOG: usize = 12;
 
 /// How many of the last lines a failure keeps.
@@ -146,6 +146,8 @@ pub struct ServePanel {
     pub active: Option<Active>,
     /// The child's output, redacted, the last [`KEPT_LOG`] lines.
     pub log: VecDeque<String>,
+    /// Show every retained line, including the CLI's hints.
+    full_log: bool,
     /// Why the last Start did nothing.
     pub notice: Option<String>,
     /// Read-write Start was pressed and waits for confirmation.
@@ -198,10 +200,29 @@ impl ServePanel {
         any
     }
 
-    fn tail(&self) -> Vec<String> {
-        let skip = self.log.len().saturating_sub(FAILURE_TAIL);
-        self.log.iter().skip(skip).cloned().collect()
+    fn shown_lines(&self) -> Vec<String> {
+        match &self.status {
+            ServeStatus::Failed { tail, .. } if self.log.is_empty() => tail.clone(),
+            _ if self.full_log => self.log.iter().cloned().collect(),
+            _ => log_tail(&self.log, SHOWN_LOG),
+        }
     }
+}
+
+/// Skip hints and their indented continuations before taking the last lines,
+/// so they cannot crowd a listening address or a failure out of either tail.
+fn log_tail(log: &VecDeque<String>, limit: usize) -> Vec<String> {
+    let mut in_hint = false;
+    let mut lines = Vec::new();
+    for line in log {
+        let text = line.trim_start();
+        in_hint = text.starts_with("hint:") || (in_hint && text != line);
+        if !in_hint {
+            lines.push(line);
+        }
+    }
+    let skip = lines.len().saturating_sub(limit);
+    lines.into_iter().skip(skip).cloned().collect()
 }
 
 /// The Serve panel of every open database, and what they share: the process
@@ -322,6 +343,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             status: ServeStatus::Stopped { last: None },
             active: None,
             log: VecDeque::new(),
+            full_log: false,
             notice: None,
             confirming: false,
             reveal: false,
@@ -508,6 +530,7 @@ pub(super) fn start(
     panel.confirming = false;
     panel.notice = None;
     panel.log.clear();
+    panel.full_log = false;
     panel.status = ServeStatus::Starting {
         since: Instant::now(),
     };
@@ -628,7 +651,7 @@ fn tick(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
     let mut changed = panel.push_lines(lines);
     if !running && ended_before {
         let exit = process.stop(child, Duration::ZERO);
-        let tail = panel.tail();
+        let tail = log_tail(&panel.log, FAILURE_TAIL);
         let mut why = format!(
             "relate serve ended on its own: it {}.",
             exit_words(exit.as_ref())
@@ -1168,8 +1191,25 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
 
     let can_stop = panel.active.as_ref().is_some_and(|a| a.child.is_some())
         && !matches!(panel.status, ServeStatus::Stopping);
+    let shown_lines = panel.shown_lines();
+    let log_toggle = (panel.full_log || shown_lines.len() < panel.log.len()).then(|| {
+        let label = if panel.full_log {
+            "Show log tail"
+        } else {
+            "Show full log"
+        };
+        div().debug_selector(|| "serve-log-toggle".into()).child(
+            Button::new("serve-log-toggle", label).on_click(cx.listener(move |shell, _, _, cx| {
+                if let Some(panel) = shell.serve.get_mut(id) {
+                    panel.full_log = !panel.full_log;
+                    cx.notify();
+                }
+            })),
+        )
+    });
     let buttons = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(12.))
         .child(
@@ -1192,7 +1232,8 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
                         stop(shell, id, cx);
                     })),
             ),
-        );
+        )
+        .children(log_toggle);
 
     let (mark, tone, words) =
         status_words(&panel.status, panel.active.as_ref().map(|a| &a.plan), now);
@@ -1218,13 +1259,6 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
         .child(div().text_color(colour).child(icon(mark).size(px(14.))))
         .child(div().flex_1().child(words));
 
-    let shown_lines: Vec<String> = match &panel.status {
-        ServeStatus::Failed { tail, .. } if panel.log.is_empty() => tail.clone(),
-        _ => {
-            let skip = panel.log.len().saturating_sub(SHOWN_LOG);
-            panel.log.iter().skip(skip).cloned().collect()
-        }
-    };
     let log = (!shown_lines.is_empty()).then(|| {
         MONO.apply(div())
             .debug_selector(|| "serve-log".into())
