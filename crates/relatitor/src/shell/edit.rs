@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, actions, div, prelude::*, px};
+use relatitor_core::edit::Stage;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseId, Mode, OpenState, Scope};
 
@@ -36,15 +37,19 @@ pub(super) struct EditModes(HashMap<DatabaseId, Lease>);
 struct Lease {
     /// None while the user is deciding whether to keep editing.
     timer: Option<Task<()>>,
-    /// The stage (#67) owns the changes. An unresolved stage must keep the
-    /// lease until the user has committed or discarded it (#72).
-    staged: bool,
+    /// The staged changes belong to this lease, never to the visible tab.
+    stage: Stage,
 }
 
 impl EditModes {
-    #[cfg(test)]
-    pub(super) fn set_staged(&mut self, id: DatabaseId, staged: bool) {
-        self.0.get_mut(&id).unwrap().staged = staged;
+    pub(super) fn stage(&self, id: DatabaseId) -> Option<&Stage> {
+        self.0.get(&id).map(|lease| &lease.stage)
+    }
+
+    // Inspector editing (#68) and canvas proposals (#70) use this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn stage_mut(&mut self, id: DatabaseId) -> Option<&mut Stage> {
+        self.0.get_mut(&id).map(|lease| &mut lease.stage)
     }
 
     pub(super) fn drop_for(&mut self, id: DatabaseId) {
@@ -66,7 +71,7 @@ impl Shell {
     /// Called by Leave, Release and Close. An idle invitation never bypasses
     /// the same check as leaving from the header.
     pub(super) fn can_leave_edit(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
-        if self.edits.0.get(&id).is_some_and(|lease| lease.staged) {
+        if self.edits.stage(id).is_some_and(|stage| !stage.is_empty()) {
             self.activate_database(id, cx);
             self.edit_warning(
                 "Commit or discard the staged changes before leaving edit mode.",

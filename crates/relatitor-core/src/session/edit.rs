@@ -12,6 +12,12 @@ pub struct EditRefusal {
 }
 
 impl Session {
+    /// Only a database explicitly switched into interactive edit mode may
+    /// receive a staged commit. Internal settings writers are excluded.
+    pub fn is_editor(&self) -> bool {
+        self.reader_kind.is_some()
+    }
+
     /// Enters edit mode from an existing reader, preserving its guardrails.
     /// The returned session serves the read views as well. Ordinary queries
     /// remain read-only and only the core can submit a staged transaction.

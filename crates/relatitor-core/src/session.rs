@@ -593,6 +593,16 @@ impl EngineSession for FollowSafeMode<'_> {
         self.0.explain(statement, params, namespace)
     }
 
+    fn begin_write(
+        &mut self,
+        options: &RunOptions,
+        checkpoint: bool,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn crate::engine::WriteTransaction + '_>, SessionError> {
+        let options = self.options(options);
+        self.0.begin_write(&options, checkpoint, cancel)
+    }
+
     fn run_in_transaction(
         &mut self,
         statements: &[(String, Params)],

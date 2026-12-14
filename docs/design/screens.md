@@ -121,7 +121,7 @@ The Neo4j Browser job. ADR-0031.
 Editing is a mode. ADR-0036, ADR-0009, ADR-0011.
 
 - Entering edit mode takes the writer lease and changes the mode pill to `Editing`.
-  Built (#66). Edit in the database header or “Enter or leave edit mode” in the command palette takes the lease for this database. The warning pill stays visible across tabs. Leave edit mode returns to the previous read mode. If another writer has the lease, the status bar explains and the database stays read-only. Stop read-write Serve before editing. After 15 minutes without input in this database, a row under the header offers Release and Keep editing. Release, Leave and Close ask for staged changes to be committed or discarded first. The stage and review controls come with #67 and #72.
+  Built (#66). Edit in the database header or “Enter or leave edit mode” in the command palette takes the lease for this database. The warning pill stays visible across tabs. Leave edit mode returns to the previous read mode. If another writer has the lease, the status bar explains and the database stays read-only. Stop read-write Serve before editing. After 15 minutes without input in this database, a row under the header offers Release and Keep editing. Release, Leave and Close ask for staged changes to be committed or discarded first. Each lease now owns a stage in core (#67). The review controls come with #72.
 - Drag from a node to draw a relationship. Double-click a node to edit its properties in place. Create and delete on the canvas.
 - Inspector fields become editable, with typed inputs.
 - Bulk edits on a selection: set or remove a property, add or remove a label, delete.

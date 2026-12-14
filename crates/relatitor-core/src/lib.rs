@@ -11,6 +11,7 @@ pub mod basemap;
 pub mod catalog;
 pub mod cli;
 pub mod cypher;
+pub mod edit;
 pub mod engine;
 pub mod explore;
 pub mod geo;
