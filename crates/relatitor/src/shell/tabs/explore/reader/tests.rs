@@ -96,6 +96,42 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
         let text = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
         assert!(text.contains("mill") && text.contains("river"));
     });
+    // #580: changing modes and navigating must never display a previous
+    // chunk's extraction. Test rapid turns before the older read finishes.
+    click("reader-by-text", cx);
+    shell.update(cx, |s, cx| {
+        assert_eq!(s.reader(id).unwrap().comparing, Some(MatchBy::Text));
+        s.reader_step(1, cx);
+        let old = s.reader(id).unwrap().results[0]
+            .job
+            .as_ref()
+            .unwrap()
+            .token
+            .clone();
+        s.reader_step(-1, cx);
+        assert!(old.is_cancelled());
+        assert!(s.reader(id).unwrap().results[0].result.is_none());
+    });
+    for (control, position) in [
+        ("reader-next", 3),
+        ("reader-previous", 2),
+        ("reader-chunk-1", 1),
+    ] {
+        click(control, cx);
+        settle(&shell, cx, "comparison after navigation", ready);
+        shell.read_with(cx, |s, _| {
+            let v = s.reader(id).unwrap();
+            assert_eq!(v.comparing, Some(MatchBy::Text));
+            let text = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
+            assert!(text.contains(&format!("Chunk {position} ·")), "{text}");
+        });
+    }
+    shell.update(cx, |s, cx| {
+        s.reader_mut(id).unwrap().stop_comparison();
+        s.reader_step(1, cx);
+        let v = s.reader(id).unwrap();
+        assert!(v.comparing.is_none() && v.results.is_empty());
+    });
     click("reader-mapping", cx);
     assert!(drawn("reader-editor", cx));
     click("reader-save", cx);
