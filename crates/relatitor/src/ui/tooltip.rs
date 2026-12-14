@@ -22,6 +22,50 @@ pub struct Tooltip {
 }
 
 impl Tooltip {
+    /// Show the unabridged label on keyboard focus as well as hover.
+    /// The deferred layer can extend beyond a clipped chip or table cell.
+    pub fn on_focus_and_hover(
+        element: gpui::Stateful<gpui::Div>,
+        key: impl Into<gpui::ElementId>,
+        text: impl Into<SharedString>,
+        below: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let key = key.into();
+        let text = text.into();
+        let focus = window.with_id(key.clone(), |window| {
+            window
+                .use_keyed_state("tooltip-focus", cx, |_, cx| {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                })
+                .read(cx)
+                .clone()
+        });
+        let visible = focus.is_focused(window) && window.last_input_was_keyboard();
+        element
+            .track_focus(&focus)
+            .aria_description(text.clone())
+            .tooltip(Self::text(text.clone(), None))
+            .when(visible, |el| {
+                el.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .offset(gpui::point(px(0.), px(below)))
+                            .snap_to_window()
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("{key}-full-label"))
+                                    .max_w(px(560.))
+                                    .whitespace_normal()
+                                    .child(tooltip_body(cx.theme(), text, None)),
+                            ),
+                    )
+                    .with_priority(2),
+                )
+            })
+    }
+
     /// A builder for [`gpui::StatefulInteractiveElement::tooltip`].
     pub fn text(
         text: impl Into<SharedString>,

@@ -61,6 +61,35 @@ fn a_recent_is_named_after_its_file_or_folder() {
 }
 
 #[gpui::test]
+fn a_long_recent_keeps_its_icon_insets_and_full_keyboard_label(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let path = PathBuf::from("/data/simon-willison-2.0-bolt-extracted.rl");
+        shell.update(cx, |s, cx| {
+            s.recents = vec![path.clone()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let chip = cx.debug_bounds("recent-0").unwrap();
+        let label = cx.debug_bounds("fleet-recent-0-label").unwrap();
+        assert!(chip.size.width <= px(196.));
+        assert!(label.left() >= chip.left() + px(26.));
+        assert!(label.right() <= chip.right() - px(8.));
+        assert!(label.size.width > px(130.));
+        for _ in 0..24 {
+            if cx.debug_bounds("fleet-recent-0-full-label").is_some() {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("fleet-recent-0-full-label").is_some());
+        assert!(shell.read_with(cx, |s, _| s.workspace().is_empty()));
+    }
+}
+
+#[gpui::test]
 fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
