@@ -23,7 +23,7 @@ pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;
 
-pub use embedded::RelateEngine;
+pub use embedded::{RelateEngine, store_metadata};
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -34,6 +34,20 @@ use crate::session::{
     CancelToken, Explained, Location, Namespace, OpenConfig, OpenLimits, Params, RunOptions,
     SessionError, SnapshotFormat, Store,
 };
+
+/// Cold facts from a single metadata read (issue #76).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreMetadata {
+    pub store: Store,
+    pub total_bytes: u64,
+    pub wal_segments: u32,
+    pub checkpoint_lsn: Option<u64>,
+    /// A logical commit timestamp, not wall-clock time.
+    pub commit_ts: Option<u64>,
+    /// Parquet provides totals, indexes and constraints. Other codecs
+    /// have no counts or catalog in a cold read (ADR-0037).
+    pub catalog: Option<ColdCatalog>,
+}
 
 /// The engine version compiled into this build. The status bar shows it, and
 /// a store written by a newer engine is reported against it (ADR-0005).

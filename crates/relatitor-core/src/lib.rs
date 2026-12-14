@@ -14,6 +14,7 @@ pub mod cypher;
 pub mod edit;
 pub mod engine;
 pub mod explore;
+pub mod fleet;
 pub mod geo;
 pub mod graph;
 pub mod inspect;

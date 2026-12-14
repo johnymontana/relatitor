@@ -328,6 +328,42 @@ fn same_store(id: &StoreIdentity, path: &Value, store_id: &Value) -> bool {
     }
 }
 
+// Fleet tags use one read for the whole list. No database's preferences,
+// statement history or saved parameter values need to be loaded.
+const READ_TAGS: &str =
+    "MATCH (d:Database) WHERE d.tags IS NOT NULL RETURN d.path, d.store_id, d.tags";
+const SET_TAGS: &str = "MATCH (d:Database {key: $key}) SET d.tags = $tags";
+
+pub(super) fn read_tags(
+    session: &dyn Rows,
+) -> Result<std::collections::HashMap<StoreIdentity, Vec<String>>, SessionError> {
+    let rows = session.rows(READ_TAGS, Params::new())?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let [path, store_id, Value::List(tags)] = row.as_slice() else {
+                return None;
+            };
+            let id = StoreIdentity::new(text(path)?, text(store_id));
+            Some((id, tags.iter().filter_map(text).collect()))
+        })
+        .collect())
+}
+
+pub(super) fn tag_statements(id: &StoreIdentity, tags: &[String]) -> Vec<Statement> {
+    let mut statements = merge_database(id);
+    let value = if tags.is_empty() {
+        Value::Null
+    } else {
+        Value::List(tags.iter().cloned().map(Value::String).collect())
+    };
+    statements.push(statement(
+        SET_TAGS,
+        [("key", Value::String(id.key())), ("tags", value)],
+    ));
+    statements
+}
+
 /// The preferences saved for `id`, or defaults if none were.
 pub(super) fn read_database(
     session: &dyn Rows,

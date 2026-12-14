@@ -205,6 +205,7 @@ crates/
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
     src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64), schema and model drafts (#65)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
+    src/fleet.rs, fleet/      registry of watched folders and recents, metadata cache, status and tags (#76)
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages
     src/model.rs, model/     streaming Anthropic and OpenAI clients, OpenAI embeddings and recorded replies (#58)

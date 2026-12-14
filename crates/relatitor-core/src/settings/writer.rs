@@ -74,6 +74,8 @@ pub(super) struct Batch {
     /// after [`databases`](Self::databases), each as its own small replace.
     pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
     pub versions: BTreeMap<String, (StoreIdentity, Vec<OntologyVersion>)>,
+    /// Fleet tag edits never overwrite the database's other preferences.
+    pub tags: BTreeMap<String, (StoreIdentity, Vec<String>)>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -90,6 +92,7 @@ impl Batch {
             && self.guardrails.is_empty()
             && self.history.is_empty()
             && self.versions.is_empty()
+            && self.tags.is_empty()
             && self.cleared.is_empty()
             && self.library.is_none()
     }
@@ -210,6 +213,9 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
     }
     for (id, versions) in batch.versions.values() {
         statements.extend(model::version_statements(&session, id, versions).map_err(failed)?);
+    }
+    for (id, tags) in batch.tags.values() {
+        statements.extend(model::tag_statements(id, tags));
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {

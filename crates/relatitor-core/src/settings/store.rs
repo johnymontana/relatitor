@@ -604,6 +604,40 @@ impl SettingsStore {
         self.flush()
     }
 
+    /// Read fleet tags in one settings snapshot. This blocks and belongs
+    /// off the UI thread. Scanning stores needs only the returned map.
+    pub fn fleet_tags(
+        &self,
+    ) -> Result<std::collections::HashMap<StoreIdentity, Vec<String>>, SettingsError> {
+        self.ensure_loaded();
+        self.flush()?;
+        let shared = &self.inner.shared;
+        let _file = lock(&shared.file);
+        if !shared.store_path().exists() {
+            return Ok(Default::default());
+        }
+        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+        model::read_tags(&session).map_err(SettingsError::Engine)
+    }
+
+    /// Replace this store's tags only. Keep their order, dropping blanks
+    /// and repeats. An empty list clears the tags.
+    pub fn save_fleet_tags(&self, id: &StoreIdentity, tags: &[String]) {
+        self.ensure_loaded();
+        let mut state = lock(&self.inner.shared.state);
+        if state.saves_allowed() {
+            let mut seen = std::collections::HashSet::new();
+            let names = tags
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && seen.insert(*s))
+                .map(str::to_owned)
+                .collect();
+            state.pending.tags.insert(id.key(), (id.clone(), names));
+            self.queue(state);
+        }
+    }
+
     /// Queues one statement for a store's history. Its parameter values are
     /// dropped unless [`AppSettings::history_stores_values`] is on. The history
     /// keeps the newest [`MAX_HISTORY_PER_DATABASE`] entries per store.
