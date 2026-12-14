@@ -85,6 +85,12 @@ pub struct Place {
     pub in_filter: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolygonCounts {
+    pub candidates: usize,
+    pub inside: usize,
+}
+
 /// What [`load_points`] read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapPoints {
@@ -95,6 +101,7 @@ pub struct MapPoints {
     pub mappable_total: u64,
     /// How many nodes of the label have a point the map cannot place.
     pub not_mappable: u64,
+    pub polygon: Option<PolygonCounts>,
     /// The statement the side panel shows: the places that pass the filter.
     pub statement: CompiledFilter,
 }
@@ -183,9 +190,19 @@ pub fn load_points(
             statements.places.params.clone(),
         )?;
         let mut places = places_of(&read);
+        let mut polygon = None;
         if let Some(filtered) = &statements.filtered {
-            let passing = runner.run(&filtered.statement, filtered.params.clone())?;
-            let ids: HashSet<String> = places_of(&passing).into_iter().map(|p| p.id).collect();
+            let ids: HashSet<String> = if filtered.second_step.is_some() {
+                let matches = runner.polygon_ids(filtered)?;
+                polygon = Some(PolygonCounts {
+                    candidates: matches.examined,
+                    inside: matches.ids.len(),
+                });
+                matches.ids.into_iter().map(|id| id.to_string()).collect()
+            } else {
+                let passing = runner.filtered(filtered)?;
+                places_of(&passing).into_iter().map(|p| p.id).collect()
+            };
             for place in &mut places {
                 place.in_filter = ids.contains(&place.id);
             }
@@ -195,6 +212,7 @@ pub fn load_points(
             places,
             mappable_total,
             not_mappable,
+            polygon,
             statement: statements.shown().clone(),
         })
     })

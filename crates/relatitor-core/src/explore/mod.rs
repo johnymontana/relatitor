@@ -48,6 +48,7 @@ pub mod lines;
 pub mod map;
 pub mod meaning;
 mod path;
+pub mod polygon;
 pub mod profile;
 pub mod projection;
 pub mod reader;

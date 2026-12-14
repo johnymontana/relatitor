@@ -273,7 +273,10 @@ fn a_shape_round_trips_through_the_area_filter() {
         property: "location".into(),
         ring: vec![(0., 0.), (1., 0.), (0., 1.)],
     };
-    assert_eq!(shape_of(&polygon), None);
+    assert_eq!(
+        area_filter(&shape_of(&polygon).unwrap(), "location"),
+        polygon
+    );
 }
 
 #[test]

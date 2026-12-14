@@ -117,10 +117,11 @@ pub enum MapTool {
     Box,
     /// Draws a circle from its centre.
     Circle,
+    Polygon,
 }
 
 /// A shape being drawn or dragged, until the button comes up.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Drawing {
     /// A new shape from the press, in world coordinates (x not wrapped, so a
     /// drag over the antimeridian is seen).
@@ -179,6 +180,8 @@ pub struct MapView {
     set_area: Option<Shape>,
     /// The shape being drawn or dragged.
     drawing: Option<Drawing>,
+    vertices: Vec<LonLat>,
+    area_error: Option<String>,
     focus: FocusHandle,
     /// The point markers' centres at the last paint, for tests.
     #[cfg(test)]
@@ -217,6 +220,8 @@ impl MapView {
             area: None,
             set_area: None,
             drawing: None,
+            vertices: Vec::new(),
+            area_error: None,
             focus: cx.focus_handle(),
             #[cfg(test)]
             painted_points: Rc::default(),
@@ -356,8 +361,10 @@ impl MapView {
     pub fn set_tool(&mut self, tool: MapTool, cx: &mut Context<Self>) {
         if self.tool != tool {
             self.tool = tool;
+            self.vertices.clear();
+            self.area_error = None;
             self.drawing = None;
-            self.area = self.set_area;
+            self.area = self.set_area.clone();
             cx.notify();
         }
     }
@@ -365,13 +372,13 @@ impl MapView {
     /// The search area shown: the one set, or the shape being drawn.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn area(&self) -> Option<Shape> {
-        self.area
+        self.area.clone()
     }
 
     /// Whether a shape is being drawn or dragged.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_drawing(&self) -> bool {
-        self.drawing.is_some()
+        self.drawing.is_some() || !self.vertices.is_empty()
     }
 
     /// Shows `area` as the search area, or none. A drawing under way keeps
@@ -380,7 +387,7 @@ impl MapView {
         if self.set_area == area {
             return;
         }
-        self.set_area = area;
+        self.set_area = area.clone();
         if self.drawing.is_none() {
             self.area = area;
         }
@@ -391,18 +398,29 @@ impl MapView {
     /// of the area, drawing a new shape, or panning.
     fn pressed(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.start_drag(position);
+        if self.tool == MapTool::Polygon {
+            window.focus(&self.focus, cx);
+            if !self.vertices.is_empty() {
+                return;
+            }
+        }
         let at = self.local(position);
         let handle = self
             .area
-            .and_then(|shape| hit_handle(&shape, &self.viewport, at))
-            .filter(|h| self.tool != MapTool::Select || *h != Handle::Move);
-        self.drawing = match (handle, self.area) {
+            .as_ref()
+            .and_then(|shape| hit_handle(shape, &self.viewport, at))
+            .filter(|h| match self.tool {
+                MapTool::Select => *h != Handle::Move,
+                MapTool::Polygon => matches!(h, Handle::Vertex(_)),
+                MapTool::Box | MapTool::Circle => true,
+            });
+        self.drawing = match (handle, self.area.clone()) {
             (Some(handle), Some(original)) => Some(Drawing::Handle {
                 handle,
                 original,
                 from: self.viewport.screen_to_lonlat(at),
             }),
-            _ if self.tool != MapTool::Select => Some(Drawing::New {
+            _ if matches!(self.tool, MapTool::Box | MapTool::Circle) => Some(Drawing::New {
                 from: self.viewport.screen_to_world(at),
             }),
             _ => None,
@@ -422,7 +440,7 @@ impl MapView {
                 match self.tool {
                     MapTool::Box => Some(Shape::Box(box_from_drag(start, to))),
                     MapTool::Circle => Some(circle_from(start, to)),
-                    MapTool::Select => None,
+                    MapTool::Select | MapTool::Polygon => None,
                 }
             }
             Drawing::Handle {
@@ -440,7 +458,9 @@ impl MapView {
 
     /// The pointer moved with a drawing under way: the shape follows it.
     fn draw_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drawing) = self.drawing else { return };
+        let Some(drawing) = self.drawing.clone() else {
+            return;
+        };
         let at = self.local(position);
         if let Some(shape) = self.drawn_shape(drawing, at) {
             self.area = Some(shape);
@@ -458,21 +478,50 @@ impl MapView {
             .then(|| self.drawn_shape(drawing, self.local(position)))
             .flatten();
         match shape {
-            Some(shape) => {
-                self.area = Some(shape);
-                cx.emit(MapEvent::AreaChanged(shape));
-            }
-            None => self.area = self.set_area,
+            Some(shape) => self.accept_shape(shape, cx),
+            None => self.area = self.set_area.clone(),
         }
         cx.notify();
     }
 
+    fn accept_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        self.area_error = None;
+        if let Shape::Polygon(points) = &shape {
+            let ring: Vec<_> = points.iter().map(|v| (v.lon, v.lat)).collect();
+            if let Err(reason) = relatitor_core::explore::polygon::Ring::new(&ring) {
+                self.area = self.set_area.clone();
+                self.area_error = Some(format!("Cannot apply this area because {reason}."));
+                cx.notify();
+                return;
+            }
+        }
+        self.area = Some(shape.clone());
+        cx.emit(MapEvent::AreaChanged(shape));
+        cx.notify();
+    }
+
+    /// The first click of a double-click already added the final vertex.
+    pub fn close_polygon(&mut self, cx: &mut Context<Self>) {
+        if self.tool != MapTool::Polygon || self.vertices.is_empty() {
+            return;
+        }
+        if self.vertices.len() < 3 {
+            self.area_error = Some("Add at least three vertices to close the polygon.".into());
+            cx.notify();
+            return;
+        }
+        let points = std::mem::take(&mut self.vertices);
+        self.accept_shape(Shape::Polygon(points), cx);
+    }
+
     /// Escape: drops the drawing under way, if any, and shows the area set.
     pub fn cancel_drawing(&mut self, cx: &mut Context<Self>) {
-        if self.drawing.take().is_some() {
+        if self.drawing.take().is_some() || !self.vertices.is_empty() || self.area_error.is_some() {
+            self.vertices.clear();
+            self.area_error = None;
             self.drag = None;
             self.press = None;
-            self.area = self.set_area;
+            self.area = self.set_area.clone();
             cx.emit(MapEvent::AreaCancelled);
             cx.notify();
         }
@@ -541,7 +590,7 @@ impl MapView {
     }
 
     /// The left button came up: a press that hardly moved is a click.
-    fn released(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn released(&mut self, position: Point<Pixels>, double: bool, cx: &mut Context<Self>) {
         self.end_drag();
         let Some(pressed) = self.press.take() else {
             // A drawing cancelled by Escape ends here.
@@ -551,6 +600,17 @@ impl MapView {
         let moved = position - pressed;
         let slop = px(CLICK_SLOP);
         let click = moved.x.abs() <= slop && moved.y.abs() <= slop;
+        if click && self.tool == MapTool::Polygon && self.drawing.is_none() {
+            if double {
+                self.close_polygon(cx);
+            } else {
+                self.area_error = None;
+                self.vertices
+                    .push(self.viewport.screen_to_lonlat(self.local(position)));
+                cx.notify();
+            }
+            return;
+        }
         self.finish_drawing(position, !click, cx);
         if click {
             cx.emit(MapEvent::Click(self.dot_at(position)));
@@ -630,6 +690,7 @@ impl MapView {
 /// light wash and a dashed outline.
 pub fn area_layer(shape: Shape) -> OverlayLayer {
     let shape = match shape {
+        Shape::Polygon(vertices) => OverlayShape::Area(vec![vertices]),
         Shape::Box(bbox) => OverlayShape::SearchBox(bbox),
         Shape::Circle { centre, metres } => OverlayShape::SearchCircle { centre, metres },
     };
@@ -726,7 +787,12 @@ impl Render for MapView {
         let theme = cx.theme().clone();
         let entity: Entity<MapView> = cx.entity();
         let overlays = self.overlays.clone();
-        let area = self.area;
+        let area = if self.vertices.is_empty() {
+            self.area.clone()
+        } else {
+            Some(Shape::Polygon(self.vertices.clone()))
+        };
+        let unfinished = !self.vertices.is_empty();
         let widths = self.basemap.widths();
         let scale_units = self.scale_units;
         #[cfg(test)]
@@ -764,7 +830,15 @@ impl Render for MapView {
                             &frame, &occupied, &widths, bounds, &theme, window, cx,
                         )
                     });
-                    if let Some(layer) = area.map(area_layer) {
+                    if let Some(shape) = area.as_ref() {
+                        let layer = match shape {
+                            Shape::Polygon(points) if unfinished => OverlayLayer::new(
+                                AREA_LAYER,
+                                OverlayShape::Line(points.clone()),
+                                OverlayColour::Selection,
+                            ),
+                            _ => area_layer(shape.clone()),
+                        };
                         paint_layer(&layer, &viewport, bounds, &theme, window);
                     }
                     let mut centres = Vec::new();
@@ -810,7 +884,9 @@ impl Render for MapView {
                 let weak = entity.downgrade();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        let _ = weak.update(cx, |map, cx| map.released(event.position, cx));
+                        let _ = weak.update(cx, |map, cx| {
+                            map.released(event.position, event.click_count == 2, cx)
+                        });
                     }
                 });
             },
@@ -867,6 +943,16 @@ impl Render for MapView {
             .on_pinch(cx.listener(|map, event: &PinchEvent, _, cx| map.pinch(event, cx)))
             .child(map)
             .child(controls)
+            .when(self.area_error.is_some() || self.tool == MapTool::Polygon, |map| {
+                let hint = self.area_error.clone().unwrap_or_else(|| {
+                    format!("{} vertices · Click to add · Double-click or Enter to close · Esc to cancel",self.vertices.len())
+                });
+                map.child(crate::typography::SMALL.apply(div()).absolute().top(px(8.)).left(px(8.))
+                    .debug_selector(|| "map-polygon-hint".into())
+                    .when(self.area_error.is_some(),|d| d.debug_selector(|| "map-polygon-error".into()))
+                    .bg(with_alpha(theme.raised,0.95)).px(px(8.)).py(px(4.)).rounded(px(5.))
+                    .text_color(if self.area_error.is_some() {theme.warn} else {theme.text}).child(hint))
+            })
     }
 }
 

@@ -105,7 +105,7 @@ pub fn read(
             safe_mode: None,
             ..options.as_background()
         };
-        let result = engine.run(&query.statement, &query.params, &options, cancel)?;
+        let result = super::Runner::new(engine, &options, cancel).filtered(&query)?;
         let mut values = HashMap::new();
         for row in result.rows {
             let [Value::Integer(id), value] = row.as_slice() else {

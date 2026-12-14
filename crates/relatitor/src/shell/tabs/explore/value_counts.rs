@@ -11,7 +11,7 @@ use relatitor_core::session::{RunOptions, Session};
 use relatitor_core::shell::DatabaseId;
 
 use super::state::ExploreTab;
-use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
+use crate::query_runner::{QueryRunner, RunEvent, RunState, guarded};
 use crate::shell::Shell;
 
 pub(super) type Request = (CompiledFilter, SystemTime);
@@ -95,14 +95,7 @@ impl ValueCounts {
         if self
             .runner
             .update(cx, |r, cx| {
-                run_statement(
-                    r,
-                    session,
-                    compiled.statement.clone(),
-                    compiled.params.clone(),
-                    options,
-                    cx,
-                )
+                r.start(cx, || compiled.read(session, guarded(options)))
             })
             .is_ok()
         {

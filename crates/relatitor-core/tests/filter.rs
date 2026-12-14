@@ -179,7 +179,12 @@ fn a_polygon_runs_as_its_bounding_box() {
     let compiled = compile(&filter, &nodes()).unwrap();
     assert!(compiled.second_step.is_some());
     let result = run(&session, &compiled);
-    assert_eq!(names(&result), ["Lisbon", "Nairobi", "Reykjavik"]);
+    assert_eq!(result.rows.len(), 3);
+    let inside = compiled
+        .read(&session, RunOptions::background())
+        .wait()
+        .unwrap();
+    assert_eq!(names(&inside), ["Lisbon", "Nairobi"]);
 }
 
 #[test]
@@ -429,4 +434,93 @@ fn the_fulltext_index_serves_a_text_match() {
     };
     let result = run(&session, &compile(&filter, &nodes()).unwrap());
     assert_eq!(names(&result), ["Item 09"]);
+}
+
+#[test]
+fn polygon_postcheck_precedes_lens_limits_counts_and_grouping() {
+    use relatitor_core::explore::filter::PlaceWeight;
+    use relatitor_core::explore::{graph, map};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("polygon");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        let mut conn = db.connect().unwrap();
+        // Every candidate on the first page lies in the notch.
+        conn.query("UNWIND range(1,1025) AS i CREATE (:Place {name:'outside',location:point({longitude:3.0,latitude:4.0})})").unwrap();
+        conn.query("UNWIND range(1,25) AS i CREATE (:Place {name:'inside',on:date('2026-04-08'),location:point({longitude:1.0,latitude:4.0})})").unwrap();
+        db.checkpoint().unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap();
+    let options = RunOptions::background();
+    let filter = Filter {
+        area: Some(AreaFilter::Polygon {
+            property: "location".into(),
+            ring: vec![
+                (0., 0.),
+                (6., 0.),
+                (6., 6.),
+                (4., 6.),
+                (4., 2.),
+                (2., 2.),
+                (2., 6.),
+                (0., 6.),
+            ],
+        }),
+        ..Filter::label("Place")
+    };
+    let read = |output| {
+        compile(&filter, &output)
+            .unwrap()
+            .read(&session, options)
+            .wait()
+            .unwrap()
+    };
+    let sample = graph::sample_graph(&session, graph::graph_query(&filter).unwrap(), options)
+        .wait()
+        .unwrap();
+    assert_eq!(sample.total, Some(25));
+    assert_eq!(sample.shown(), 25);
+    let page = graph::table_page(&session, graph::table_query(&filter, 22).unwrap(), options)
+        .wait()
+        .unwrap();
+    assert_eq!(page.total, Some(25));
+    assert_eq!(names(&page.rows), ["inside", "inside", "inside"]);
+    let by_day = read(Output::CountsByGrain {
+        property: "on".into(),
+        grain: Grain::Day,
+        limit: 10,
+    });
+    assert_eq!(by_day.rows[0][1], Value::Integer(25));
+    let counts = read(Output::CountsByProperty {
+        property: "name".into(),
+        limit: 10,
+    });
+    assert_eq!(
+        counts.rows,
+        vec![vec![Value::String("inside".into()), Value::Integer(25)]]
+    );
+    let ids = read(Output::IdPage {
+        skip: 23,
+        limit: 10,
+    });
+    assert_eq!(ids.rows.len(), 2);
+    let Value::Integer(inside) = ids.rows[0][0] else {
+        panic!("missing id")
+    };
+    let scatter = read(Output::Scatter {
+        ids: vec![0, 1, inside],
+        colour: Some("name".into()),
+    });
+    assert_eq!(
+        scatter.rows,
+        vec![vec![Value::Integer(inside), Value::String("inside".into())]]
+    );
+    let statements =
+        map::MapStatements::new(&filter, "location", &PlaceWeight::Degree, 10).unwrap();
+    let points = map::load_points(&session, statements, options)
+        .wait()
+        .unwrap();
+    assert_eq!(points.places.len(), 10);
+    let counts = points.polygon.unwrap();
+    assert_eq!((counts.candidates, counts.inside), (1050, 25));
 }

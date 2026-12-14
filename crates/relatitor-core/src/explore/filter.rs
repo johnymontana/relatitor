@@ -3,7 +3,7 @@
 //! A [`Filter`] is what the Explore lenses narrow a label's nodes by: an area
 //! (a box, a centre and radius, or a polygon), a date range on a property, a
 //! text match, and a property equal to a value. [`compile`] turns a filter and
-//! an [`Output`] into one parameterized Cypher statement, returned as data
+//! an [`Output`] into a parameterized Cypher read, returned as data
 //! ([`CompiledFilter`]) so that the app can show it and "Open in Query" can
 //! load it as it is.
 //!
@@ -26,18 +26,15 @@
 //! A box uses `point.withinBBox` and a radius `point.distance`, the two
 //! spatial predicates Relate 1.6.0 has. A polygon compiles to its bounding
 //! box and is marked with [`SecondStep::PointInPolygon`]: the app tests each
-//! returned point against the ring (ADR-0023; the test itself comes with
-//! polygon search in M6). A polygon works only with [`Output::Nodes`] and
-//! [`Output::Page`], since counts made in the engine would count the whole
-//! box.
+//! returned point against the ring before counting, grouping, or paging.
+//! Matching ids are passed as parameters for the requested output.
 //!
 //! A box whose west edge is east of its east edge crosses the antimeridian
 //! (issue #50). It is split there into two boxes joined by `OR`: one from
 //! `$west` to `$eastEdge` and one from `$westEdge` to `$east`, the two edges
 //! the parameters 180.0 and -180.0, so no value is written into the text.
 //! Relate 1.6.0 accepts a longitude of exactly ±180 in `point.withinBBox`.
-//! A polygon's box is taken from its vertices, so a polygon drawn across the
-//! antimeridian is not detected here.
+//! A polygon at the seam uses the same split.
 //!
 //! # Safe mode
 //!
@@ -58,6 +55,8 @@
 //! id, so the same store always gives the same places. [`Output::PointsBySrid`]
 //! counts every point by SRID, so the lens can say how many it cannot draw.
 
+mod run;
+use super::polygon::Ring;
 use std::fmt;
 
 use super::dates::DateRead;
@@ -250,7 +249,11 @@ pub enum SecondStep {
     /// Keep only the points inside this ring of `(longitude, latitude)`
     /// vertices: the engine returned those inside its bounding box
     /// (ADR-0023).
-    PointInPolygon { ring: Vec<(f64, f64)> },
+    PointInPolygon {
+        ring: Ring,
+        output: String,
+        params: Params,
+    },
 }
 
 /// Why a filter does not compile.
@@ -274,9 +277,8 @@ pub enum FilterError {
     NoTextProperty,
     /// The value a property must equal is null.
     NullValue,
-    /// A polygon was asked for with counts: the app's second step can only
-    /// test points it is given.
-    PolygonNeedsNodes,
+    SelfIntersection,
+    WrappedPolygon,
 }
 
 impl fmt::Display for FilterError {
@@ -290,7 +292,10 @@ impl fmt::Display for FilterError {
             Self::NoText => "the text to match is empty",
             Self::NoTextProperty => "the text match names no property and has no index",
             Self::NullValue => "a property cannot be matched against null",
-            Self::PolygonNeedsNodes => "a polygon can only return nodes, not counts",
+            Self::SelfIntersection => {
+                "the polygon crosses or touches itself. Draw a simple outline"
+            }
+            Self::WrappedPolygon => "the polygon wraps around the world. Draw a smaller outline",
         })
     }
 }
@@ -423,7 +428,7 @@ fn assemble(
     lines.extend(dates.join);
     conditions.extend(dates.places);
 
-    let second_step = area_predicates(filter.area.as_ref(), output, &mut params, &mut conditions)?;
+    let ring = area_predicates(filter.area.as_ref(), &mut params, &mut conditions)?;
     conditions.extend(dates.predicates);
 
     // The text, when no index serves it.
@@ -460,21 +465,39 @@ fn assemble(
         lines.push(format!("WHERE {}", conditions.join("\n  AND ")));
     }
 
+    if let Some(ring) = ring {
+        let mut output_lines = lines.clone();
+        output_lines.push("  AND id(n) IN $polygonIds".into());
+        output_lines.extend(dates.projection);
+        let mut output_params = params.clone();
+        append_output(output, dates.node, &mut output_params, &mut output_lines)?;
+        lines.push("RETURN DISTINCT id(n) AS candidate, n[$areaProperty] AS coordinate ORDER BY candidate SKIP $polygonSkip LIMIT $polygonLimit".into());
+        params.insert("polygonSkip".into(), Value::Integer(0));
+        params.insert("polygonLimit".into(), limit_value(run::PAGE));
+        return Ok(CompiledFilter {
+            statement: lines.join("\n"),
+            params,
+            second_step: Some(SecondStep::PointInPolygon {
+                ring,
+                output: output_lines.join("\n"),
+                params: output_params,
+            }),
+        });
+    }
     lines.extend(dates.projection);
     append_output(output, dates.node, &mut params, &mut lines)?;
     Ok(CompiledFilter {
         statement: lines.join("\n"),
         params,
-        second_step,
+        second_step: None,
     })
 }
 
 fn area_predicates(
     area: Option<&AreaFilter>,
-    output: &Output,
     params: &mut Params,
     conditions: &mut Vec<String>,
-) -> Result<Option<SecondStep>, FilterError> {
+) -> Result<Option<Ring>, FilterError> {
     let Some(area) = area else { return Ok(None) };
     match area {
         AreaFilter::Box {
@@ -511,12 +534,18 @@ fn area_predicates(
             );
         }
         AreaFilter::Polygon { property, ring } => {
-            if !matches!(output, Output::Nodes { .. } | Output::Page { .. }) {
-                return Err(FilterError::PolygonNeedsNodes);
-            }
-            let (west, south, east, north) = ring_bounds(ring)?;
-            push_box(params, conditions, property, west, south, east, north)?;
-            return Ok(Some(SecondStep::PointInPolygon { ring: ring.clone() }));
+            let ring = Ring::new(ring)?;
+            let bounds = ring.bounds;
+            push_box(
+                params,
+                conditions,
+                property,
+                bounds.west,
+                bounds.south,
+                bounds.east,
+                bounds.north,
+            )?;
+            return Ok(Some(ring));
         }
     }
     Ok(None)
@@ -763,7 +792,7 @@ fn push_box(
     Ok(())
 }
 
-fn check_point(longitude: f64, latitude: f64) -> Result<(), FilterError> {
+pub(super) fn check_point(longitude: f64, latitude: f64) -> Result<(), FilterError> {
     if !longitude.is_finite() || !latitude.is_finite() {
         return Err(FilterError::NotFinite);
     }
@@ -780,27 +809,6 @@ fn check_box(west: f64, south: f64, east: f64, north: f64) -> Result<(), FilterE
         return Err(FilterError::OutOfRange);
     }
     Ok(())
-}
-
-/// A ring's bounding box: west, south, east, north.
-fn ring_bounds(ring: &[(f64, f64)]) -> Result<(f64, f64, f64, f64), FilterError> {
-    if ring.len() < 3 {
-        return Err(FilterError::EmptyPolygon);
-    }
-    let mut bounds = (
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for &(longitude, latitude) in ring {
-        check_point(longitude, latitude)?;
-        bounds.0 = bounds.0.min(longitude);
-        bounds.1 = bounds.1.min(latitude);
-        bounds.2 = bounds.2.max(longitude);
-        bounds.3 = bounds.3.max(latitude);
-    }
-    Ok(bounds)
 }
 
 fn place_params(params: &mut Params, property: &str) -> Result<(), FilterError> {

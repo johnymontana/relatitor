@@ -29,12 +29,16 @@ pub const HANDLE_SLOP: f64 = 6.0;
 pub const HANDLE_SIZE: f64 = 7.0;
 
 /// A search area as drawn on the map.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
     /// The points inside a box; it may cross the antimeridian.
     Box(GeoBox),
     /// The points within `metres` of `centre`.
-    Circle { centre: LonLat, metres: f64 },
+    Circle {
+        centre: LonLat,
+        metres: f64,
+    },
+    Polygon(Vec<LonLat>),
 }
 
 /// A handle of a shape on the map.
@@ -49,6 +53,7 @@ pub enum Handle {
     Move,
     /// A circle's edge, due east of its centre: dragging it sets the radius.
     Radius,
+    Vertex(usize),
 }
 
 /// The box between two corners of a drag, in longitudes from -180 to 180
@@ -90,6 +95,12 @@ pub fn circle_from(centre: LonLat, edge: LonLat) -> Shape {
 /// edges and its middle; a circle's middle and its edge due east.
 pub fn handles(shape: &Shape, viewport: &Viewport) -> Vec<(Handle, ScreenPoint)> {
     match shape {
+        Shape::Polygon(vertices) => viewport
+            .path_to_screen(vertices)
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (Handle::Vertex(i), p))
+            .collect(),
         Shape::Box(bbox) => {
             let (tl, br) = viewport.box_to_screen(*bbox);
             let (mx, my) = ((tl.x + br.x) / 2., (tl.y + br.y) / 2.);
@@ -121,7 +132,12 @@ pub fn hit_handle(shape: &Shape, viewport: &Viewport, at: ScreenPoint) -> Option
     let near = all
         .iter()
         .filter(|(h, _)| *h != Handle::Move)
-        .map(|(h, p)| (*h, (p.x - at.x).abs().max((p.y - at.y).abs())))
+        .map(|(h, p)| {
+            // Handles are painted on every visible world copy.
+            let size = viewport.world_size();
+            let delta = (p.x - at.x).rem_euclid(size);
+            (*h, delta.min(size - delta).max((p.y - at.y).abs()))
+        })
         .filter(|(_, d)| *d <= HANDLE_SLOP)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(h, _)| h);
@@ -129,6 +145,7 @@ pub fn hit_handle(shape: &Shape, viewport: &Viewport, at: ScreenPoint) -> Option
         return near;
     }
     let inside = match shape {
+        Shape::Polygon(_) => false,
         Shape::Box(bbox) => {
             let (tl, br) = viewport.box_to_screen(*bbox);
             (tl.x..=br.x).contains(&at.x) && (tl.y..=br.y).contains(&at.y)
@@ -149,6 +166,15 @@ pub fn hit_handle(shape: &Shape, viewport: &Viewport, at: ScreenPoint) -> Option
 /// never wider than the world; a moved shape stays between the poles.
 pub fn drag_handle(shape: &Shape, handle: Handle, from: LonLat, to: LonLat) -> Shape {
     match *shape {
+        Shape::Polygon(ref vertices) => {
+            let mut moved = vertices.clone();
+            if let Handle::Vertex(i) = handle
+                && let Some(vertex) = moved.get_mut(i)
+            {
+                *vertex = LonLat::new(in_range(to.lon), clamp_lat(to.lat));
+            }
+            Shape::Polygon(moved)
+        }
         Shape::Box(bbox) => {
             let west = bbox.west;
             let east = if bbox.crosses_antimeridian() {
@@ -173,7 +199,7 @@ pub fn drag_handle(shape: &Shape, handle: Handle, from: LonLat, to: LonLat) -> S
                     let dlat = (to.lat - from.lat).clamp(-90. - s, 90. - n);
                     (w, e, s, n) = (w + dlon, e + dlon, s + dlat, n + dlat);
                 }
-                Handle::Radius => {}
+                Handle::Radius | Handle::Vertex(_) => {}
             }
             let (w, e) = order(w, e);
             let (s, n) = order(s, n);
@@ -192,7 +218,7 @@ pub fn drag_handle(shape: &Shape, handle: Handle, from: LonLat, to: LonLat) -> S
                 centre,
                 metres: distance_m(centre, to),
             },
-            Handle::Corner(_) | Handle::Edge(_) => *shape,
+            Handle::Corner(_) | Handle::Edge(_) | Handle::Vertex(_) => shape.clone(),
         },
     }
 }
@@ -200,6 +226,10 @@ pub fn drag_handle(shape: &Shape, handle: Handle, from: LonLat, to: LonLat) -> S
 /// The shared filter's area for `shape` on the point `property`.
 pub fn area_filter(shape: &Shape, property: &str) -> AreaFilter {
     match *shape {
+        Shape::Polygon(ref vertices) => AreaFilter::Polygon {
+            property: property.into(),
+            ring: vertices.iter().map(|v| (v.lon, v.lat)).collect(),
+        },
         Shape::Box(b) => AreaFilter::Box {
             property: property.to_owned(),
             west: b.west,
@@ -216,8 +246,7 @@ pub fn area_filter(shape: &Shape, property: &str) -> AreaFilter {
     }
 }
 
-/// The shape to draw for the shared filter's `area`: a box or a circle. A
-/// polygon is not drawn by these tools (M6), so it gives `None`.
+/// The shape to draw for the shared filter's area.
 pub fn shape_of(area: &AreaFilter) -> Option<Shape> {
     match area {
         AreaFilter::Box {
@@ -236,7 +265,11 @@ pub fn shape_of(area: &AreaFilter) -> Option<Shape> {
             centre: LonLat::new(*longitude, *latitude),
             metres: *metres,
         }),
-        AreaFilter::Polygon { .. } => None,
+        AreaFilter::Polygon { ring, .. } => Some(Shape::Polygon(
+            ring.iter()
+                .map(|&(lon, lat)| LonLat::new(lon, lat))
+                .collect(),
+        )),
     }
 }
 
@@ -256,7 +289,7 @@ pub fn engine_words(area: &AreaFilter) -> &'static str {
         AreaFilter::Box { .. } => "The search ran in the engine (point.withinBBox).",
         AreaFilter::Radius { .. } => "The search ran in the engine (point.distance).",
         AreaFilter::Polygon { .. } => {
-            "The engine searched the polygon's box (point.withinBBox); the app tests the polygon."
+            "Relate returned points in the bounding box (point.withinBBox). The app tested each point against the polygon."
         }
     }
 }

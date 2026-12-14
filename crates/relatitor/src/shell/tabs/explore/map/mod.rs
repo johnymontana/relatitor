@@ -81,6 +81,8 @@ gpui::actions!(
         MapDrawBox,
         /// Draw a search circle on the Map lens.
         MapDrawCircle,
+        MapDrawPolygon,
+        ClosePolygon,
         /// Remove the search area of the Explore filter.
         MapClearArea,
     ]
@@ -89,7 +91,7 @@ gpui::actions!(
 /// Registers the Map lens's search actions (issue #50). Listed in
 /// `shell::registry::PROVIDERS`. Drawing a box or a circle maps to the engine
 /// predicate it compiles to; clearing the area changes only the app's view.
-/// None has a shortcut.
+/// Enter closes a polygon only with the map focused.
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     let db = ActionScope::Database;
     r.register(ActionEntry::new::<MapDrawBox>(
@@ -104,6 +106,21 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         db,
         MapsTo::Relate("point.distance"),
     ))?;
+    r.register(ActionEntry::new::<MapDrawPolygon>(
+        "explore.map_draw_polygon",
+        "Draw a search polygon on the map",
+        db,
+        MapsTo::Relate("point.withinBBox"),
+    ))?;
+    r.register(
+        ActionEntry::new::<ClosePolygon>(
+            "explore.map_close_polygon",
+            "Close the map polygon",
+            db,
+            MapsTo::Relate("point.withinBBox"),
+        )
+        .shortcut("enter", Some(crate::ui::map::CONTEXT), "↵"),
+    )?;
     r.register(ActionEntry::new::<MapClearArea>(
         "explore.map_clear_area",
         "Clear the map's search area",
@@ -122,6 +139,16 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     }))
     .on_action(cx.listener(|shell, _: &MapDrawCircle, _, cx| {
         shell.draw_on_map(MapTool::Circle, cx);
+    }))
+    .on_action(cx.listener(|shell, _: &MapDrawPolygon, _, cx| {
+        shell.draw_on_map(MapTool::Polygon, cx);
+    }))
+    .on_action(cx.listener(|shell, _: &ClosePolygon, _, cx| {
+        if let Some(id) = shell.route.workspace().active_id()
+            && let Some(tab) = shell.explore.get(id)
+        {
+            tab.map.view.update(cx, |map, cx| map.close_polygon(cx));
+        }
     }))
     .on_action(cx.listener(|shell, _: &MapClearArea, _, cx| {
         if let Some(id) = shell.route.workspace().active_id() {
@@ -386,7 +413,7 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
         }
         MapEvent::Click(_) => {}
         MapEvent::AreaChanged(shape) => {
-            let _ = shell.map_area_changed(id, *shape, cx);
+            let _ = shell.map_area_changed(id, shape.clone(), cx);
         }
         MapEvent::AreaCancelled => cx.notify(),
     }
@@ -819,6 +846,9 @@ impl Shell {
 
     /// Clear area, and the area chip's ×: removes the shared filter's area.
     pub(crate) fn clear_map_area(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if let Some(tab) = self.explore.get(id) {
+            tab.map.view.update(cx, |map, cx| map.cancel_drawing(cx));
+        }
         self.remove_explore_chip(id, ChipKind::Area, cx);
     }
 

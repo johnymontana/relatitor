@@ -332,6 +332,12 @@ fn menu_body(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shel
             shell.close_explore_popover(id, cx);
             shell.draw_on_map(MapTool::Circle, cx);
         }));
+    let polygon = ListRow::new("explore-add-polygon", "Draw a polygon on the map")
+        .icon(Icon::Polygon)
+        .on_click(cx.listener(move |shell, _, _, cx| {
+            shell.close_explore_popover(id, cx);
+            shell.draw_on_map(MapTool::Polygon, cx);
+        }));
     div()
         .debug_selector(|| "explore-add-menu".into())
         .flex()
@@ -348,7 +354,13 @@ fn menu_body(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shel
             area_why.clone(),
             theme,
         ))
-        .child(menu_row("explore-add-circle", draw_circle, area_why, theme))
+        .child(menu_row(
+            "explore-add-circle",
+            draw_circle,
+            area_why.clone(),
+            theme,
+        ))
+        .child(menu_row("explore-add-polygon", polygon, area_why, theme))
         .into_any_element()
 }
 
