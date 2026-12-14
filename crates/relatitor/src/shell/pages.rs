@@ -374,8 +374,8 @@ pub fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use
         .child(super::tabs::query::history::sidebar_section(shell, cx))
 }
 
-/// The global Ask panel, until M3 builds it.
-pub fn ask_panel(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// The global Ask panel shares its conversation with the database tab.
+pub fn ask_panel(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()
@@ -385,13 +385,9 @@ pub fn ask_panel(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(cx, Route::toggle_ask))),
             ),
         )
-        .child(
-            div().pt(px(24.)).child(
-                EmptyState::new(Icon::Ask, arrives("The Ask panel", Milestone::M3))
-                    .message("Manage the model, API key and data sharing in Settings.")
-                    .action(super::provider_settings::setup_button(cx)),
-            ),
-        )
+        .min_h_0()
+        .size_full()
+        .child(super::tabs::ask::panel(shell, cx))
 }
 
 #[cfg(test)]

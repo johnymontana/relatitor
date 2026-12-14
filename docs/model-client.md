@@ -31,3 +31,11 @@ RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live 
 ```
 
 Record the model, API version and pass or failure only. Do not paste a key into a command, attach raw provider replies or copy this file between worktrees. Testing a real system keychain and testing Anthropic with a real key are separate manual checks.
+
+### Optional live Ask check
+
+After building the synthetic fixtures, this opt-in test asks for a count against `basic.rl`. The provider receives the question, instructions, schema and index metadata. Samples and previous rows stay off. The normal Ask repair limit applies, so this can incur charges for up to four drafts. The local result must be 30.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ask_basic -- --ignored --exact --nocapture
+```

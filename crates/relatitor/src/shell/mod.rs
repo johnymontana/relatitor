@@ -191,6 +191,7 @@ pub struct Shell {
     /// The Serve panel of each open database, and the serve children (issue #332).
     serve: tabs::ServePanels,
     provider: provider_settings::ProviderSettings,
+    ask: tabs::ask::AskTabs,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -264,6 +265,7 @@ impl Shell {
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
             provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
+            ask: Default::default(),
             persist: Persist {
                 store,
                 pending: None,
@@ -392,6 +394,7 @@ impl Shell {
             return;
         }
         self.query.drop_for(id);
+        self.ask.drop_for(id);
         self.surfaces.drop_for(id);
         cx.notify();
         self.overview.drop_for(id);
@@ -477,7 +480,7 @@ impl Shell {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
-        if !db.draws_graph() {
+        if !db.draws_graph() || (db.tab() == DatabaseTab::Ask && !self.ask.showing_graph(db.id())) {
             return;
         }
         let tab = db.tab();
@@ -638,6 +641,7 @@ impl Render for Shell {
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
         preferences::prepare(self, cx);
+        tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
@@ -677,7 +681,7 @@ impl Render for Shell {
             .when_some(right, |this, (which, width)| {
                 let content = match which {
                     RightPanel::Inspector => inspector::render(self, window, cx),
-                    RightPanel::Ask => pages::ask_panel(cx).into_any_element(),
+                    RightPanel::Ask => pages::ask_panel(self, cx).into_any_element(),
                 };
                 this.child(panel::side_panel(Side::Right, width, content, cx))
             });
@@ -695,6 +699,9 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &ShowQuery, _, cx| this.select_tab(DatabaseTab::Query, cx)),
         )
+        .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
+        .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))
+        .on_action(cx.listener(|this, _: &tabs::ask::SendQuestion, _, cx| this.send_question(cx)))
         .on_action(cx.listener(|this, _: &ShowAsk, _, cx| this.select_tab(DatabaseTab::Ask, cx)))
         .on_action(
             cx.listener(|this, _: &ShowExplore, _, cx| this.select_tab(DatabaseTab::Explore, cx)),

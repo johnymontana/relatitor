@@ -1,0 +1,212 @@
+use gpui::{TestAppContext, VisualTestContext, px, size};
+use relatitor_core::model::{RecordedClient, RecordedReply};
+use relatitor_core::result::Value;
+use relatitor_core::settings::{ModelProvider, ThemeChoice};
+use relatitor_core::shell::ShellLayout;
+use std::time::Instant;
+
+use super::super::query::tests::{basic_copy, open_query};
+use super::*;
+use crate::shell::SurfacePolicy;
+use crate::{theme, ui};
+
+const MISS: &str = r#"{"statement":"MATCH (p:Persson) RETURN count(p) AS people","params":{}}"#;
+const COUNT: &str = r#"{"statement":"MATCH (p:Person) RETURN count(p) AS people","params":{}}"#;
+const WRITE: &str = r#"{"statement":"CREATE (:Person {name: $name})","params":{"name":"Ada"}}"#;
+const GRAPH: &str = r#"{"statement":"MATCH (p:Person) RETURN p LIMIT $n","params":{"n":2}}"#;
+
+fn model() -> ModelChoice {
+    ModelChoice {
+        provider: ModelProvider::OpenAi,
+        model: "recorded".into(),
+    }
+}
+
+fn open(cx: &mut TestAppContext, theme: ThemeChoice) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(theme, cx);
+        ui::init(cx);
+        cx.set_global(AppSecrets::memory());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            None,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    (shell, cx)
+}
+
+fn turn(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    question: &str,
+    client: Arc<RecordedClient>,
+    cx: &mut VisualTestContext,
+) {
+    shell.update(cx, |s, cx| {
+        s.ask.threads[&id]
+            .field
+            .update(cx, |f, cx| f.set_text(question, cx));
+        s.start_question(model(), client, cx);
+        assert!(s.ask.threads[&id].running.is_some());
+    });
+    let start = Instant::now();
+    while shell.read_with(cx, |s, _| s.ask.threads[&id].running.is_some()) {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        cx.executor().advance_clock(Duration::from_millis(30));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn repair_then_follow_up_in_the_panel_and_hold_writes_for_approval(cx: &mut TestAppContext) {
+    let Some((_temp, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open(cx, ThemeChoice::Dark);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+    cx.run_until_parked();
+    let client = Arc::new(RecordedClient::new(
+        [MISS, COUNT, WRITE, COUNT].map(RecordedReply::text),
+    ));
+    turn(&shell, id, "How many people?", client.clone(), cx);
+    shell.update(cx, |s, cx| {
+        let thread = &s.ask.threads[&id];
+        let answer = thread.answer.as_ref().unwrap();
+        assert_eq!(answer.trace.attempts.len(), 2);
+        let Ok(Outcome::Rows(rows)) = &answer.outcome else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.rows, [[Value::Integer(30)]]);
+        assert!(thread.table.is_some());
+        let draft = answer.trace.final_draft().unwrap().clone();
+        use relatitor_core::session::Namespace;
+        s.set_query_namespace(id, Namespace::System, cx);
+        s.open_ask_in_query(id, cx);
+        assert_eq!(s.ask_guardrails(id).namespace, Namespace::Data);
+        assert_eq!(
+            s.query.get(id).unwrap().editor.read(cx).text(),
+            draft.statement
+        );
+        s.route.toggle_ask();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    turn(&shell, id, "Add Ada", client.clone(), cx);
+    shell.read_with(cx, |s, _| {
+        let thread = &s.ask.threads[&id];
+        assert_eq!(thread.questions.len(), 2);
+        let answer = thread.answer.as_ref().unwrap();
+        assert!(matches!(answer.outcome, Ok(Outcome::NeedsApproval)));
+        assert!(answer.trace.run_time.is_none());
+        assert!(thread.table.is_none());
+    });
+    assert!(cx.debug_bounds("ask-approval").is_some());
+    turn(&shell, id, "Count again", client, cx);
+    shell.update(cx, |s, cx| {
+        let answer = s.ask.threads[&id].answer.as_ref().unwrap();
+        let Ok(Outcome::Rows(rows)) = &answer.outcome else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.rows, [[Value::Integer(30)]]);
+        s.new_question(cx);
+        assert!(s.ask.threads[&id].questions.is_empty());
+        assert!(s.ask.threads[&id].answer.is_none());
+    });
+}
+
+#[gpui::test]
+fn the_ask_graph_is_independent_and_a_sharing_change_cancels_the_turn(cx: &mut TestAppContext) {
+    let Some((_temp, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open(cx, ThemeChoice::Light);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+    cx.run_until_parked();
+    let client = Arc::new(RecordedClient::new([RecordedReply::text(GRAPH)]));
+    turn(&shell, id, "Show two people", client.clone(), cx);
+    shell.update(cx, |s, cx| {
+        let db = s.workspace().get(id).unwrap();
+        assert_eq!(db.graph(DatabaseTab::Ask).unwrap().nodes().len(), 2);
+        assert!(db.graph(DatabaseTab::Query).unwrap().nodes().is_empty());
+        s.ask.threads[&id]
+            .field
+            .update(cx, |f, cx| f.set_text("Next", cx));
+        s.start_question(model(), client.clone(), cx);
+        s.change_preferences(id, |prefs| prefs.ai_data.sample_values = true, cx);
+        assert!(!s.poll_ask(id, cx));
+        assert!(s.ask.threads[&id].running.is_none());
+        assert_eq!(client.take_requests().len(), 1);
+        let other = relatitor_core::session::Session::open_snapshot(
+            &relatitor_core::engine::RelateEngine,
+            &relatitor_core::session::Location::path(&path),
+        )
+        .unwrap();
+        assert!(
+            s.route
+                .workspace_mut()
+                .swap_session(id, other, relatitor_core::shell::Mode::ReadOnlySnapshot)
+                .is_ok()
+        );
+        prepare(s, cx);
+        assert!(s.ask.threads[&id].questions.is_empty());
+        assert!(s.ask.threads[&id].notice.is_some());
+        s.close_database(id, cx);
+        assert!(!s.ask.threads.contains_key(&id));
+    });
+}
+
+#[test]
+fn sharing_words_name_only_enabled_options() {
+    for sample_values in [false, true] {
+        for result_rows in [false, true] {
+            let words = view::disclosure(AiDataSwitches {
+                sample_values,
+                result_rows,
+            });
+            assert_eq!(words.contains("sample property values"), sample_values);
+            assert_eq!(words.contains("result rows"), result_rows);
+        }
+    }
+}
+
+#[gpui::test]
+fn changing_the_provider_cancels_before_a_model_request(cx: &mut TestAppContext) {
+    let Some((_temp, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open(cx, ThemeChoice::Dark);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+    cx.run_until_parked();
+    let client = Arc::new(RecordedClient::new([RecordedReply::text(COUNT)]));
+    shell.update(cx, |s, cx| {
+        let store = relatitor_core::settings::SettingsStore::at(path.parent().unwrap());
+        store.update_app(|app| app.model = Some(model()));
+        s.persist.store = Some(store.clone());
+        s.ask.threads[&id]
+            .field
+            .update(cx, |f, cx| f.set_text("Count", cx));
+        s.start_question(model(), client.clone(), cx);
+        store.update_app(|app| {
+            app.model = Some(ModelChoice {
+                provider: ModelProvider::Anthropic,
+                model: "other".into(),
+            })
+        });
+        assert!(!s.poll_ask(id, cx));
+        assert!(client.take_requests().is_empty());
+        assert!(s.ask.threads[&id].running.is_none());
+        s.persist.store = None;
+        store.flush().unwrap();
+    });
+}

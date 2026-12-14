@@ -92,6 +92,8 @@ pub struct OpenDatabase {
     overview_graph: GraphModel,
     /// The graph of the Query tab: the last result (issue #131 fills it).
     query_graph: GraphModel,
+    /// The last Ask answer, independent of Query and its pins.
+    ask_graph: GraphModel,
     /// The graph of the Explore tab's Graph lens: a sample of the filter's
     /// nodes and the relationships among them (issue #337 fills it).
     explore_graph: GraphModel,
@@ -116,6 +118,7 @@ impl OpenDatabase {
             result: ResultSlot::Empty,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
+            ask_graph: GraphModel::new(),
             explore_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
             preferences: PreferencesState::NotLoaded,
@@ -203,6 +206,7 @@ impl OpenDatabase {
         match tab {
             DatabaseTab::Overview => Some(&self.overview_graph),
             DatabaseTab::Query => Some(&self.query_graph),
+            DatabaseTab::Ask => Some(&self.ask_graph),
             DatabaseTab::Explore => Some(&self.explore_graph),
             _ => None,
         }
@@ -212,6 +216,7 @@ impl OpenDatabase {
         match tab {
             DatabaseTab::Overview => Some(&mut self.overview_graph),
             DatabaseTab::Query => Some(&mut self.query_graph),
+            DatabaseTab::Ask => Some(&mut self.ask_graph),
             DatabaseTab::Explore => Some(&mut self.explore_graph),
             _ => None,
         }

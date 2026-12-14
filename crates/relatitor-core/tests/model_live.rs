@@ -65,3 +65,52 @@ fn openai_stream_and_stop() {
     let result = client.stream(&prompt, &cancel, &mut |_| cancel.cancel());
     assert_eq!(result, Err(ModelError::Cancelled));
 }
+
+#[test]
+#[ignore = "up to four billable OpenAI calls with synthetic basic fixture schema"]
+fn openai_ask_basic() {
+    use relatitor_core::ask::{Conversation, Outcome, Question};
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::result::Value;
+    use relatitor_core::session::{Location, Session};
+    use std::time::{Duration, Instant};
+    if std::env::var("RELATITOR_LIVE_OPENAI").as_deref() != Ok("1") {
+        eprintln!("Skipping live OpenAI check. See docs/model-client.md.");
+        return;
+    }
+    eprintln!("OpenAI v1/responses, {MODEL}. Count people on basic.rl. Schema and indexes only.");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(path))
+        .expect("build the basic fixture");
+    let secrets = Arc::new(MemorySecrets::new());
+    let provider = ModelProvider::OpenAi;
+    secrets
+        .set(SecretKey::ApiKey(provider), &local_key())
+        .unwrap();
+    let mut turn = Conversation::default().start(
+        &session,
+        Arc::new(ProviderClient::new(provider, secrets)),
+        Question {
+            model: MODEL.into(),
+            text: "How many people are there? Return only the count.".into(),
+            switches: Default::default(),
+            options: Default::default(),
+        },
+    );
+    let start = Instant::now();
+    loop {
+        if let Some(answer) = turn.try_take(&session) {
+            let Some(context) = answer.trace.context else {
+                panic!("no context")
+            };
+            assert_eq!((context.samples(), context.rows()), (0, 0));
+            let Ok(Outcome::Rows(rows)) = answer.outcome else {
+                panic!("expected a read")
+            };
+            assert!(rows.rows == [[Value::Integer(30)]], "unexpected count");
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "Ask timed out");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

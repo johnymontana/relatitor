@@ -176,6 +176,12 @@ pub struct Turn {
 }
 
 impl Conversation {
+    /// A fresh thread has no session yet. A completed turn belongs only to
+    /// the session that answered it, even if the same store is reopened.
+    pub fn belongs_to(&self, session: &Session) -> bool {
+        self.session.is_none_or(|id| id == session.worker_id())
+    }
+
     pub fn start(
         &self,
         session: &Session,

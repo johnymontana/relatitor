@@ -1,0 +1,359 @@
+//! The full view and narrow panel use the same question, answer and controls.
+//! Only the tab can host the database's single graph surface (ADR-0047).
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use relatitor_core::ask::{Attempt, Draft, Outcome, Progress, Trace};
+use relatitor_core::settings::{AiDataSwitches, ModelProvider};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
+
+use super::{Shell, Thread, choice, sharing};
+use crate::services::AppSecrets;
+use crate::shell::provider_settings;
+use crate::theme::ActiveTheme;
+use crate::typography::{HEADING, MONO, SMALL};
+use crate::ui::button::{Button, ButtonKind};
+
+fn row() -> gpui::Div {
+    div().flex().items_center().flex_wrap().gap(px(8.))
+}
+
+fn column() -> gpui::Div {
+    div().flex().flex_col().gap(px(8.)).min_w_0()
+}
+
+pub(super) fn disclosure(switches: AiDataSwitches) -> String {
+    let mut words =
+        "Sends your question and thread with schema or ontology and index details".to_owned();
+    if switches.sample_values {
+        words.push_str(", sample property values");
+    }
+    if switches.result_rows {
+        words.push_str(", previous result rows on follow-ups");
+    }
+    words.push('.');
+    words
+}
+
+fn progress(stage: Progress) -> String {
+    match stage {
+        Progress::Context => "Reading schema and indexes…".into(),
+        Progress::Generating(n) => format!("Generating draft {n} of 4…"),
+        Progress::Explaining(n) => format!("Checking draft {n} with EXPLAIN…"),
+        Progress::Running => "Running read-only…".into(),
+        Progress::Finished => "Finishing…".into(),
+    }
+}
+
+pub(in crate::shell) fn render(
+    shell: &Shell,
+    _: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    content(shell, false, cx)
+}
+
+pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    let workspace = shell.route.workspace();
+    let Some(active) = workspace.active() else {
+        return div()
+            .child("Open a database to ask a question.")
+            .into_any_element();
+    };
+    let mut panel = column().px(px(12.)).pt(px(8.)).size_full().min_h_0().child(
+        Button::new(
+            "ask-target",
+            format!("Database · {} ▾", active.database().name),
+        )
+        .on_click(cx.listener(|shell, _, _, cx| {
+            shell.ask.picking = !shell.ask.picking;
+            cx.notify();
+        })),
+    );
+    if shell.ask.picking {
+        let mut list = column()
+            .id("ask-databases")
+            .max_h(px(172.))
+            .overflow_y_scroll();
+        for (ix, db) in workspace.iter().enumerate() {
+            let id = db.id();
+            list = list.child(
+                Button::new(("ask-db", ix), db.database().name.clone())
+                    .disabled(db.state() != &OpenState::Open)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ask.picking = false;
+                        s.route.workspace_mut().activate(id);
+                        cx.notify();
+                    })),
+            );
+        }
+        panel = panel.child(list);
+    }
+    // The input entity, result table and sharing switches must render only once.
+    if shell.route.is_showing(DatabaseTab::Ask) {
+        panel
+            .child("The conversation is open in the Ask tab.")
+            .into_any_element()
+    } else {
+        panel.child(content(shell, true, cx)).into_any_element()
+    }
+}
+
+fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let Some(db) = shell.route.workspace().active() else {
+        return div().into_any_element();
+    };
+    let id = db.id();
+    let Some(thread) = shell.ask.threads.get(&id) else {
+        return div().child("Waiting for the database…").into_any_element();
+    };
+    let model = choice(shell);
+    let name = model
+        .as_ref()
+        .map(|c| {
+            let provider = match c.provider {
+                ModelProvider::Anthropic => "Anthropic",
+                ModelProvider::OpenAi => "OpenAI",
+            };
+            format!("{provider} · {}", c.model)
+        })
+        .unwrap_or_else(|| "Choose a model and add an API key.".into());
+    let muted = cx.theme().muted;
+    let switches = sharing(shell, id);
+    let running = thread.running.is_some();
+    let disabled = thread.field.read(cx).text().trim().is_empty()
+        || switches.is_none()
+        || model.is_none()
+        || cx.try_global::<AppSecrets>().is_none();
+    let mut controls = column()
+        .id("ask-controls")
+        .overflow_y_scroll()
+        .flex_none()
+        .max_h(gpui::relative(if thread.table.is_some() {
+            0.60
+        } else {
+            1.0
+        }))
+        .child(
+            row()
+                .when(!panel, |r| r.child(HEADING.text("Ask")))
+                .child(SMALL.apply(div()).text_color(muted).child(name))
+                .child(provider_settings::setup_button(cx))
+                .child(
+                    Button::new("ask-new", "New question")
+                        .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
+                ),
+        )
+        .child(
+            row()
+                .child(div().min_w(px(110.)).flex_1().child(thread.field.clone()))
+                .map(|r| {
+                    if running {
+                        r.child(
+                            Button::new("ask-stop", "Stop")
+                                .on_click(cx.listener(|s, _, _, cx| s.stop_ask(cx))),
+                        )
+                    } else {
+                        r.child(
+                            Button::new(
+                                "ask-send",
+                                if thread.questions.is_empty() {
+                                    "Ask"
+                                } else {
+                                    "Follow up"
+                                },
+                            )
+                            .kind(ButtonKind::Primary)
+                            .disabled(disabled)
+                            .on_click(cx.listener(|s, _, _, cx| s.send_question(cx))),
+                        )
+                    }
+                }),
+        )
+        .when_some(switches, |v, s| {
+            v.child(SMALL.apply(div()).text_color(muted).child(disclosure(s)))
+        })
+        .when(
+            !panel || shell.route.scope() != relatitor_core::shell::Scope::Settings,
+            |v| v.child(provider_settings::sharing(shell, cx)),
+        );
+    if let Some(question) = thread.questions.last() {
+        controls = controls.child(HEADING.text(question.clone()));
+    }
+    if let Some(job) = &thread.running {
+        controls = controls.child(progress(job.turn.progress()));
+    }
+    if let Some(message) = &thread.notice {
+        controls = controls.child(message.clone());
+    }
+    if let Some(answer) = &thread.answer {
+        controls = controls.child(trace_view(id, thread, &answer.trace, cx));
+        match &answer.outcome {
+            Err(error) => controls = controls.child(error.to_string()),
+            Ok(Outcome::NeedsApproval) => {
+                controls = controls.child(column().debug_selector(||"ask-approval".into())
+                    .child("This statement would change the database. It has not run. Approval requires edit mode, available in M4.")
+                    .child(Button::new("ask-approve","Approve write").disabled(true)));
+            }
+            Ok(Outcome::Rows(rows)) => {
+                let graph = db
+                    .graph(DatabaseTab::Ask)
+                    .is_some_and(|g| !g.nodes().is_empty());
+                let label = if panel {
+                    "Graph in Ask tab"
+                } else if thread.graph {
+                    "Table"
+                } else {
+                    "Graph"
+                };
+                controls = controls.child(
+                    row()
+                        .child(format!("{} rows shown", rows.rows.len()))
+                        .when(graph, |r| {
+                            r.child(Button::new("ask-graph", label).on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    if let Some(thread) = s.ask.threads.get_mut(&id) {
+                                        thread.graph = panel || !thread.graph;
+                                        if panel {
+                                            s.route.toggle_ask();
+                                            s.select_tab(DatabaseTab::Ask, cx);
+                                        }
+                                        cx.notify();
+                                    }
+                                },
+                            )))
+                        }),
+                );
+            }
+        }
+    }
+    let mut body = column()
+        .flex_1()
+        .min_h_0()
+        .size_full()
+        .when(!panel, |b| b.p(px(16.)))
+        .debug_selector(|| "ask-body".into())
+        .child(controls);
+    if let Some(table) = &thread.table {
+        let result = if thread.graph && !panel {
+            super::super::graph_or(shell, DatabaseTab::Ask, || {
+                div().child("Graph unavailable here.").into_any_element()
+            })
+        } else {
+            table.clone().into_any_element()
+        };
+        body = body.child(div().flex_1().min_h_0().min_w_0().child(result));
+    }
+    body.into_any_element()
+}
+
+fn draft_text(draft: &Draft) -> String {
+    let mut text = draft.statement.clone();
+    for (name, value) in &draft.params {
+        let param = relatitor_core::query::param_row(name, value);
+        text.push_str(&format!(
+            "\n${name} · {} = {}",
+            param.kind.title(),
+            param.text
+        ));
+    }
+    text
+}
+
+fn diagnostic(attempt: &Attempt) -> String {
+    let mut text = match &attempt.draft {
+        Ok(draft) => draft_text(draft),
+        Err(error) => return format!("{}\n{}", attempt.reply, error),
+    };
+    match &attempt.explain {
+        Some(Ok(plan)) => {
+            text.push_str(&format!("\nEXPLAIN · {:?}", plan.query_kind));
+            for note in &plan.notifications {
+                text.push_str(&format!("\n{} · {}", note.title, note.description));
+                if let Some(remedy) = &note.remedy {
+                    text.push_str(&format!("\n{remedy}"));
+                }
+            }
+        }
+        Some(Err(error)) => text.push_str(&format!("\nEXPLAIN · {error}")),
+        None => text.push_str("\nNot planned."),
+    }
+    text
+}
+
+fn step(id: DatabaseId, ix: usize, name: String, cx: &mut Context<Shell>) -> Button {
+    Button::new(("ask-step", ix), name).on_click(cx.listener(move |s, _, _, cx| {
+        if let Some(thread) = s.ask.threads.get_mut(&id) {
+            thread.expanded = (thread.expanded != Some(ix)).then_some(ix);
+            cx.notify();
+        }
+    }))
+}
+
+fn trace_view(
+    id: DatabaseId,
+    thread: &Thread,
+    trace: &Trace,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
+    let usage = trace.usage();
+    let mut steps = row().child(step(
+        id,
+        0,
+        format!("Context · {} ms", trace.context_time.as_millis()),
+        cx,
+    ));
+    let mut detail = None;
+    if thread.expanded == Some(0) {
+        detail = Some(trace.context.as_ref().map_or_else(
+            || "No context loaded.".into(),
+            |c| {
+                format!(
+                    "{:?} · {} samples · {} rows{}\n{}",
+                    c.source(),
+                    c.samples(),
+                    c.rows(),
+                    if c.truncated() { " · truncated" } else { "" },
+                    c.as_str()
+                )
+            },
+        ));
+    }
+    for (i, attempt) in trace.attempts.iter().enumerate() {
+        let ix = i + 1;
+        let status = match &attempt.explain {
+            Some(Ok(plan)) if plan.notifications.iter().any(|n| n.is_warning()) => "Warning",
+            Some(Ok(_)) => "Checked",
+            Some(Err(_)) => "Error",
+            None => "Unplanned",
+        };
+        steps = steps.child(step(id, ix, format!("Draft {ix} · {status}"), cx));
+        if thread.expanded == Some(ix) {
+            detail = Some(diagnostic(attempt));
+        }
+    }
+    let mut view = column()
+        .child(steps)
+        .when_some(detail, |v, d| v.child(MONO.apply(div()).child(d)))
+        .child(
+            SMALL
+                .apply(div())
+                .text_color(cx.theme().muted)
+                .child(format!(
+                    "{} ms · {} input tokens · {} output tokens",
+                    trace.total_time.as_millis(),
+                    usage.input_tokens,
+                    usage.output_tokens
+                )),
+        );
+    if let Some(draft) = trace.final_draft() {
+        view =
+            view.child(MONO.apply(div()).child(draft_text(draft)))
+                .child(
+                    row().child(Button::new("ask-open-query", "Open in Query").on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.open_ask_in_query(id, cx);
+                        }),
+                    )),
+                );
+    }
+    view
+}
