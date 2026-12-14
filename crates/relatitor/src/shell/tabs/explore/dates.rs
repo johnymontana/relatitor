@@ -110,8 +110,6 @@ pub struct DatesPopover {
     /// The property the summary groups by, once picked.
     by: Option<String>,
     by_open: bool,
-    /// The popover was open at the last frame.
-    was_open: bool,
     /// The popover's picker has been put on the range or the data since it
     /// opened.
     placed: bool,
@@ -159,7 +157,6 @@ impl DatesPopover {
             summary: None,
             by: None,
             by_open: false,
-            was_open: false,
             placed: false,
             panel_year: None,
             _subscriptions: subscriptions,
@@ -260,13 +257,21 @@ pub(super) fn date_control(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> DateControl {
-    cx.defer_in(window, move |shell, window, cx| {
-        ensure(shell, id, window, cx)
-    });
     let open = shell
         .explore
         .get(id)
         .is_some_and(|tab| tab.popover == Some(ExplorePopover::Dates));
+    let time = shell
+        .explore_frame(id)
+        .is_some_and(|f| f.lens == Lens::Time);
+    // GPUI drops this state when we switch tabs or databases, so returning
+    // to a calendar also picks up a change in the system's week start.
+    let previous = window
+        .use_keyed_state(("explore-calendars", id.get()), cx, |_, _| (false, false))
+        .update(cx, |last, _| std::mem::replace(last, (open, time)));
+    cx.defer_in(window, move |shell, window, cx| {
+        ensure(shell, id, previous, window, cx)
+    });
     match control_property(shell, id) {
         Ok(property) => {
             let words =
@@ -589,7 +594,13 @@ fn summary_wanted(
 /// picker; reads the popover's day counts; keeps both pickers on their
 /// counts, the range and the year; and reads the summary of the surface
 /// showing.
-fn ensure(shell: &mut Shell, id: DatabaseId, window: &mut Window, cx: &mut Context<Shell>) {
+fn ensure(
+    shell: &mut Shell,
+    id: DatabaseId,
+    (was_open, was_time): (bool, bool),
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
     let Some(db) = shell.route().workspace().get(id) else {
         return;
     };
@@ -601,8 +612,10 @@ fn ensure(shell: &mut Shell, id: DatabaseId, window: &mut Window, cx: &mut Conte
         return;
     };
     let open = tab.popover == Some(ExplorePopover::Dates);
-    let opened = open && !tab.dates.was_open;
-    tab.dates.was_open = open;
+    let opened = open && !was_open;
+    if opened || (lens == Lens::Time && !was_time) {
+        tab.time.refresh_weekday(cx);
+    }
     if opened {
         tab.dates.placed = false;
         tab.dates.by_open = false;

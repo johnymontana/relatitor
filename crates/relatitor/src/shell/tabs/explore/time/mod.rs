@@ -92,8 +92,8 @@ pub struct TimeLens {
     /// What the runner is reading: the count, its statement and the basis it
     /// was asked for.
     running: Option<(Ask, CompiledFilter, Basis)>,
-    /// The week start, read from the system once.
-    first: Option<Weekday>,
+    /// Shared by the charts and both date pickers. Refreshed on opening.
+    first: Weekday,
     /// A drag across days: where it started and where it is now.
     drag: Option<(Date, Date)>,
     picker_open: bool,
@@ -120,7 +120,7 @@ impl TimeLens {
             state: TimeLensState::new(),
             runner,
             running: None,
-            first: None,
+            first: Weekday::Monday,
             drag: None,
             picker_open: false,
             refused: false,
@@ -129,9 +129,16 @@ impl TimeLens {
         }
     }
 
-    /// The week start the lens uses: the system's, once read; Monday before.
     pub(crate) fn first_weekday(&self) -> Weekday {
-        self.first.unwrap_or(Weekday::Monday)
+        self.first
+    }
+
+    pub(super) fn refresh_weekday(&mut self, cx: &mut Context<Shell>) {
+        let first = system_first_weekday();
+        if self.first != first {
+            self.first = first;
+            cx.notify();
+        }
     }
 
     /// The days a drag covers so far, first and last.
@@ -154,10 +161,9 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
-/// Before a Time or Map brush frame: reads the week start
-/// once, settles the property for the filter's label, keeps or drops the
-/// counts for the basis, and starts the next count the lens needs. A count
-/// still running for something else is stopped first.
+/// Before a Time or Map brush frame, settle the date property for the
+/// filter, keep or drop counts for the basis, and start the next count
+/// the lens needs. Stop any count still running for something else.
 pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
     let profile = profile_of(shell, id);
@@ -178,9 +184,6 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         return;
     };
     let lens = &mut tab.time;
-    if lens.first.is_none() {
-        lens.first = Some(system_first_weekday());
-    }
     let Some(profile) = profile else {
         return;
     };
@@ -1001,7 +1004,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(lens) = self.time_lens_mut(id) {
-            lens.first = Some(first);
+            lens.first = first;
         }
         cx.notify();
     }
