@@ -1,0 +1,211 @@
+//! Background checks belong to the writer lease and the exact stage revision.
+use super::{EditModes, Shell};
+use crate::{theme::ActiveTheme, typography::SMALL, ui::button::Button};
+use gpui::{AppContext as _, Context, Div, div, prelude::*, px};
+use relatitor_core::{
+    edit::Validation,
+    session::{CancelToken, SessionError},
+    shell::DatabaseId,
+};
+
+pub(super) struct Check {
+    revision: u64,
+    cancel: CancelToken,
+    outcome: Option<Result<Validation, SessionError>>,
+    approved: bool,
+    selected: usize,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        if self.outcome.is_none() {
+            self.cancel.cancel();
+        }
+    }
+}
+
+impl EditModes {
+    fn check(&self, id: DatabaseId) -> Option<&Check> {
+        let lease = self.0.get(&id)?;
+        lease
+            .check
+            .as_ref()
+            .filter(|c| c.revision == lease.stage.revision())
+    }
+
+    pub(in crate::shell) fn validation(&self, id: DatabaseId) -> Option<&Validation> {
+        self.check(id)?.outcome.as_ref()?.as_ref().ok()
+    }
+
+    // The review dialog takes this snapshot at Commit (#72).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::shell) fn approval(&self, id: DatabaseId) -> Option<Validation> {
+        self.check(id)?
+            .approved
+            .then(|| self.validation(id).cloned())
+            .flatten()
+    }
+}
+
+pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route.workspace().active() else {
+        return;
+    };
+    let id = db.id();
+    let Some(stage) = shell.edits.stage(id) else {
+        return;
+    };
+    if stage.is_empty() {
+        if let Some(lease) = shell.edits.0.get_mut(&id) {
+            lease.check = None;
+        }
+        return;
+    }
+    if shell.edits.check(id).is_some() {
+        return;
+    }
+    let Some(session) = db.session() else { return };
+    let revision = stage.revision();
+    let pending = stage.validate(session, shell.ask_guardrails(id).run_options());
+    let cancel = pending.cancel_token();
+    let Some(lease) = shell.edits.0.get_mut(&id) else {
+        return;
+    };
+    lease.check = Some(Check {
+        revision,
+        cancel: cancel.clone(),
+        outcome: None,
+        approved: false,
+        selected: 0,
+    });
+    let job = cx.background_spawn(async move { pending.wait() });
+    cx.spawn(async move |this, cx| {
+        let result = job.await;
+        this.update(cx, |s, cx| {
+            if !cancel.is_cancelled()
+                && let Some(lease) = s.edits.0.get_mut(&id)
+                && lease.stage.revision() == revision
+                && let Some(check) = lease.check.as_mut()
+                && check.revision == revision
+            {
+                check.outcome = Some(result);
+                cx.notify();
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
+impl Shell {
+    fn toggle_approval(&mut self, id: DatabaseId, revision: u64, cx: &mut Context<Self>) {
+        if self.route.workspace().active_id() == Some(id)
+            && let Some(lease) = self.edits.0.get_mut(&id)
+            && lease.stage.revision() == revision
+            && let Some(current) = lease.check.as_mut()
+            && current.revision == revision
+            && matches!(&current.outcome,Some(Ok(v)) if !v.blocked() && !v.problems().is_empty())
+        {
+            current.approved = !current.approved;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::shell) fn next_edit_problem(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.route.workspace().active_id() else {
+            return;
+        };
+        let Some(count) = self.edits.validation(id).map(|v| v.problems().len()) else {
+            return;
+        };
+        if count > 1
+            && let Some(check) = self.edits.0.get_mut(&id).and_then(|l| l.check.as_mut())
+        {
+            check.selected = (check.selected + 1) % count;
+            cx.notify();
+        }
+    }
+}
+
+pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
+    let id = shell.route.workspace().active_id()?;
+    let check = shell.edits.check(id)?;
+    let revision = check.revision;
+    let theme = cx.theme().clone();
+    let bar = SMALL
+        .apply(div())
+        .debug_selector(|| "edit-checks".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(6.))
+        .bg(theme.ground)
+        .border_b_1()
+        .border_color(theme.line);
+    let result = match &check.outcome {
+        None => bar.child("Checking staged changes…"),
+        Some(Err(error)) => bar
+            .child(div().flex_1().child(format!("Checks failed · {error}")))
+            .child(
+                Button::new("edit-check-retry", "Retry").on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        if let Some(lease) = s.edits.0.get_mut(&id)
+                            && lease.stage.revision() == revision
+                        {
+                            lease.check = None;
+                            cx.notify();
+                        }
+                    },
+                )),
+            ),
+        Some(Ok(report)) if report.problems().is_empty() => {
+            bar.child("Staged changes passed checks")
+        }
+        Some(Ok(report)) => {
+            let count = report.problems().len();
+            let problem = &report.problems()[check.selected];
+            let state = if problem.blocking {
+                "Blocked"
+            } else if check.approved {
+                "Override recorded"
+            } else {
+                "Warning"
+            };
+            let description = format!(
+                "{state} · {} of {count} · {}",
+                check.selected + 1,
+                problem.description()
+            );
+            let mut row = bar.child(
+                div()
+                    .debug_selector(|| "edit-problem".into())
+                    .flex_1()
+                    .child(description),
+            );
+            if count > 1 {
+                row = row.child(
+                    Button::new("edit-next-problem", "Next issue")
+                        .on_click(cx.listener(|s, _, _, cx| s.next_edit_problem(cx))),
+                );
+            }
+            if !report.blocked() {
+                let label = if check.approved {
+                    "Undo override"
+                } else {
+                    "Override ontology warnings"
+                };
+                let button = Button::new("edit-override", label)
+                    .on_click(cx.listener(move |s, _, _, cx| s.toggle_approval(id, revision, cx)));
+                row = row.child(
+                    div()
+                        .debug_selector(|| "edit-override".into())
+                        .child(button),
+                );
+            }
+            row
+        }
+    };
+    Some(result)
+}

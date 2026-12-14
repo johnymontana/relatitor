@@ -758,3 +758,76 @@ fn edit_leases_on_a_folder_and_bundle_end_on_quit(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[gpui::test]
+fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::{
+        edit::Validation,
+        result::{Map, Value},
+    };
+    let dir = scratch("validation");
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let file = dir.join("edits.rl");
+    copy_store(&source, &file);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&file, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        redraw(&shell, cx);
+        click("edit-toggle", cx);
+        wait_until(&shell, cx, "editing", editing);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.create_node(vec!["Unknown".into()], Map::new());
+            stage.create_node(
+                vec!["Person".into()],
+                Map::from([("id".into(), Value::Integer(7))]),
+            );
+            cx.notify();
+        });
+        wait_until(&shell, cx, "blocked", |s| {
+            s.edits.validation(id).is_some_and(Validation::blocked)
+        });
+        redraw(&shell, cx);
+        assert!(drawn("edit-problem", cx));
+        assert!(!drawn("edit-override", cx));
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().remove(1);
+            assert!(s.edits.validation(id).is_none());
+            cx.notify();
+        });
+        wait_until(&shell, cx, "warning", |s| {
+            s.edits
+                .validation(id)
+                .is_some_and(|v| !v.blocked() && v.problems().len() == 1)
+        });
+        redraw(&shell, cx);
+        click("edit-override", cx);
+        assert!(shell.read_with(cx, |s, _| s.edits.approval(id).is_some()));
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.clear();
+            stage.create_node(vec!["Company".into()], Map::new());
+            assert!(s.edits.approval(id).is_none());
+            cx.notify();
+        });
+        wait_until(&shell, cx, "clean", |s| {
+            s.edits
+                .validation(id)
+                .is_some_and(|v| v.problems().is_empty())
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("edit-problem", cx));
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().clear();
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

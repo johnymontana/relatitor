@@ -61,6 +61,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 | Action id | Title | Shortcut |
 |---|---|---|
+| `database.next_edit_problem` | Show the next constraint or ontology problem in staged changes (#73) | none |
 | `shell.show_overview` | Show the Overview tab | ⌘1 |
 | `shell.show_query` | Show the Query tab | ⌘2 |
 | `ask.new` | Clear the question, trace and follow-up context of the selected database | none |
