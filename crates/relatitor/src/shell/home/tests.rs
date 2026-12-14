@@ -2,6 +2,7 @@
 //! snapshot, the other reads real fixture copies and the settings store.
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use relatitor_core::fleet::Row;
 use relatitor_core::session::StoreForm;
 use relatitor_core::settings::{SettingsStore, ThemeChoice};
 use relatitor_core::shell::ShellLayout;
@@ -290,5 +291,91 @@ fn schema_counts_and_words_in_both_themes(cx: &mut TestAppContext) {
         });
         click(cx, "compare-back", false);
         assert!(cx.debug_bounds("fleet-check-0").is_some());
+    }
+}
+
+#[gpui::test]
+fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
+    use relatitor_core::fleet::across::Progress;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out");
+    let recents = vec![root.join("basic.rl"), root.join("typed.rl")];
+    if recents.iter().any(|p| !p.is_file()) {
+        assert!(
+            !std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1"),
+            "build fixtures first"
+        );
+        eprintln!("SKIPPED: query fixtures missing");
+        return;
+    }
+    let discovered = relatitor_core::fleet::Registry::default().scan(&Sources {
+        recents,
+        ..Sources::default()
+    });
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let mut locked = discovered.clone();
+        locked.rows[1].status = Status::WriterActive;
+        shell.update(cx, |s, cx| s.fleet.replace(locked, cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-query-target-1", false);
+        shell.update(cx, |s, cx| s.fleet.replace(discovered.clone(), cx));
+        shell.update(cx, |s, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!("expected query tool");
+            };
+            assert!(tab.run.is_none());
+            tab.editor
+                .update(cx, |editor, cx| editor.set_text("RETURN $n AS value", cx));
+            tab.params.update(cx, |p, cx| p.set_text(r#"{"n":42}"#, cx));
+        });
+        click(cx, "across-run", false);
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            if cx.debug_bounds("across-cell-1-1").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cx.debug_bounds("across-cell-1-1").is_some());
+        click(cx, "across-group", false);
+        assert!(cx.debug_bounds("across-cell-3-1").is_some());
+        shell.update(cx, |s, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!("expected query tool");
+            };
+            let stack = tab.run.as_ref().unwrap().stack();
+            assert_eq!(stack.targets().len(), 2);
+            assert!(tab.grouped);
+            assert_eq!(
+                stack.cell(stack.entry(0, false).unwrap(), 1),
+                Some(&relatitor_core::result::Value::Integer(42))
+            );
+            tab.editor.update(cx, |editor, cx| {
+                editor.set_text(
+                    "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n",
+                    cx,
+                )
+            });
+        });
+        click(cx, "across-run", false);
+        click(cx, "across-stop", false);
+        shell.read_with(cx, |s, _| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!("expected query tool");
+            };
+            let run = tab.run.as_ref().unwrap();
+            assert_eq!(run.pending(), 0);
+            assert!(
+                run.stack()
+                    .targets()
+                    .iter()
+                    .all(|target| target.progress == Progress::Stopped)
+            );
+            assert!(s.workspace().is_empty());
+        });
     }
 }

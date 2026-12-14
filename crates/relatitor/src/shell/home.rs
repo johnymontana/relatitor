@@ -1,6 +1,7 @@
 //! Fleet home (#77). The GPUI thread handles interaction and the current
 //! snapshot. A single background watcher owns discovery while Fleet is visible.
 
+pub(super) mod across;
 mod compare;
 mod table;
 mod view;
@@ -8,8 +9,8 @@ mod view;
 use gpui::{
     Context, Entity, Focusable, PathPromptOptions, Subscription, Task, actions, prelude::*, px,
 };
-use relatitor_core::fleet::{Row, Snapshot, Sources, Status, Watcher, table::Table};
-use relatitor_core::settings::StoreIdentity;
+use relatitor_core::fleet::{Snapshot, Sources, Status, Watcher, table::Table};
+use relatitor_core::settings::{Guardrails, StoreIdentity};
 use relatitor_core::shell::{Route, Scope};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,7 +59,8 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    this.on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
+    across::on_actions(this, cx)
+        .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
         .on_action(
             cx.listener(|shell, _: &Compare, _, cx| shell.fleet.choose(Destination::Compare, cx)),
@@ -93,7 +95,7 @@ enum Destination {
 
 enum Tool {
     Compare(compare::CompareTab),
-    QueryAcross(Vec<Row>),
+    QueryAcross(Box<across::QueryTab>),
 }
 
 pub struct Fleet {
@@ -103,6 +105,7 @@ pub struct Fleet {
     tag: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
     sources: Sources,
+    limits: Guardrails,
     ready: bool,
     loading: bool,
     scanning: bool,
@@ -141,6 +144,7 @@ impl Fleet {
             tag,
             _subscriptions: vec![changed, submitted],
             sources: Sources::default(),
+            limits: Guardrails::default(),
             ready: false,
             loading: false,
             scanning: false,
@@ -170,6 +174,9 @@ impl Fleet {
                 .cloned()
                 .unwrap_or_default();
         }
+        if let Some(Tool::QueryAcross(query)) = &mut self.tool {
+            query.refresh(&snapshot.rows);
+        }
         self.table.replace(snapshot);
         self.scanning = false;
         self.sync_list(false, cx);
@@ -185,7 +192,10 @@ impl Fleet {
             Destination::QueryAcross if targets.is_empty() => {
                 Err("Check the databases to query.".into())
             }
-            Destination::QueryAcross => Ok(Tool::QueryAcross(targets)),
+            Destination::QueryAcross => Ok(Tool::QueryAcross(Box::new(across::QueryTab::new(
+                &self.table,
+                cx,
+            )))),
         };
         match selected {
             Ok(tool) => {
@@ -265,6 +275,9 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
                             }
                             fleet.notice = Some(format!("Could not load Fleet tags. {e}"));
                         }
+                    }
+                    if let Some(store) = &shell.persist.store {
+                        fleet.limits = store.load_app().default_guardrails;
                     }
                     fleet.loading = false;
                     fleet.ready = true;

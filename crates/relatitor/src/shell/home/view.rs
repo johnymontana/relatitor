@@ -63,7 +63,7 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let content = if let Some(tool) = &fleet.tool {
         match tool {
             Tool::Compare(tab) => tab.render(cx),
-            Tool::QueryAcross(targets) => targets_view(targets, cx),
+            Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
         }
     } else {
         let grid = div()
@@ -384,11 +384,13 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             ),
         )
         .child(
-            Button::new("fleet-query", "Query across")
-                .disabled(n == 0)
-                .on_click(
-                    cx.listener(|shell, _, _, cx| shell.fleet.choose(Destination::QueryAcross, cx)),
-                ),
+            div().debug_selector(|| "fleet-query".into()).child(
+                Button::new("fleet-query", "Query across")
+                    .disabled(n == 0)
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.fleet.choose(Destination::QueryAcross, cx)
+                    })),
+            ),
         )
         .child(div().w(px(120.)).child(fleet.tag.clone()))
         .child(
@@ -559,41 +561,5 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
                         .child("Open to see all labels and their counts."),
                 )
         })
-        .into_any_element()
-}
-
-fn targets_view(targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
-    let title = "Query across";
-    div()
-        .id("fleet-targets")
-        .debug_selector(|| "fleet-targets".into())
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .gap(px(8.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    Button::new("fleet-back", "Back")
-                        .icon(Icon::ChevronLeft)
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.fleet.tool = None;
-                            cx.notify();
-                        })),
-                )
-                .child(HEADING.text(format!("{title} · {} databases", targets.len()))),
-        )
-        .child(SMALL.text("Selected databases only. Execution is not available in this build."))
-        .children(targets.iter().enumerate().map(|(i, row)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(status(row, i))
-                .child(row.path.display().to_string())
-        }))
         .into_any_element()
 }

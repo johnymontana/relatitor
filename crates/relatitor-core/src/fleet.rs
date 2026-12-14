@@ -1,7 +1,8 @@
-//! Local fleet registry (#76, ADR-0037). Only settings may be opened.
+//! Local fleet registry (#76, ADR-0037). Discovery opens only settings.
 //! The scan itself reads file metadata, checkpoint metadata and writer state.
 //! The caller can take a one-time snapshot or watch the same sources.
 
+pub mod across;
 pub mod compare;
 mod discover;
 mod read;
