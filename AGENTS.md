@@ -77,6 +77,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Inspector**
 
 - In edit mode the inspector stages typed property edits on nodes and relationships, and label changes on nodes. Revert clears one field's staged changes. Vectors stay read-only (#68).
+- Remote images are off by default for each database. Settings lets the user allow previews for the active database and clear the image cache. Table cells and inspector properties show thumbnails that open a larger preview on click (#99, ADR-0029).
 - The inspector shows what is selected: a node with its properties as typed values, vector pictures, and its relationships by type and direction, neighbours 50 at a time; a relationship with its two ends; a label or type with its count, properties, indexes and constraints; several elements as a list (#31, #32, #409).
 - Copy value, Copy as JSON and Copy Cypher (#277, #242). Open in Query, beside Copy Cypher, loads a statement that matches the selected node or relationship into the Query tab with its id as the `$id` parameter in the Params panel (#243).
 - Expand neighbours, and each group's Expand, add to the Query graph (#33).

@@ -57,6 +57,8 @@ tempfile = "3"
 # Keep hard links to the settings bundle out of Fleet reads.
 same-file = "1"
 keyring = "4.2"
+# Bound raster decoding for opt-in thumbnail previews.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 # Provider HTTPS requests run on a background thread with a bounded lifetime.
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "time"] }
@@ -83,6 +85,11 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 crc32fast = "=1.5.6"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# A local test server with a new certificate for each image test.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 
 # A stand-in for the `relate` CLI, built by cargo for tests/cli.rs and
 # tests/serve.rs, so the runner, the supervisor and serving are tested in CI on

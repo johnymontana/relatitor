@@ -106,6 +106,14 @@ pub(super) fn cell(
             _ => ValueView::new(cell_id("value", shown, column), value.clone()).into_any_element(),
         }
     };
+    let content = crate::shell::images::for_value(
+        cell_id("cell-image", shown, column),
+        &context.shell,
+        context.database,
+        value,
+        expanded,
+        content,
+    );
     let table = context.table.clone();
     let ring = focus_ring(theme);
     div()

@@ -48,6 +48,7 @@ fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             if db.database().served_port().is_some() {
                 // A port can be reused between connections. Never carry
                 // sampling or row-sharing permission to another session.
+                prefs.remote_images = false;
                 prefs.ai_data = Default::default();
                 prefs.embedding_model = None;
             }

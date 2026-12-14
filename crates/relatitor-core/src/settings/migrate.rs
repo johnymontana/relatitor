@@ -26,6 +26,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_7,
     to_version_8,
     to_version_9,
+    to_version_10,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -113,6 +114,11 @@ fn to_version_9() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 9 to 10 (issue #99). Missing remote image permissions default to off.
+fn to_version_10() -> Vec<Statement> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,8 +128,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_nine() {
-        assert_eq!(SCHEMA_VERSION, 9);
+    fn the_schema_is_at_ten() {
+        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(statements(9, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(8, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(7, MIGRATIONS).len(), 1, "only the version");
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());

@@ -34,6 +34,7 @@ mod chrome;
 mod database_menu;
 mod edit;
 mod home;
+mod images;
 mod inspector;
 mod open;
 mod pages;
@@ -195,6 +196,7 @@ pub struct Shell {
     serve: tabs::ServePanels,
     provider: provider_settings::ProviderSettings,
     remote: Option<remote::Form>,
+    images: images::Images,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
     persist: Persist,
@@ -281,6 +283,7 @@ impl Shell {
             serve: tabs::ServePanels::new(),
             provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
             remote: None,
+            images: images::Images::new(store.as_ref()),
             ask: Default::default(),
             edits: edit::EditModes::default(),
             persist: Persist {
@@ -673,6 +676,7 @@ impl Render for Shell {
         tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);
         self.prepare_remote();
+        self.prepare_images(cx);
         edit::validation::prepare(self, cx);
         edit::review::prepare(self);
         style::prepare(self, cx);
@@ -683,11 +687,15 @@ impl Render for Shell {
         tabs::prepare_query(self, window, cx);
         inspector::prepare(self, window, cx);
         home::prepare(self, cx);
-        let centre = match self.route.scope() {
-            Scope::Database if self.route.workspace().is_empty() => home::home(self, cx),
-            Scope::Database => pages::database(self, window, cx).into_any_element(),
-            Scope::Fleet => pages::fleet(self, cx).into_any_element(),
-            Scope::Settings => pages::settings(self, cx).into_any_element(),
+        let centre = if let Some(image) = images::preview(self, cx) {
+            image
+        } else {
+            match self.route.scope() {
+                Scope::Database if self.route.workspace().is_empty() => home::home(self, cx),
+                Scope::Database => pages::database(self, window, cx).into_any_element(),
+                Scope::Fleet => pages::fleet(self, cx).into_any_element(),
+                Scope::Settings => pages::settings(self, cx).into_any_element(),
+            }
         };
 
         let body = div()
@@ -799,6 +807,12 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &OpenDatabaseDialog, _, cx| this.open_dialog(cx)))
         .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
         .on_action(cx.listener(|this, _: &remote::ConnectServed, _, cx| this.show_remote(cx)))
+        .on_action(
+            cx.listener(|this, _: &images::ShowImageSettings, _, cx| this.show_image_settings(cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &images::ClearImageCache, _, cx| this.clear_image_cache(cx)),
+        )
         .on_action(cx.listener(|this, _: &ShowAbout, _, cx| {
             this.navigate(cx, Route::show_settings);
             this.palette

@@ -29,6 +29,8 @@ pub mod geo;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod graph;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod images;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod inspect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod model;
