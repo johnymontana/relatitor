@@ -7,6 +7,7 @@ use crate::{
         button::{Button, ButtonKind},
         progress::InlineProgress,
         section_caption::SectionCaption,
+        tooltip::Tooltip,
     },
 };
 use gpui::{AnyElement, Div, HighlightStyle, StyledText, div, px};
@@ -17,6 +18,24 @@ fn row() -> Div {
 }
 fn column() -> Div {
     div().flex().flex_col().gap_2()
+}
+
+// The heading and the body share the same three tracks. The entity bar
+// belongs to its count, and the similarity column uses the remaining width.
+const POSITION: f32 = 40.;
+const ENTITIES: f32 = 72.;
+const BAR: f32 = 42.;
+
+pub(super) fn chunk_total(count: usize) -> String {
+    if count == 1 {
+        "1 chunk".into()
+    } else {
+        format!("{} chunks", relatitor_core::result::group_thousands(count))
+    }
+}
+
+fn chunk_row() -> Div {
+    div().flex().items_center().gap(px(6.)).px(px(10.))
 }
 
 pub(in crate::shell::tabs::explore) fn mapping_button(cx: &mut Context<Shell>) -> Div {
@@ -147,7 +166,19 @@ pub(in crate::shell::tabs::explore) fn render(
         .border_r_1()
         .border_color(theme.line)
         .child(SectionCaption::new("Document").rule())
-        .child(HEADING.apply(div()).px_3().child(doc.title.clone()));
+        .child(
+            column()
+                .px_3()
+                .gap(px(2.))
+                .child(HEADING.apply(div()).child(doc.title.clone()))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "reader-chunk-total".into())
+                        .text_color(theme.muted)
+                        .child(chunk_total(doc.chunks.len())),
+                ),
+        );
     if let Some(lib) = &v.library
         && lib.documents.len() > 1
     {
@@ -170,7 +201,6 @@ pub(in crate::shell::tabs::explore) fn render(
         }
         left = left.child(docs);
     }
-    let count = doc.chunks.len();
     let most = doc
         .chunks
         .iter()
@@ -180,12 +210,14 @@ pub(in crate::shell::tabs::explore) fn render(
         .max(1);
     left = left.child(
         SMALL
-            .apply(row())
-            .px_3()
+            .apply(chunk_row())
             .text_color(theme.muted)
-            .child(format!("{count} chunks"))
-            .child("Entities")
-            .child(format!("vs #{}", chunk.position)),
+            .child(div().debug_selector(|| "reader-position-title".into()).flex_none().w(px(POSITION)).child("Chunk"))
+            .child(div().id("reader-entities-title").debug_selector(|| "reader-entities-title".into()).flex_none().w(px(ENTITIES)).child("Entities")
+                .tooltip(Tooltip::text("Entity count relative to the busiest chunk in this document.", None)))
+            .child(div().id("reader-cosine-title").debug_selector(|| "reader-cosine-title".into()).flex_1().min_w_0()
+                .child(format!("Cosine vs #{}", chunk.position))
+                .tooltip(Tooltip::text("Cosine similarity to the open chunk, scaled from 0 (opposite) through 0.5 (perpendicular) to 1 (same direction). A dash means no comparable vectors.", None))),
     );
     let mut chain = div()
         .id("reader-chain")
@@ -204,31 +236,52 @@ pub(in crate::shell::tabs::explore) fn render(
         };
         let source = v.source;
         chain = chain.child(
-            MONO.apply(row())
+            MONO.apply(chunk_row())
                 .id(("reader-chunk", i))
                 .debug_selector(move || format!("reader-chunk-{i}"))
-                .px_3()
                 .py_1()
                 .cursor_pointer()
                 .when(current, |d| d.bg(theme.select_wash))
                 .hover(move |d| d.bg(theme.raised_2))
-                .child(div().w(px(32.)).child(format!("{}", c.position)))
-                .child(div().w(px(24.)).child(n.to_string()))
                 .child(
                     div()
-                        .w(px(58.))
-                        .h(px(6.))
-                        .bg(theme.raised_2)
-                        .rounded_full()
+                        .debug_selector(move || format!("reader-position-{i}"))
+                        .flex_none()
+                        .w(px(POSITION))
+                        .child(c.position.to_string()),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("reader-entities-{i}"))
+                        .flex_none()
+                        .w(px(ENTITIES))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(n.to_string())
                         .child(
                             div()
-                                .h_full()
-                                .w(px(58. * n as f32 / most as f32))
-                                .bg(theme.accent_strong)
-                                .rounded_full(),
+                                .w(px(BAR))
+                                .h(px(6.))
+                                .bg(theme.raised_2)
+                                .rounded_full()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(BAR * n as f32 / most as f32))
+                                        .bg(theme.accent_strong)
+                                        .rounded_full(),
+                                ),
                         ),
                 )
-                .child(div().text_color(theme.muted).child(score))
+                .child(
+                    div()
+                        .debug_selector(move || format!("reader-cosine-{i}"))
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.muted)
+                        .child(score),
+                )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(v) = s.reader_mut(id) {
                         v.turn(source, i);
@@ -254,7 +307,7 @@ pub(in crate::shell::tabs::explore) fn render(
         .child(
             div().debug_selector(|| "reader-next".into()).child(
                 Button::new("reader-next", "Next")
-                    .disabled(v.at + 1 >= count)
+                    .disabled(v.at + 1 >= doc.chunks.len())
                     .on_click(cx.listener(|s, _, _, cx| s.reader_step(1, cx))),
             ),
         )
