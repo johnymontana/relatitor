@@ -196,6 +196,23 @@ impl Default for ServePanels {
 }
 
 impl ServePanels {
+    /// Show only ports of a child that has answered its readiness probe.
+    pub(in crate::shell) fn fleet_ports(&self) -> std::collections::BTreeMap<PathBuf, Vec<u16>> {
+        self.by_database
+            .values()
+            .filter_map(|panel| {
+                if !matches!(panel.status, ServeStatus::Running { .. }) {
+                    return None;
+                }
+                let plan = &panel.active.as_ref()?.plan;
+                Some((
+                    panel.database.clone(),
+                    plan.enabled().into_iter().map(|(_, port)| port).collect(),
+                ))
+            })
+            .collect()
+    }
+
     /// Panels that start children under a new [`Supervisor`].
     pub fn new() -> Self {
         Self::with_process(Arc::new(Supervisor::new()))

@@ -76,6 +76,11 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_operate` | Show the Operate tab | ⌘7 |
 | `shell.next_tab` | Show the next database tab | Ctrl+Tab, ⌥⌘→ |
 | `shell.previous_tab` | Show the previous database tab | Ctrl+Shift+Tab, ⌥⌘← |
+| `fleet.watch_folder` | Add a watched folder | none |
+| `fleet.reveal` | Reveal the previewed database | none |
+| `fleet.tag` | Tag selected databases | none |
+| `fleet.compare` | Choose comparison targets | none |
+| `fleet.query_across` | Choose query targets | none |
 | `shell.show_fleet` | Show fleet home | none |
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |

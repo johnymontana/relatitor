@@ -3,6 +3,7 @@
 //! The caller can take a one-time snapshot or watch the same sources.
 
 mod discover;
+pub mod table;
 mod watch;
 mod writers;
 
@@ -262,6 +263,9 @@ pub fn group_key(path: &Path) -> String {
             "-markdown",
             "-openai",
             "-anthropic",
+            "-bolt",
+            "-fixed",
+            "-free",
             "-extracted",
             "-custom",
             "-inferred",
@@ -292,6 +296,7 @@ mod tests {
             "My-Graph",
             "my-graph.rl",
             "my-graph-json.rl",
+            "my-graph-bolt-free.rl",
             "my-graph-openai.tmp.rl",
             "my-graph-backup-2026-12-12-1530.rl",
         ] {
