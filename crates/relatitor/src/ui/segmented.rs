@@ -102,6 +102,7 @@ pub struct SegmentedControl {
     id: ElementId,
     segments: Vec<Segment>,
     selected: usize,
+    wrap: bool,
     on_select: Option<SelectHandler>,
 }
 
@@ -111,6 +112,7 @@ impl SegmentedControl {
             id: id.into(),
             segments: Vec::new(),
             selected: 0,
+            wrap: false,
             on_select: None,
         }
     }
@@ -122,6 +124,12 @@ impl SegmentedControl {
 
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = index;
+        self
+    }
+
+    /// Wrap whole segments onto another line when the control would be too wide.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 
@@ -137,9 +145,10 @@ impl RenderOnce for SegmentedControl {
         let theme = cx.theme().clone();
         let selected_index = self.selected;
         let on_select = self.on_select;
-        BODY.apply(div().id(self.id))
+        BODY.apply(div().id(self.id.clone()))
             .flex()
             .flex_none()
+            .when(self.wrap, |this| this.max_w_full().flex_wrap())
             .gap(px(2.))
             .p(px(2.))
             .rounded(px(7.))
@@ -155,7 +164,9 @@ impl RenderOnce for SegmentedControl {
                         let mode = Interactive::new(segment.disabled, segment.preview);
                         let element = div()
                             .id(index)
+                            .debug_selector(|| format!("{}-{index}", self.id))
                             .flex()
+                            .when(self.wrap, |this| this.flex_none())
                             .items_center()
                             .gap(px(6.))
                             .h(px(24.))
