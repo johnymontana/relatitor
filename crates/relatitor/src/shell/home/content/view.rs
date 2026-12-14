@@ -1,5 +1,6 @@
 //! Mappings, pair matrix and the exact statements read from each snapshot.
 
+use super::super::compare::identity;
 use super::{
     ContentTab, Group, Mode, Report, Row, Shell, Tool, current, current_mut, queries, run, stop,
 };
@@ -157,7 +158,7 @@ impl ContentTab {
                 div().flex().items_center().gap(px(10.)).py(px(6.))
                     .child(div().id(("content-source", i)).flex_1().min_w_0()
                         .tooltip(Tooltip::text(target.path.display().to_string(), None))
-                        .child(div().truncate().child(target.name()))
+                        .child(div().truncate().text_ellipsis_middle().child(identity(i, &target.name())))
                         .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())))
                     .child(div().flex_1().min_w_0().child(fields.label.clone()))
                     .child(div().flex_1().min_w_0().child(fields.name.clone()))
@@ -202,7 +203,8 @@ impl ContentTab {
             .gap(px(8.))
             .child(SMALL.text(format!(
                 "{} and {}",
-                report.columns[left].name, report.columns[right].name
+                identity(left, &report.columns[left].name),
+                identity(right, &report.columns[right].name)
             )))
             .children(group.into_iter().enumerate().map(|(i, g)| {
                 let title = format!("{} · {}", g.map_or("All", Group::label), self.count(g));
@@ -237,8 +239,12 @@ impl ContentTab {
         };
         let headers = vec![
             Column::new(key, px(280.)),
-            Column::new(report.columns[left].name.clone(), px(190.)).subtitle("Left"),
-            Column::new(report.columns[right].name.clone(), px(190.)).subtitle("Right"),
+            Column::new(identity(left, &report.columns[left].name), px(210.))
+                .filename(report.columns[left].path.display().to_string())
+                .subtitle("Left"),
+            Column::new(identity(right, &report.columns[right].name), px(210.))
+                .filename(report.columns[right].path.display().to_string())
+                .subtitle("Right"),
             Column::new("Comparison", px(200.)),
         ];
         let table = VirtualTable::new(
@@ -291,13 +297,18 @@ impl ContentTab {
     fn matrix(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let columns = &report.columns;
-        let width = px(145.);
         let caption = if report.mode == Mode::Vectors {
             "Pairs · similarity"
         } else {
             "Shared · overlap"
         };
-        let cell = || div().w(width).flex_none().truncate();
+        let cell = || div().w(px(190.)).flex_none().flex_grow_1().truncate();
+        let label = |i: usize, row| MatrixLabel {
+            i,
+            row,
+            text: identity(i, &columns[i].name),
+            path: columns[i].path.display().to_string(),
+        };
         div()
             .id("content-matrix")
             .max_h(px(235.))
@@ -311,7 +322,7 @@ impl ContentTab {
                     .gap(px(6.))
                     .text_color(theme.muted)
                     .child(cell().child(caption))
-                    .children(columns.iter().map(|c| cell().child(c.name.clone()))),
+                    .children((0..columns.len()).map(|i| label(i, false))),
             )
             .children(columns.iter().enumerate().map(|(i, c)| {
                 let summary = profile(c, report.mode);
@@ -322,12 +333,7 @@ impl ContentTab {
                             .flex()
                             .gap(px(6.))
                             .items_center()
-                            .child(
-                                cell()
-                                    .id(("content-matrix-name", i))
-                                    .tooltip(Tooltip::text(c.path.display().to_string(), None))
-                                    .child(c.name.clone()),
-                            )
+                            .child(label(i, true))
                             .children(report.matrix[i].iter().enumerate().map(|(j, score)| {
                                 let unavailable = c.facts.is_err() || columns[j].facts.is_err();
                                 let text = if unavailable {
@@ -376,6 +382,36 @@ impl ContentTab {
                     )
             }))
             .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct MatrixLabel {
+    i: usize,
+    row: bool,
+    text: String,
+    path: String,
+}
+
+impl RenderOnce for MatrixLabel {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let (axis, role) = if self.row {
+            ("row", gpui::Role::RowHeader)
+        } else {
+            ("column", gpui::Role::ColumnHeader)
+        };
+        let key = format!("content-{axis}-{}", self.i);
+        let selector = key.clone();
+        let cell = div()
+            .id(key.clone())
+            .debug_selector(move || selector.clone())
+            .role(role)
+            .aria_label(self.text.clone())
+            .w(px(190.))
+            .flex_none()
+            .flex_grow_1()
+            .child(div().truncate().text_ellipsis_middle().child(self.text));
+        Tooltip::on_focus_and_hover(cell, key, self.path, 22., window, cx)
     }
 }
 
