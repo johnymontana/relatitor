@@ -53,6 +53,8 @@ const SELECT_BAND: f32 = 2.;
 /// One dot of a [`OverlayShape::Dots`] layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dot {
+    /// For an area, keep this marker only as the hit target of its label.
+    pub area: bool,
     pub at: LonLat,
     /// In logical pixels.
     pub radius: f32,
@@ -182,7 +184,9 @@ pub fn occupied_rects(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<[f64;
             }
             OverlayShape::Dots(dots) => {
                 for dot in dots {
-                    occupy(dot.at, f64::from(dot.radius) + 1.5);
+                    if !dot.area {
+                        occupy(dot.at, f64::from(dot.radius) + 1.5);
+                    }
                 }
             }
             _ => {}
@@ -318,6 +322,9 @@ pub fn paint_layer(
         OverlayShape::Dots(dots) => {
             for i in dot_order(dots) {
                 let dot = dots[i];
+                if dot.area {
+                    continue;
+                }
                 let s = viewport.lonlat_to_screen(dot.at);
                 centres.push(at(s, 0.));
                 let r = f64::from(dot.radius);
@@ -597,6 +604,7 @@ mod tests {
 
     fn dot(lon: f64, lat: f64, radius: f32) -> Dot {
         Dot {
+            area: false,
             at: LonLat::new(lon, lat),
             radius,
             faded: false,

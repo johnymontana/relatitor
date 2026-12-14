@@ -97,6 +97,8 @@ pub struct PolygonCounts {
 /// What [`load_points`] read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapPoints {
+    /// Matches include currently disabled places, so a switch needs no reload.
+    pub matches: crate::basemap::names::AreaMatches,
     /// Heaviest first, at most the limit.
     pub places: Vec<Place>,
     /// How many nodes of the label have a WGS-84 point: the total the cap is
@@ -289,7 +291,14 @@ pub fn load_with_regions(
         } else {
             None
         };
+        let matches = crate::basemap::names::match_places(
+            places
+                .iter()
+                .map(|p| (p.id.as_str(), p.caption.as_str(), p.at)),
+            index,
+        );
         Ok(MapPoints {
+            matches,
             shading,
             places,
             mappable_total,

@@ -16,7 +16,7 @@ pub const NEAR_METRES: f64 = 5_000.;
 pub const BANDS: [&str; 5] = ["0", "1–4", "5–19", "20–99", "100+"];
 const ROWS: usize = 720;
 // Retain subpixel accuracy through zoom 7. The hit test always uses tier C.
-const WORLD: f64 = TILE * 128.;
+pub(super) const WORLD: f64 = TILE * 128.;
 
 pub fn band(count: usize) -> usize {
     match count {
@@ -28,7 +28,7 @@ pub fn band(count: usize) -> usize {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Level {
     Country,
     State,
@@ -117,7 +117,7 @@ impl Index {
         })
     }
 
-    fn features(&self) -> &[super::Feature] {
+    pub(super) fn features(&self) -> &[super::Feature] {
         &self
             .source
             .tier
@@ -321,25 +321,29 @@ impl Shading {
 
     pub fn frame(&self, viewport: &Viewport) -> [Rings; 5] {
         let mut bands = std::array::from_fn(|_| Rings::new());
-        let to = ToScreen::new(WORLD, viewport);
-        let margin = CLIP_MARGIN_PX;
-        let rect = [
-            -margin,
-            -margin,
-            viewport.width() + margin,
-            viewport.height() + margin,
-        ];
-        for copy in world_copies(&WorldRect::of_view(viewport, margin)) {
-            for (band, shape) in &self.shapes {
-                if !to.box_in(shape.bbox, copy, rect) {
-                    continue;
-                }
-                for part in &shape.parts {
-                    let screen = part.iter().map(|&p| to.apply(p, copy)).collect::<Vec<_>>();
-                    bands[*band].extend(clip_ring(&screen, rect));
-                }
-            }
+        for (band, shape) in &self.shapes {
+            project_shape(shape, viewport, &mut bands[*band]);
         }
         bands
+    }
+}
+
+pub(super) fn project_shape(shape: &Shape, viewport: &Viewport, rings: &mut Rings) {
+    let to = ToScreen::new(WORLD, viewport);
+    let margin = CLIP_MARGIN_PX;
+    let rect = [
+        -margin,
+        -margin,
+        viewport.width() + margin,
+        viewport.height() + margin,
+    ];
+    for copy in world_copies(&WorldRect::of_view(viewport, margin)) {
+        if !to.box_in(shape.bbox, copy, rect) {
+            continue;
+        }
+        for part in &shape.parts {
+            let screen = part.iter().map(|&p| to.apply(p, copy)).collect::<Vec<_>>();
+            rings.extend(clip_ring(&screen, rect));
+        }
     }
 }

@@ -38,6 +38,7 @@ mod bar;
 mod brush;
 mod lines;
 mod load;
+mod matches;
 mod schema;
 mod side_panel;
 
@@ -84,6 +85,7 @@ gpui::actions!(
         MapDrawCircle,
         MapDrawPolygon,
         MapToggleShading,
+        MapReviewMatches,
         MapShadeCountries,
         MapShadeStates,
         ClosePolygon,
@@ -109,6 +111,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Draw a search circle on the map",
         db,
         MapsTo::Relate("point.distance"),
+    ))?;
+    r.register(ActionEntry::new::<MapReviewMatches>(
+        "explore.map_matches",
+        "Review place names matched to map areas",
+        db,
+        MapsTo::AppOnly,
     ))?;
     r.register(ActionEntry::new::<MapToggleShading>(
         "explore.map_shade",
@@ -161,6 +169,12 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     }))
     .on_action(cx.listener(|shell, _: &MapDrawCircle, _, cx| {
         shell.draw_on_map(MapTool::Circle, cx);
+    }))
+    .on_action(cx.listener(|s, _: &MapReviewMatches, _, cx| {
+        s.draw_on_map(MapTool::Select, cx);
+        if let Some(id) = s.route.workspace().active_id() {
+            s.match_page(id, Some(0), cx);
+        }
     }))
     .on_action(cx.listener(|s, _: &MapToggleShading, _, cx| s.shade_map(None, cx)))
     .on_action(cx.listener(|s, _: &MapShadeCountries, _, cx| s.shade_map(Some(Level::Country), cx)))
@@ -240,6 +254,7 @@ pub struct MapLens {
     pub(super) view: Entity<MapView>,
     pub(super) state: MapLensState,
     shade: Option<Level>,
+    matches: matches::Matches,
     runner: Entity<QueryRunner<MapPoints>>,
     load: load::PlacesLoad,
     /// Bumped when the plotted places change, so the overlays are built again.
@@ -279,6 +294,7 @@ impl MapLens {
             view,
             state: MapLensState::default(),
             shade: None,
+            matches: Default::default(),
             runner,
             load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
@@ -385,6 +401,7 @@ pub fn dots(places: &[Place], selected: Option<&str>) -> Vec<Dot> {
         .iter()
         .map(|place| Dot {
             at: place.at,
+            area: false,
             radius: dot_radius(place.weight, max),
             faded: !place.in_filter,
             selected: selected == Some(place.id.as_str()),
@@ -400,28 +417,46 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
         return;
     };
+    if let Some(db) = shell.route.workspace().get(id)
+        && let relatitor_core::shell::PreferencesState::Loaded(prefs) = db.preferences()
+        && lens.matches.off != prefs.place_dots
+    {
+        lens.matches.off.clone_from(&prefs.place_dots);
+        lens.drawn = None;
+        cx.notify();
+    }
     let now = (lens.generation, selected.clone(), lens.lines.generation);
     if lens.drawn.as_ref() == Some(&now) {
         return;
     }
     lens.drawn = Some(now);
+    let highlights = matches::update(lens, selected.as_deref(), slot);
     let shading = lens.points().and_then(|p| p.shading.clone());
     let layers = if lens.places().is_empty() {
         Vec::new()
     } else {
-        let (mut layers, over) = lines::layers(&lens.lines);
+        let (mut layers, over) = lines::layers(&lens.lines, &lens.matches);
         if lens.shade.is_none() {
+            let mut markers = dots(lens.places(), selected.as_deref());
+            for (place, dot) in lens.places().iter().zip(&mut markers) {
+                if let Some(label) = lens.matches.label(&place.id) {
+                    dot.area = true;
+                    dot.at = label;
+                    dot.radius = 9.;
+                }
+            }
             layers.push(OverlayLayer::new(
                 PLACES_LAYER,
-                OverlayShape::Dots(dots(lens.places(), selected.as_deref())),
+                OverlayShape::Dots(markers),
                 OverlayColour::LabelSlot(slot),
             ));
             layers.extend(over);
         }
         layers
     };
-    lens.view
-        .update(cx, |map, cx| map.set_layers(layers, shading, cx));
+    lens.view.update(cx, |map, cx| {
+        map.set_layers(layers, shading, highlights, cx)
+    });
 }
 
 /// The map's pointer events: hover shows a tooltip, a click selects.
@@ -597,7 +632,10 @@ fn map_area(
         let map = lens.view.read(cx);
         // Only once the map has been laid out.
         map.bounds()?;
-        let s = map.viewport().lonlat_to_screen(place.at);
+        let s = map.hover_anchor().unwrap_or_else(|| {
+            map.viewport()
+                .lonlat_to_screen(lens.matches.label(&place.id).unwrap_or(place.at))
+        });
         let max = max_weight(lens.places());
         let r = f64::from(dot_radius(place.weight, max));
         let weight = match &lens.state.weight {

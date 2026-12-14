@@ -197,7 +197,7 @@ fn the_statement_quotes_names_and_takes_values_as_parameters() {
          WHERE fromPlace.srid IN $srids AND toPlace.srid IN $srids\n\
          WITH a, b, fromPlace, toPlace, count(*) AS paths\n\
          ORDER BY paths DESC, id(a), id(b) LIMIT $limit\n\
-         RETURN id(a) AS fromId, fromPlace, id(b) AS toId, toPlace, paths"
+         RETURN id(a) AS fromId, fromPlace, id(b) AS toId, toPlace, paths, coalesce(b.name,b.title,b.caption,b.label) AS toName"
     );
     // No id, property or number in the text.
     for value in ["11", "42", "location", "500", "501", "4326"] {

@@ -136,6 +136,8 @@ pub struct DatabasePreferences {
     pub embedding_model: Option<String>,
     /// The document shape the user declared or corrected (ADR-0030).
     pub document_mapping: Option<DocumentMapping>,
+    /// Node ids that should keep their dot even when their name matches an outline.
+    pub place_dots: std::collections::BTreeSet<String>,
 }
 
 /// One of the eight label colour slots, 0 to 7, in the order cyan, orange, violet,

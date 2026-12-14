@@ -173,3 +173,83 @@ fn the_last_page_contributes_to_the_count_after_a_region_click() {
     assert_eq!(shade.total, 2050);
     assert_eq!(shade.count(kenya).unwrap().total, 2050);
 }
+
+#[test]
+fn primary_and_alternate_area_names_resolve_to_the_expected_labels() {
+    use relatitor_core::basemap::names::match_places;
+    let at = LonLat::new(-84., 33.);
+    let hits = match_places(
+        [
+            ("1", "United States", at),
+            ("2", "Georgia", at),
+            ("3", "Colorado", at),
+            ("4", "Unknown", at),
+            ("5", "United States of America", at),
+            ("6", "Deutschland", at),
+        ],
+        index,
+    );
+    assert_eq!(hits.len(), 5);
+    assert_eq!(hits["1"].level, Level::Country);
+    assert_eq!(hits["1"].name, "United States of America");
+    assert!(hits["1"].alternate && !hits["5"].alternate);
+    assert_eq!(hits["1"].label, hits["5"].label);
+    assert_ne!(hits["1"].label, at);
+    assert_eq!(
+        hits["2"].level,
+        Level::Country,
+        "country before a same-named state"
+    );
+    assert_eq!(hits["3"].level, Level::State);
+    assert_eq!(hits["6"].name, "Germany");
+}
+
+#[test]
+fn every_pinned_alias_group_names_its_tier_c_outline() {
+    let countries = index(Level::Country).unwrap();
+    let states = index(Level::State).unwrap();
+    for row in include_str!("../../../assets/basemap/aliases.tsv").lines() {
+        let mut fields = row.split('\t');
+        let layer = match fields.next().unwrap() {
+            "countries" => &countries,
+            "admin1" => &states,
+            _ => panic!("unexpected alias layer"),
+        };
+        let feature = fields.next().unwrap().parse().unwrap();
+        assert_eq!(layer.name(feature), fields.next().unwrap());
+    }
+}
+
+#[test]
+fn matching_never_modifies_the_input_bundle() {
+    let Some(source) = support::fixture_rl("typed") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("places.rl");
+    let before = std::fs::read(source).unwrap();
+    std::fs::write(&path, &before).unwrap();
+    {
+        let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+        let statements = MapStatements::for_lens(
+            &Filter::label("Place"),
+            "location",
+            &PlaceWeight::Degree,
+            None,
+        )
+        .unwrap();
+        let result = load_with_regions(&session, statements, RunOptions::background(), index)
+            .wait()
+            .unwrap();
+        let place = result
+            .places
+            .iter()
+            .find(|p| p.caption == "Nairobi")
+            .unwrap();
+        assert_eq!(result.matches[&place.id].name, "Nairobi");
+    }
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "the source bundle changed"
+    );
+}

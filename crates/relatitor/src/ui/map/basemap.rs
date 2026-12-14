@@ -613,3 +613,50 @@ pub fn paint_furniture(
     }
     Some(bar)
 }
+
+/// One area shared by one or more place nodes. Painting is read-only and
+/// never changes the point used by spatial search or region counts.
+pub struct Highlight {
+    pub area: relatitor_core::basemap::names::AreaMatch,
+    pub colour: super::overlay::OverlayColour,
+    pub faded: bool,
+}
+
+/// The label uses the same anchor as lines and participates in the usual
+/// collision checks with priority over the background's smaller labels.
+pub fn paint_matches(
+    highlights: &[Highlight],
+    frame: &mut Frame,
+    viewport: &Viewport,
+    bounds: Bounds<Pixels>,
+    theme: &Theme,
+    window: &mut Window,
+    fill: bool,
+) {
+    for h in highlights {
+        if fill {
+            let alpha = if h.faded { 0.08 } else { 0.35 };
+            let rings = h.area.frame(viewport);
+            if !rings.is_empty() {
+                paint_fill(
+                    &rings,
+                    with_alpha(h.colour.resolve(theme), alpha),
+                    bounds,
+                    window,
+                );
+            }
+        }
+        let at = viewport.lonlat_to_screen(h.area.label);
+        if at.y < 0. || at.y > viewport.height() {
+            continue;
+        }
+        for offset in viewport.copy_offsets(at.x, at.x) {
+            frame.countries.push(FrameLabel {
+                name: h.area.name.into(),
+                at: [at.x + offset, at.y],
+                min_zoom: 0.,
+                span: f64::MAX,
+            });
+        }
+    }
+}

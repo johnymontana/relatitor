@@ -427,6 +427,7 @@ fn hover_and_click_name_the_dot_under_the_pointer(cx: &mut TestAppContext) {
     use std::rc::Rc;
     let (map, cx) = open(cx);
     let dot = |at: LonLat, radius: f32| Dot {
+        area: false,
         at,
         radius,
         faded: false,

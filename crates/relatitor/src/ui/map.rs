@@ -161,6 +161,7 @@ pub struct MapView {
     /// What the Fit button shows; the overlays' box, or the world, if unset.
     fit_box: Option<GeoBox>,
     overlays: Rc<Vec<OverlayLayer>>,
+    highlights: Rc<Vec<basemap::Highlight>>,
     shading: Option<std::sync::Arc<relatitor_core::basemap::regions::Shading>>,
     /// The basemap's geometry and what is being built.
     basemap: BasemapState,
@@ -212,6 +213,7 @@ impl MapView {
             pending_fit: None,
             fit_box: None,
             overlays: Rc::new(Vec::new()),
+            highlights: Default::default(),
             shading: None,
             basemap: BasemapState::default(),
             scale_units: units::system_scale_units(),
@@ -250,18 +252,20 @@ impl MapView {
 
     /// Replaces the data layers. They draw in order, above the backdrop.
     pub fn set_overlays(&mut self, overlays: Vec<OverlayLayer>, cx: &mut Context<Self>) {
-        self.set_layers(overlays, None, cx);
+        self.set_layers(overlays, None, Vec::new(), cx);
     }
 
     pub fn set_layers(
         &mut self,
         overlays: Vec<OverlayLayer>,
         shading: Option<std::sync::Arc<relatitor_core::basemap::regions::Shading>>,
+        highlights: Vec<basemap::Highlight>,
         cx: &mut Context<Self>,
     ) {
         if self.shading.is_some() || shading.is_some() {
             self.hovered = None;
         }
+        self.highlights = Rc::new(highlights);
         self.shading = shading;
         self.overlays = Rc::new(overlays);
         cx.notify();
@@ -813,6 +817,7 @@ impl Render for MapView {
         let entity: Entity<MapView> = cx.entity();
         let overlays = self.overlays.clone();
         let shading = self.shading.clone();
+        let highlights = self.highlights.clone();
         let area = if self.vertices.is_empty() {
             self.area.clone()
         } else {
@@ -849,7 +854,7 @@ impl Render for MapView {
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                     paint_ground(&viewport, bounds, &theme, window);
                     let labels = geometry.as_deref().map(|geometry| {
-                        let frame = frame(geometry, &viewport);
+                        let mut frame = frame(geometry, &viewport);
                         basemap::paint_layers(
                             &frame,
                             bounds,
@@ -857,6 +862,15 @@ impl Render for MapView {
                             window,
                             shading.as_deref(),
                             &viewport,
+                        );
+                        basemap::paint_matches(
+                            &highlights,
+                            &mut frame,
+                            &viewport,
+                            bounds,
+                            &theme,
+                            window,
+                            shading.is_none(),
                         );
                         let occupied = occupied_rects(&overlays, &viewport);
                         basemap::paint_labels(
