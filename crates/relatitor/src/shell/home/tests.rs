@@ -165,6 +165,47 @@ fn fleet_totals_wrap_as_whole_cards_with_ask_and_preview_visible(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_long_group_keeps_the_count_and_disclosure_in_its_cell(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let rows = (0..123)
+            .map(|i| Row {
+                path: PathBuf::from(format!("lennys-memory-full-corpus-{i}.rl")),
+                form: StoreForm::Bundle,
+                group: "lennys-memory-full-corpus-with-a-very-long-name".into(),
+                status: Status::Idle,
+                tags: vec![],
+                metadata: None,
+                cached_while_locked: false,
+            })
+            .collect();
+        shell.update(cx, |s, cx| {
+            s.fleet.replace(
+                Snapshot {
+                    rows,
+                    issues: vec![],
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        for count in [124, 1] {
+            assert_eq!(shell.read_with(cx, |s, _| s.fleet.list.count()), count);
+            let cell = cx.debug_bounds("fleet-cell-0-1").unwrap();
+            let label = cx.debug_bounds("fleet-group-name-0").unwrap();
+            let badge = cx.debug_bounds("fleet-group-count-0").unwrap();
+            assert!(label.left() >= cell.left() + px(20.));
+            assert!(label.right() <= badge.left() - px(6.));
+            assert!(badge.right() <= cell.right());
+            assert!(badge.size.width >= px(25.));
+            click(cx, "fleet-group-count-0", false);
+        }
+        assert_eq!(shell.read_with(cx, |s, _| s.fleet.list.count()), 124);
+    }
+}
+
+#[gpui::test]
 fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
