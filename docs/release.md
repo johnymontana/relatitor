@@ -9,7 +9,7 @@ How the macOS app bundle is built, signed and released (issues #38, #272). Windo
 - `dist/Relatitor.app`: the release binary as `Contents/MacOS/relatitor`, the icon as `Contents/Resources/AppIcon.icns`, and `Contents/Info.plist` from `packaging/macos/Info.plist.in`.
 - `dist/Relatitor-<version>-macos-<arch>.zip`: the bundle, zipped with `ditto`. `<arch>` is the build machine's (`arm64` on Apple silicon); there is no universal binary.
 
-The binary embeds everything it needs: the Relate engine (ADR-0005), the graph surface page and NVL (ADR-0008), the fonts and the icons. It links only system libraries, and the script fails if it links anything else. The person running the app needs no Rust, Node or `relate` CLI.
+The binary embeds everything it needs: the Relate engine (ADR-0005), the graph surface page and NVL (ADR-0008), the fonts and the icons. It links only system libraries, and the script fails if it links anything else. Running the app requires neither Rust nor Node. The embedded engine handles local reads and edits. Some Operate features use a separate CLI.
 
 The icon is rendered at build time from `assets/brand/relate-app-icon.svg` by `crates/relatitor/examples/app_icon.rs`, at 16 to 1024 px, and `iconutil` turns the set into `AppIcon.icns`. The artwork is only scaled (ADR-0044). Nothing the script writes is committed: `dist/` is ignored.
 
@@ -33,7 +33,7 @@ An alpha is a draft pre-release (a version below 1.0.0, now `0.1.0`), built for 
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
-- **Serve.** The Serve panel on the Operate tab runs the installed `relate` CLI, version 1.6.0. Install it first; the app finds it on `PATH` or in the usual install folders, such as `~/.local/bin` (issue #460). Everything else needs no CLI.
+- **Installed CLI.** Serve, CSV and Parquet import, Neo4j sync and extensions use the installed `relate` CLI, version 1.6.0. The app checks `PATH` and the usual install folders, including `~/.local/bin` (#460). The status bar compares the CLI version with the embedded engine (#88).
 - **The log.** The app keeps its notices and the thread and source location of any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Check the file for private paths and messages from older builds before sending it with a report.
 - **The build.** Settings, About shows the version and, in its Build row, the commit the build came from (issue #461), so two alpha builds of the same version can be told apart. Give both in a report.
 

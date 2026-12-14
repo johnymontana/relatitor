@@ -8,12 +8,13 @@ Small, deterministic Relate databases for tests and manual checks. The sample da
 scripts/build-fixtures.sh
 ```
 
-The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each fixture is written twice: as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each fixture is under 50 KB except `lens`, about 120 KB in either form. At the end it prints the counts the engine reads back from every store.
+The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each desktop fixture is built as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each desktop fixture is under 50 KB except `lens`, about 120 KB in either form. At the end it prints the counts the engine reads back from every store.
 
 How it builds, in `crates/relatitor-core/tests/support/builder.rs`, which the example and the tests share:
 
 - Each Cypher file runs through the engine's own script runner, `relate::run_script_wire`, which splits statements on `;` the way the CLI does: not inside strings, backtick names or comments. Each statement commits on its own.
 - The `ontology` fixture opens its store with the ontology preview and stores `src/ontology.yaml` with `CALL db.ontology.set($ontology)`, the document passed as a parameter.
+- Four extra JSON bundles support the browser tests. See [basic](#basic) below. The sizes and counts here refer to the desktop fixtures.
 - Each `.rl` file is copied from the directory store with `relate::Database::clone`, the engine API behind `relate clone`.
 - A statement that fails stops the build with exit status 1 and a message naming the file and the statement's number in it, for example `fixtures/src/typed.cypher: statement 4 failed: ...`.
 
