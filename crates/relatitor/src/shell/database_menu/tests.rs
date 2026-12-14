@@ -467,3 +467,24 @@ fn the_menu_marks_a_database_shown_by_the_actions(cx: &mut TestAppContext) {
     });
     assert_eq!(showing, [a]);
 }
+
+#[gpui::test]
+fn compact_query_keeps_the_database_switcher_clear_of_the_mode(cx: &mut TestAppContext) {
+    let (shell, cx) = open_shell(cx);
+    add_entry(&shell, "/data/lennys-memory-full-corpus-openai.rl", cx);
+    cx.simulate_resize(size(px(968.), px(584.)));
+    for tab in [DatabaseTab::Query, DatabaseTab::Operate, DatabaseTab::Query] {
+        shell.update(cx, |s, cx| s.select_tab(tab, cx));
+        cx.run_until_parked();
+        let switcher = cx.debug_bounds("database-menu-trigger").unwrap();
+        let mode = cx.debug_bounds("mode-pill").unwrap();
+        assert!(switcher.size.width > px(28.));
+        assert!(
+            switcher.right() + px(6.) <= mode.left(),
+            "{tab:?} {switcher:?} {mode:?}"
+        );
+        assert!(mode.right() <= px(968.));
+    }
+    click("database-menu-trigger", cx);
+    assert!(is_open(&shell, cx));
+}

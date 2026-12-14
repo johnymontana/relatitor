@@ -103,7 +103,7 @@ fn database_header(
                 .whitespace_nowrap()
                 .text_color(theme.muted)
                 .items_center()
-                .child(format!("{fleet} /"))
+                .child(div().flex_none().child(format!("{fleet} /")))
                 // With a database open, the name opens the menu of open
                 // databases (issue #166).
                 .child(super::database_menu::name_and_menu(shell, window, cx)),
@@ -124,7 +124,12 @@ fn database_header(
             } else {
                 pill.into_any_element()
             };
-            this.child(div().debug_selector(|| "mode-pill".into()).child(pill))
+            this.child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "mode-pill".into())
+                    .child(pill),
+            )
         })
         .children(super::edit::control(shell, cx))
         .children(super::edit::bulk::control(shell, cx))

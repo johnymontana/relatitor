@@ -213,6 +213,7 @@ pub(super) fn name_and_menu(
                 .debug_selector(|| "database-menu-trigger".into())
                 .flex()
                 .items_center()
+                .min_w_0()
                 .gap(px(4.))
                 .px(px(4.))
                 .rounded(px(4.))
@@ -221,7 +222,7 @@ pub(super) fn name_and_menu(
             &theme,
         )
         .track_focus(&focus)
-        .tooltip(Tooltip::text(TRIGGER_TIP, None))
+        .tooltip(Tooltip::text(format!("{TRIGGER_TIP} · {name}"), None))
         .child(name_text(&theme, name))
         .child(
             div()
@@ -247,6 +248,7 @@ pub(super) fn name_and_menu(
         .children(rows);
 
     Popover::new("database-menu", open)
+        .shrink_trigger()
         .trigger(trigger)
         .content(panel)
         .on_dismiss(move |window, cx| {
@@ -262,8 +264,9 @@ fn name_text(theme: &Theme, name: String) -> gpui::Div {
     div()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.text)
+        .min_w_0()
         .max_w(px(360.))
-        .text_ellipsis()
+        .text_ellipsis_middle()
         .overflow_hidden()
         .whitespace_nowrap()
         .child(name)
