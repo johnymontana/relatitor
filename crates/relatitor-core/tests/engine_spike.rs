@@ -277,9 +277,16 @@ fn engine_version_matches_the_lockfile() {
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))
             .expect("read Cargo.lock")
             .replace("\r\n", "\n");
-    let entry = format!("name = \"relate\"\nversion = \"{ENGINE_VERSION}\"\n");
-    assert!(
-        lock.contains(&entry),
-        "Cargo.lock does not resolve relate {ENGINE_VERSION}"
-    );
+    for name in [
+        "relate",
+        "relate-model",
+        "relate-storage",
+        "relate-ontology",
+    ] {
+        let entry = format!("name = \"{name}\"\nversion = \"{ENGINE_VERSION}\"\n");
+        assert!(
+            lock.contains(&entry),
+            "Cargo.lock does not resolve {name} {ENGINE_VERSION}"
+        );
+    }
 }

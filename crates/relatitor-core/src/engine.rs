@@ -18,6 +18,7 @@
 
 pub mod convert;
 mod embedded;
+pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;
 

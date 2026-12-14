@@ -131,7 +131,7 @@ pub fn context(
     let options = options.as_background();
     let previous = previous.filter(|_| switches.result_rows);
     session.submit(move |engine, cancel| {
-        let ontology = read_ontology(engine, &options, cancel)?;
+        let ontology = crate::ontology::read(engine, &options, cancel)?;
         let source = if ontology.is_some() {
             ContextSource::Ontology
         } else {
@@ -217,21 +217,6 @@ fn check(cancel: &CancelToken) -> Result<(), SessionError> {
         Err(SessionError::Cancelled)
     } else {
         Ok(())
-    }
-}
-
-fn read_ontology(
-    engine: &mut dyn EngineSession,
-    options: &RunOptions,
-    cancel: &CancelToken,
-) -> Result<Option<String>, SessionError> {
-    let result = engine.run("CALL db.ontology.get()", &Params::new(), options, cancel)?;
-    match result.rows.first().and_then(|row| row.first()) {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(document)) => Ok(Some(document.clone())),
-        _ => Err(SessionError::Engine {
-            message: "db.ontology.get returned neither a document nor null".into(),
-        }),
     }
 }
 

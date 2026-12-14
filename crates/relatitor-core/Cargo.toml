@@ -18,6 +18,10 @@ relate-storage = "=1.6.0"
 # The vector coordinate types inside `relate::Value`, which the facade does not
 # re-export. Same version as `relate`.
 relate-model = "=1.6.0"
+# The document codec and typed spec model behind db.ontology.set (#62).
+relate-ontology = "=1.6.0"
+# The same YAML parser as Relate, for positions in the editor.
+saphyr = { version = "0.4.1", default-features = false }
 # The date and time types inside `relate::Value`. The engine already depends on it.
 # `clock` reads the local time zone, for the clock times of the query history.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
