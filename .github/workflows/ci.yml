@@ -175,4 +175,12 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
           RELATITOR_REQUIRE_FIXTURES: "1"
-        run: cargo test --workspace --locked
+        # Keep CLI discovery out of the runner's home. Cargo and rustup
+        # still need the toolchain and registry from the build step.
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/relatitor-home"
+          export LOCALAPPDATA="$HOME"
+          mkdir -p "$HOME"
+          cargo test --workspace --locked

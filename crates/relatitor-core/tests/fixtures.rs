@@ -69,6 +69,40 @@ fn engine_info_matches_readme_counts() {
     }
 }
 
+/// Give only the child a short PATH and a home with the stub CLI (#468).
+#[test]
+fn comparisons_use_the_installed_cli_off_path() {
+    const EXPECTED: &str = "RELATITOR_EXPECTED_TEST_CLI";
+    if let Some(program) = std::env::var_os(EXPECTED) {
+        assert_eq!(relate_cli().expect("installed CLI").get_program(), program);
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = if cfg!(windows) {
+        home.path().join("Programs").join("relate")
+    } else {
+        home.path().join(".local").join("bin")
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join(relatitor_core::cli::executable_name());
+    std::fs::copy(env!("CARGO_BIN_EXE_relatitor-relate-stub"), &program).unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "comparisons_use_the_installed_cli_off_path"])
+        .env("PATH", home.path())
+        .env("HOME", home.path())
+        .env("LOCALAPPDATA", home.path())
+        .env(EXPECTED, program)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn relate_info_matches_readme_counts() {
     let expected = readme_counts(&readme());

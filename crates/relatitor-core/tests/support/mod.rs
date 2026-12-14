@@ -56,18 +56,16 @@ pub fn fixture_rl(name: &str) -> Option<PathBuf> {
     )
 }
 
-/// The `relate` command, or `None` (with a message) when it is not on `PATH`.
+/// Use the same CLI as the app, including when its folder is off PATH.
 pub fn relate_cli() -> Option<Command> {
-    let found = Command::new("relate")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if found {
-        Some(Command::new("relate"))
-    } else {
-        skip_unless(REQUIRE_CLI_ENV, "the relate CLI is not on PATH");
-        None
-    }
+    let Some(program) = relatitor_core::cli::find_relate() else {
+        skip_unless(
+            REQUIRE_CLI_ENV,
+            "the relate CLI was not found on PATH or in the usual install folders",
+        );
+        return None;
+    };
+    Some(Command::new(program))
 }
 
 fn present(path: PathBuf, label: &str) -> Option<PathBuf> {
