@@ -607,6 +607,69 @@ fn read_write_of_a_single_file_store_is_refused(cx: &mut TestAppContext) {
     assert!(fake.child_args().is_empty());
 }
 
+#[test]
+fn the_short_tail_folds_hints_before_counting_lines() {
+    let log = [
+        "serve: opened the store read-only",
+        "HTTP listening on 127.0.0.1:7474",
+        "hint: report failing or confusing commands before moving on",
+        "    draft one sentence each for --expected and --observed",
+        "    relate agent-feedback --command serve",
+        "Error: address already in use",
+        "hint: another hint",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(
+        super::log_tail(&log, 2),
+        [
+            "HTTP listening on 127.0.0.1:7474",
+            "Error: address already in use"
+        ]
+    );
+}
+
+#[gpui::test]
+fn show_full_log_restores_folded_lines_and_keeps_the_credential_masked(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let fake = Arc::new(Fake::default());
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), cx);
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| {
+            let credential = super::SecretValue::new("test-password");
+            let cmd = super::command(&super::ServePlan::new(&store), &credential);
+            s.serve.credential = Some(credential);
+            // The supervisor redacts every line before handing it to the panel.
+            s.serve.get_mut(id).unwrap().push_lines(vec![
+                "hint: report failing or confusing commands".to_owned(),
+                cmd.redact("    auth relatitor:test-password"),
+            ]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Even an all-hint log has a way to read it.
+        assert!(!drawn("serve-log", cx));
+        click("serve-log-toggle", cx);
+        assert!(drawn("serve-log", cx));
+        shell.read_with(cx, |s, _| {
+            let panel = s.serve.get(id).unwrap();
+            assert!(!panel.reveal);
+            assert_eq!(
+                panel.shown_lines(),
+                [
+                    "hint: report failing or confusing commands",
+                    "    auth <redacted>"
+                ]
+            );
+        });
+        click("serve-log-toggle", cx);
+        assert!(!drawn("serve-log", cx));
+    }
+}
+
 #[gpui::test]
 fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext) {
     let Some((_scratch, store)) = copy_of("basic") else {
@@ -629,7 +692,9 @@ fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext
         })
         .unwrap();
     running(&shell, id, cx);
-    fake.end_all(&["Error: Failed to open Relate: storage locked: /x/.relate.writer"]);
+    let mut lines = vec!["Error: Failed to open Relate: storage locked: /x/.relate.writer"];
+    lines.extend(["hint: report failing or confusing commands"; super::SHOWN_LOG]);
+    fake.end_all(&lines);
     settle(&shell, cx, "the failure", |s, _| {
         s.serve
             .get(id)
@@ -643,6 +708,10 @@ fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext
         "{why}"
     );
     assert!(tail.iter().any(|l| l.contains("storage locked")));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.serve.get(id).unwrap().shown_lines()),
+        tail
+    );
     assert!(drawn("serve-failed", cx));
     assert_eq!(fake.running(), 0, "it is never restarted");
 }
