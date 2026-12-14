@@ -1,6 +1,6 @@
 //! The full view and narrow panel use the same question, answer and controls.
 //! Only the tab can host the database's single graph surface (ADR-0047).
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Bounds, Context, Window, canvas, div, fill, point, prelude::*, px, size};
 use relatitor_core::ask::{Attempt, Draft, Outcome, Progress, Trace};
 use relatitor_core::settings::{AiDataSwitches, ModelProvider};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
@@ -125,8 +125,13 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         || cx.try_global::<AppSecrets>().is_none();
     let mut controls = column()
         .id("ask-controls")
+        .track_scroll(&thread.controls_scroll)
+        .pr(px(8.))
         .overflow_y_scroll()
         .flex_none()
+        .when(panel && thread.table.is_some(), |el| {
+            el.flex_shrink_1().min_h_0()
+        })
         .max_h(gpui::relative(if thread.table.is_some() {
             0.60
         } else {
@@ -184,6 +189,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     if let Some(message) = &thread.notice {
         controls = controls.child(message.clone());
     }
+    let mut toolbar = None;
     if let Some(answer) = &thread.answer {
         controls = controls.child(trace_view(id, thread, &answer.trace, cx));
         match &answer.outcome {
@@ -204,34 +210,70 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                 } else {
                     "Graph"
                 };
-                controls = controls.child(
+                // Outside the scrolling trace so even a very long question cannot
+                // push the only way to switch views out of the viewport.
+                toolbar = Some(
                     row()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(cx.theme().line)
+                        .pt(px(6.))
+                        .debug_selector(|| "ask-answer-toolbar".into())
                         .child(format!("{} rows shown", rows.rows.len()))
                         .when(graph, |r| {
-                            r.child(Button::new("ask-graph", label).on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    if let Some(thread) = s.ask.threads.get_mut(&id) {
-                                        thread.graph = panel || !thread.graph;
-                                        if panel {
-                                            s.route.toggle_ask();
-                                            s.select_tab(DatabaseTab::Ask, cx);
+                            r.child(div().debug_selector(|| "ask-switch-view".into()).child(
+                                Button::new("ask-graph", label).on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        if let Some(thread) = s.ask.threads.get_mut(&id) {
+                                            thread.graph = panel || !thread.graph;
+                                            if panel {
+                                                s.route.toggle_ask();
+                                                s.select_tab(DatabaseTab::Ask, cx);
+                                            }
+                                            cx.notify();
                                         }
-                                        cx.notify();
-                                    }
-                                },
-                            )))
+                                    },
+                                )),
+                            ))
                         }),
                 );
             }
         }
     }
+    let scroll = thread.controls_scroll.clone();
     let mut body = column()
+        .relative()
         .flex_1()
         .min_h_0()
         .size_full()
         .when(!panel, |b| b.p(px(16.)))
         .debug_selector(|| "ask-body".into())
-        .child(controls);
+        .child(controls)
+        // Paint from current-frame geometry. A new answer, expanded draft or
+        // narrower window can all change the scroll range without a scroll event.
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let range = scroll.max_offset().y;
+                    let bounds = scroll.bounds();
+                    let height = bounds.size.height;
+                    if range > px(0.) && height > px(0.) {
+                        let thumb = (height * (height / (range + height)))
+                            .max(px(16.))
+                            .min(height);
+                        let top = bounds.top() + (height - thumb) * (-scroll.offset().y / range);
+                        window.paint_quad(fill(
+                            Bounds::new(point(bounds.right() - px(3.), top), size(px(3.), thumb)),
+                            cx.theme().line_strong,
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .children(toolbar);
     if let Some(table) = &thread.table {
         let result = if thread.graph && !panel {
             super::super::graph_or(shell, DatabaseTab::Ask, || {
@@ -240,7 +282,16 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         } else {
             table.clone().into_any_element()
         };
-        body = body.child(div().flex_1().min_h_0().min_w_0().child(result));
+        // At minimum rail width all three export actions can occupy
+        // separate lines. Leave room for them, a header and a result row.
+        body = body.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .when(panel, |el| el.min_h(px(190.)))
+                .min_w_0()
+                .child(result),
+        );
     }
     body.into_any_element()
 }

@@ -210,13 +210,16 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
     };
-    let ResultSlot::Ready(result) = db.result() else {
-        return;
+    let base = match db.result() {
+        ResultSlot::Ready(result) => base_of(result),
+        // Pin moves the rows out of the main view. Retire its graph and
+        // exploration too, just as for a replacement result with no nodes.
+        ResultSlot::Empty => result::Graph::default(),
+        ResultSlot::Failed(_) => return,
     };
     let Some(tab) = shell.query.get(id) else {
         return;
     };
-    let base = base_of(result);
     let view = &tab.views.graph;
     let same = !base.nodes.is_empty()
         && view.base.as_ref().is_some_and(|old| {

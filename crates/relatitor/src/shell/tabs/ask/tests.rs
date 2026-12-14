@@ -351,3 +351,84 @@ fn review_stages_an_ask_write_before_the_separate_commit(cx: &mut TestAppContext
         });
     }
 }
+
+#[gpui::test]
+fn compact_ask_rail_keeps_a_row_below_the_graph_and_export_actions(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open(&mut app, theme);
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| {
+            s.select_tab(DatabaseTab::Overview, cx);
+            s.set_panel_width(crate::shell::Side::Right, 220., cx);
+            s.route.toggle_ask();
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(968.), px(584.)));
+        cx.run_until_parked();
+        turn(
+            &shell,
+            id,
+            "Show two people",
+            Arc::new(RecordedClient::new([RecordedReply::text(GRAPH)])),
+            cx,
+        );
+        let panel = cx.debug_bounds("right-panel").unwrap();
+        let graph = cx.debug_bounds("ask-switch-view").unwrap();
+        let json = cx.debug_bounds("table-json-control").unwrap();
+        let row = cx.debug_bounds("cell-0-0").unwrap();
+        assert!(graph.bottom() < json.top() && json.bottom() < row.top());
+        assert!(row.bottom() <= panel.bottom(), "{row:?} outside {panel:?}");
+        assert!(shell.read_with(
+            cx,
+            |s, _| s.ask.threads[&id].controls_scroll.bounds().size.height > px(80.)
+        ));
+    }
+}
+
+#[gpui::test]
+fn graph_switch_stays_above_the_result_when_the_draft_overflows(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open(&mut app, theme);
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+        cx.simulate_resize(size(px(1172.), px(762.)));
+        cx.run_until_parked();
+        turn(
+            &shell,
+            id,
+            "Show two people",
+            Arc::new(RecordedClient::new([RecordedReply::text(GRAPH)])),
+            cx,
+        );
+        shell.update(cx, |s, cx| {
+            let thread = s.ask.threads.get_mut(&id).unwrap();
+            thread.expanded = Some(0);
+            thread
+                .questions
+                .push("A long follow-up question. ".repeat(100));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let scroll = shell.read_with(cx, |s, _| s.ask.threads[&id].controls_scroll.clone());
+        assert!(scroll.max_offset().y > px(0.));
+        for graph in [true, false] {
+            let switch = cx.debug_bounds("ask-switch-view").unwrap();
+            let bar = cx.debug_bounds("ask-answer-toolbar").unwrap();
+            assert!(bar.top() >= scroll.bounds().bottom());
+            assert!(bar.bottom() <= cx.debug_bounds("ask-body").unwrap().bottom());
+            assert!(bar.contains(&switch.center()));
+            cx.simulate_click(switch.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(shell.read_with(cx, |s, _| s.ask.showing_graph(id)), graph);
+        }
+        assert!(cx.debug_bounds("result-table").is_some());
+    }
+}

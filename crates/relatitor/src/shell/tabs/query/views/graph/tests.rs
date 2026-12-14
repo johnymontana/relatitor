@@ -678,6 +678,43 @@ fn a_result_with_no_nodes_opens_on_the_table_and_empties_the_graph(cx: &mut Test
 }
 
 #[gpui::test]
+fn pinning_moves_the_graph_out_of_every_unpinned_view(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    assert!(!query_graph(&shell, id, cx).nodes().is_empty());
+    shell.update(cx, |s, cx| {
+        s.show_result_view(id, ResultView::Table, cx);
+        s.pin_result(id, cx);
+    });
+    redraw(&shell, cx);
+    assert!(cx.debug_bounds("pin-view").is_some());
+    shell.update(cx, |s, cx| {
+        let pin = s.query.get(id).unwrap().history.shown().unwrap().id;
+        s.close_pin(id, pin, cx);
+    });
+    redraw(&shell, cx);
+    assert!(query_graph(&shell, id, cx).nodes().is_empty());
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Explore, cx));
+    redraw(&shell, cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    for view in ResultView::ALL {
+        shell.update(cx, |s, cx| {
+            s.show_result_view(id, view, cx);
+            super::restyle(s, id, cx);
+        });
+        redraw(&shell, cx);
+        let model = query_graph(&shell, id, cx);
+        assert!(model.nodes().is_empty(), "{view:?}");
+        assert!(model.relationships().is_empty(), "{view:?}");
+        assert!(cx.debug_bounds("pin-view").is_none());
+    }
+}
+
+#[gpui::test]
 fn the_tools_wait_for_the_surface_and_select_mode_is_kept(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;
