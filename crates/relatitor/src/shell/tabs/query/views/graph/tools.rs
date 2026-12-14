@@ -110,6 +110,39 @@ pub(in crate::shell) fn graph_tools(
                 .into_any_element(),
         );
         groups.extend(explore_tools(shell, id, cx));
+        if let Some(canvas) = shell.edits.canvas(id) {
+            groups.push(
+                group()
+                    .child(
+                        Button::new("new-graph-node", "Create node…")
+                            .disabled(!live)
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.canvas_action("graph.create", window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "graph-draw",
+                            if canvas.drawing {
+                                "Stop drawing"
+                            } else {
+                                "Draw edge"
+                            },
+                        )
+                        .disabled(!live)
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                if shell.edits.canvas(id).is_some_and(|c| c.drawing) {
+                                    shell.set_graph_select_mode(id, tab, false, cx);
+                                } else {
+                                    shell.canvas_action("graph.draw", window, cx);
+                                }
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
     }
 
     // The count of what is in view and the search keep their full width: as

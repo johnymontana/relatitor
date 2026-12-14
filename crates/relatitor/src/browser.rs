@@ -367,7 +367,7 @@ impl Viewer {
                     self.db.viewports.record_positions(set_graph, &positions);
                     return Ok(false);
                 }
-                FromPage::ContextMenu { at, target } => {
+                FromPage::ContextMenu { at, target, .. } => {
                     if let Some(data) = self.data()
                         && data.lens == Lens::Graph
                         && match &target {

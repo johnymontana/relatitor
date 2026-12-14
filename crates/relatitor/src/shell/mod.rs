@@ -533,7 +533,10 @@ impl Shell {
         let Some(model) = db.graph(tab) else {
             return;
         };
-        if db.state() != &OpenState::Open || model.nodes().is_empty() {
+        if db.state() != &OpenState::Open
+            || (model.nodes().is_empty()
+                && !(tab == DatabaseTab::Query && self.edits.stage(db.id()).is_some()))
+        {
             return;
         }
         let layout = if tab == DatabaseTab::Query {
@@ -853,6 +856,20 @@ impl Render for Shell {
         )
         .map(|this| home::on_actions(this, cx))
         .map(|this| edit::review::on_actions(this, cx))
+        .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
+            s.canvas_action("graph.create", w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &edit::canvas::DrawRelationship, w, cx| {
+            s.canvas_action("graph.draw", w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &edit::canvas::EditGraphElement, w, cx| {
+            s.canvas_action("graph.edit", w, cx)
+        }))
+        .on_action(
+            cx.listener(|s, _: &edit::canvas::DeleteGraphElements, w, cx| {
+                s.canvas_action("graph.delete", w, cx)
+            }),
+        )
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).

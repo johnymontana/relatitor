@@ -152,6 +152,10 @@ These actions change what the window shows and run nothing in Relate, so they ma
 |---|---|---|
 | `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result and schema graph) | none |
 | `graph.zoom_out` | Zoom the graph out one step (Query result and schema graph) | none |
+| `graph.create` | Stage a node in the Query graph (#70). | none |
+| `graph.draw` | Switch to drawing a relationship proposal (#70). | none |
+| `graph.edit` | Stage a graph property edit (#70). | none |
+| `graph.delete` | Stage deletion of selected graph elements (#70). | none |
 | `graph.inspect` | Show the selected graph element in the Inspector (#69). | none |
 | `graph.fit` | Fit the whole graph into view (Query result and schema graph) | none |
 | `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result and schema graph) | none |

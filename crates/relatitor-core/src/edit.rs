@@ -7,6 +7,7 @@ pub mod canvas;
 mod commit;
 mod compile;
 mod generated;
+pub mod preview;
 mod review;
 pub use review::Counts;
 mod validation;

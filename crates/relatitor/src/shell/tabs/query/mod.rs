@@ -193,6 +193,9 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 )
             })
         }
+        (None, ResultSlot::Empty) if shell.edits.stage(id).is_some() => {
+            views::graph::render(shell, id, window, cx)
+        }
         (None, ResultSlot::Empty) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(Icon::Code, "Run a statement to see its result")
@@ -630,6 +633,18 @@ impl Shell {
         cx: &mut Context<Shell>,
     ) {
         self.update_query_tab(id, cx, |tab, cx| tab.params.set_kind(at, kind, cx));
+    }
+
+    pub(in crate::shell) fn query_shows_canvas(&self, id: DatabaseId) -> bool {
+        self.query.get(id).is_some_and(|tab| {
+            tab.history.shown_pin.is_none()
+                && (tab.view == ResultView::Graph
+                    || self
+                        .route
+                        .workspace()
+                        .get(id)
+                        .is_some_and(|db| matches!(db.result(), ResultSlot::Empty)))
+        })
     }
 
     pub(in crate::shell) fn show_result_view(

@@ -121,6 +121,8 @@ pub struct GraphView {
     matches: Option<usize>,
     /// Whether a drag on the canvas draws a selection box instead of panning.
     select_mode: bool,
+    /// Last stage projected over this result. A cleared lease restores the base view.
+    canvas_revision: Option<u64>,
     _subscriptions: Vec<Subscription>,
     /// Whether the style panel is open (issue #30).
     style_open: bool,
@@ -271,6 +273,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         view.matches = matches;
         view.full_counts = full_counts;
         view.base = Some(base);
+        view.canvas_revision = None;
         if !same {
             view.exploration = kept;
             view.pending = None;
@@ -359,6 +362,20 @@ pub(in crate::shell) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
 /// once, brings the graph in step with what the inspector shows, and gives
 /// the surface the Query view's drag mode.
 pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let stamp = shell
+        .edits
+        .stage(id)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.revision());
+    if let Some(tab) = shell.query.get_mut(id)
+        && tab.views.graph.canvas_revision != stamp
+    {
+        tab.views.graph.canvas_revision = stamp;
+        if tab.views.graph.base.is_none() {
+            tab.views.graph.base = Some(result::Graph::default());
+        }
+        explore::refresh(shell, id, cx);
+    }
     let Some(tab) = shell.query.get_mut(id) else {
         return;
     };
@@ -374,7 +391,9 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
         view.search = Some(search);
         view._subscriptions.push(changed);
     }
-    let mode = if view.select_mode {
+    let mode = if shell.edits.canvas(id).is_some_and(|c| c.drawing) {
+        Mode::Draw
+    } else if view.select_mode {
         Mode::Select
     } else {
         Mode::Pan
@@ -536,6 +555,9 @@ impl Shell {
             && let Some(t) = self.query.get_mut(id)
         {
             t.views.graph.select_mode = select;
+            if let Some(c) = self.edits.canvas_mut(id) {
+                c.drawing = false;
+            }
         }
         if let Some(surface) = self.surface_showing(id, tab) {
             let mode = if select { Mode::Select } else { Mode::Pan };
@@ -640,16 +662,16 @@ fn count(n: usize, one: &str, many: &str) -> String {
 pub fn render(
     shell: &Shell,
     id: DatabaseId,
-    _result: &QueryResult,
     _window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let has_nodes = shell
-        .route
-        .workspace()
-        .get(id)
-        .and_then(|db| db.graph(DatabaseTab::Query))
-        .is_some_and(|m| !m.nodes().is_empty())
+    let has_nodes = shell.edits.stage(id).is_some()
+        || shell
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.graph(DatabaseTab::Query))
+            .is_some_and(|m| !m.nodes().is_empty())
         || shell
             .query
             .get(id)
@@ -775,4 +797,33 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         Database,
         AppOnly,
     ))
+}
+
+impl GraphView {
+    /// Include expanded nodes when applying the same vector restrictions as the inspector.
+    pub(in crate::shell) fn canvas_property(
+        &self,
+        target: &relatitor_core::graph::bridge::Target,
+        key: &str,
+    ) -> Option<&relatitor_core::result::Value> {
+        use relatitor_core::graph::bridge::Target;
+        [Some(self.exploration.added()), self.base.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|graph| match target {
+                Target::Node { id } => {
+                    let id = id.parse::<i64>().ok()?;
+                    graph.nodes.iter().find(|n| n.id == id)?.properties.get(key)
+                }
+                Target::Relationship { id } => {
+                    let id = id.parse::<i64>().ok()?;
+                    graph
+                        .relationships
+                        .iter()
+                        .find(|n| n.id == id)?
+                        .properties
+                        .get(key)
+                }
+            })
+    }
 }

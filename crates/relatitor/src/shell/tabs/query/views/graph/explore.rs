@@ -99,7 +99,12 @@ pub(in crate::shell) fn refresh(
     let Some(tab) = shell.query.get(id) else {
         return false;
     };
-    let target = visible(&full.model, &tab.views.graph.exploration);
+    let mut target = visible(&full.model, &tab.views.graph.exploration);
+    if let Some(stage) = shell.edits.stage(id)
+        && let Some(canvas) = shell.edits.canvas(id)
+    {
+        relatitor_core::edit::preview::project(stage, &canvas.positions, &mut target);
+    }
     // The search text stays, so its count is worked out again against what
     // is in view and the new captions (issue #250). The selection is left as
     // it is.

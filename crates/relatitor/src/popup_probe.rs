@@ -649,7 +649,7 @@ mod macos {
                     self.page.node_clicks += 1;
                     say(format!("page nodeClick id={id} (NVL)"));
                 }
-                FromPage::ContextMenu { at, target } => {
+                FromPage::ContextMenu { at, target, .. } => {
                     // The bridge's own report of a right click on the page. The app
                     // opens the GPUI menu where it landed.
                     say(format!(

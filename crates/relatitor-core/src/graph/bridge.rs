@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 9;
+pub const BRIDGE_VERSION: u32 = 10;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -435,6 +435,7 @@ pub enum FromPage {
         trusted: bool,
     },
     NodeDoubleClick {
+        at: Option<Point>,
         id: String,
         modifiers: Modifiers,
     },
@@ -445,6 +446,11 @@ pub enum FromPage {
     /// A click on empty canvas.
     CanvasClick {
         modifiers: Modifiers,
+    },
+    /// Locations in page coordinates (popup) and layout coordinates (new node).
+    CanvasDoubleClick {
+        at: Point,
+        position: Point,
     },
     /// The pointer moved onto an element, or off every element. `at` is where
     /// the pointer was, in CSS pixels from the page's top left corner, as
@@ -474,6 +480,7 @@ pub enum FromPage {
     /// A right click, or the context menu key. `at` is in CSS pixels from the page's
     /// top left corner.
     ContextMenu {
+        position: Option<Point>,
         at: Point,
         target: Option<Target>,
     },
@@ -538,13 +545,14 @@ pub enum FromPage {
 
 impl FromPage {
     /// Every message name, in declaration order.
-    pub const KINDS: [&'static str; 19] = [
+    pub const KINDS: [&'static str; 20] = [
         "ready",
         "rendered",
         "nodeClick",
         "nodeDoubleClick",
         "relationshipClick",
         "canvasClick",
+        "canvasDoubleClick",
         "hover",
         "selectionChanged",
         "nodesMoved",
@@ -569,6 +577,7 @@ impl FromPage {
             Self::NodeDoubleClick { .. } => "nodeDoubleClick",
             Self::RelationshipClick { .. } => "relationshipClick",
             Self::CanvasClick { .. } => "canvasClick",
+            Self::CanvasDoubleClick { .. } => "canvasDoubleClick",
             Self::Hover { .. } => "hover",
             Self::SelectionChanged { .. } => "selectionChanged",
             Self::NodesMoved { .. } => "nodesMoved",
@@ -818,6 +827,7 @@ pub mod samples {
                 trusted: true,
             },
             FromPage::NodeDoubleClick {
+                at: Some(Point { x: 200., y: 160. }),
                 id: "2".into(),
                 modifiers: Modifiers::default(),
             },
@@ -827,6 +837,10 @@ pub mod samples {
             },
             FromPage::CanvasClick {
                 modifiers: Modifiers::default(),
+            },
+            FromPage::CanvasDoubleClick {
+                at: Point { x: 123., y: 45. },
+                position: Point { x: -23., y: 57. },
             },
             FromPage::Hover {
                 target: Some(Target::Relationship { id: "10".into() }),
@@ -850,6 +864,7 @@ pub mod samples {
                 at: Some(Point { x: 100., y: 40. }),
             },
             FromPage::ContextMenu {
+                position: Some(Point { x: 20., y: 10. }),
                 at: Point { x: 320., y: 200. },
                 target: Some(Target::Node { id: "2".into() }),
             },

@@ -123,7 +123,7 @@ impl KeyProbe {
                 };
                 self.line(format!("page unhandledKey {held}{key}"), cx);
             }
-            FromPage::ContextMenu { at, target } => self.line(
+            FromPage::ContextMenu { at, target, .. } => self.line(
                 format!(
                     "page contextMenu at {:.0},{:.0} target {target:?}",
                     at.x, at.y
