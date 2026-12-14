@@ -85,9 +85,12 @@ pub struct OverviewTab {
     /// Bytes on disk, from the cold read.
     pub(super) size: Option<u64>,
     pub(super) findings: Vec<Finding>,
+    /// Page of the grouped, non-dismissed findings (#571).
+    pub(super) findings_page: usize,
     /// Whether the findings scan has run to the end.
     pub(super) checked: bool,
     pub(super) skipped: Vec<String>,
+    pub(super) show_skipped: bool,
     /// The session's snapshot time ([`Session::snapshot_time`]) when the load
     /// started. A safe-mode reopen loads the store again, and a switch between
     /// a snapshot and live opens a new session: either gives a new time, so
@@ -180,8 +183,10 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
             schema_coloured_for: None,
             size: None,
             findings: Vec::new(),
+            findings_page: 0,
             checked: false,
             skipped: Vec::new(),
+            show_skipped: false,
             loaded_for,
             labels: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             types: VirtualListState::fixed(0, px(ROW_HEIGHT)),
