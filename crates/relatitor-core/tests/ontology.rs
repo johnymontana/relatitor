@@ -102,3 +102,30 @@ fn a_writer_blocks_every_edit_and_the_lease_is_released_afterwards() {
         drop(relate::Database::open(uri).expect("released the writer"));
     }
 }
+
+#[test]
+fn a_confirmed_edit_cannot_bootstrap_a_folder_or_vault() {
+    let draft = Document::parse(SOURCE).unwrap();
+    for notes in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        let note = path.join("Person.md");
+        let text = "---\ntype: Person\n---\nA note.\n";
+        if notes {
+            std::fs::write(&note, text).unwrap();
+        }
+        assert_eq!(
+            ontology::commit(
+                path,
+                None,
+                ConfirmedEdit::Save(&draft),
+                RunOptions::background()
+            ),
+            Err(SessionError::NotFound { path: path.into() })
+        );
+        assert_eq!(std::fs::read_dir(path).unwrap().count(), usize::from(notes));
+        if notes {
+            assert_eq!(std::fs::read_to_string(note).unwrap(), text);
+        }
+    }
+}

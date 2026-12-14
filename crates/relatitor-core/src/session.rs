@@ -133,8 +133,19 @@ impl Session {
         location: &Location,
         safe_mode: bool,
     ) -> Result<Self, SessionError> {
+        let store = engine.describe(location)?;
+        // The engine can describe an ordinary folder or a collection of
+        // Markdown notes without a manifest. Opening either as a writer
+        // bootstraps a new database. Only edit an existing one. A bundle
+        // already has its own header even before its first snapshot.
+        if let Location::Path(path) = location
+            && store.form != StoreForm::Bundle
+            && store.snapshot_format.is_none()
+        {
+            return Err(SessionError::NotFound { path: path.clone() });
+        }
         let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
-        Self::open_any(engine, location, config)
+        Self::start(engine, store, config)
     }
 
     /// Creates a single-file `.rl` store that does not exist yet and opens it
