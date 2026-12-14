@@ -39,3 +39,11 @@ After building the synthetic fixtures, this opt-in test asks for a count against
 ```sh
 RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ask_basic -- --ignored --exact --nocapture
 ```
+
+### Optional live ontology draft
+
+One potentially billable request sends the synthetic `basic.rl` schema and indexes to the same model. Both samples and result rows are off. An unsaved, valid document must describe three node types and three relationship types and include descriptions. The test verifies that the database holds no ontology before or after the request.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ontology_basic -- --ignored --exact --nocapture
+```

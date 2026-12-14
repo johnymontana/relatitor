@@ -137,3 +137,26 @@ fn property_type_survives_without_any_values() {
     );
     unchanged(&session);
 }
+
+#[test]
+fn valid_syntax_without_any_node_description_is_not_an_assisted_draft() {
+    let Some(session) = open("basic") else { return };
+    let no_descriptions = YAML
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("description:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(Document::parse(&no_descriptions).is_ok());
+    let client = Arc::new(RecordedClient::new([RecordedReply::text(no_descriptions)]));
+    let problems = Request::from_data(
+        &session,
+        RunOptions::background(),
+        false,
+        client,
+        "offline".into(),
+    )
+    .wait()
+    .unwrap_err();
+    assert!(problems[0].message.contains("descriptions"));
+    unchanged(&session);
+}
