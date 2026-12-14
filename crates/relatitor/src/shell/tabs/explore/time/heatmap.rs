@@ -74,67 +74,44 @@ pub(super) fn selection_halo(theme: &Theme) -> Vec<BoxShadow> {
     }]
 }
 
+/// Break at whole months, leaving at least 7 px per day plus the gap.
+/// Each half occupies at most 28 weeks, each quarter at most 14.
+fn months_per_row(width: f32, columns: usize) -> usize {
+    let capacity = ((width - DAYS_WIDTH) / (7. + GAP)) as usize;
+    if capacity >= columns {
+        12
+    } else if capacity >= 28 {
+        6
+    } else {
+        3
+    }
+}
+
 /// The heatmap of one year, with its legend.
 pub fn heatmap(
     id: DatabaseId,
     days: &DayCounts,
     first: Weekday,
     selected: Option<(Date, Date)>,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let columns = usize::from(heatmap_columns(days.year, first));
-    let mut grid: Vec<[Option<HeatCell>; 7]> = vec![[None; 7]; columns];
-    for cell in cells(days, first) {
-        if let Some(column) = grid.get_mut(usize::from(cell.column)) {
-            column[usize::from(cell.row)] = Some(cell);
-        }
-    }
-    let step = CELL + GAP;
-    let width = columns as f32 * step;
-
-    let months = MONO
-        .apply(div())
-        .relative()
-        .h(px(14.))
-        .ml(px(DAYS_WIDTH))
-        .w(px(width))
-        .text_color(theme.muted)
-        .text_size(px(10.))
-        .children(
-            month_columns(days.year, first)
-                .iter()
-                .enumerate()
-                .map(|(m, column)| {
-                    div()
-                        .absolute()
-                        .left(px(f32::from(*column) * step))
-                        .child(month_name(m as u8 + 1))
-                }),
-        );
+    let per_row = months_per_row(width, columns);
+    let starts = month_columns(days.year, first);
     let order = weekday_order(first);
-    let weekdays = MONO
-        .apply(div())
-        .debug_selector(|| "explore-time-weekdays".into())
-        .flex()
-        .flex_col()
-        .gap(px(GAP))
-        .w(px(DAYS_WIDTH))
-        .flex_none()
-        .text_color(theme.muted)
-        .text_size(px(9.))
-        .children(order.iter().enumerate().map(|(row, day)| {
-            div()
-                .h(px(CELL))
-                .flex()
-                .items_center()
-                .child(if row % 2 == 0 { day.short() } else { "" })
-        }));
+    let mut rows = vec![Vec::new(); 12 / per_row];
+    for cell in cells(days, first) {
+        rows[usize::from(cell.date.month - 1) / per_row].push(cell);
+    }
+    // Keep one drag target for the entire year, including across row breaks.
     let grid = div()
         .id("explore-time-heatmap")
         .debug_selector(|| "explore-time-heatmap".into())
         .flex()
-        .gap(px(GAP))
+        .flex_col()
+        .gap(px(10.))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |shell, _: &MouseUpEvent, _, cx| shell.time_finish_drag(id, cx)),
@@ -143,23 +120,87 @@ pub fn heatmap(
             MouseButton::Left,
             cx.listener(move |shell, _: &MouseUpEvent, _, cx| shell.time_finish_drag(id, cx)),
         )
-        .children(grid.into_iter().map(|column| {
-            div()
+        .children(rows.into_iter().enumerate().map(|(index, days)| {
+            // A week spanning two rows has blanks in complementary positions.
+            let start = index * per_row;
+            let offset = starts[start];
+            let column_count = days
+                .last()
+                .map_or(0, |day| usize::from(day.column - offset) + 1);
+            let mut grid = vec![[None; 7]; column_count];
+            for day in days {
+                grid[usize::from(day.column - offset)][usize::from(day.row)] = Some(day);
+            }
+            let step = ((width - DAYS_WIDTH) / column_count.max(1) as f32)
+                .floor()
+                .clamp(9., CELL + GAP);
+            let side = step - GAP;
+            let width = column_count as f32 * step;
+
+            let months =
+                MONO.apply(div())
+                    .relative()
+                    .h(px(14.))
+                    .ml(px(DAYS_WIDTH))
+                    .w(px(width))
+                    .text_color(theme.muted)
+                    .text_size(px(10.))
+                    .children(starts[start..start + per_row].iter().enumerate().map(
+                        |(m, column)| {
+                            div()
+                                .absolute()
+                                .left(px(f32::from(*column - offset) * step))
+                                .child(month_name((start + m) as u8 + 1))
+                        },
+                    ));
+            let weekdays = MONO
+                .apply(div())
                 .flex()
                 .flex_col()
                 .gap(px(GAP))
-                .children(column.into_iter().map(|cell| match cell {
-                    Some(cell) => day_cell(id, cell, is_selected(cell.date, selected), theme, cx),
-                    None => div().size(px(CELL)).into_any_element(),
-                }))
-        }));
+                .w(px(DAYS_WIDTH))
+                .flex_none()
+                .text_color(theme.muted)
+                .text_size(px(9.))
+                .children(order.iter().enumerate().map(|(row, day)| {
+                    div()
+                        .h(px(side))
+                        .flex()
+                        .items_center()
+                        .child(if row % 2 == 0 { day.short() } else { "" })
+                }));
+            let weeks = div()
+                .flex()
+                .gap(px(GAP))
+                .children(grid.into_iter().map(|column| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(GAP))
+                        .children(column.into_iter().map(|cell| match cell {
+                            Some(cell) => day_cell(
+                                id,
+                                cell,
+                                side,
+                                is_selected(cell.date, selected),
+                                theme,
+                                cx,
+                            ),
+                            None => div().size(px(side)).into_any_element(),
+                        }))
+                }));
 
+            div()
+                .flex()
+                .flex_col()
+                .child(months)
+                .child(div().flex().child(weekdays).child(weeks))
+        }));
     div()
         .debug_selector(|| "explore-time-year-view".into())
         .flex()
         .flex_col()
-        .child(months)
-        .child(div().flex().child(weekdays).child(grid))
+        .child(grid)
         .child(super::legend(
             theme,
             div()
@@ -173,6 +214,7 @@ pub fn heatmap(
 fn day_cell(
     id: DatabaseId,
     cell: HeatCell,
+    side: f32,
     selected: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
@@ -183,7 +225,7 @@ fn day_cell(
     div()
         .id(("time-cell", index))
         .debug_selector(move || selector.clone())
-        .size(px(CELL))
+        .size(px(side))
         .rounded(px(2.))
         .bg(cell_colour(theme, cell.band))
         .when(selected, |this| {

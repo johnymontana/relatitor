@@ -888,3 +888,43 @@ fn open_explore_on(
     shell.update(cx, |s, cx| s.set_explore_label(id, label, cx));
     id
 }
+
+/// #568: moving from a full row to a compact year must not lose the last
+/// months. Both pointer hits and the keyboard picker still select the real day.
+#[gpui::test]
+fn narrow_heatmap_keeps_december_and_supports_selection(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    for width in [1600., 1172., 968.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.run_until_parked();
+        let right = bounds(cx, "explore-time-right".into()).left();
+        for month in 1..=12 {
+            let cell = bounds(cx, cell_selector(d(2024, month, 28)));
+            assert!(cell.right() < right, "{month} at {width}: {cell:?}");
+            assert!(cell.size.width >= px(7.));
+        }
+    }
+    let last = bounds(cx, cell_selector(d(2024, 12, 31)));
+    let first = bounds(cx, cell_selector(d(2024, 1, 1)));
+    assert!(last.top() > first.bottom());
+    cx.simulate_click(last.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(d(2024, 12, 31)), Value::Date(d(2025, 1, 1))))
+    );
+
+    let panel = shell.read_with(cx, |s, _| s.explore_dates(id).unwrap().panel.clone());
+    panel.update(cx, |p, cx| p.move_to(d(2024, 10, 1), cx));
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(panel.read(cx), cx), cx));
+    cx.simulate_keystrokes("pagedown pagedown enter");
+    cx.run_until_parked();
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((Value::Date(d(2024, 12, 1)), Value::Date(d(2024, 12, 2))))
+    );
+}

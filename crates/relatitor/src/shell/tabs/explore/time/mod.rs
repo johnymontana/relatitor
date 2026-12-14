@@ -58,7 +58,7 @@ use relatitor_core::explore::time::{
     gap_words, gaps, grain_offered, lens_properties, selected_days, unparsed_words,
 };
 use relatitor_core::result::Date;
-use relatitor_core::shell::DatabaseId;
+use relatitor_core::shell::{DatabaseId, RAIL_WIDTH};
 
 pub use weekday::system_first_weekday;
 
@@ -140,6 +140,17 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
+const RIGHT_WIDTH: f32 = 300.;
+const CHART_PADDING: f32 = 16.;
+
+/// Use the actual panel widths, including the Inspector after resizing.
+fn chart_width(shell: &Shell, window: &Window) -> f32 {
+    let window_width = f32::from(window.viewport_size().width);
+    let (left, right) = shell.panel_widths(window_width);
+    let panels = left.unwrap_or(0.) + right.map_or(0., |(_, width)| width);
+    window_width - RAIL_WIDTH - panels - RIGHT_WIDTH - 2. * CHART_PADDING
+}
+
 /// The Time lens of database `id`.
 pub(super) fn render(
     shell: &Shell,
@@ -189,7 +200,7 @@ pub(super) fn render(
             Some(why) => EmptyState::new(Icon::Warning, "The counts could not be read")
                 .message(why.to_owned())
                 .into_any_element(),
-            None => time_body(id, lens, selected, &theme, cx),
+            None => time_body(id, lens, selected, chart_width(shell, window), &theme, cx),
         },
     };
 
@@ -212,10 +223,9 @@ pub(super) fn render(
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        // Sideways too: beside the panel a year can be wider
-                        // than the body.
+                        // Long bar charts can extend past the viewport.
                         .overflow_scroll()
-                        .p(px(16.))
+                        .p(px(CHART_PADDING))
                         .child(body),
                 )
                 .child(right_panel(shell, id, &theme, window, cx)),
@@ -278,7 +288,8 @@ fn right_panel(
     div()
         .id("explore-time-right")
         .flex_none()
-        .w(px(300.))
+        .debug_selector(|| "explore-time-right".into())
+        .w(px(RIGHT_WIDTH))
         .h_full()
         .flex()
         .flex_col()
@@ -404,6 +415,7 @@ fn time_body(
     id: DatabaseId,
     lens: &TimeLens,
     selected: Option<(Date, Date)>,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -411,7 +423,7 @@ fn time_body(
         .state
         .months()
         .and_then(|months| gap::gap_callout(id, &gaps(months), theme, cx));
-    let grain = grain_body(id, lens, selected, theme, cx);
+    let grain = grain_body(id, lens, selected, width, theme, cx);
     let months = match lens.state.months_failure() {
         Some(why) => Some(
             SMALL
@@ -472,6 +484,7 @@ fn grain_body(
     id: DatabaseId,
     lens: &TimeLens,
     selected: Option<(Date, Date)>,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -483,7 +496,7 @@ fn grain_body(
         },
         grain => match lens.state.days() {
             Some(days) => match grain {
-                TimeGrain::Day => heatmap::heatmap(id, days, first, selected, theme, cx),
+                TimeGrain::Day => heatmap::heatmap(id, days, first, selected, width, theme, cx),
                 TimeGrain::Week => bars::week_bars(id, days, first, selected, theme, cx),
                 _ => bars::month_bars(id, days, selected, theme, cx),
             },
