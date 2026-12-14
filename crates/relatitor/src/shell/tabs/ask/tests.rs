@@ -210,3 +210,100 @@ fn changing_the_provider_cancels_before_a_model_request(cx: &mut TestAppContext)
         store.flush().unwrap();
     });
 }
+
+#[gpui::test]
+fn review_stages_an_ask_write_before_the_separate_commit(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    use relatitor_core::{
+        catalog::Count,
+        session::{Params, RunOptions},
+    };
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} should be visible"))
+            .center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+    fn poll(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+        let start = Instant::now();
+        while !done(cx) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "review did not complete"
+            );
+            cx.executor().advance_clock(Duration::from_millis(30));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open(&mut app, choice);
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+        cx.run_until_parked();
+        turn(
+            &shell,
+            id,
+            "Add Ada",
+            Arc::new(RecordedClient::new([RecordedReply::text(WRITE)])),
+            cx,
+        );
+        click("ask-approve", cx);
+        poll(cx, |cx| {
+            shell.read_with(cx, |s, _| s.edits.validation(id).is_some())
+        });
+        assert!(cx.debug_bounds("review-commit").is_some());
+        assert!(cx.debug_bounds("review-remove-0").is_some());
+        let count = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                s.workspace()
+                    .get(id)
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .run(
+                        "MATCH (n:Person) RETURN count(n)",
+                        Params::new(),
+                        RunOptions::default(),
+                    )
+                    .wait()
+                    .unwrap()
+                    .rows
+            })
+        };
+        assert_eq!(count(cx), [[Value::Integer(30)]]);
+        click("review-copy", cx);
+        let script = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(
+            script.contains("CREATE") && script.contains("Ada") && script.contains("Parameters")
+        );
+        click("review-commit", cx);
+        poll(cx, |cx| shell.read_with(cx, |s, _| !s.edits.busy(id)));
+        assert_eq!(count(cx), [[Value::Integer(31)]]);
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        poll(cx, |cx| {
+            shell.read_with(cx, |s, _| {
+                let db = s.workspace().get(id).unwrap();
+                db.catalog().is_loaded()
+                    && db
+                        .catalog()
+                        .catalog()
+                        .unwrap()
+                        .label("Person")
+                        .unwrap()
+                        .count
+                        == Count::Known(31)
+            })
+        });
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        poll(cx, |cx| {
+            shell.read_with(cx, |s, _| s.workspace().is_empty())
+        });
+    }
+}

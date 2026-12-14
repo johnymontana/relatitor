@@ -18,6 +18,7 @@
 
 pub mod convert;
 mod embedded;
+pub(crate) mod generated;
 pub(crate) mod literal;
 pub(crate) mod ontology;
 #[cfg(test)]

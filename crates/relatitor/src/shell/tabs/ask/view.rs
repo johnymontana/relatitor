@@ -190,8 +190,8 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
             Err(error) => controls = controls.child(error.to_string()),
             Ok(Outcome::NeedsApproval) => {
                 controls = controls.child(column().debug_selector(||"ask-approval".into())
-                    .child("This statement would change the database. It has not run. Approval requires edit mode, available in M4.")
-                    .child(Button::new("ask-approve","Approve write").disabled(true)));
+                    .child("This statement would change the database. Enter edit mode to review the targets. Only Commit writes changes.")
+                    .child(div().debug_selector(||"ask-approve".into()).child(Button::new("ask-approve","Review in edit mode…").on_click(cx.listener(|s,_,_,cx|s.review_ask_write(cx))))));
             }
             Ok(Outcome::Rows(rows)) => {
                 let graph = db
