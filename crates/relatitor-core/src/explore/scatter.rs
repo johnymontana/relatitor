@@ -219,7 +219,7 @@ impl Plot {
     }
 
     pub fn in_view(&self, size: XY, view: View) -> usize {
-        if view.zoom <= 1. && view.pan == [0., 0.] {
+        if !view.can_clip() {
             return self.dots.len();
         }
         let screen = self.screen(size, view);
@@ -232,9 +232,13 @@ impl Plot {
             .count()
     }
 
-    pub fn note(&self, visible: usize) -> String {
+    pub fn visible_count(&self, visible: usize) -> Option<String> {
+        visible_words(visible, self.projection.points.len())
+    }
+
+    pub fn note(&self) -> String {
         let p = &self.projection;
-        let sample = sample_words(visible, p.points.len(), p.eligible);
+        let sample = sample_words(p.points.len(), p.eligible);
         let skipped = p.skipped_zero + p.skipped_dimension + p.skipped_invalid;
         let excluded = if skipped > 0 {
             format!(
@@ -266,9 +270,13 @@ impl Plot {
     }
 }
 
-fn sample_words(visible: usize, projected: usize, eligible: usize) -> String {
+fn visible_words(visible: usize, projected: usize) -> Option<String> {
+    (visible < projected).then(|| format!("{} in view", group_thousands(visible)))
+}
+
+fn sample_words(projected: usize, eligible: usize) -> String {
     let total = group_thousands(eligible);
-    let overview = if projected < eligible {
+    if projected < eligible {
         format!(
             "Showing a sample of {} of {total} vectors.",
             group_thousands(projected)
@@ -277,11 +285,6 @@ fn sample_words(visible: usize, projected: usize, eligible: usize) -> String {
         "1 vector.".to_owned()
     } else {
         format!("{total} vectors.")
-    };
-    if visible < projected {
-        format!("{} in view · {overview}", group_thousands(visible))
-    } else {
-        overview
     }
 }
 
@@ -301,6 +304,11 @@ impl Default for View {
     }
 }
 impl View {
+    /// A fitted or zoomed-out, centred plot shows every filtered point.
+    pub fn can_clip(self) -> bool {
+        self.zoom > 1. || self.pan != [0., 0.]
+    }
+
     /// Keep the point under the pointer fixed.
     pub fn zoom(&mut self, at: XY, size: XY, factor: f64) {
         let old = self.zoom;
@@ -367,15 +375,13 @@ mod tests {
     #[test]
     fn vector_counts_group_thousands_and_only_repeat_changed_totals() {
         assert_eq!(
-            sample_words(20000, 20000, 45336),
+            sample_words(20000, 45336),
             "Showing a sample of 20,000 of 45,336 vectors."
         );
-        assert_eq!(
-            sample_words(1453, 20000, 45336),
-            "1,453 in view · Showing a sample of 20,000 of 45,336 vectors."
-        );
-        assert_eq!(sample_words(2541, 2541, 2541), "2,541 vectors.");
-        assert_eq!(sample_words(2, 2541, 2541), "2 in view · 2,541 vectors.");
+        assert_eq!(visible_words(20000, 20000), None);
+        assert_eq!(visible_words(1453, 20000).as_deref(), Some("1,453 in view"));
+        assert_eq!(sample_words(2541, 2541), "2,541 vectors.");
+        assert_eq!(visible_words(2, 2541).as_deref(), Some("2 in view"));
     }
 
     #[test]
@@ -419,8 +425,8 @@ mod tests {
         );
         assert_eq!(plot.legend[0].count, 2);
         assert_eq!(plot.legend[5].count, 2);
-        assert!(plot.note(8).contains("40.0%"));
-        assert!(plot.note(8).contains("sample"));
+        assert!(plot.note().contains("40.0%"));
+        assert!(plot.note().contains("sample"));
         let mut view = View::default();
         let size = [540., 290.];
         let screen = plot.screen(size, view);

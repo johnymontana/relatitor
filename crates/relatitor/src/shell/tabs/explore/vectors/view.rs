@@ -336,6 +336,7 @@ pub(in crate::shell::tabs::explore) fn render(
     } else {
         canvas::render(id, v, plot.clone(), cx).into_any_element()
     };
+    let visible = v.surface.visible(plot);
     frame
         .child(div().flex_1().min_h_0().child(surface))
         .child(
@@ -347,7 +348,24 @@ pub(in crate::shell::tabs::explore) fn render(
                 .text_color(theme.muted)
                 .border_t_1()
                 .border_color(theme.line)
-                .child(plot.note(v.surface.visible(plot))),
+                .flex()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(plot.note()))
+                // Reserve a stable count column while panning or zooming.
+                // Reflowing the note as the count changes would resize the plot.
+                .when(
+                    v.surface.view.can_clip() || plot.dots.len() < plot.projection.points.len(),
+                    |footer| {
+                        footer.child(
+                            div()
+                                .w(px(112.))
+                                .flex_none()
+                                .text_right()
+                                .debug_selector(move || format!("vectors-in-view-{visible}"))
+                                .children(plot.visible_count(visible)),
+                        )
+                    },
+                ),
         )
         .into_any_element()
 }

@@ -331,3 +331,43 @@ fn property_menu_identifies_indexed_vectors_before_projecting(cx: &mut TestAppCo
     assert!(!drawn("meaning-notice", cx));
     assert!(drawn("vectors-plot", cx));
 }
+
+/// #576: rendering a resized plot must refresh the count even with no
+/// pointer movement, additional queries or other notifications.
+#[gpui::test]
+fn resized_vector_plot_refreshes_the_in_view_count(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("vectors") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.set_explore_label(id, "Item", cx);
+        assert!(s.select_lens(id, Lens::Vectors, cx));
+    });
+    settle(&shell, cx, "plot", |s, _| {
+        s.vector_view(id).is_some_and(|v| v.settled())
+    });
+    cx.simulate_resize(gpui::size(px(2300.), px(650.)));
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| {
+        s.vector_view_mut(id).unwrap().surface.view.pan = [800., 0.];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let visible = |s: &Shell, _: &gpui::App| {
+        let v = s.vector_view(id).unwrap();
+        v.surface.visible(v.plot.as_ref().unwrap())
+    };
+    let wide = shell.read_with(cx, visible);
+    cx.simulate_resize(gpui::size(px(968.), px(650.)));
+    cx.run_until_parked();
+    let narrow = shell.read_with(cx, visible);
+    assert!(narrow < wide, "{narrow} vs {wide}");
+    assert!(drawn(
+        Box::leak(format!("vectors-in-view-{narrow}").into_boxed_str()),
+        cx
+    ));
+    click("vectors-fit", cx);
+    assert!(cx.debug_bounds("vectors-in-view-19").is_none());
+}
