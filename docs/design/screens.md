@@ -155,6 +155,7 @@ ADR-0032, ADR-0033, ADR-0034.
 - A statement that writes stops with an approval prompt that shows the statement.
   Built (#72). Review in edit mode takes the lease and resolves targets on that database. The panel shows how many changes will run and the exact statements. Commit is a separate decision. Supported drafts create a node or a directed relationship between matched nodes, or set or remove one field or label, or delete one matched variable. Names must be static and values must be parameters. A draft that cannot be translated to these changes stays unexecuted with an explanation.
 - A line stating what is sent: schema and ontology only by default, with per-database switches for sample values and result rows.
+  Turning a switch off also revokes it in tabs with the same database settings key, including a different path to the same store. Turning it on leaves other open tabs at their existing permissions. The two switches are saved independently.
 - Follow-up questions keep the conversation. "New question" starts clean.
 - The same panel is available globally from the rail. It opens on the right, in the inspector's place, from any screen. The Ask tab stays the full-size view (ADR-0032).
 
