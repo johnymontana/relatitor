@@ -37,6 +37,9 @@ pub fn status(row: &Row, i: usize) -> Pill {
     let tone = match row.status {
         Status::WriterActive | Status::Unknown => PillTone::Warning,
         Status::Served { .. } => PillTone::Confirmed,
+        Status::Idle if row.form == relatitor_core::session::StoreForm::MarkdownVault => {
+            PillTone::Accent
+        }
         Status::Idle => PillTone::Neutral,
         Status::UnbootstrappedVault => PillTone::Accent,
     };

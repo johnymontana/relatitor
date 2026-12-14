@@ -29,4 +29,5 @@ pub mod serve;
 pub mod session;
 pub mod settings;
 pub mod shell;
+mod vault;
 pub mod vectors;

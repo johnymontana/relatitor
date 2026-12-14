@@ -1036,3 +1036,74 @@ fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[gpui::test]
+fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppContext) {
+    use relatitor_core::shell::{DatabaseTab, Selected};
+    let dir = scratch("vault");
+    let text = format!(
+        "# Note\n\n{}End of the body.",
+        "This is a full paragraph.\n\n".repeat(40)
+    );
+    std::fs::write(dir.join("Note.md"), &text).unwrap();
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        cx.dispatch_action(OpenDatabaseDialog);
+        cx.run_until_parked();
+        let chosen = dir.clone();
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.directories);
+            Some(vec![chosen])
+        });
+        wait_until(&shell, cx, "vault opened", |s| {
+            s.workspace()
+                .active()
+                .is_some_and(|db| db.state() == &OpenState::Open)
+        });
+        let id = shell.read_with(cx, |s, _| {
+            let db = s.workspace().active().unwrap();
+            assert!(db.session().unwrap().store().unbootstrapped_vault());
+            db.id()
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("mode-toggle", cx));
+        click("edit-toggle", cx);
+        wait_until(&shell, cx, "reader restored", |s| settled(s, &[id]));
+        assert!(message(&shell, cx).unwrap().contains("unbootstrapped"));
+        let read = shell.read_with(cx, |s, _| {
+            s.workspace().get(id).unwrap().session().unwrap().run(
+                "MATCH (n) RETURN id(n) LIMIT 1",
+                Default::default(),
+                Default::default(),
+            )
+        });
+        let result = read.wait().unwrap();
+        let relatitor_core::result::Value::Integer(node) = result.rows[0][0] else {
+            panic!("expected a note id");
+        };
+        shell.update(cx, |s, cx| {
+            s.select_tab(DatabaseTab::Query, cx);
+            s.select_result_element(id, Some(Selected::Node(node.to_string())), cx);
+        });
+        for _ in 0..250 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+            if drawn("inspector-vault-body", cx) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let body = cx
+            .debug_bounds("inspector-vault-body")
+            .expect("the vault body");
+        assert!(body.size.height > px(400.), "the note is shown in full");
+        assert!(!drawn("inspector-property-body", cx));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), text);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).ok();
+}

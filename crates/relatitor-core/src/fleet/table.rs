@@ -24,6 +24,9 @@ impl Row {
     }
 
     pub fn format(&self) -> Option<String> {
+        if self.form == StoreForm::MarkdownVault {
+            return Some("Markdown".into());
+        }
         Some(
             self.metadata
                 .as_ref()?
@@ -45,6 +48,7 @@ impl Row {
 
     pub fn status_name(&self) -> String {
         match &self.status {
+            Status::Idle if self.form == StoreForm::MarkdownVault => "Vault".into(),
             Status::Idle => "Idle".into(),
             Status::WriterActive => "Writer active".into(),
             Status::Served { ports } => format!(

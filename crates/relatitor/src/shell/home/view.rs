@@ -418,6 +418,9 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
             CatalogState::Loaded(catalog) => Some(catalog),
             _ => None,
         });
+    let vault = facts
+        .filter(|m| m.store.form == relatitor_core::session::StoreForm::MarkdownVault)
+        .map(|m| m.store.unbootstrapped_vault());
     let name = if row.cached_while_locked {
         "Cached checkpoint"
     } else {
@@ -478,6 +481,20 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
             "Format",
             row.format().unwrap_or_else(|| "Unknown".into()),
         ))
+        .when_some(vault, |d, unbootstrapped| {
+            let state = if unbootstrapped {
+                "Unbootstrapped · opens read-only in memory"
+            } else {
+                "Bootstrapped"
+            };
+            d.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "fleet-vault-state".into())
+                    .text_color(theme.muted)
+                    .child(state),
+            )
+        })
         .when_some(facts.and_then(|m| m.store.format_version), |d, v| {
             d.child(KeyValueRow::new("Store version", format!("v{v}")))
         })
@@ -487,26 +504,28 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
         .when(!row.tags.is_empty(), |d| {
             d.child(KeyValueRow::new("Tags", row.tags.join(" · ")))
         })
-        .child(SectionCaption::new(name).rule())
-        .child(KeyValueRow::new("Nodes", number(Column::Nodes.number(row))))
-        .child(KeyValueRow::new(
-            "Relationships",
-            number(Column::Relationships.number(row)),
-        ))
-        .child(KeyValueRow::new(
-            "LSN",
-            number(Column::Checkpoint.number(row)),
-        ))
-        .when_some(facts, |d, m| {
-            d.child(KeyValueRow::new("WAL segments", m.wal_segments.to_string()))
-        })
-        .when(catalog.is_none(), |d| {
-            d.child(
-                SMALL
-                    .apply(div())
-                    .text_color(theme.muted)
-                    .child("No catalog is available from this checkpoint."),
-            )
+        .when(vault != Some(true), |d| {
+            d.child(SectionCaption::new(name).rule())
+                .child(KeyValueRow::new("Nodes", number(Column::Nodes.number(row))))
+                .child(KeyValueRow::new(
+                    "Relationships",
+                    number(Column::Relationships.number(row)),
+                ))
+                .child(KeyValueRow::new(
+                    "LSN",
+                    number(Column::Checkpoint.number(row)),
+                ))
+                .when_some(facts, |d, m| {
+                    d.child(KeyValueRow::new("WAL segments", m.wal_segments.to_string()))
+                })
+                .when(catalog.is_none(), |d| {
+                    d.child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .child("No catalog is available from this checkpoint."),
+                    )
+                })
         })
         .when_some(catalog, |d, catalog| {
             d.child(

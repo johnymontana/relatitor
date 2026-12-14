@@ -213,6 +213,14 @@ fn vaults_and_json_have_unknown_cold_counts_and_no_disk_changes() {
     assert_eq!(fleet.rows[1].status, Status::Idle);
     assert_eq!(fleet.rows[2].form, StoreForm::MarkdownVault);
     assert_eq!(fleet.rows[2].status, Status::UnbootstrappedVault);
+    for (i, row) in fleet.rows[1..].iter().enumerate() {
+        assert_eq!(row.status_name(), "Vault");
+        assert_eq!(row.format().as_deref(), Some("Markdown"));
+        assert_eq!(
+            row.metadata.as_ref().unwrap().store.unbootstrapped_vault(),
+            i == 1
+        );
+    }
     assert!(
         fleet
             .rows
@@ -366,4 +374,45 @@ fn a_watch_delivers_additions_removals_and_source_changes() {
     ));
     fs::remove_file(path).unwrap();
     assert!(next(&watcher).rows.is_empty());
+}
+
+#[test]
+fn explicit_recent_finds_label_subfolders_and_watches_find_ontology_configs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let notes = root.join("notes");
+    fs::create_dir_all(notes.join("People")).unwrap();
+    fs::write(notes.join("People/Person.md"), "# Pat\n").unwrap();
+    let config = root.join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("relate.yaml"),
+        "version: 1\nmarkdown:\n  ontology: schema.yaml\n",
+    )
+    .unwrap();
+    fs::write(config.join("schema.yaml"), "# ontology").unwrap();
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(
+        other.join("relate.yaml"),
+        "version: 1\npreview: [ontology]\n",
+    )
+    .unwrap();
+    let before = checksums(root);
+    let source = Sources {
+        recents: vec![notes.clone()],
+        watched_folders: vec![config.clone(), other],
+        ..Default::default()
+    };
+    let snapshot = Registry::default().scan(&source);
+    assert_eq!(snapshot.rows.len(), 2);
+    assert_eq!(snapshot.rows[0].path, config.canonicalize().unwrap());
+    assert_eq!(snapshot.rows[1].path, notes.canonicalize().unwrap());
+    assert!(
+        snapshot
+            .rows
+            .iter()
+            .all(|r| r.status == Status::UnbootstrappedVault)
+    );
+    assert_eq!(before, checksums(root));
 }

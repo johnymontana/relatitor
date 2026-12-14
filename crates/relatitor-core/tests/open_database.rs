@@ -161,3 +161,85 @@ fn live_is_refused_for_a_file_and_works_for_a_directory() {
     assert_eq!(live.store().form, StoreForm::Directory);
     reads(&live);
 }
+
+#[test]
+fn repository_adr_vault_reads_nodes_and_relationships_without_disk_changes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/adr");
+    let before = listing(&path);
+    let session = open_session(&RelateEngine, &DatabaseRef::from_path(&path)).unwrap();
+    assert_eq!(session.kind(), SessionKind::Snapshot);
+    assert!(
+        session.store().unbootstrapped_vault(),
+        "{:?}",
+        session.store()
+    );
+    let result = session
+        .run(
+            "MATCH (a:ADR)-[r]->() RETURN count(DISTINCT a), count(r)",
+            Params::new(),
+            RunOptions::default(),
+        )
+        .wait()
+        .unwrap();
+    assert!(
+        matches!(&result.rows[0][..], [Value::Integer(n), Value::Integer(r)] if *n >= 42 && *r >= 42)
+    );
+    let bodies = session
+        .run(
+            "MATCH (a:ADR) RETURN a.body LIMIT 1",
+            Params::new(),
+            RunOptions::default(),
+        )
+        .wait()
+        .unwrap();
+    assert!(matches!(&bodies.rows[0][0], Value::String(text) if !text.is_empty()));
+    drop(session);
+    assert_eq!(before, listing(&path));
+}
+
+#[test]
+fn an_unbootstrapped_note_folder_refuses_edit_and_live_and_keeps_the_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    std::fs::create_dir(path.join("Notes")).unwrap();
+    std::fs::write(path.join("Notes/First.md"), "# A note\n").unwrap();
+    let before = listing(path);
+    let db = DatabaseRef::from_path(path);
+    let session = open_session(&RelateEngine, &db).unwrap();
+    assert!(session.store().unbootstrapped_vault());
+    let refused = session.enter_edit().unwrap_err();
+    assert!(refused.reason.to_string().contains("unbootstrapped"));
+    let session = refused.reader.unwrap();
+    reads(&session);
+    assert_eq!(session.kind(), SessionKind::Snapshot);
+    drop(session);
+    let err = open_session_as(&RelateEngine, &db, Mode::ReadOnlyLive).unwrap_err();
+    assert!(err.to_string().contains("read-only in memory"));
+    assert_eq!(before, listing(path));
+}
+
+#[test]
+fn a_committed_ontology_alone_is_sufficient_vault_evidence() {
+    for name in ["ontology.yaml", "schema.yaml"] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        std::fs::write(
+            path.join(name),
+            include_str!("../../../fixtures/src/ontology.yaml"),
+        )
+        .unwrap();
+        if name == "schema.yaml" {
+            std::fs::write(
+                path.join("relate.yaml"),
+                "version: 1\nmarkdown:\n  ontology: schema.yaml\n",
+            )
+            .unwrap();
+        }
+        let before = listing(path);
+        let session = open_session(&RelateEngine, &DatabaseRef::from_path(path)).unwrap();
+        assert!(session.store().unbootstrapped_vault());
+        reads(&session);
+        drop(session);
+        assert_eq!(before, listing(path));
+    }
+}

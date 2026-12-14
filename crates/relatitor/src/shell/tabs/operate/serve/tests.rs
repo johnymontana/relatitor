@@ -844,3 +844,27 @@ fn edit_mode_prevents_a_second_writer_in_serve(cx: &mut TestAppContext) {
     assert!(reason.contains("Leave edit mode"), "{reason}");
     assert!(fake.child_args().is_empty());
 }
+
+#[gpui::test]
+fn read_write_serving_cannot_bootstrap_a_note_folder(cx: &mut TestAppContext) {
+    let Some((scratch, _)) = copy_of("basic") else {
+        return;
+    };
+    let notes = scratch.0.join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("First.md"), "# First\n").unwrap();
+    let fake = Arc::new(Fake::default());
+    let (shell, cx) = open_shell(
+        ThemeChoice::Light,
+        &fake,
+        ready(),
+        Some(AppSecrets::memory()),
+        cx,
+    );
+    let id = open_operate(&shell, &notes, cx);
+    let reason = shell
+        .update(cx, |s, cx| s.start_serving(id, ServeMode::ReadWrite, cx))
+        .unwrap_err();
+    assert!(reason.contains("unbootstrapped"), "{reason}");
+    assert!(fake.child_args().is_empty());
+}
