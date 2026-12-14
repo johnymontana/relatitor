@@ -1,0 +1,414 @@
+//! Explicit maintenance of a fixed set of Fleet rows. Scanning, reading
+//! previews and running each confirmed operation are background work.
+use super::{Shell, Tool};
+use crate::{
+    shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
+    theme::ActiveTheme,
+    typography::{HEADING, SMALL},
+    ui::button::Button,
+};
+use gpui::{AnyElement, AppContext as _, Context, PathPromptOptions, actions, div, prelude::*, px};
+use relatitor_core::{
+    fleet::{
+        Row,
+        maintenance::{self, Action, Entry, InUse, Outcome},
+    },
+    ontology::Document,
+};
+use std::path::PathBuf;
+
+actions!(
+    fleet,
+    [
+        Maintenance,
+        BackupSelected,
+        CheckpointSelected,
+        CopyOntology
+    ]
+);
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Fleet;
+    r.register(ActionEntry::new::<Maintenance>(
+        "fleet.maintenance",
+        "Review fleet actions",
+        Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<BackupSelected>(
+        "fleet.backup",
+        "Back up selected databases…",
+        Fleet,
+        MapsTo::Relate("relate clone"),
+    ))?;
+    r.register(ActionEntry::new::<CheckpointSelected>(
+        "fleet.checkpoint",
+        "Checkpoint selected databases…",
+        Fleet,
+        MapsTo::Relate(".checkpoint"),
+    ))?;
+    r.register(ActionEntry::new::<CopyOntology>(
+        "fleet.ontology",
+        "Copy an ontology to selected databases…",
+        Fleet,
+        MapsTo::Relate("db.ontology.set"),
+    ))
+}
+
+pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(cx.listener(|s, _: &Maintenance, _, cx| s.maintain(None, cx)))
+        .on_action(cx.listener(|s, _: &BackupSelected, _, cx| s.maintain(Some(Choice::Backup), cx)))
+        .on_action(
+            cx.listener(|s, _: &CheckpointSelected, _, cx| {
+                s.maintain(Some(Choice::Checkpoint), cx)
+            }),
+        )
+        .on_action(cx.listener(|s, _: &CopyOntology, _, cx| s.maintain(Some(Choice::Ontology), cx)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Choice {
+    Backup,
+    Checkpoint,
+    Ontology,
+}
+impl Choice {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Backup => "Back up",
+            Self::Checkpoint => "Checkpoint",
+            Self::Ontology => "Copy ontology",
+        }
+    }
+}
+
+pub(super) struct Panel {
+    rows: Vec<Row>,
+    state: State,
+}
+
+enum State {
+    Choose(Option<String>),
+    Selecting,
+    Previewing,
+    Review(Choice, Vec<Entry>),
+    Running(Choice, Vec<Outcome>),
+    Finished(Vec<Outcome>),
+}
+
+impl Shell {
+    fn maintenance_use(&self) -> InUse {
+        InUse {
+            open: self
+                .workspace()
+                .iter()
+                .map(|db| db.database().path().to_owned())
+                .collect(),
+            served: self.serve.fleet_ports().into_keys().collect(),
+        }
+    }
+    fn batch(&mut self) -> Option<&mut Panel> {
+        if let Some(Tool::Maintenance(batch)) = &mut self.fleet.tool {
+            Some(batch)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn maintain(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
+        if self.fleet.tool.is_none() {
+            let rows = self.fleet.table.targets();
+            if rows.is_empty() {
+                self.fleet.notice = Some("Select databases to maintain.".into());
+                cx.notify();
+                return;
+            }
+            self.fleet.tool = Some(Tool::Maintenance(Box::new(Panel {
+                rows,
+                state: State::Choose(None),
+            })));
+            cx.notify();
+        }
+        let Some(choice) = choice else { return };
+        let Some(panel) = self.batch().filter(|p| matches!(p.state, State::Choose(_))) else {
+            return;
+        };
+        panel.state = State::Selecting;
+        if choice == Choice::Checkpoint {
+            self.preview_maintenance(choice, None, cx);
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: choice == Choice::Ontology,
+            directories: choice == Choice::Backup,
+            multiple: false,
+            prompt: Some("Preview".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = chosen.await;
+            this.update(cx, |s, cx| {
+                if let Ok(Ok(Some(paths))) = answer {
+                    s.preview_maintenance(choice, paths.into_iter().next(), cx);
+                } else if let Some(batch) = s.batch() {
+                    let message = match answer {
+                        Ok(Err(e)) => Some(e.to_string()),
+                        _ => None,
+                    };
+                    batch.state = State::Choose(message);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn preview_maintenance(
+        &mut self,
+        choice: Choice,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.maintenance_use();
+        let settings = self.persist.store.clone();
+        let Some(panel) = self.batch() else { return };
+        let Some(settings) = settings else {
+            panel.state = State::Choose(Some("Settings are unavailable.".into()));
+            cx.notify();
+            return;
+        };
+        let rows = panel.rows.clone();
+        panel.state = State::Previewing;
+        cx.notify();
+        let job = cx.background_spawn(async move {
+            let action = match (choice, path) {
+                (Choice::Checkpoint, _) => Action::Checkpoint,
+                (Choice::Backup, Some(folder)) => Action::Backup(folder),
+                (Choice::Ontology, Some(file)) => {
+                    Action::Ontology(Box::new(Document::from_file(&file).map_err(|issues| {
+                        issues
+                            .into_iter()
+                            .map(|p| p.message)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })?))
+                }
+                _ => return Err("Choose a path first.".to_string()),
+            };
+            Ok(maintenance::preview(&rows, action, &settings, &busy))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |s, cx| {
+                if let Some(panel) = s.batch() {
+                    panel.state = match result {
+                        Ok(entries) => State::Review(choice, entries),
+                        Err(reason) => State::Choose(Some(reason)),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_maintenance(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.persist.store.clone() else {
+            return;
+        };
+        let Some(panel) = self.batch() else { return };
+        let State::Review(choice, entries) = &mut panel.state else {
+            return;
+        };
+        if entries.iter().all(|e| e.skip_reason().is_some()) {
+            return;
+        }
+        let entries = std::mem::take(entries);
+        panel.state = State::Running(*choice, Vec::new());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            for entry in entries {
+                // Check open databases and child processes again before
+                // every item. If the window is gone, do not start a new one.
+                let Ok((busy, job)) = this.update(cx, |s, cx| {
+                    (s.maintenance_use(), cx.background_executor().clone())
+                }) else {
+                    return;
+                };
+                let store = settings.clone();
+                let result = job.spawn(async move { entry.confirm(&store, &busy) }).await;
+                if this
+                    .update(cx, |s, cx| {
+                        if let Some(panel) = s.batch()
+                            && let State::Running(_, results) = &mut panel.state
+                        {
+                            results.push(result);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            this.update(cx, |s, cx| {
+                if let Some(panel) = s.batch()
+                    && let State::Running(_, results) = &mut panel.state
+                {
+                    panel.state = State::Finished(std::mem::take(results));
+                    s.fleet.refresh(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+impl Panel {
+    pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let busy = matches!(
+            self.state,
+            State::Selecting | State::Previewing | State::Running(..)
+        );
+        let mut controls = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                Button::new("maintenance-back", "Back")
+                    .disabled(busy)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.fleet.tool = None;
+                        cx.notify();
+                    })),
+            )
+            .child(HEADING.text(format!("Fleet actions · {} selected", self.rows.len())));
+        let message = match &self.state {
+            State::Choose(reason) => {
+                for (key, choice) in [
+                    ("fleet-backup", Choice::Backup),
+                    ("fleet-checkpoint", Choice::Checkpoint),
+                    ("fleet-ontology", Choice::Ontology),
+                ] {
+                    controls =
+                        controls.child(div().debug_selector(move || key.into()).child(
+                            Button::new(key, choice.title()).on_click(
+                                cx.listener(move |s, _, _, cx| s.maintain(Some(choice), cx)),
+                            ),
+                        ));
+                }
+                reason
+                    .clone()
+                    .unwrap_or("Choose an action to see the plan before making changes.".into())
+            }
+            State::Selecting => "Choose a path…".to_string(),
+            State::Previewing => "Checking the selected databases…".to_string(),
+            State::Review(choice, entries) => {
+                let ready = entries.iter().filter(|e| e.skip_reason().is_none()).count();
+                controls = controls.child(
+                    div().debug_selector(|| "fleet-confirm".into()).child(
+                        Button::new(
+                            "fleet-confirm",
+                            format!("Confirm · {} ({ready})", choice.title()),
+                        )
+                        .disabled(ready == 0)
+                        .on_click(cx.listener(|s, _, _, cx| s.confirm_maintenance(cx))),
+                    ),
+                );
+                match choice{
+                    Choice::Backup=>"Check the output paths. Each copy will be verified against the source.",
+                    Choice::Checkpoint=>"Each database enters edit mode for one checkpoint. Its writer lease is released before the next.",
+                    Choice::Ontology=>"Review each diff. Confirmation saves the ontology document in edit mode. It leaves graph constraints unchanged."
+                }.to_owned()
+            }
+            State::Running(choice, done) => format!(
+                "{} · {} of {} complete",
+                choice.title(),
+                done.len(),
+                self.rows.len()
+            ),
+            State::Finished(done) => format!(
+                "Finished · {} completed · {} skipped · {} failed",
+                done.iter()
+                    .filter(|v| matches!(v, Outcome::Completed(_)))
+                    .count(),
+                done.iter()
+                    .filter(|v| matches!(v, Outcome::Skipped(_)))
+                    .count(),
+                done.iter()
+                    .filter(|v| matches!(v, Outcome::Failed(_)))
+                    .count()
+            ),
+        };
+        let mut list = div()
+            .id("maintenance-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        for (i, row) in self.rows.iter().enumerate() {
+            let mut item = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .p_2()
+                .border_b_1()
+                .border_color(theme.line)
+                .child(row.path.display().to_string());
+            match &self.state {
+                State::Review(choice, entries) => {
+                    let entry = &entries[i];
+                    if let Some(reason) = entry.skip_reason() {
+                        item = item.child(
+                            div()
+                                .text_color(theme.warn)
+                                .child(format!("Skip · {reason}")),
+                        );
+                    } else if let Some(path) = entry.destination() {
+                        item = item.child(format!("Back up to {}", path.display()));
+                    } else if let Some(review) = entry.review() {
+                        item = item.child(review.changes().join(" · ")).child(
+                            div()
+                                .p_2()
+                                .bg(theme.deep)
+                                .child(review.text_diff().to_owned()),
+                        );
+                    } else {
+                        item = item.child(choice.title())
+                    }
+                }
+                State::Running(_, results) | State::Finished(results) => {
+                    if matches!(results.get(i), Some(Outcome::Completed(_))) {
+                        item = item.debug_selector(move || format!("fleet-completed-{i}"));
+                    }
+                    item = item.child(match results.get(i) {
+                        Some(Outcome::Completed(detail)) => format!("Completed · {detail}"),
+                        Some(Outcome::Failed(detail)) => format!("Failed · {detail}"),
+                        Some(Outcome::Skipped(detail)) => format!("Skipped · {detail}"),
+                        None if i == results.len() => "In progress…".into(),
+                        None => "Waiting".into(),
+                    });
+                }
+                _ => {}
+            }
+            list = list.child(item);
+        }
+        SMALL
+            .apply(div())
+            .debug_selector(|| "fleet-maintenance".into())
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .flex_1()
+            .min_h_0()
+            .child(controls)
+            .child(message)
+            .child(list)
+            .into_any_element()
+    }
+}

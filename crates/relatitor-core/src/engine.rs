@@ -180,6 +180,14 @@ pub trait EngineSession: Send {
         namespace: Namespace,
     ) -> Result<Explained, SessionError>;
 
+    /// Take an actual checkpoint on this session's writer lease (#82).
+    /// Engine::checkpoint is instead a read of the last checkpoint number.
+    fn checkpoint_now(&mut self) -> Result<(), SessionError> {
+        Err(SessionError::Unsupported {
+            message: "This session cannot take a checkpoint.".into(),
+        })
+    }
+
     /// Start a transaction for a staged commit. Later statements can use
     /// the ids returned by earlier ones. Only a writer can start one.
     fn begin_write(

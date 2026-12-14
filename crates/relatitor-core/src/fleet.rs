@@ -5,6 +5,7 @@
 pub mod across;
 pub mod compare;
 mod discover;
+pub mod maintenance;
 mod read;
 pub mod table;
 mod watch;

@@ -399,3 +399,55 @@ fn vault_preview_names_the_bootstrap_state(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("fleet-open").is_some());
     }
 }
+
+#[gpui::test]
+fn checkpoint_preview_waits_for_confirmation_in_both_themes(cx: &mut TestAppContext) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
+    if !fixture.exists() {
+        assert!(
+            !std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1"),
+            "Missing basic fixture"
+        );
+        return;
+    }
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let root = std::env::temp_dir().join(format!(
+            "relatitor-maintain-{choice:?}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let watched = root.join("stores");
+        fs::create_dir_all(&watched).unwrap();
+        let path = watched.join("basic.rl");
+        fs::copy(&fixture, &path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let settings = SettingsStore::at(root.join("settings"));
+        settings.update_app(|app| {
+            app.watch_folder(&watched);
+        });
+        let mut app = cx.clone();
+        let (_shell, cx) = window(choice, Some(settings), &mut app);
+        let wait = |name: &'static str, cx: &mut VisualTestContext| {
+            for _ in 0..500 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+                if cx.debug_bounds(name).is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("Waiting for {name}");
+        };
+        wait("fleet-check-0", cx);
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-actions", false);
+        click(cx, "fleet-checkpoint", false);
+        wait("fleet-confirm", cx);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        click(cx, "fleet-confirm", false);
+        wait("fleet-completed-0", cx);
+        assert!(cx.debug_bounds("fleet-confirm").is_none());
+        drop(relate::Database::open(path.to_str().unwrap()).expect("writer lease released"));
+        fs::remove_dir_all(root).ok();
+    }
+}

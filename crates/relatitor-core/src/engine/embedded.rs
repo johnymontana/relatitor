@@ -561,6 +561,20 @@ impl EngineSession for RelateSession {
         })
     }
 
+    fn checkpoint_now(&mut self) -> Result<(), SessionError> {
+        if self.config.kind.is_read_only() {
+            return Err(SessionError::Unsupported {
+                message: "A checkpoint needs a writer lease.".into(),
+            });
+        }
+        let path = self.path();
+        self.handle(None)?
+            .db
+            .checkpoint()
+            .map_err(|err| session_error(&err, path.as_deref()))?;
+        Ok(())
+    }
+
     fn begin_write(
         &mut self,
         options: &RunOptions,

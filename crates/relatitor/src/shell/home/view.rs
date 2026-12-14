@@ -62,6 +62,7 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
+            Tool::Maintenance(tab) => tab.render(cx),
             Tool::Compare(tab) => tab.render(cx),
             Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
         }
@@ -390,6 +391,13 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.fleet.choose(Destination::QueryAcross, cx)
                     })),
+            ),
+        )
+        .child(
+            div().debug_selector(|| "fleet-actions".into()).child(
+                Button::new("fleet-actions", "Actions…")
+                    .disabled(n == 0)
+                    .on_click(cx.listener(|s, _, _, cx| s.maintain(None, cx))),
             ),
         )
         .child(div().w(px(120.)).child(fleet.tag.clone()))

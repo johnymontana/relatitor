@@ -164,7 +164,7 @@ ADR-0039.
 - Compare: a column per database. Rows for counts, labels, relationship types, indexes and constraints, with differences marked in the warning colour.
 - Further comparisons: entity names in common, relationships in common, property values, vectors.
 - Query across: one editor, a list of target databases, and results stacked with a database column. A store that errors or is locked reports that in its own row.
-- Fleet actions: back up all, checkpoint all, apply one ontology to many.
+- Fleet actions (#82). Select databases, click Actions… and choose a backup folder, a checkpoint or a YAML ontology. The preview lists destinations or individual ontology diffs and explains skipped stores. Confirm runs each action in turn and shows a result for every database. Checkpoint and ontology save each use one writer lease at a time. Saving the document leaves graph constraints unchanged.
 
 ## H. Operate
 
