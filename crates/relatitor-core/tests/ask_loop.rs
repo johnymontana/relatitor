@@ -369,3 +369,160 @@ fn malformed_proposal_is_repaired_and_never_submitted_to_the_engine() {
     assert_eq!(answer.trace.attempts.len(), 2);
     assert!(requests(&recorded)[1].contains("one statement"));
 }
+
+const CLIMATE: &str = "Which five topics appear most often in Climate articles? Show the topic name and article count, highest first.";
+const BY_TITLE: &str = r#"{"statement":"MATCH (a:Article)-[:HAS_TOPIC]->(t:Topic) WHERE toLower(a.title) CONTAINS $keyword RETURN t.name AS topic, count(a) AS articles ORDER BY articles DESC LIMIT 5","params":{"keyword":"climate"}}"#;
+const BY_SECTION: &str = r#"{"statement":"MATCH (a:Article)-[:HAS_TOPIC]->(t:Topic) WHERE a.section = $section RETURN t.name AS topic, count(a) AS articles ORDER BY articles DESC LIMIT 5","params":{"section":"Climate"}}"#;
+
+// A valid title search and a valid section filter select opposite rows.
+fn articles(stored: bool) -> (tempfile::TempDir, Session) {
+    use relate::{Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("articles.rl");
+    {
+        let db = Database::open_with(
+            path.to_str().unwrap(),
+            OpenOptions {
+                preview: PreviewFeatures::none().with_feature(PreviewFeature::Ontology),
+                ..OpenOptions::with_mode(OpenMode::Writable)
+            },
+        )
+        .unwrap();
+        let mut conn = db.connect().unwrap();
+        for (section, title, topic) in [
+            ("Climate", "A hidden title", "Section result"),
+            ("Business", "Business climate", "Title result"),
+        ] {
+            conn.query_with_params(
+                "CREATE (:Article {section: $section, title: $title})-[:HAS_TOPIC]->(:Topic {name: $topic})",
+                [
+                    ("section".into(), relate::Value::String(section.into())),
+                    ("title".into(), relate::Value::String(title.into())),
+                    ("topic".into(), relate::Value::String(topic.into())),
+                ].into(),
+            ).unwrap();
+        }
+        if stored {
+            let yaml = r#"schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: news
+nodes:
+  story:
+    label: Article
+    properties:
+      desk: {name: section, type: STRING}
+      title: {type: STRING}
+  subject:
+    label: Topic
+    properties:
+      name: {type: STRING}
+relationships:
+  tag: {type: HAS_TOPIC, from: {node: story}, to: {node: subject}}
+"#;
+            conn.query_with_params(
+                "CALL db.ontology.set($ontology)",
+                [("ontology".into(), relate::Value::String(yaml.into()))].into(),
+            )
+            .unwrap();
+        }
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    (temp, session)
+}
+
+#[test]
+fn a_named_section_repairs_a_plannable_title_search_before_explain() {
+    for stored in [false, true] {
+        let (_temp, session) = articles(stored);
+        let recorded = client(&[BY_TITLE, BY_SECTION]);
+        let answer = ask(
+            &session,
+            &recorded,
+            &Conversation::default(),
+            question(CLIMATE),
+        );
+        let Outcome::Rows(rows) = answer.outcome.unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(
+            rows.rows,
+            [[Value::String("Section result".into()), Value::Integer(1)]]
+        );
+        assert_eq!(answer.trace.attempts.len(), 2);
+        let first = &answer.trace.attempts[0];
+        assert!(first.draft.is_err());
+        assert!(first.explain.is_none());
+        assert!(answer.trace.final_draft().is_some());
+        let prompts = requests(&recorded);
+        assert!(prompts[1].contains(CLIMATE));
+        assert!(prompts[1].contains("Diagnostic:") && prompts[1].contains("section"));
+        assert!(
+            prompts
+                .iter()
+                .all(|p| !p.contains("A hidden title") && !p.contains("Section result"))
+        );
+    }
+}
+
+#[test]
+fn explicit_title_search_still_returns_the_title_match() {
+    let (_temp, session) = articles(false);
+    for text in [
+        "Which five topics appear most often in articles whose titles contain climate?",
+        "Which topics appear most often in Climate articles regardless of section?",
+        "Which topics appear most often in Climate articles across all sections?",
+    ] {
+        let recorded = client(&[BY_TITLE]);
+        let answer = ask(
+            &session,
+            &recorded,
+            &Conversation::default(),
+            question(text),
+        );
+        let Outcome::Rows(rows) = answer.outcome.unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(
+            rows.rows,
+            [[Value::String("Title result".into()), Value::Integer(1)]]
+        );
+        assert_eq!(answer.trace.attempts.len(), 1);
+    }
+}
+
+#[test]
+fn returning_titles_is_distinct_from_filtering_by_title() {
+    let (_temp, session) = articles(false);
+    let recorded = client(&[
+        r#"{"statement":"MATCH (a:Article {title: $term}) RETURN a.title AS title LIMIT 10","params":{"term":"Climate"}}"#,
+        r#"{"statement":"MATCH (a:Article {section: $term}) RETURN a.title AS title LIMIT 10","params":{"term":"Climate"}}"#,
+    ]);
+    let answer = ask(
+        &session,
+        &recorded,
+        &Conversation::default(),
+        question("Show the titles of Climate articles."),
+    );
+    let Outcome::Rows(rows) = answer.outcome.unwrap() else {
+        panic!("expected rows")
+    };
+    assert_eq!(rows.rows, [[Value::String("A hidden title".into())]]);
+    assert_eq!(answer.trace.attempts.len(), 2);
+    assert!(answer.trace.attempts[0].explain.is_none());
+}
+
+#[test]
+fn repeated_title_substitution_stops_at_the_repair_limit_without_running() {
+    let (_temp, session) = articles(false);
+    let recorded = client(&[BY_TITLE; MAX_ATTEMPTS]);
+    let answer = ask(
+        &session,
+        &recorded,
+        &Conversation::default(),
+        question(CLIMATE),
+    );
+    assert!(matches!(answer.outcome, Err(AskError::AttemptsExhausted)));
+    assert_eq!(answer.trace.attempts.len(), MAX_ATTEMPTS);
+    assert!(answer.trace.attempts.iter().all(|a| a.explain.is_none()));
+    assert!(answer.trace.run_time.is_none());
+}

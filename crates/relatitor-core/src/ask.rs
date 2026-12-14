@@ -5,6 +5,7 @@
 //! [`AskContext::as_str`], including on a follow-up.
 //! A [`Conversation`] starts a [`Turn`] that plans, repairs and runs reads.
 
+mod category;
 mod draft;
 mod turn;
 pub use draft::Draft;

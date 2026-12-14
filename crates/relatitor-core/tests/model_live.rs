@@ -255,3 +255,112 @@ fn openai_ontology_nyt() {
     assert_eq!(drift.findings.len(), 0, "unexpected schema drift");
     assert!(ontology::get(&session, options).wait().unwrap().is_none());
 }
+
+#[test]
+#[ignore = "three billable OpenAI Ask turns with ontology from RELATITOR_NYT_ASK_COPY"]
+fn openai_ask_nyt() {
+    use relatitor_core::ask::{ContextSource, Conversation, Outcome, Question};
+    use relatitor_core::ontology;
+    use relatitor_core::result::{ResultSet, Value};
+    use relatitor_core::session::{Params, RunOptions};
+    use std::time::{Duration, Instant};
+
+    let Some(session) = nyt_copy("RELATITOR_NYT_ASK_COPY") else {
+        return;
+    };
+    assert!(
+        ontology::get(&session, RunOptions::background())
+            .wait()
+            .unwrap()
+            .is_some()
+    );
+    let pairs = |result: &ResultSet| {
+        let mut topics: Vec<_> = result
+            .rows
+            .iter()
+            .map(|row| match row.as_slice() {
+                [Value::String(topic), Value::Integer(n)] => (*n, topic.clone()),
+                _ => panic!("expected a topic and its article count"),
+            })
+            .collect();
+        assert_eq!(topics.len(), 5);
+        assert!(topics.windows(2).all(|w| w[0].0 >= w[1].0));
+        topics.sort_unstable();
+        topics
+    };
+    // Establish two independent baselines before any provider request.
+    let reference = |cypher: &str, value: &str| {
+        let rows = session
+            .run(
+                cypher,
+                Params::from([("term".into(), Value::String(value.into()))]),
+                RunOptions::default(),
+            )
+            .wait()
+            .expect("local reference read");
+        pairs(&rows)
+    };
+    let section = reference(
+        "MATCH (a:Article)-[:HAS_TOPIC]->(t:Topic) WHERE a.section = $term RETURN t.name, count(DISTINCT a) AS articles ORDER BY articles DESC LIMIT 5",
+        "Climate",
+    );
+    let title = reference(
+        "MATCH (a:Article)-[:HAS_TOPIC]->(t:Topic) WHERE toLower(a.title) CONTAINS $term RETURN t.name, count(DISTINCT a) AS articles ORDER BY articles DESC LIMIT 5",
+        "climate",
+    );
+    assert_eq!(section[4].0, 543, "unexpected archive version");
+    assert_eq!(title[4].0, 252, "unexpected archive version");
+    let client = openai_client();
+    eprintln!("OpenAI v1/responses, {MODEL}. NYTimes ontology and indexes only.");
+    for (name, text, expected) in [
+        (
+            "named category",
+            "Which five topics appear most often in Climate articles? Show the topic name and article count, highest first.",
+            &section,
+        ),
+        (
+            "explicit section",
+            "Which five topics appear most often in articles where the section is exactly Climate? Show the topic and article count, highest first.",
+            &section,
+        ),
+        (
+            "explicit title",
+            "Which five topics appear most often in articles whose titles contain 'climate' (case insensitive), regardless of section? Show the topic name and article count, highest first.",
+            &title,
+        ),
+    ] {
+        let mut turn = Conversation::default().start(
+            &session,
+            client.clone(),
+            Question {
+                model: MODEL.into(),
+                text: text.into(),
+                switches: Default::default(),
+                options: Default::default(),
+            },
+        );
+        let start = Instant::now();
+        let answer = loop {
+            if let Some(answer) = turn.try_take(&session) {
+                break answer;
+            }
+            assert!(start.elapsed() < Duration::from_secs(400), "Ask timed out");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let context = answer.trace.context.as_ref().expect("no context");
+        assert_eq!(context.source(), ContextSource::Ontology);
+        assert_eq!((context.samples(), context.rows()), (0, 0));
+        let Ok(Outcome::Rows(rows)) = answer.outcome else {
+            panic!("expected a planned read for {name}");
+        };
+        assert!(answer.trace.final_draft().is_some());
+        assert!(
+            &pairs(&rows) == expected,
+            "{name} differs from the reference"
+        );
+        eprintln!(
+            "{name} matched all five topics and counts in {} attempt(s)",
+            answer.trace.attempts.len()
+        );
+    }
+}

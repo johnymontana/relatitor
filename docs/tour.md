@@ -24,11 +24,11 @@ These are live OpenAI `gpt-4.1-mini` runs. Relatitor sent the question, structur
 
 > Which five topics appear most often in Climate articles? Show the topic name and article count, highest first.
 
-The checked query searches the **title** for “climate”, ignoring case. The most frequent topic is Global Warming, with **252** articles. A successful plan confirms that the query can run. Read the predicate to see which question it answers.
+In 0.2.0 the checked query searched the **title** for “climate”, ignoring case. The most frequent topic is Global Warming, with **252** articles. A successful plan confirms that the query can run. Read the predicate to see which question it answers.
 
 ![Ask displays the title search, the keyword parameter and the five leading topics. Global Warming has 252 articles.](screenshots/ask-title.png)
 
-Start a new question and specify the field.
+Since [#538](https://github.com/johnymontana/relatitor/issues/538), Ask prefers the named section for “Climate articles”. To reproduce the title search, ask for articles whose titles contain “climate”, ignoring case. To test the section explicitly, start a new question and specify the field.
 
 > Which five topics appear most often in articles where the section is exactly Climate? Show the topic and article count, highest first.
 

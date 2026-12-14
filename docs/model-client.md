@@ -52,6 +52,12 @@ After building the synthetic fixtures, this opt-in test asks for a count against
 RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ask_basic -- --ignored --exact --nocapture
 ```
 
+For the NYTimes regression check, use a disposable copy of the tour archive with its stored ontology intact. The test runs three fresh conversations and compares all five topic names and counts with two independent local reads. “Climate articles” and an explicit Climate section request should agree. A case-insensitive title search has a different result. Each turn can make up to four billable requests. Only the questions, ontology, index metadata and any draft corrections are shared. The local reference results stay on the device.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 RELATITOR_NYT_ASK_COPY=/path/to/ask.rl cargo test --locked -p relatitor-core --test model_live openai_ask_nyt -- --ignored --exact --nocapture
+```
+
 ### Optional live ontology draft
 
 One potentially billable request sends the synthetic `basic.rl` schema and indexes to the same model. Both samples and result rows are off. An unsaved, valid document must describe three node types and three relationship types and include descriptions. The test verifies that the database holds no ontology before or after the request.
