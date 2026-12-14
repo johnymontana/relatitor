@@ -1,7 +1,10 @@
 //! A relationship in the inspector: its type, its start and end nodes as
 //! chips (a click selects the node), and its properties.
 
+use std::rc::Rc;
+
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
+use relatitor_core::inspect::RelationshipDetails;
 use relatitor_core::result;
 use relatitor_core::shell::OpenDatabase;
 
@@ -21,14 +24,11 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
         return note("Reading the relationship…", &theme).into_any_element();
     };
     let (rel, ends) = match state.details() {
-        Details::Relationship(d) => (
-            d.relationship.clone(),
-            Some((d.start.clone(), d.end.clone())),
-        ),
+        Details::Relationship(d) => (&d.relationship, Some(d)),
         Details::Loading {
             relationship: Some(r),
             ..
-        } => (r.clone(), None),
+        } => (r, None),
         other => {
             let words = match other {
                 Details::NotFound => "This relationship is not in the store.".to_owned(),
@@ -41,8 +41,8 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 .into_any_element();
         }
     };
-    let ends_view = match &ends {
-        Some((start, end)) => div()
+    let ends_view = match ends {
+        Some(d) => div()
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -50,10 +50,8 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 "start",
                 "inspector-start",
                 db,
-                start,
-                &rel,
-                start,
-                end,
+                &d.start,
+                d.clone(),
                 &theme,
                 cx,
             ))
@@ -61,10 +59,8 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 "end",
                 "inspector-end",
                 db,
-                end,
-                &rel,
-                start,
-                end,
+                &d.end,
+                d.clone(),
                 &theme,
                 cx,
             )),
@@ -106,7 +102,7 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
         )
         .child(super::node::properties(
             id,
-            super::node::PropertyCells::from_map(&rel.properties).cells(),
+            state.cells.cells(),
             &rel.properties,
             &state.open_values,
             &theme,
@@ -117,28 +113,16 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
 
 /// One end: what it is, its label chip and caption. A click selects it, and
 /// adds both ends and the relationship to the Query graph if missing.
-#[allow(clippy::too_many_arguments)]
 fn end_row(
     which: &'static str,
     selector: &'static str,
     db: &OpenDatabase,
     node: &result::Node,
-    rel: &result::Relationship,
-    start: &result::Node,
-    end: &result::Node,
+    details: Rc<RelationshipDetails>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
     let id = db.id();
-    let (go, rel, other) = (
-        node.clone(),
-        rel.clone(),
-        if which == "start" {
-            end.clone()
-        } else {
-            start.clone()
-        },
-    );
     let label = node.labels.first().cloned();
     let slot = chip_slot(db, &node.labels);
     div().child(
@@ -173,11 +157,16 @@ fn end_row(
                     .child(caption(node)),
             )
             .on_click(cx.listener(move |shell, _, _, cx| {
+                let (go, other) = if which == "start" {
+                    (&details.start, &details.end)
+                } else {
+                    (&details.end, &details.start)
+                };
                 shell.inspector_go_to(
                     id,
-                    &go,
-                    std::slice::from_ref(&other),
-                    std::slice::from_ref(&rel),
+                    go,
+                    std::slice::from_ref(other),
+                    std::slice::from_ref(&details.relationship),
                     cx,
                 )
             })),

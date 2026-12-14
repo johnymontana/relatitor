@@ -20,6 +20,7 @@
 //! reopened (issue #369).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, Subscription, Task, px};
@@ -37,6 +38,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseTab, OpenState, ResultSlot, RightPanel, Scope, Selected,
 };
 
+use super::node::PropertyCells;
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::{Shell, StatusMessage};
@@ -123,7 +125,8 @@ pub enum Details {
         relationship: Option<result::Relationship>,
     },
     Node(NodeDetails),
-    Relationship(RelationshipDetails),
+    /// Both end buttons share these details with the property panel.
+    Relationship(Rc<RelationshipDetails>),
     /// The store has no element with this id, or the id is not one.
     NotFound,
     /// The read failed, timed out or was refused: why, in words.
@@ -271,8 +274,8 @@ pub struct InspectorState {
     pub(super) many: VirtualListState,
     /// The property rows shown whole (long text, collections).
     pub(super) open_values: HashSet<String>,
-    /// The property rows of the node shown, made once per read (issue #242).
-    pub(super) cells: super::node::PropertyCells,
+    /// Property rows of the node or relationship shown, made once per read (#242, #407).
+    pub(super) cells: PropertyCells,
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
@@ -568,9 +571,14 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
         },
         _ => Details::Nothing,
     };
-    let mut cells = super::node::PropertyCells::default();
-    if let Details::Loading { node: Some(n), .. } = &details {
-        cells.sync(n);
+    let mut cells = PropertyCells::default();
+    match &details {
+        Details::Loading { node: Some(n), .. } => cells.sync(n),
+        Details::Loading {
+            relationship: Some(r),
+            ..
+        } => cells = PropertyCells::from_map(&r.properties),
+        _ => {}
     }
     let session_for = session_key(shell, id);
     let follows_live = session_for.is_some_and(|(_, kind)| kind == SessionKind::Live);
@@ -815,8 +823,9 @@ fn relationship_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     match (result, ended(&run)) {
         (Some(Some(details)), _) => {
             state.refresh_warned = false;
-            if !matches!(&state.details, Details::Relationship(old) if *old == details) {
-                state.details = Details::Relationship(details);
+            if !matches!(&state.details, Details::Relationship(old) if **old == details) {
+                state.cells = PropertyCells::from_map(&details.relationship.properties);
+                state.details = Details::Relationship(Rc::new(details));
             }
         }
         (Some(None), _) => state.details = Details::NotFound,
