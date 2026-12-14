@@ -82,14 +82,6 @@ if [[ -z "$MIN_MACOS" ]]; then
     exit 1
 fi
 
-# The bundle must run on a Mac with no Rust, Node or Homebrew: only system libraries.
-FOREIGN="$(otool -L "$BINARY" | tail -n +2 | awk '{ print $1 }' | grep -v -E '^(/System/Library/|/usr/lib/)' || true)"
-if [[ -n "$FOREIGN" ]]; then
-    echo "package-macos.sh: the binary links libraries outside the system:" >&2
-    echo "$FOREIGN" >&2
-    exit 1
-fi
-
 step "Rendering the app icon"
 rm -rf "$ICONSET"
 cargo run -p relatitor --example app_icon --locked -- assets/brand/relate-app-icon.svg "$ICONSET"
@@ -127,7 +119,7 @@ else
     echo "MACOS_SIGNING_IDENTITY is not set: signing ad-hoc. macOS asks before opening such a build."
     codesign --force -s - "$APP"
 fi
-codesign --verify --strict --verbose=2 "$APP"
+bash packaging/macos/check-bundle.sh "$APP"
 
 NOTARISED="no"
 if [[ -n "${MACOS_SIGNING_IDENTITY:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then

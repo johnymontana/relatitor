@@ -41,7 +41,7 @@ An alpha is a draft pre-release (a version below 1.0.0, now `0.1.0`), built for 
 
 `.github/workflows/release.yml` has two jobs.
 
-- **macOS app bundle** runs the script on a macOS runner and uploads the zip as an artifact of the run, named `relatitor-macos`. It runs on every trigger and can only read the repository.
+- **macOS app bundle** runs the script on a macOS runner. Before uploading the zip as the `relatitor-macos` artifact, it checks the finished bundle with `bash packaging/macos/check-bundle.sh dist/Relatitor.app --launch` (#200). This verifies the signature and system libraries, starts the packaged executable with a temporary settings folder and fails if it exits within five seconds. The check stops the app and removes the folder. The job runs on every trigger and can only read the repository.
 - **Draft release** runs only on a pushed tag `v*`, after the first job succeeds. It downloads the `relatitor-macos` artifact and creates a draft GitHub Release for the tag, with the zip attached and `.github/release-notes-template.md` as its text. When the version is below 1.0.0, or has a pre-release suffix (a `-`, as in `1.2.0-rc.1`), the release is a draft pre-release. It is the only job that can write to the repository's contents; the workflow's default is read-only. A draft is seen only by people with write access to the repository, and nothing is published until the owner presses Publish.
 
 The workflow runs:
