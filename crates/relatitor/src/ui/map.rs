@@ -41,6 +41,7 @@
 pub mod basemap;
 pub mod overlay;
 pub mod tiers;
+mod units;
 
 use std::rc::Rc;
 
@@ -54,6 +55,7 @@ use relatitor_core::basemap::geometry::{ZoomGeometry, frame};
 use relatitor_core::basemap::projection::{
     GeoBox, LonLat, MAX_LATITUDE, WorldPoint, project, unproject,
 };
+use relatitor_core::basemap::scale::ScaleUnits;
 use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
 use relatitor_core::explore::area::{
     self, HANDLE_SIZE, Handle, Shape, box_from_drag, circle_from, drag_handle, hit_handle,
@@ -159,6 +161,7 @@ pub struct MapView {
     overlays: Rc<Vec<OverlayLayer>>,
     /// The basemap's geometry and what is being built.
     basemap: BasemapState,
+    scale_units: ScaleUnits,
     /// The pointer's last position while the map is being dragged.
     drag: Option<Point<Pixels>>,
     /// Where the left button went down on the map, until it comes up.
@@ -205,6 +208,7 @@ impl MapView {
             fit_box: None,
             overlays: Rc::new(Vec::new()),
             basemap: BasemapState::default(),
+            scale_units: units::system_scale_units(),
             drag: None,
             press: None,
             hovered: None,
@@ -705,6 +709,7 @@ impl Render for MapView {
         let overlays = self.overlays.clone();
         let area = self.area;
         let widths = self.basemap.widths();
+        let scale_units = self.scale_units;
         #[cfg(test)]
         let (painted, painted_labels, painted_scale) = (
             self.painted_points.clone(),
@@ -750,7 +755,14 @@ impl Render for MapView {
                     if let Some(shape) = area {
                         paint_handles(&shape, &viewport, bounds, &theme, window);
                     }
-                    let scale = basemap::paint_furniture(&viewport, bounds, &theme, window, cx);
+                    let scale = basemap::paint_furniture(
+                        &viewport,
+                        scale_units,
+                        bounds,
+                        &theme,
+                        window,
+                        cx,
+                    );
                     #[cfg(test)]
                     {
                         *painted.borrow_mut() = centres;
