@@ -76,3 +76,71 @@ fn ordered_pages_include_each_node_once_and_stop_at_the_initial_limit() {
     assert_eq!(plot.points.len(), 1025);
     assert!(plot.points.windows(2).all(|p| p[0].id < p[1].id));
 }
+
+#[test]
+fn groups_on_the_projected_fixture_use_the_shared_filter_and_same_coordinates() {
+    use relatitor_core::{
+        explore::{
+            filter::{Filter, PropertyEquals},
+            scatter,
+        },
+        result::Value,
+    };
+    let Some(path) = support::fixture_rl("vectors") else {
+        return;
+    };
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap();
+    let property = Property {
+        label: "Item".into(),
+        name: "embedding".into(),
+        dimension: 8,
+    };
+    let p = std::sync::Arc::new(
+        project(&session, property, RunOptions::default(), |_| {})
+            .wait()
+            .unwrap(),
+    );
+    let read = |filter| {
+        scatter::read(
+            &session,
+            p.clone(),
+            filter,
+            Some("group".into()),
+            RunOptions::default(),
+        )
+        .wait()
+        .unwrap()
+    };
+    let mut filter = Filter::label("Item");
+    let all = read(filter.clone());
+    assert_eq!(all.dots.len(), 19);
+    assert_eq!(
+        all.legend.iter().map(|g| g.count).collect::<Vec<_>>(),
+        [6, 6, 6, 1]
+    );
+    let screen = all.screen([800., 600.], Default::default());
+    let mut centres = Vec::new();
+    for colour in ["red", "green", "blue"] {
+        filter.equals = Some(PropertyEquals {
+            property: "group".into(),
+            value: Value::String(colour.into()),
+        });
+        let group = read(filter.clone());
+        assert_eq!(group.legend.len(), 1);
+        assert_eq!(group.legend[0].value, colour);
+        assert_eq!(group.dots.len(), 6);
+        let mut centre = [0.; 2];
+        for dot in &group.dots {
+            assert!(all.dots.iter().any(|d| d.point == dot.point));
+            let [x, y] = screen.position(dot.point);
+            centre[0] += x / 6.;
+            centre[1] += y / 6.;
+        }
+        centres.push(centre);
+    }
+    for (i, a) in centres.iter().enumerate() {
+        for b in &centres[..i] {
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) > 8., "{centres:?}");
+        }
+    }
+}

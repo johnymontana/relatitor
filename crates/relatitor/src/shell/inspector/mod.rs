@@ -131,7 +131,7 @@ fn type_chip(rel_type: &str, theme: &Theme) -> Div {
 }
 
 /// A node's caption: its `name`, `title` or `caption`, else `#id`.
-fn caption(node: &result::Node) -> String {
+pub(in crate::shell) fn caption(node: &result::Node) -> String {
     result::CAPTION_KEYS
         .iter()
         .find_map(|key| match node.properties.get(*key) {
@@ -151,9 +151,26 @@ fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
         .child(text.into())
 }
 
+/// Reuse the inspector's selection read for a plotted vector.
+pub(in crate::shell) fn selected_vector_node(
+    shell: &Shell,
+    id: DatabaseId,
+) -> Option<&result::Node> {
+    match shell.inspector.get(id)?.details() {
+        state::Details::Node(details) => Some(&details.node),
+        state::Details::Loading {
+            node: Some(node), ..
+        } => Some(node),
+        _ => None,
+    }
+}
+
 /// The inspector panel's content for the database showing.
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let theme = cx.theme().clone();
+    if let Some(panel) = crate::shell::tabs::vectors::inspector(shell, cx) {
+        return panel;
+    }
     let db = shell.route.workspace().active();
     let elements = db.map(|db| db.selected_elements().clone());
     let body = match (db, elements) {

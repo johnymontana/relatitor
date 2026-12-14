@@ -625,7 +625,7 @@ fn value_words(value: &Value) -> String {
 /// Graph lens runs exactly this, then the relationships among the nodes; the
 /// Table lens runs the same filter a page at a time
 /// ([`super::graph::table_query`]). Show Cypher compiles it for
-/// [`LensChoice::Nodes`]. Time and Map show their own statements
+/// [`LensChoice::Nodes`]. Time, Vectors and Map show their own statements
 /// ([`show_cypher_for`]).
 pub fn lens_output(lens: Lens) -> Output {
     let nodes = Output::Nodes {
@@ -646,8 +646,13 @@ pub fn lens_output(lens: Lens) -> Output {
 /// statement ([`show_cypher_for`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LensChoice {
-    /// Graph, Table, Vectors, Reader, or a lens that has not settled.
+    /// Graph, Table, Reader, or a lens that has not settled.
     Nodes,
+    /// The Vectors lens reads groups for the filtered projection.
+    Vectors {
+        projection: std::sync::Arc<super::projection::Projection>,
+        colour: Option<String>,
+    },
     /// The Map lens's point property and what sizes the dots.
     Map(MapChoice),
     /// The Time lens: its property, its grain and the year shown, `None`
@@ -680,6 +685,9 @@ pub fn show_cypher_for(
     let filter = frame.filter.as_ref()?;
     Some(match choice {
         LensChoice::Nodes => compile(filter, &lens_output(frame.lens)),
+        LensChoice::Vectors { projection, colour } => {
+            super::scatter::metadata(filter, projection, colour.as_deref())
+        }
         LensChoice::Map(map) => {
             MapStatements::new(filter, &map.property, &map.weight, MAP_POINT_LIMIT)
                 .map(|statements| statements.shown().clone())

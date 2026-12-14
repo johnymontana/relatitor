@@ -1,0 +1,382 @@
+//! Vectors lens metadata and interactions (#92). The projection is never
+//! used to measure similarity. It supplies screen locations only.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::{
+    PropertyKind, TypeProfile,
+    filter::{CompiledFilter, Filter, FilterError, Output, compile},
+    projection::{Point, Projection, Property},
+};
+use crate::{
+    catalog::Owner,
+    graph::{
+        LABEL_SLOTS,
+        style::{GroupChip, colour_groups},
+    },
+    result::{Value, table::cell_text},
+    session::{Params, Pending, RunOptions, Session, SessionError},
+};
+
+pub fn properties(profile: &TypeProfile) -> Vec<Property> {
+    profile
+        .vectors()
+        .filter_map(|item| {
+            let Owner::Label(label) = &item.owner else {
+                return None;
+            };
+            let PropertyKind::Vector {
+                dimension: Some(dimension),
+                ..
+            } = item.kind
+            else {
+                return None;
+            };
+            (dimension > 0).then(|| Property {
+                label: label.clone(),
+                name: item.property.clone(),
+                dimension,
+            })
+        })
+        .collect()
+}
+
+pub fn colours(profile: &TypeProfile, label: &str) -> Vec<String> {
+    profile
+        .properties
+        .iter()
+        .filter(|p| {
+            matches!(&p.owner,Owner::Label(l) if l==label)
+                && !matches!(
+                    p.kind,
+                    PropertyKind::Vector { .. }
+                        | PropertyKind::LongText
+                        | PropertyKind::Point { .. }
+                )
+        })
+        .map(|p| p.property.clone())
+        .collect()
+}
+
+/// One point's colour is a group, never the magnitude of an amount.
+#[derive(Debug, Clone)]
+pub struct Dot {
+    pub point: Point,
+    pub slot: u32,
+}
+
+#[derive(Debug)]
+pub struct Plot {
+    pub projection: Arc<Projection>,
+    pub dots: Vec<Dot>,
+    pub legend: Vec<GroupChip>,
+    centre: XY,
+    span: XY,
+}
+
+pub fn metadata(
+    filter: &Filter,
+    projection: &Projection,
+    colour: Option<&str>,
+) -> Result<CompiledFilter, FilterError> {
+    compile(
+        filter,
+        &Output::Scatter {
+            ids: projection.points.iter().map(|p| p.id).collect(),
+            colour: colour.map(str::to_owned),
+        },
+    )
+}
+
+pub fn read(
+    session: &Session,
+    projection: Arc<Projection>,
+    filter: Filter,
+    colour: Option<String>,
+    options: RunOptions,
+) -> Pending<Plot> {
+    session.submit(move |engine, cancel| {
+        let query = metadata(&filter, &projection, colour.as_deref()).map_err(|e| {
+            SessionError::Unsupported {
+                message: e.to_string(),
+            }
+        })?;
+        let options = RunOptions {
+            safe_mode: None,
+            ..options.as_background()
+        };
+        let result = engine.run(&query.statement, &query.params, &options, cancel)?;
+        let mut values = HashMap::new();
+        for row in result.rows {
+            let [Value::Integer(id), value] = row.as_slice() else {
+                return Err(SessionError::Engine {
+                    message: "The scatter read returned an unexpected row.".into(),
+                });
+            };
+            values.insert(
+                *id,
+                if colour.is_some() {
+                    value.clone()
+                } else {
+                    Value::String(filter.label.clone())
+                },
+            );
+        }
+        Ok(Plot::build(projection, &values))
+    })
+}
+
+pub const SHOW_TABLE: &str = "MATCH (n) WHERE id(n) IN $ids RETURN id(n) AS id, labels(n) AS labels, properties(n) AS properties LIMIT $limit";
+
+pub const SHOW_NODES: &str = "MATCH (n) WHERE id(n) IN $ids RETURN n LIMIT $limit";
+
+/// Graph and Table receive the same selected ids, including off-screen hits.
+pub fn selected_nodes(ids: &[i64]) -> Params {
+    Params::from([
+        (
+            "ids".to_owned(),
+            Value::List(ids.iter().map(|id| Value::Integer(*id)).collect()),
+        ),
+        ("limit".to_owned(), Value::Integer(ids.len() as i64)),
+    ])
+}
+
+impl Plot {
+    fn build(projection: Arc<Projection>, values: &HashMap<i64, Value>) -> Self {
+        let (groups, _) = colour_groups(values.values().filter(|v| !matches!(v, Value::Null)));
+        let mut legend: Vec<_> = groups
+            .into_iter()
+            .map(|(value, slot)| GroupChip {
+                value,
+                slot,
+                count: 0,
+            })
+            .collect();
+        let mut others = 0;
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        let dots = projection
+            .points
+            .iter()
+            .filter_map(|point| {
+                let value = values.get(&point.id)?;
+                let text = cell_text(value);
+                let slot = if let Some(group) = legend
+                    .iter_mut()
+                    .find(|g| g.value == text && !matches!(value, Value::Null))
+                {
+                    group.count += 1;
+                    group.slot
+                } else {
+                    others += 1;
+                    LABEL_SLOTS
+                };
+                for (i, v) in [point.x, point.y].into_iter().enumerate() {
+                    low[i] = low[i].min(v);
+                    high[i] = high[i].max(v);
+                }
+                Some(Dot {
+                    point: *point,
+                    slot,
+                })
+            })
+            .collect::<Vec<_>>();
+        if others > 0 {
+            legend.push(GroupChip {
+                value: "Other".into(),
+                slot: LABEL_SLOTS,
+                count: others,
+            });
+        }
+        if dots.is_empty() {
+            low = [0.; 2];
+            high = [0.; 2];
+        }
+        let centre = std::array::from_fn(|i| (high[i] + low[i]) / 2.);
+        let span = std::array::from_fn(|i| high[i] - low[i]);
+        Self {
+            projection,
+            dots,
+            legend,
+            centre,
+            span,
+        }
+    }
+
+    pub fn note(&self) -> String {
+        let p = &self.projection;
+        let sample = if p.sampled() {
+            format!("Sample of {} of {} vectors. ", p.points.len(), p.eligible)
+        } else {
+            String::new()
+        };
+        let skipped = p.skipped_zero + p.skipped_dimension + p.skipped_invalid;
+        let excluded = if skipped > 0 {
+            format!(" {skipped} zero, invalid or mismatched vectors skipped.")
+        } else {
+            String::new()
+        };
+        format!(
+            "{sample}PCA keeps {:.1}% of variance. Positions are a rough guide. Neighbours use all {} dimensions.{excluded}",
+            p.variance.iter().sum::<f64>() * 100.,
+            p.property.dimension
+        )
+    }
+
+    pub fn screen(&self, size: XY, view: View) -> Screen {
+        let scale = (0..2)
+            .filter(|i| self.span[*i] > 0.)
+            .map(|i| (size[i] - 64.).max(1.) / self.span[i])
+            .reduce(f64::min)
+            .unwrap_or(1.)
+            * view.zoom;
+        Screen {
+            origin: std::array::from_fn(|i| size[i] / 2. + view.pan[i]),
+            centre: self.centre,
+            scale,
+        }
+    }
+}
+
+pub type XY = [f64; 2];
+
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub pan: XY,
+    zoom: f64,
+}
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            pan: [0., 0.],
+            zoom: 1.,
+        }
+    }
+}
+impl View {
+    /// Keep the point under the pointer fixed.
+    pub fn zoom(&mut self, at: XY, size: XY, factor: f64) {
+        let old = self.zoom;
+        self.zoom = (self.zoom * factor).clamp(0.1, 80.);
+        for i in 0..2 {
+            let delta = at[i] - size[i] / 2.;
+            self.pan[i] = delta - (delta - self.pan[i]) * self.zoom / old;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Screen {
+    origin: XY,
+    centre: XY,
+    scale: f64,
+}
+impl Screen {
+    pub fn position(&self, point: Point) -> XY {
+        [
+            self.origin[0] + (point.x - self.centre[0]) * self.scale,
+            self.origin[1] - (point.y - self.centre[1]) * self.scale,
+        ]
+    }
+
+    pub fn pick(&self, dots: &[Dot], at: XY) -> Option<i64> {
+        dots.iter()
+            .filter_map(|dot| {
+                let [x, y] = self.position(dot.point);
+                let d = (x - at[0]).hypot(y - at[1]);
+                (d <= 8.).then_some((d, dot.point.id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    pub fn lasso(&self, dots: &[Dot], path: &[XY]) -> Vec<i64> {
+        if path.len() < 3 {
+            return Vec::new();
+        }
+        dots.iter()
+            .filter(|dot| {
+                let [x, y] = self.position(dot.point);
+                let mut inside = false;
+                let mut prev = path[path.len() - 1];
+                for &next in path {
+                    if (prev[1] > y) != (next[1] > y)
+                        && x < (next[0] - prev[0]) * (y - prev[1]) / (next[1] - prev[1]) + prev[0]
+                    {
+                        inside = !inside;
+                    }
+                    prev = next;
+                }
+                inside
+            })
+            .map(|dot| dot.point.id)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn six_groups_collapse_and_interaction_obeys_the_view() {
+        let p = Arc::new(Projection {
+            property: Property {
+                label: "Label".into(),
+                name: "vec".into(),
+                dimension: 42,
+            },
+            points: (0..8)
+                .map(|id| Point {
+                    id,
+                    x: id as f64,
+                    y: 0.,
+                })
+                .collect(),
+            variance: [0.25, 0.15],
+            eligible: 9,
+            skipped_zero: 1,
+            skipped_invalid: 0,
+            skipped_dimension: 0,
+        });
+        let values = (0..8)
+            .map(|id| {
+                (
+                    id,
+                    if id == 7 {
+                        Value::Null
+                    } else {
+                        Value::Integer(id % 6)
+                    },
+                )
+            })
+            .collect();
+        let plot = Plot::build(p, &values);
+        assert_eq!(plot.legend.len(), 6);
+        assert_eq!(
+            plot.legend.iter().map(|g| g.slot).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, LABEL_SLOTS]
+        );
+        assert_eq!(plot.legend[0].count, 2);
+        assert_eq!(plot.legend[5].count, 2);
+        assert!(plot.note().contains("40.0%"));
+        assert!(plot.note().contains("Sample"));
+        let mut view = View::default();
+        let size = [540., 290.];
+        let screen = plot.screen(size, view);
+        let at = screen.position(plot.dots[2].point);
+        view.zoom(at, size, 2.);
+        let screen = plot.screen(size, view);
+        assert_eq!(screen.pick(&plot.dots, at), Some(2));
+        let [x, y] = at;
+        let ids = screen.lasso(
+            &plot.dots,
+            &[
+                [x - 10., y - 10.],
+                [x + 10., y - 10.],
+                [x + 10., y + 10.],
+                [x - 10., y + 10.],
+            ],
+        );
+        assert_eq!(ids, [2]);
+    }
+}

@@ -28,7 +28,7 @@ use crate::ui;
 /// How long a test waits in real time before it gives up.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn open_shell(
+pub(super) fn open_shell(
     choice: ThemeChoice,
     store: Option<SettingsStore>,
     cx: &mut TestAppContext,
@@ -87,7 +87,7 @@ fn copy_store(from: &Path, to: &Path) {
 }
 
 /// A temporary folder, removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -97,7 +97,7 @@ impl Drop for Scratch {
 
 /// A copy of fixture `name` in a new temporary folder, and a settings folder
 /// beside it, kept until the returned guard is dropped.
-fn copy_of(name: &str) -> Option<(Scratch, PathBuf, PathBuf)> {
+pub(super) fn copy_of(name: &str) -> Option<(Scratch, PathBuf, PathBuf)> {
     // Tests run in parallel, and the clock can give two of them the same
     // time: the counter keeps their folders apart.
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -118,11 +118,11 @@ fn copy_of(name: &str) -> Option<(Scratch, PathBuf, PathBuf)> {
     Some((Scratch(dir), to, settings))
 }
 
-fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+pub(super) fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let at = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"))
@@ -133,7 +133,7 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 /// Runs the app, advancing the test clock so the runners poll and redrawing
 /// so the tab prepares, until `done` holds. Fails after [`PATIENCE`].
-fn settle(
+pub(super) fn settle(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -156,7 +156,11 @@ fn settle(
 
 /// Opens `path` on the Explore tab and waits until it is open and its type
 /// profile has been read.
-fn open_explore(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+pub(super) fn open_explore(
+    shell: &Entity<Shell>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
     let id = shell.update(cx, |s, cx| {
         let id = s.open_database(DatabaseRef::from_path(path), cx);
         s.select_tab(DatabaseTab::Explore, cx);

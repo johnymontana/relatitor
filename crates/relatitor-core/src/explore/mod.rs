@@ -49,6 +49,7 @@ pub mod map;
 mod path;
 pub mod profile;
 pub mod projection;
+pub mod scatter;
 pub mod state;
 pub mod time;
 

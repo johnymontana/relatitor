@@ -155,6 +155,11 @@ pub enum Output {
     Page { skip: usize, limit: usize },
     /// One page of distinct matching ids for a bulk edit, in id order.
     IdPage { skip: usize, limit: usize },
+    /// Only the sampled ids that match the shared filter and their group.
+    Scatter {
+        ids: Vec<i64>,
+        colour: Option<String>,
+    },
     /// How many nodes fall in each `grain` of a date property, in columns
     /// `bucket` (the first day of each grain, a date) and `count`, oldest
     /// first, at most `limit` buckets. Nodes without the property are left
@@ -444,6 +449,13 @@ fn assemble(
         conditions.push("n[$equalsProperty] = $equalsValue".into());
     }
 
+    if let Output::Scatter { ids, .. } = output {
+        params.insert(
+            "scatterIds".into(),
+            Value::List(ids.iter().map(|id| Value::Integer(*id)).collect()),
+        );
+        conditions.push("id(n) IN $scatterIds".into());
+    }
     if !conditions.is_empty() {
         lines.push(format!("WHERE {}", conditions.join("\n  AND ")));
     }
@@ -610,6 +622,18 @@ fn append_output(
         }
         Output::Count => {
             lines.push("RETURN count(*) AS count LIMIT 1".into());
+        }
+        Output::Scatter { ids, colour } => {
+            params.insert("limit".into(), limit_value(ids.len().max(1)));
+            let group = if let Some(name) = colour {
+                params.insert("colour".into(), property_value(name)?);
+                "n[$colour]"
+            } else {
+                "null"
+            };
+            lines.push(format!(
+                "RETURN DISTINCT id(n) AS id, {group} AS category LIMIT $limit"
+            ));
         }
         Output::IdPage { skip, limit } => {
             params.insert("skip".into(), limit_value(*skip));

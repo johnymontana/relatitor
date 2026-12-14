@@ -49,6 +49,7 @@ mod table;
 mod time;
 pub(in crate::shell) use time::system_first_weekday;
 mod value_counts;
+pub(in crate::shell) mod vectors;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*};
 use relatitor_core::catalog::CatalogState;
@@ -169,6 +170,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     state::check_key(shell, id, cx);
     state::ensure_profile(shell, id, cx);
     state::settle_lens(shell, id, cx);
+    vectors::ensure(shell, id, cx);
 }
 
 /// The title of a lens's empty state until its issue builds it.
@@ -199,7 +201,13 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         CatalogState::Loaded(catalog) => Some(catalog.as_ref()),
         _ => None,
     };
-    let shown = shown_query(frame, lens_choice(shell, id));
+    // Build the statement only while shown. The Vectors read can have
+    // 20,000 ids, and a drag redraws the plot on every mouse move.
+    let shown = if tab.popover == Some(ExplorePopover::Cypher) {
+        shown_query(frame, lens_choice(shell, id))
+    } else {
+        None
+    };
     let lenses = lens_row::lens_row(id, &row, frame.lens, cx);
     let bar = filter_bar::filter_bar(
         id,
@@ -217,6 +225,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         Lens::Table => table::render(shell, id, window, cx),
         Lens::Time => time::render(shell, id, window, cx),
         Lens::Map => map::render(shell, id, window, cx),
+        Lens::Vectors => vectors::render(shell, id, cx),
         lens => lens_placeholder(lens),
     };
 
@@ -361,13 +370,18 @@ fn selected_node_ids(shell: &Shell, id: DatabaseId) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Show Cypher uses the active Map or Time lens's choices when available.
+/// Show Cypher uses the active Map, Vectors or Time lens's choices when available.
 /// The core builds the statement from them and the shared filter.
 fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
     let Some(lens) = shell.explore_frame(id).map(|frame| frame.lens) else {
         return LensChoice::Nodes;
     };
     match lens {
+        Lens::Vectors => shell
+            .explore
+            .get(id)
+            .and_then(|tab| tab.vectors.choice())
+            .unwrap_or(LensChoice::Nodes),
         Lens::Map => shell
             .map_choice(id)
             .map(LensChoice::Map)
@@ -400,7 +414,7 @@ fn shown_query(
     choice: LensChoice,
 ) -> Option<Result<ShownQuery, FilterError>> {
     let run = match choice {
-        LensChoice::Nodes => false,
+        LensChoice::Nodes | LensChoice::Vectors { .. } => false,
         LensChoice::Map(_) | LensChoice::Time { .. } => true,
     };
     Some(show_cypher_for(frame, &choice)?.map(|compiled| ShownQuery { compiled, run }))
@@ -582,6 +596,7 @@ impl Shell {
                     && !tab.graph.is_busy(cx)
             }
             Lens::Table => tab.table.read_for(filter) && !tab.table.is_busy(cx),
+            Lens::Vectors => tab.vectors.settled(),
             _ => true,
         }
     }
