@@ -1,18 +1,17 @@
 //! Serving through the supervisor against the stub CLI (issue #332, ADR-0040,
 //! ADR-0053). The stub's `serve-listen` mode stands in for `relate serve`: it
-//! listens on 127.0.0.1 only and answers every connection with `200 OK`. No
+//! listens on 127.0.0.1 only and answers complete requests with `200 OK`. No
 //! real `relate` is started, and nothing binds beyond loopback. These run in CI
 //! on macOS, Windows and Linux.
 
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use relatitor_core::cli::{SHORT_GRACE, Supervisor, executable_name};
 use relatitor_core::serve::{
-    LOOPBACK, PROBE_TIMEOUT, ServePlan, ServeProcess, all_answer, command, next_free_port,
-    port_is_free,
+    LOOPBACK, PROBE_TIMEOUT, ServePlan, ServeProcess, all_answer, command, port_is_free,
 };
 use relatitor_core::settings::SecretValue;
 
@@ -36,6 +35,19 @@ impl Stub {
         });
         std::fs::write(dir.path().join("stub.json"), config.to_string()).unwrap();
         Self { dir, program }
+    }
+
+    // #459: checking a free port in the parent left a gap before the child
+    // bound it. On macOS the probe succeeded while the stub got AddrInUse,
+    // then the GET reset before the first byte. Port zero is for the stub
+    // only: the OS assigns it a free port as it binds, and it keeps listening.
+    fn http_plan(&self) -> ServePlan {
+        let store = self.dir.path().join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        ServePlan {
+            http: Some(0),
+            ..ServePlan::new(&store)
+        }
     }
 
     fn record(&self) -> serde_json::Value {
@@ -65,21 +77,18 @@ fn unique_secret() -> SecretValue {
     SecretValue::new(format!("serve-{nanos:x}-{}", std::process::id()))
 }
 
-/// A port free on loopback now, away from the well-known ones. Each test
-/// passes its own `lane`, so tests running side by side look in different
-/// places.
-fn free_port(lane: u16, taken: &[u16]) -> u16 {
-    let start = 20_000 + (std::process::id() % 10_000) as u16 + lane * 1_000;
-    next_free_port(start, taken)
-}
-
-/// Waits until every port of `plan` accepts, or fails after [`DEADLINE`].
-fn wait_until_answering(plan: &ServePlan) {
+/// Probe the actual listener, whose port the stub records only after binding.
+fn wait_until_answering(mut plan: ServePlan, record: &serde_json::Value) -> u16 {
+    let port: u16 =
+        serde_json::from_value(record["ports"][0].clone()).expect("the stub's HTTP port");
+    assert_ne!(port, 0);
+    plan.http = Some(port);
     let start = Instant::now();
-    while !all_answer(plan, PROBE_TIMEOUT) {
+    while !all_answer(&plan, PROBE_TIMEOUT) {
         assert!(start.elapsed() < DEADLINE, "the server never answered");
         std::thread::sleep(Duration::from_millis(50));
     }
+    port
 }
 
 /// Waits until `port` can be bound again, which it can once nothing listens.
@@ -94,40 +103,95 @@ fn wait_until_free(port: u16) -> bool {
     false
 }
 
-fn get(port: u16) -> String {
-    let addr = SocketAddr::from((LOOPBACK, port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .unwrap();
+// #459: the old get discarded read errors. A timeout before the first byte
+// looked like an empty reply, and a reset after the status line could pass.
+// The original CI failure lost the error, so we cannot tell which occurred.
+fn read_reply(mut stream: impl Read) -> io::Result<()> {
+    const EXPECTED: &str =
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstub serve";
     let mut reply = String::new();
-    let _ = stream.read_to_string(&mut reply);
-    reply
+    if let Err(error) = stream.read_to_string(&mut reply) {
+        // A blocking socket's read timeout is WouldBlock on Unix.
+        let kind = match error.kind() {
+            ErrorKind::WouldBlock => ErrorKind::TimedOut,
+            kind => kind,
+        };
+        return Err(io::Error::new(
+            kind,
+            format!("reading HTTP reply after {} bytes: {error}", reply.len()),
+        ));
+    }
+    if reply != EXPECTED {
+        if EXPECTED.starts_with(&reply) {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "incomplete HTTP reply: {} of {} bytes",
+                    reply.len(),
+                    EXPECTED.len()
+                ),
+            ));
+        }
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("unexpected HTTP reply: {reply:?}"),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_partial_http_reply_distinguishes_reset_timeout_and_eof() {
+    struct FailedRead(ErrorKind);
+    impl Read for FailedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+
+    let status = b"HTTP/1.1 200 OK".as_slice();
+    for (error, expected) in [
+        (ErrorKind::ConnectionReset, ErrorKind::ConnectionReset),
+        (ErrorKind::WouldBlock, ErrorKind::TimedOut),
+        (ErrorKind::TimedOut, ErrorKind::TimedOut),
+    ] {
+        let err = read_reply(status.chain(FailedRead(error))).unwrap_err();
+        assert_eq!(err.kind(), expected);
+    }
+    for reply in [b"".as_slice(), status] {
+        assert_eq!(
+            read_reply(reply).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+    }
+}
+
+fn get(port: u16) -> io::Result<()> {
+    let addr = SocketAddr::from((LOOPBACK, port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    read_reply(stream)
 }
 
 #[test]
 fn http_serve_answers_on_loopback_and_stops_cleanly() {
     let stub = Stub::new();
-    let store = stub.dir.path().join("store");
-    std::fs::create_dir_all(&store).unwrap();
-    let port = free_port(0, &[]);
-    let plan = ServePlan {
-        http: Some(port),
-        ..ServePlan::new(&store)
-    };
+    let plan = stub.http_plan();
     let supervisor = Supervisor::new();
     let process: &dyn ServeProcess = &supervisor;
     let id = process
         .start(&stub.program, &command(&plan, &unique_secret()))
         .expect("the stub starts");
-    wait_until_answering(&plan);
+    let port = wait_until_answering(plan, &stub.record());
     assert!(process.is_running(id));
 
-    let reply = get(port);
-    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply:?}");
+    get(port).unwrap_or_else(|error| {
+        panic!(
+            "GET on port {port} failed: {error:?}, stub: {:?}",
+            process.take_output_lines(id)
+        )
+    });
 
     let exit = process.stop(id, SHORT_GRACE).expect("the child was held");
     assert!(!process.is_running(id));
@@ -149,19 +213,13 @@ fn http_serve_answers_on_loopback_and_stops_cleanly() {
 #[test]
 fn the_credential_reaches_the_child_in_its_environment_only() {
     let stub = Stub::new();
-    let store = stub.dir.path().join("store");
-    std::fs::create_dir_all(&store).unwrap();
-    let port = free_port(1, &[]);
-    let plan = ServePlan {
-        http: Some(port),
-        ..ServePlan::new(&store)
-    };
+    let plan = stub.http_plan();
     let secret = unique_secret();
     let cmd = command(&plan, &secret);
     let supervisor = Supervisor::new();
     let id = supervisor.start(&stub.program, &cmd).unwrap();
     let record = stub.record();
-    wait_until_answering(&plan);
+    wait_until_answering(plan, &record);
 
     assert_eq!(
         record["relate_auth_set"], true,
@@ -180,33 +238,21 @@ fn the_credential_reaches_the_child_in_its_environment_only() {
 
 #[test]
 fn stop_all_at_quit_leaves_nothing_running() {
-    let stub = Stub::new();
-    let store = stub.dir.path().join("store");
-    std::fs::create_dir_all(&store).unwrap();
-    let first = free_port(2, &[]);
-    let second = free_port(2, &[first]);
-    let plans = [first, second].map(|port| ServePlan {
-        http: Some(port),
-        ..ServePlan::new(&store)
-    });
+    let stubs = [Stub::new(), Stub::new()];
     let supervisor = Supervisor::new();
-    let ids: Vec<_> = plans
-        .iter()
-        .map(|plan| {
-            supervisor
-                .start(&stub.program, &command(plan, &unique_secret()))
-                .unwrap()
-        })
-        .collect();
-    for plan in &plans {
-        wait_until_answering(plan);
-    }
+    let children = stubs.each_ref().map(|stub| {
+        let plan = stub.http_plan();
+        let id = supervisor
+            .start(&stub.program, &command(&plan, &unique_secret()))
+            .unwrap();
+        (id, wait_until_answering(plan, &stub.record()))
+    });
     let process: &dyn ServeProcess = &supervisor;
     process.stop_all(SHORT_GRACE);
-    for id in ids {
+    for (id, port) in children {
         assert!(!process.is_running(id));
+        assert!(wait_until_free(port));
     }
-    assert!(wait_until_free(first) && wait_until_free(second));
 }
 
 /// A child started from a thread that blocks SIGTERM, as the macOS dispatch
@@ -216,13 +262,7 @@ fn stop_all_at_quit_leaves_nothing_running() {
 #[test]
 fn a_child_started_from_a_thread_that_blocks_sigterm_still_stops_cleanly() {
     let stub = Stub::new();
-    let store = stub.dir.path().join("store");
-    std::fs::create_dir_all(&store).unwrap();
-    let port = free_port(3, &[]);
-    let plan = ServePlan {
-        http: Some(port),
-        ..ServePlan::new(&store)
-    };
+    let plan = stub.http_plan();
     let supervisor = std::sync::Arc::new(Supervisor::new());
     let program = stub.program.clone();
     let cmd = command(&plan, &unique_secret());
@@ -242,7 +282,7 @@ fn a_child_started_from_a_thread_that_blocks_sigterm_still_stops_cleanly() {
     })
     .join()
     .unwrap();
-    wait_until_answering(&plan);
+    wait_until_answering(plan, &stub.record());
     let exit = supervisor
         .stop(id, SHORT_GRACE)
         .expect("the child was held");
