@@ -56,7 +56,24 @@ impl fmt::Debug for SettingsStore {
 /// the Library and any paired moves. Store failures still use the notice.
 pub struct LibrarySave(mpsc::Receiver<LibraryReceipt>);
 
-pub(super) type LibraryReceipt = (Result<(), TransferError>, Option<Arc<DatabasePreferences>>);
+/// The writer reports a move's committed source even on a Library conflict.
+#[derive(Debug)]
+pub struct LibraryReceipt {
+    pub outcome: Result<(), LibrarySaveError>,
+    pub committed_source: Option<Arc<DatabasePreferences>>,
+}
+
+impl LibraryReceipt {
+    fn new(
+        outcome: Result<(), TransferError>,
+        committed_source: Option<Arc<DatabasePreferences>>,
+    ) -> Self {
+        Self {
+            outcome: outcome.map_err(LibrarySaveError::Conflict),
+            committed_source,
+        }
+    }
+}
 
 /// Why one Library save did not commit.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,21 +87,16 @@ pub enum LibrarySaveError {
 impl LibrarySave {
     /// Wait off the UI thread for the transaction containing this edit.
     pub fn wait(self) -> Result<(), LibrarySaveError> {
-        self.wait_with_source().0
+        self.wait_with_source().outcome
     }
 
     /// A move also returns the committed source preferences, even if
     /// the Library edit was refused. No second read can race this receipt.
-    pub fn wait_with_source(
-        self,
-    ) -> (
-        Result<(), LibrarySaveError>,
-        Option<Arc<DatabasePreferences>>,
-    ) {
-        match self.0.recv() {
-            Ok((outcome, prefs)) => (outcome.map_err(LibrarySaveError::Conflict), prefs),
-            Err(_) => (Err(LibrarySaveError::Unavailable), None),
-        }
+    pub fn wait_with_source(self) -> LibraryReceipt {
+        self.0.recv().unwrap_or(LibraryReceipt {
+            outcome: Err(LibrarySaveError::Unavailable),
+            committed_source: None,
+        })
     }
 }
 
@@ -185,11 +197,11 @@ impl State {
                 } else {
                     result.clone().and(Err(TransferError::NotFound))
                 };
-                let _ = reply.send((outcome, Some(Arc::clone(&committed))));
+                let _ = reply.send(LibraryReceipt::new(outcome, Some(Arc::clone(&committed))));
             }
         }
         for reply in batch.library_replies {
-            let _ = reply.send((result.clone(), None));
+            let _ = reply.send(LibraryReceipt::new(result.clone(), None));
         }
     }
 
@@ -665,7 +677,7 @@ impl SettingsStore {
             .is_none_or(|q| !queries.contains(q))
         {
             let (reply, result) = mpsc::channel();
-            let _ = reply.send((Err(TransferError::NotFound), None));
+            let _ = reply.send(LibraryReceipt::new(Err(TransferError::NotFound), None));
             return LibrarySave(result);
         }
         self.queue_library(queries, Some((id, source, at)))

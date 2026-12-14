@@ -139,15 +139,14 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 
 impl MapLens {
     fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
-        let same_read =
-            self.presentation.retained().map(Rc::as_ptr) == presentation.retained().map(Rc::as_ptr);
-        if same_read && self.presentation == presentation {
+        if self.presentation == presentation {
             return;
         }
+        let same_dots = self.presentation.same_dots(&presentation);
         self.presentation = presentation;
         cx.notify();
         // A refresh can change the status without changing the dots.
-        if same_read {
+        if same_dots {
             return;
         }
 

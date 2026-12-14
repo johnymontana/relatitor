@@ -105,11 +105,6 @@ impl Shell {
         if let Some(store) = store {
             store.save_database_edit(&key, &before, prefs);
         }
-        if (prefs.label_colours != before.label_colours || prefs.graph_style != before.graph_style)
-            && let Some(tab) = self.query.get_mut(id)
-        {
-            tab.style_dirty = true;
-        }
         cx.notify();
     }
 }

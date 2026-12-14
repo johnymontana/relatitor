@@ -150,20 +150,20 @@ impl Shell {
         };
         let waiting = cx.background_spawn(async move { save.wait_with_source() });
         let task = cx.spawn(async move |this, cx| {
-            let (result, snapshot) = waiting.await;
+            let receipt = waiting.await;
             this.update(cx, |shell, cx| {
                 let source = shell
                     .library
                     .saving
                     .take()
                     .and_then(|pending| pending.source);
-                if let (Some(key), Some(prefs)) = (&source, snapshot) {
+                if let (Some(key), Some(prefs)) = (&source, receipt.committed_source) {
                     shell.reconcile_saved_rows(key, &prefs);
                 }
-                if result.is_err() || source.is_some() {
+                if receipt.outcome.is_err() || source.is_some() {
                     shell.library_rows_changed(source.as_ref(), cx);
                 }
-                if let Err(error) = result {
+                if let Err(error) = receipt.outcome {
                     shell.library.queries = previous;
                     shell.library_rejected(error, cx);
                 }

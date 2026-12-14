@@ -157,6 +157,17 @@ impl Presentation {
         }
     }
 
+    /// Timing and side-panel counts can change without moving or recolouring any dot.
+    fn same_dots(&self, other: &Self) -> bool {
+        match (self.retained(), other.retained()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Rc::ptr_eq(a, b) || (a.source == b.source && a.points.places == b.points.places)
+            }
+            _ => false,
+        }
+    }
+
     fn loading(&self, source: &CompiledFilter) -> Self {
         let previous = self
             .retained()
@@ -183,7 +194,7 @@ pub struct MapLens {
     /// The current request or the reason it could not be compiled.
     load: Option<Result<load::Request, String>>,
     presentation: Presentation,
-    /// Bumped on every new load, so the overlays are built again.
+    /// Bumped when the plotted places change, so the overlays are built again.
     generation: u64,
     /// What the overlays were last built from: the load, the selection and
     /// the lines.

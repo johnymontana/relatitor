@@ -176,9 +176,9 @@ fn a_move_keeps_the_loaded_source_until_commit_and_a_stale_style_edit_cannot_res
     store.save_database_edit(id, source, &edited);
     writer::commit(shared, batch, through);
     drop(file);
-    let (outcome, snapshot) = receipt.wait_with_source();
-    outcome.unwrap();
-    let snapshot = snapshot.unwrap();
+    let receipt = receipt.wait_with_source();
+    receipt.outcome.unwrap();
+    let snapshot = receipt.committed_source.unwrap();
     assert_eq!(snapshot.saved_queries, source.saved_queries[1..]);
     assert_eq!(snapshot.ai_data, source.ai_data);
     store.flush().unwrap();

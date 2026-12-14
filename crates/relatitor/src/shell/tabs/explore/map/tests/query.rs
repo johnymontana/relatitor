@@ -92,6 +92,12 @@ fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppCo
         let generation = lens.generation;
         let original = lens.presentation.retained().unwrap().clone();
 
+        let mut reread = (*original).clone();
+        reread.took += std::time::Duration::from_millis(1);
+        let updated = Presentation::Ready(std::rc::Rc::new(reread));
+        assert_ne!(updated, lens.presentation);
+        assert!(updated.same_dots(&lens.presentation));
+
         // Keep the same result through two filter changes in one turn,
         // including the time the first refresh takes to stop.
         for text in ["lisbon", "tokyo"] {

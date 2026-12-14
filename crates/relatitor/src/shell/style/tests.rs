@@ -317,23 +317,37 @@ fn a_lens_edit_leaves_query_styling_current(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(None, cx);
     let id = open_query(&shell, &path, cx);
     run(&shell, id, ALL, cx);
+    let applied = |s: &Shell| {
+        let relatitor_core::shell::PreferencesState::Loaded(prefs) =
+            s.workspace().get(id).unwrap().preferences()
+        else {
+            panic!("preferences loaded")
+        };
+        s.query
+            .get(id)
+            .unwrap()
+            .applied_style
+            .as_ref()
+            .unwrap()
+            .matches(prefs)
+    };
     shell.update(cx, |s, cx| {
-        assert!(!s.query.get(id).unwrap().style_dirty);
+        assert!(applied(s));
         s.change_preferences(id, |p| p.lenses.last_lens = Some(Lens::Map), cx);
-        assert!(!s.query.get(id).unwrap().style_dirty);
+        assert!(applied(s));
         s.change_preferences(
             id,
             |p| p.label_colours.assign("City", ColourSlot::new(4).unwrap()),
             cx,
         );
-        assert!(s.query.get(id).unwrap().style_dirty);
+        assert!(!applied(s));
         s.change_preferences(id, |p| p.lenses.last_lens = Some(Lens::Time), cx);
-        assert!(s.query.get(id).unwrap().style_dirty);
+        assert!(!applied(s));
     });
     cx.run_until_parked();
     assert_eq!(slot_of(&query_graph(&shell, id, cx), "City"), 4);
     assert_eq!(table_slot(&shell, id, "City", cx), Some(4));
-    assert!(!shell.read_with(cx, |s, _| s.query.get(id).unwrap().style_dirty));
+    assert!(shell.read_with(cx, |s, _| applied(s)));
 }
 
 #[gpui::test]

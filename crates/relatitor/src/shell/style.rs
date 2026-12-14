@@ -7,9 +7,21 @@ use std::collections::BTreeSet;
 
 use gpui::Context;
 use relatitor_core::graph::style::assign_label_colours_except;
+use relatitor_core::settings::{DatabasePreferences, GraphStyle, LabelColours};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState};
 
 use super::{Shell, tabs, tabs::query::views};
+
+pub(super) struct AppliedStyle {
+    colours: LabelColours,
+    graph: GraphStyle,
+}
+
+impl AppliedStyle {
+    fn matches(&self, prefs: &DatabasePreferences) -> bool {
+        self.colours == prefs.label_colours && self.graph == prefs.graph_style
+    }
+}
 
 pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().active() else {
@@ -30,9 +42,17 @@ pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     }
     assign(shell, id, cx);
     if let Some(tab) = shell.query.get_mut(id)
-        && tab.style_dirty
+        && let Some(db) = shell.route.workspace().get(id)
+        && let PreferencesState::Loaded(prefs) = db.preferences()
+        && !tab
+            .applied_style
+            .as_ref()
+            .is_some_and(|style| style.matches(prefs))
     {
-        tab.style_dirty = false;
+        tab.applied_style = Some(AppliedStyle {
+            colours: prefs.label_colours.clone(),
+            graph: prefs.graph_style.clone(),
+        });
         views::graph::restyle(shell, id, cx);
         views::table::restyle(shell, id, cx);
     }
