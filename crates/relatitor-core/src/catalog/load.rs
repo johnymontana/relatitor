@@ -127,6 +127,9 @@ impl<F: Fn(usize)> Runner<'_, F> {
 pub(crate) struct SchemaProperties {
     pub nodes: BTreeMap<String, Vec<PropertyEntry>>,
     pub relationships: BTreeMap<String, Vec<PropertyEntry>>,
+    /// Declared source and target labels, including types with no instances.
+    /// An empty end is unconstrained. These stay local to schema reads.
+    pub endpoints: BTreeMap<String, (String, String)>,
 }
 
 pub(crate) fn read_properties(
@@ -149,6 +152,7 @@ pub(crate) fn read_properties(
     Ok(SchemaProperties {
         nodes,
         relationships,
+        ..Default::default()
     })
 }
 
@@ -162,15 +166,41 @@ pub(crate) fn read_constraints(
     let entries = constraints(&rows)?;
     let name = column(&rows, CONSTRAINTS, "name")?;
     let declared = column(&rows, CONSTRAINTS, "propertyType")?;
-    let types: BTreeMap<_, _> = rows
+    let enforced = rows.column_index("enforcedLabel");
+    let details: BTreeMap<_, _> = rows
         .rows
         .iter()
-        .filter_map(|row| Some((text(cell(row, name))?, text(cell(row, declared))?)))
+        .filter_map(|row| {
+            let key = text(cell(row, name))?;
+            let required_type = text(cell(row, declared));
+            let label = enforced.and_then(|i| text(cell(row, i)));
+            Some((key, (required_type, label)))
+        })
         .collect();
     for constraint in &entries {
-        let Some(&kind) = types.get(constraint.name.as_str()) else {
+        let Some(&(kind, label)) = details.get(constraint.name.as_str()) else {
             continue;
         };
+        if let ConstraintKind::Other(rule) = &constraint.kind
+            && constraint.entity == EntityKind::Relationship
+            && let Some(label) = label
+        {
+            let source = match rule.as_str() {
+                "RELATIONSHIP_SOURCE_LABEL" | "RELATIONSHIP_SOURCE_LABEL_EXISTENCE" => true,
+                "RELATIONSHIP_TARGET_LABEL" | "RELATIONSHIP_TARGET_LABEL_EXISTENCE" => false,
+                _ => continue,
+            };
+            let ends = definitions
+                .endpoints
+                .entry(constraint.label_or_type.clone())
+                .or_default();
+            if source {
+                ends.0 = label.to_owned();
+            } else {
+                ends.1 = label.to_owned();
+            }
+        }
+        let Some(kind) = kind else { continue };
         let properties = match constraint.entity {
             EntityKind::Node => &mut definitions.nodes,
             EntityKind::Relationship => &mut definitions.relationships,
@@ -211,6 +241,7 @@ fn load_on<F: Fn(usize)>(
     let SchemaProperties {
         nodes: node_properties,
         relationships: relationship_properties,
+        ..
     } = read_properties(|statement| runner.run(statement))?;
     let indexes = read_indexes(|statement| runner.run(statement))?;
     let rows = runner.run(CONSTRAINTS)?;

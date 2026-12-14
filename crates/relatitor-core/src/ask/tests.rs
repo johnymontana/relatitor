@@ -13,7 +13,7 @@ fn default_context_reads_only_metadata_under_background_guardrails() {
             "CALL db.relationshipTypes()",
             "CALL db.schema.nodeTypeProperties()",
             "CALL db.schema.relTypeProperties()",
-            SCHEMA_VISUALIZATION,
+            catalog::OBSERVED,
         ],
         |session, options| {
             let empty = context(
@@ -27,6 +27,27 @@ fn default_context_reads_only_metadata_under_background_guardrails() {
             .unwrap();
             assert_eq!(empty.as_str(), "");
             assert!(!empty.truncated());
+        },
+    );
+}
+
+#[test]
+fn draft_reads_constraints_locally_under_background_guardrails() {
+    assert_background_reads(
+        &[
+            "CALL db.ontology.get()",
+            "SHOW INDEXES",
+            "CALL db.labels()",
+            "CALL db.relationshipTypes()",
+            "CALL db.schema.nodeTypeProperties()",
+            "CALL db.schema.relTypeProperties()",
+            catalog::OBSERVED,
+            "SHOW CONSTRAINTS",
+        ],
+        |session, options| {
+            let (shared, _, _, _) = draft_context(session, options, false).wait().unwrap();
+            assert_eq!(shared.as_str(), "");
+            assert_eq!((shared.samples(), shared.rows()), (0, 0));
         },
     );
 }

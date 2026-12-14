@@ -183,3 +183,75 @@ fn openai_embedding_small() {
     assert_eq!(embedding.vector.len(), 1_536);
     assert!(embedding.vector.iter().all(|value| value.is_finite()));
 }
+
+/// An explicitly selected, disposable archive copy. A general opt-in for
+/// synthetic prompts must never implicitly opt in a real database.
+fn nyt_copy(variable: &str) -> Option<relatitor_core::session::Session> {
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::session::{Location, Session};
+    if std::env::var("RELATITOR_LIVE_OPENAI").as_deref() != Ok("1") {
+        return None;
+    }
+    let Some(path) = std::env::var_os(variable).filter(|p| !p.is_empty()) else {
+        eprintln!("Skipping local NYTimes check. See docs/model-client.md.");
+        return None;
+    };
+    Some(
+        Session::open_snapshot(&RelateEngine, &Location::path(path))
+            .expect("could not open NYTimes snapshot"),
+    )
+}
+
+fn openai_client() -> Arc<ProviderClient> {
+    let secrets = Arc::new(MemorySecrets::new());
+    let provider = ModelProvider::OpenAi;
+    secrets
+        .set(SecretKey::ApiKey(provider), &local_key())
+        .unwrap();
+    Arc::new(ProviderClient::new(provider, secrets))
+}
+
+#[test]
+#[ignore = "one billable OpenAI call with schema from RELATITOR_NYT_DRAFT_COPY"]
+fn openai_ontology_nyt() {
+    use relatitor_core::ontology::{self, Document, Neo4jType, draft::Request};
+    use relatitor_core::session::RunOptions;
+
+    let Some(session) = nyt_copy("RELATITOR_NYT_DRAFT_COPY") else {
+        return;
+    };
+    let options = RunOptions::background();
+    assert!(ontology::get(&session, options).wait().unwrap().is_none());
+    let check = |doc: &Document| {
+        let model = doc.model();
+        assert_eq!((model.nodes.len(), model.relationships.len()), (7, 6));
+        let article = &model.nodes["Article"];
+        assert_eq!(article.properties["published"].r#type, Neo4jType::Date);
+        assert_eq!(article.properties["embedding"].r#type, Neo4jType::ListFloat);
+    };
+    // Check the input copy before any provider call. The test never drops an ontology.
+    let local = Request::from_schema(&session, options)
+        .wait()
+        .expect("invalid source schema");
+    check(local.document());
+    eprintln!("OpenAI v1/responses, {MODEL}. NYTimes schema and indexes only.");
+    let Ok(draft) =
+        Request::from_data(&session, options, false, openai_client(), MODEL.into()).wait()
+    else {
+        panic!("no valid assisted draft")
+    };
+    let document = Document::parse(draft.document().source()).expect("invalid draft");
+    check(&document);
+    assert!(
+        !document.model().nodes["Article"]
+            .description
+            .trim()
+            .is_empty()
+    );
+    let drift = ontology::drift::compare(&session, Some(document), options)
+        .wait()
+        .expect("local drift check")
+        .expect("draft provided");
+    assert_eq!(drift.findings.len(), 0, "unexpected schema drift");
+    assert!(ontology::get(&session, options).wait().unwrap().is_none());
+}

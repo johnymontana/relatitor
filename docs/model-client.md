@@ -60,6 +60,12 @@ One potentially billable request sends the synthetic `basic.rl` schema and index
 RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ontology_basic -- --ignored --exact --nocapture
 ```
 
+For the NYTimes regression check, point `RELATITOR_NYT_DRAFT_COPY` at a disposable copy of the tour archive with **no stored ontology**. Leave the source archive intact. The test opens a read-only snapshot, checks the input schema before the provider call and sends only schema and index metadata. It reparses the assisted draft, checks `Article.published` as `DATE` and `Article.embedding` as `LIST<FLOAT>`, checks for drift and verifies that nothing was saved.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 RELATITOR_NYT_DRAFT_COPY=/path/to/draft.rl cargo test --locked -p relatitor-core --test model_live openai_ontology_nyt -- --ignored --exact --nocapture
+```
+
 ### Optional live embedding check
 
 One potentially billable request sends a synthetic sentence to OpenAI's v1 Embeddings API with `text-embedding-3-small`. The test checks for 1,536 finite coordinates without printing the key or the vector. It uses the same opt-in and local key as the streaming check.
