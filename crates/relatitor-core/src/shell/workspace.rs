@@ -364,6 +364,19 @@ impl Workspace {
             .map(|db| db.id)
     }
 
+    /// Takes the open session out for a lease change. A bundle's reader
+    /// must close before its writer can open. The same workspace entry keeps
+    /// its tab, selection and results while the caller changes the session
+    /// off the UI thread, then calls [`Self::finish_open`] (even on failure).
+    /// A second change cannot start until the first one has finished.
+    #[must_use = "drop the old session off the UI thread, then call finish_open"]
+    pub fn begin_session_change(&mut self, id: DatabaseId) -> Option<Session> {
+        let db = self.get_mut(id).filter(|db| db.state == OpenState::Open)?;
+        let session = db.session.take()?;
+        db.state = OpenState::Opening;
+        Some(session)
+    }
+
     /// Records how opening `id` went. Returns the session if the database was
     /// closed, or failed, meanwhile: nobody wants it, and the caller drops it off
     /// the UI thread.
@@ -378,10 +391,18 @@ impl Workspace {
         };
         match result {
             Ok(session) => {
+                db.mode = match session.kind() {
+                    SessionKind::Snapshot => Mode::ReadOnlySnapshot,
+                    SessionKind::Live => Mode::ReadOnlyLive,
+                    SessionKind::Writer => Mode::Editing,
+                };
                 db.session = Some(session);
                 db.state = OpenState::Open;
             }
-            Err(err) => db.state = OpenState::Failed(err),
+            Err(err) => {
+                db.mode = Mode::ReadOnlySnapshot;
+                db.state = OpenState::Failed(err);
+            }
         }
         None
     }
@@ -861,6 +882,27 @@ mod tests {
         let b = opened(&mut workspace, "/a");
         assert_ne!(a, b);
         assert!(b.get() > a.get());
+    }
+
+    #[test]
+    fn changing_the_session_keeps_the_tab_and_rejects_a_second_change_or_a_late_reply() {
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let db = workspace.get_mut(id).unwrap();
+        db.set_tab(DatabaseTab::Ontology);
+        db.select(Some(Selected::Node("n1".into())));
+        let old = workspace.begin_session_change(id).unwrap();
+        assert!(workspace.begin_session_change(id).is_none());
+        let db = workspace.get(id).unwrap();
+        assert_eq!(db.state(), &OpenState::Opening);
+        assert!(db.session().is_none());
+        assert!(workspace.finish_open(id, Ok(old)).is_none());
+        let db = workspace.get(id).unwrap();
+        assert_eq!(db.tab(), DatabaseTab::Ontology);
+        assert_eq!(db.selection(), Some(&Selected::Node("n1".into())));
+        let old = workspace.begin_session_change(id).unwrap();
+        assert!(workspace.close(id));
+        assert!(workspace.finish_open(id, Ok(old)).is_some());
     }
 
     #[test]
