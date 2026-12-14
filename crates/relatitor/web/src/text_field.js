@@ -67,7 +67,23 @@ function history(el, Input) {
       replay = false
     }
   }
-  return { replace, restore }
+  return { replace, restore, get composing() { return composing } }
+}
+
+// WebKitGTK handles typing, composition and clipboard edits, but its X11
+// child ignored native Undo/Redo shortcuts (#69). The focused input receives
+// the key itself even when the child reports document.hasFocus() as false.
+// No field value or clipboard data crosses the bridge for these shortcuts.
+export function attachLocalHistory(el) {
+  const doc = el.ownerDocument
+  const edits = history(el, doc.defaultView.InputEvent)
+  el.addEventListener('keydown', (event) => {
+    if (event.target !== el || doc.activeElement !== el || !eligible(el)) return
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || edits.composing) return
+    if (!event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== 'z') return
+    event.preventDefault()
+    edits.restore(!event.shiftKey)
+  })
 }
 
 export function textFieldEdits(doc, post) {
