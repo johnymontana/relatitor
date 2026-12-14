@@ -19,6 +19,15 @@ pub struct Draft {
     pub params: Params,
 }
 
+/// A response that could not be planned. Keep the explanation for the
+/// reader separate from the repair instruction sent back to the model.
+#[derive(Debug)]
+pub struct Rejection {
+    pub statement: Option<String>,
+    pub summary: &'static str,
+    pub instruction: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
@@ -26,10 +35,19 @@ struct Reply {
     params: serde_json::Map<String, serde_json::Value>,
 }
 
-pub(super) fn parse(reply: &str) -> Result<Draft, String> {
-    let Reply { statement, params } = serde_json::from_str(reply)
-        .map_err(|_| "Return only a JSON object with a statement string and a params object.")?;
+pub(super) fn parse(reply: &str) -> Result<Draft, Rejection> {
+    let Reply { statement, params } = serde_json::from_str(reply).map_err(|_| Rejection {
+        statement: None,
+        summary: "The model returned an invalid response format.",
+        instruction: "Return only a JSON object with a statement string and a params object."
+            .into(),
+    })?;
     let statement = statement.trim().trim_end_matches(';').trim_end();
+    let reject = |summary, instruction: &str| Rejection {
+        statement: (!statement.is_empty()).then(|| statement.to_owned()),
+        summary,
+        instruction: instruction.into(),
+    };
     let mut previous = None::<&str>;
     let mut relationship = false;
     let mut hops = false;
@@ -44,7 +62,10 @@ pub(super) fn parse(reply: &str) -> Result<Draft, String> {
                     .iter()
                     .any(|s| word.eq_ignore_ascii_case(s)))
         {
-            return Err("Return one statement without EXPLAIN or PROFILE.".into());
+            return Err(reject(
+                "The draft included a planning command or multiple statements.",
+                "Return one statement without EXPLAIN or PROFILE.",
+            ));
         }
         // Relate 1.6.0 requires literal hop bounds in -[:TYPE*1..3]->.
         // End the exception at a property map, another expression or ].
@@ -63,12 +84,18 @@ pub(super) fn parse(reply: &str) -> Result<Draft, String> {
             || token.kind == TokenKind::Keyword
                 && (word.eq_ignore_ascii_case("true") || word.eq_ignore_ascii_case("false"))
         {
-            return Err("Pass data values as $parameters and include them in params.".into());
+            return Err(reject(
+                "The model wrote a value directly in the query. Ask requires a parameter for it.",
+                "Pass data values as $parameters and include them in params.",
+            ));
         }
         previous = Some(word);
     }
     if previous.is_none() {
-        return Err("Return a nonempty Cypher statement.".into());
+        return Err(reject(
+            "The draft had no query.",
+            "Return a nonempty Cypher statement.",
+        ));
     }
     let params: Params = params
         .into_iter()
@@ -76,11 +103,17 @@ pub(super) fn parse(reply: &str) -> Result<Draft, String> {
         .collect();
     let missing = query::missing_parameters(statement, &params);
     if !missing.is_empty() {
-        return Err(MissingParameters(missing).to_string());
+        return Err(reject(
+            "The draft was missing parameter values.",
+            &MissingParameters(missing).to_string(),
+        ));
     }
     let names = query::parameter_names(statement);
     if params.keys().any(|name| !names.contains(name)) {
-        return Err("Only supply parameters used by the statement.".into());
+        return Err(reject(
+            "The draft included unused parameters.",
+            "Only supply parameters used by the statement.",
+        ));
     }
     Ok(Draft {
         statement: statement.into(),

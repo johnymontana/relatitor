@@ -5,11 +5,11 @@
 use crate::engine::generated::title_filters;
 use crate::ontology::{Document, Neo4jType};
 
-use super::Draft;
+use super::{Draft, Rejection};
 
 /// Runs on the generation worker, before the planner. A mismatch gets
 /// the same bounded repair as a missing parameter. Never rewrite Cypher.
-pub(super) fn check(draft: Draft, question: &str, context: &str) -> Result<Draft, String> {
+pub(super) fn check(draft: Draft, question: &str, context: &str) -> Result<Draft, Rejection> {
     if !draft.statement.contains("title") {
         return Ok(draft);
     }
@@ -27,9 +27,13 @@ pub(super) fn check(draft: Draft, question: &str, context: &str) -> Result<Draft
             && let Some(field) = category_field(context, &label)
             && !excluded(&tokens, field)
         {
-            return Err(format!(
-                "The question uses a named category before the record type. Match its {field} property by equality with the spelling in the question. A title search answers a different question."
-            ));
+            return Err(Rejection {
+                statement: Some(draft.statement),
+                summary: "The draft searched titles for a category name.",
+                instruction: format!(
+                    "The question uses a named category before the record type. Match its {field} property by equality with the spelling in the question. A title search answers a different question."
+                ),
+            });
         }
     }
     Ok(draft)

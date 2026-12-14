@@ -179,6 +179,24 @@ fn generated_statements_cannot_run_on_a_writer() {
 }
 
 #[test]
+fn a_skipped_draft_keeps_readable_cypher_and_separate_model_feedback() {
+    let rejected = draft::parse(r#"{"statement":"RETURN 'Climate'","params":{}}"#)
+        .err()
+        .unwrap();
+    assert_eq!(rejected.statement.as_deref(), Some("RETURN 'Climate'"));
+    assert!(rejected.summary.contains("parameter"));
+    assert!(!rejected.summary.contains("$parameters"));
+    assert!(
+        rejected
+            .instruction
+            .starts_with("Pass data values as $parameters")
+    );
+    let malformed = draft::parse("no JSON here").err().unwrap();
+    assert!(malformed.statement.is_none());
+    assert!(malformed.summary.contains("invalid response format"));
+}
+
+#[test]
 fn drafts_are_one_statement_with_separate_json_values() {
     let valid = draft::parse(
         r#"{"statement":"RETURN $person AS p;","params":{"person":{"age":33,"names":["Ada","A;B"]}}}"#,
