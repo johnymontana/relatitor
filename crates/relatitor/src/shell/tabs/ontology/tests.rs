@@ -16,7 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext, done: impl Fn(&Shell) -> bool) {
+pub(super) fn settle(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    done: impl Fn(&Shell) -> bool,
+) {
     let started = Instant::now();
     loop {
         cx.executor().advance_clock(POLL_INTERVAL);

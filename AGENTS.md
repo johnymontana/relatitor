@@ -67,6 +67,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
 - Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
+- Drift compares a validated draft with the current data. The Overview summary uses the stored ontology. Open in Query loads evidence and parameters without running it (#83).
 - When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both produce unsaved drafts and use the same Validate and Save steps (#65).
 
 **Inspector**
@@ -179,7 +180,7 @@ crates/
       tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
       tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
       tabs/ask.rs, tabs/ask/           Ask tab, trace, answer and global panel
-      tabs/ontology.rs, tabs/ontology/   ontology studio, graph edits, review, history and drafting
+      tabs/ontology.rs, tabs/ontology/   ontology studio, graph edits, review, history, drafting and drift
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
     src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written

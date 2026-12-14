@@ -153,7 +153,7 @@ ADR-0035.
 - Save shows the changes to types, properties and YAML first (#64). Confirm save updates only the ontology. Relate normalizes the YAML and drops comments. The previous stored document stays in History with the time of the save, up to 20 per database on this device. Select a version to view it, then Compare with current to review it against the stored document. Confirm restore writes it back and saves the version it replaces. Cancel returns to the unsaved draft.
 - When the store has no ontology, Start from the schema builds a draft locally from labels, observed endpoints, property types and constraints. Draft from data asks for descriptions and alternative names (#65). The confirmation names the provider and model and says whether the database allows sample values. No result rows go into a draft request.
 - Cancel returns to the empty state. A valid draft opens as unsaved. Only the usual Save and confirmation write to the database.
-- Drift panel: types and properties in the ontology that the data lacks, and the reverse.
+- Drift compares the current valid draft with committed data (#83). It lists unused and undeclared types and properties, unexpected relationship endpoints and type mismatches with counts. Open in Query shows up to 25 examples when run, or a count of zero for unused declarations. Overview checks the stored document separately. Stop cancels a check. Reload refreshes the summary.
 
 ## G. Compare and query across the fleet
 
