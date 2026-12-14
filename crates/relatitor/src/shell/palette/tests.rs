@@ -902,6 +902,60 @@ fn the_vectors_fulltext_index_lists_hits_by_label_and_pins_a_filter(cx: &mut Tes
     assert_eq!(text.text, relatitor_core::search::fulltext_query("oceans"));
 }
 
+/// Issue #453: the palette's pin row must drop an extra search hit even
+/// while the Graph lens is hidden and cannot notice the label change.
+#[gpui::test]
+fn pinning_a_search_on_another_label_drops_the_hits_node(cx: &mut TestAppContext) {
+    let Some((_dir, shell, cx, id)) = open_explore_at_root("lens.rl", cx) else {
+        return;
+    };
+    let settled = |s: &Shell, cx: &gpui::App| s.explore_lens_settled(id, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    settle(&shell, cx, "the Member sample", settled);
+
+    // Search for a fixture member outside the sample, whatever its order.
+    let name = shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        let graph = db.graph(DatabaseTab::Explore).unwrap();
+        assert_eq!(graph.nodes().len(), 1_000);
+        let shown: HashSet<_> = graph.nodes().iter().map(|n| n.caption.as_str()).collect();
+        (0..2_000)
+            .rev()
+            .map(|i| format!("Member {i}"))
+            .find(|name| !shown.contains(name.as_str()))
+            .expect("a Member outside the sample")
+    });
+    press(CMD_K, cx);
+    type_quickly(&name, cx);
+    cx.executor().advance_clock(SEARCH_DEBOUNCE);
+    settle(&shell, cx, "the Member search", |s, cx| {
+        s.palette().node_search().is_settled(cx)
+    });
+    let hit = node_row_index(&shell, cx, |row| matches!(row, NodeRow::Hit { .. })).expect("a hit");
+    shell.update_in(cx, |s, window, cx| s.choose_palette(Some(hit), window, cx));
+    settle(&shell, cx, "the sample with the hit", settled);
+    assert!(shell.read_with(cx, |s, _| s.explore_graph_added(id)));
+
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    shell.update(cx, |s, cx| {
+        let filter = relatitor_core::search::contains_match("Lisbon", "name");
+        s.pin_search_filter(id, "City", filter, cx);
+        let frame = s.explore_frame(id).unwrap();
+        assert_eq!(frame.filter.as_ref().unwrap().label, "City");
+    });
+    settle(&shell, cx, "the City page", settled);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Member", cx));
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+    settle(&shell, cx, "the plain Member sample", settled);
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        let graph = db.graph(DatabaseTab::Explore).unwrap();
+        assert_eq!(graph.nodes().len(), 1_000);
+        assert!(!s.explore_graph_added(id));
+        assert!(graph.nodes().iter().all(|n| n.caption != name));
+    });
+}
+
 // The Explore tab's actions from the shell's root (issue #395).
 
 /// Opens the fixture file `name` on the Explore tab, waits until its type
