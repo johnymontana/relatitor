@@ -266,12 +266,12 @@ export function focusView({ position, zoom = FIT_MAX_ZOOM }) {
  * @param {{ fit: boolean, pending: boolean }} state.plan - what `fitPlan` said
  * @param {object | null} state.viewport - the pending viewport, if Rust sent one
  * @param {object | null} [state.focus] - the viewport of the node at its current position
- * @returns {{ action: 'fit' | 'restore' | 'focus' | 'none', view: object | null,
+ * @returns {{ action: 'fit' | 'show' | 'none', view: object | null,
  *   fresh: boolean }} Only a final whole-graph fit can change settled positions.
  */
 export function fitOrRestore({ plan, viewport, focus }) {
   if (!plan.fit) return { action: 'none', view: null, fresh: false }
-  if (focus) return { action: 'focus', view: focus, fresh: false }
-  if (viewport) return { action: 'restore', view: viewport, fresh: false }
+  const view = focus ?? viewport
+  if (view) return { action: 'show', view, fresh: false }
   return { action: 'fit', view: null, fresh: !plan.pending }
 }

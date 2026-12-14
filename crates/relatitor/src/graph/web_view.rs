@@ -9,20 +9,14 @@ use futures::channel::mpsc::UnboundedSender;
 
 use super::assets::{self, AssetLog};
 
-/// The native slot can show a file hover. Both hosts deliver drops,
-/// including empty ones so a lost pasteboard still ends the hover.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Drag {
-    Hover(bool),
-    Drop(Vec<std::path::PathBuf>),
-}
+use super::FileDrag;
 
-fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<Drag> {
+fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<FileDrag> {
     use wry::DragDropEvent::{Drop, Enter, Leave};
     match event {
-        Drop { paths, .. } => Some(Drag::Drop(paths)),
-        Enter { paths, .. } if track_hover => Some(Drag::Hover(!paths.is_empty())),
-        Leave if track_hover => Some(Drag::Hover(false)),
+        Drop { paths, .. } => Some(FileDrag::Drop(paths)),
+        Enter { paths, .. } if track_hover => Some(FileDrag::Hover(!paths.is_empty())),
+        Leave if track_hover => Some(FileDrag::Hover(false)),
         _ => None,
     }
 }
@@ -61,7 +55,7 @@ pub fn builder(
     background: (u8, u8, u8, u8),
     assets: Arc<AssetLog>,
     tx: UnboundedSender<String>,
-    drops: UnboundedSender<Drag>,
+    drops: UnboundedSender<FileDrag>,
 ) -> wry::WebViewBuilder<'static> {
     let protocol_log = assets.clone();
     let navigation_log = assets;
@@ -126,20 +120,29 @@ mod tests {
                 position,
                 paths: paths.clone(),
             };
-            assert_eq!(file_drag(enter, hover), hover.then_some(Drag::Hover(true)));
+            assert_eq!(
+                file_drag(enter, hover),
+                hover.then_some(FileDrag::Hover(true))
+            );
             assert_eq!(file_drag(Over { position }, hover), None);
-            assert_eq!(file_drag(Leave, hover), hover.then_some(Drag::Hover(false)));
+            assert_eq!(
+                file_drag(Leave, hover),
+                hover.then_some(FileDrag::Hover(false))
+            );
             let text = Enter {
                 position,
                 paths: Vec::new(),
             };
-            assert_eq!(file_drag(text, hover), hover.then_some(Drag::Hover(false)));
+            assert_eq!(
+                file_drag(text, hover),
+                hover.then_some(FileDrag::Hover(false))
+            );
             for paths in [paths.clone(), Vec::new()] {
                 let drop = Drop {
                     position,
                     paths: paths.clone(),
                 };
-                assert_eq!(file_drag(drop, hover), Some(Drag::Drop(paths)));
+                assert_eq!(file_drag(drop, hover), Some(FileDrag::Drop(paths)));
             }
         }
     }

@@ -81,6 +81,30 @@ pub struct SurfaceOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedKey(pub String);
 
+/// The native slot can show a file hover. Both hosts deliver drops,
+/// including empty ones so a lost pasteboard still ends the hover.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FileDrag {
+    Hover(bool),
+    Drop(Vec<std::path::PathBuf>),
+}
+
+impl FileDrag {
+    /// A drop always clears hover, even if the pasteboard lost its paths.
+    fn apply(self, hover: &mut bool) -> Option<DroppedPaths> {
+        match self {
+            Self::Hover(active) => {
+                *hover = active;
+                None
+            }
+            Self::Drop(paths) => {
+                *hover = false;
+                dropped(paths)
+            }
+        }
+    }
+}
+
 /// Files or folders dropped on the web view, in the order the system gave them. The
 /// native drop handler takes them before WebKit can navigate to one, so the owner can
 /// open them as it opens a drop on the window.
@@ -352,7 +376,7 @@ impl GraphSurface {
     fn start_pumps(
         &mut self,
         mut rx: futures::channel::mpsc::UnboundedReceiver<String>,
-        mut drops: futures::channel::mpsc::UnboundedReceiver<web_view::Drag>,
+        mut drops: futures::channel::mpsc::UnboundedReceiver<FileDrag>,
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
@@ -377,15 +401,13 @@ impl GraphSurface {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn on_drag(&mut self, drag: web_view::Drag, cx: &mut Context<Self>) {
-        let hover = matches!(drag, web_view::Drag::Hover(true));
-        if self.file_hover != hover {
-            self.file_hover = hover;
+    fn on_drag(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
+        let before = self.file_hover;
+        let drop = drag.apply(&mut self.file_hover);
+        if before != self.file_hover {
             cx.notify();
         }
-        if let web_view::Drag::Drop(paths) = drag
-            && let Some(event) = dropped(paths)
-        {
+        if let Some(event) = drop {
             cx.emit(event);
         }
     }
@@ -815,6 +837,18 @@ mod tests {
             options.parse_flag(&flag, &mut rest)?;
         }
         Ok(options)
+    }
+
+    #[test]
+    fn a_file_drop_finishes_the_hover_even_without_paths() {
+        let mut hover = false;
+        for paths in [vec!["basic.rl".into()], Vec::new()] {
+            assert_eq!(FileDrag::Hover(true).apply(&mut hover), None);
+            assert!(hover);
+            let expected = dropped(paths.clone());
+            assert_eq!(FileDrag::Drop(paths).apply(&mut hover), expected);
+            assert!(!hover);
+        }
     }
 
     #[test]

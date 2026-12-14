@@ -40,7 +40,7 @@ impl NativeHost {
         init_script: &str,
         background: (u8, u8, u8, u8),
         tx: UnboundedSender<String>,
-        drops: UnboundedSender<web_view::Drag>,
+        drops: UnboundedSender<super::FileDrag>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self, String> {

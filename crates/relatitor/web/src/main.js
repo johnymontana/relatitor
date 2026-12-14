@@ -403,7 +403,7 @@ function fitIfPending(why) {
     pendingFocus = null
   }
   if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), step.fresh)
-  else if (step.view) showViewport(step.view)
+  else if (step.action === 'show') showViewport(step.view)
   // A deferred final fit can move nodes after the initial position report.
   if (justSettled || step.fresh) reportPositions()
 }

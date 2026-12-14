@@ -203,7 +203,7 @@ pub fn relationship_rows(groups: &[GroupView], failed: Option<usize>) -> Vec<Rel
 /// The neighbour runner has exactly one owner until it completes. A quiet
 /// check can yield to a single manual request while cancellation is pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NeighbourRead {
+pub(super) enum NeighbourRead {
     Append {
         g: usize,
         skip: usize,
@@ -223,6 +223,16 @@ impl NeighbourRead {
     fn group(self) -> usize {
         match self {
             Self::Append { g, .. } | Self::Reload { g, .. } | Self::Check { g, .. } => g,
+        }
+    }
+
+    /// Discard an obsolete read without losing a queued manual request.
+    pub(super) fn invalidate(self) -> Option<Self> {
+        match self {
+            Self::Check {
+                pending: Some(_), ..
+            } => Some(self),
+            _ => None,
         }
     }
 
@@ -348,7 +358,9 @@ impl InspectorState {
     fn neighbour_ended(&mut self, run: &RunState, page: Option<Vec<Neighbour>>) -> Option<usize> {
         let read = self.neighbour.take()?;
         if let NeighbourRead::Check { g, pending, .. } = read {
-            self.check_ended(g, run, page);
+            if pending.is_none() {
+                self.check_ended(g, run, page);
+            }
             return pending;
         }
         let g = read.group();
@@ -718,7 +730,10 @@ fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Con
             }
         }
         if stop {
-            state.neighbour = None;
+            // A pending click may target a different, still valid group.
+            // The check's rows are now stale, but keep its pending request
+            // until completion so Show more can recompute its offset.
+            state.neighbour = state.neighbour.and_then(NeighbourRead::invalidate);
             state.more.update(cx, |runner, cx| runner.stop(cx));
         }
     } else {
