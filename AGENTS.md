@@ -195,6 +195,7 @@ crates/
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
     src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
     src/session.rs, session/ open a store, run and explain statements on a session thread
+    src/edit.rs, edit/      per-editor staging, typed statements, undo/redo and transactional commits (#67)
     src/result.rs, result/   the typed result model: values, result sets, plans, notifications, table sort and export
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
     src/ask.rs, ask/         the Ask context and per-database switches (#59), then draft, explain, repair and run reads (#60)

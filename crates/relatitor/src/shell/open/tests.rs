@@ -694,12 +694,17 @@ fn edit_takes_the_lease_and_offers_to_release_it_only_after_inactivity(cx: &mut 
         assert!(shell.read_with(cx, |s, _| editing(s)));
         cx.executor().advance_clock(IDLE);
         cx.run_until_parked();
-        shell.update(cx, |s, _| s.edits.set_staged(id, true));
+        shell.update(cx, |s, _| {
+            s.edits
+                .stage_mut(id)
+                .unwrap()
+                .create_node(vec!["Person".into()], Default::default());
+        });
         click("edit-release", cx);
         assert!(message(&shell, cx).unwrap().contains("Commit or discard"));
         shell.update(cx, |s, cx| s.close_database(id, cx));
         assert!(shell.read_with(cx, |s, _| editing(s)));
-        shell.update(cx, |s, _| s.edits.set_staged(id, false));
+        shell.update(cx, |s, _| s.edits.stage_mut(id).unwrap().clear());
         click("edit-release", cx);
         wait_until(&shell, cx, "released", |s| settled(s, &[id]));
         assert_eq!(

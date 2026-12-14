@@ -1,0 +1,327 @@
+use super::*;
+use crate::engine::{Engine, RelateEngine};
+use crate::result::Date;
+use crate::session::{Location, Params, RunOptions, Session};
+
+fn set(target: Target, key: &str, value: Value) -> Change {
+    Change::SetProperty {
+        target,
+        key: key.into(),
+        value,
+    }
+}
+
+fn date() -> Value {
+    Value::Date(Date {
+        year: 2026,
+        month: 12,
+        day: 14,
+    })
+}
+
+#[test]
+fn compilation_quotes_only_names_and_binds_all_values() {
+    let mut stage = Stage::new();
+    let a = stage.create_node(
+        vec!["Tick`s".into(), "B".into()],
+        Map::from([("First name".into(), Value::String("Ada".into()))]),
+    );
+    let b = ElementId::Stored(17);
+    let rel = stage.create_relationship(
+        a,
+        b,
+        "WORKS WITH".into(),
+        Map::from([("since".into(), date())]),
+    );
+    stage.push(set(Target::Relationship(rel), "a`b", Value::Integer(12)));
+    stage.push(Change::RemoveProperty {
+        target: Target::Node(b),
+        key: "a`b".into(),
+    });
+    stage.push(Change::AddLabel {
+        id: b,
+        label: "With space".into(),
+    });
+    stage.push(Change::RemoveLabel {
+        id: b,
+        label: "With space".into(),
+    });
+    stage.push(Change::DeleteRelationship {
+        id: ElementId::Stored(72),
+    });
+    stage.push(Change::DeleteNode {
+        id: b,
+        detach: true,
+    });
+    stage.push(Change::DeleteNode {
+        id: a,
+        detach: false,
+    });
+    let plan = stage.compile();
+    assert_eq!(
+        plan[0].statement,
+        "CREATE (n:`Tick``s`:`B` {`First name`: $p0}) RETURN id(n) AS id"
+    );
+    assert_eq!(plan[0].params["p0"], Value::String("Ada".into()));
+    assert_eq!(
+        plan[1].statement,
+        "MATCH (a) WHERE id(a) = $start MATCH (b) WHERE id(b) = $end CREATE (a)-[r:`WORKS WITH` {`since`: $p0}]->(b) RETURN id(r) AS id LIMIT 1"
+    );
+    assert_eq!(plan[1].params["end"], Value::Integer(17));
+    assert_eq!(plan[1].params["p0"], date());
+    assert_eq!(Some(plan[1].bindings["start"]), plan[0].creates);
+    assert_eq!(
+        plan[2].statement,
+        "MATCH ()-[e]->() WHERE id(e) = $id SET e.`a``b` = $value RETURN $id AS id LIMIT 1"
+    );
+    assert_eq!(plan[2].params["value"], Value::Integer(12));
+    assert_eq!(Some(plan[2].bindings["id"]), plan[1].creates);
+    for (i, action, id) in [
+        (3, "REMOVE e.`a``b`", 17),
+        (4, "SET e:`With space`", 17),
+        (5, "REMOVE e:`With space`", 17),
+        (6, "DELETE e", 72),
+        (7, "DETACH DELETE e", 17),
+    ] {
+        let pattern = if i == 6 { "()-[e]->()" } else { "(e)" };
+        assert_eq!(
+            plan[i].statement,
+            format!("MATCH {pattern} WHERE id(e) = $id {action} RETURN $id AS id LIMIT 1")
+        );
+        assert_eq!(
+            plan[i].params,
+            Params::from([("id".into(), Value::Integer(id))])
+        );
+    }
+    assert_eq!(
+        plan[8].statement,
+        "MATCH (e) WHERE id(e) = $id DELETE e RETURN $id AS id LIMIT 1"
+    );
+    assert_eq!(Some(plan[8].bindings["id"]), plan[0].creates);
+    assert!(stage.checkpoint_by_default());
+}
+
+#[test]
+fn merging_and_removing_edits_are_reversible_and_groups_are_independent() {
+    let mut stage = Stage::new();
+    let node = Target::Node(ElementId::Stored(3));
+    let edit = |n| set(node, "rank", Value::Integer(n));
+    stage.push(edit(1));
+    stage.push(edit(2));
+    assert_eq!(stage.len(), 1);
+    assert_eq!(stage.changes().next(), Some(&edit(2)));
+    assert!(stage.undo());
+    assert_eq!(stage.changes().next(), Some(&edit(1)));
+    assert!(stage.redo());
+    let group = stage.push_group([edit(3), edit(4)]).unwrap();
+    stage.push(edit(5));
+    assert_eq!(stage.len(), 4);
+    assert_eq!(stage.group(1), Some(group));
+    assert!(stage.remove_group(group));
+    assert_eq!(stage.len(), 2);
+    assert!(stage.undo());
+    assert!(stage.can_redo());
+    assert!(stage.remove(0));
+    assert!(!stage.can_redo());
+    assert_eq!(stage.changes().next(), Some(&edit(3)));
+    stage.clear();
+    assert!(stage.is_empty());
+    assert!(!stage.can_undo());
+    assert!(!stage.can_redo());
+}
+
+fn open() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stage.rl");
+    drop(Session::create_writer(&RelateEngine, &path, true).unwrap());
+    let reader = Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap();
+    (dir, reader.enter_edit().unwrap())
+}
+
+fn read(editor: &Session, statement: &str) -> Vec<Vec<Value>> {
+    editor
+        .run(statement, Params::new(), RunOptions::background())
+        .wait()
+        .unwrap()
+        .rows
+}
+
+fn node(stage: &mut Stage) -> ElementId {
+    stage.create_node(vec!["Person".into()], Map::new())
+}
+
+#[test]
+fn one_transaction_connects_new_nodes_and_changes_new_elements_by_id() {
+    let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let a = node(&mut stage);
+    let b = node(&mut stage);
+    let r = stage.create_relationship(a, b, "KNOWS".into(), Map::new());
+    stage.push(set(Target::Relationship(r), "since", date()));
+    stage.push(set(Target::Node(a), "name", Value::String("Ada".into())));
+    stage.push(Change::AddLabel {
+        id: a,
+        label: "Author".into(),
+    });
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        [[Value::Integer(0)]]
+    );
+    let result = stage
+        .commit(&editor, false, RunOptions::default())
+        .wait()
+        .unwrap();
+    assert_eq!(result.len(), 6);
+    assert_ne!(result[0].id, result[1].id);
+    assert_eq!(result[0].id, result[4].id);
+    assert_eq!(result[2].id, result[3].id);
+    assert_eq!(
+        read(
+            &editor,
+            "MATCH (a:Author)-[r:KNOWS]->(b:Person) RETURN a.name, r.since LIMIT 1"
+        ),
+        [[Value::String("Ada".into()), date()]]
+    );
+    let a = ElementId::Stored(result[0].id);
+    stage.clear();
+    stage.push(Change::RemoveProperty {
+        target: Target::Node(a),
+        key: "name".into(),
+    });
+    stage.push(Change::RemoveLabel {
+        id: a,
+        label: "Author".into(),
+    });
+    stage.push(Change::DeleteRelationship {
+        id: ElementId::Stored(result[2].id),
+    });
+    stage.push(Change::DeleteNode {
+        id: a,
+        detach: false,
+    });
+    let before = RelateEngine.checkpoint(&editor.store().location).unwrap();
+    stage
+        .commit(&editor, true, RunOptions::default())
+        .wait()
+        .unwrap();
+    assert!(RelateEngine.checkpoint(&editor.store().location).unwrap() > before);
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        [[Value::Integer(1)]]
+    );
+}
+
+#[test]
+fn a_failure_marks_the_change_and_rolls_back_everything() {
+    let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let a = node(&mut stage);
+    let b = node(&mut stage);
+    stage.create_relationship(a, b, "KNOWS".into(), Map::new());
+    stage.push(Change::DeleteNode {
+        id: a,
+        detach: false,
+    });
+    let failure = stage
+        .commit(&editor, false, RunOptions::default())
+        .wait()
+        .unwrap_err();
+    assert_eq!(failure.index, Some(3), "{failure}");
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        [[Value::Integer(0)]]
+    );
+    assert!(stage.undo());
+    stage.push(Change::DeleteNode {
+        id: a,
+        detach: true,
+    });
+    stage
+        .commit(&editor, true, RunOptions::default())
+        .wait()
+        .unwrap();
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        [[Value::Integer(1)]]
+    );
+}
+
+#[test]
+fn missing_targets_and_invalid_temporary_references_never_partially_commit() {
+    let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let a = node(&mut stage);
+    stage.push(Change::DeleteNode {
+        id: ElementId::Stored(9000),
+        detach: true,
+    });
+    assert_eq!(
+        stage
+            .commit(&editor, false, RunOptions::default())
+            .wait()
+            .unwrap_err()
+            .index,
+        Some(1)
+    );
+    assert!(stage.undo());
+    stage.push(Change::DeleteRelationship { id: a });
+    assert_eq!(
+        stage
+            .commit(&editor, false, RunOptions::default())
+            .wait()
+            .unwrap_err()
+            .index,
+        Some(1)
+    );
+    assert!(stage.undo());
+    stage.push(set(Target::Node(a), "name", Value::String("Ada".into())));
+    assert!(stage.remove(0));
+    assert_eq!(
+        stage
+            .commit(&editor, false, RunOptions::default())
+            .wait()
+            .unwrap_err()
+            .index,
+        Some(0)
+    );
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        [[Value::Integer(0)]]
+    );
+    let reader = editor.leave_edit().unwrap();
+    stage.clear();
+    node(&mut stage);
+    assert!(
+        stage
+            .commit(&reader, false, RunOptions::default())
+            .wait()
+            .is_err()
+    );
+}
+
+#[test]
+fn field_revert_preserves_other_changes_and_undo_restores_their_order() {
+    let mut stage = Stage::new();
+    let id = ElementId::Stored(2);
+    let target = Target::Node(id);
+    stage.push(set(target, "name", Value::String("Ada".into())));
+    stage.push(set(target, "birthday", date()));
+    stage.push(Change::AddLabel {
+        id,
+        label: "Person".into(),
+    });
+    stage.push(Change::RemoveProperty {
+        target,
+        key: "name".into(),
+    });
+    let plan = stage.compile();
+    assert!(stage.revert_property(target, "name"));
+    assert!(!stage.revert_property(target, "name"));
+    assert_eq!(stage.compile(), plan[1..3]);
+    assert!(stage.revert_label(id, "Person"));
+    assert_eq!(stage.compile(), plan[1..2]);
+    assert!(stage.undo() && stage.undo());
+    assert_eq!(stage.compile(), plan);
+    assert!(stage.redo() && stage.redo());
+    assert_eq!(stage.compile(), plan[1..2]);
+}

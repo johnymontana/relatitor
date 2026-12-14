@@ -111,6 +111,13 @@ pub trait Engine: Send + Sync {
     }
 }
 
+/// A private connection during a reviewed batch. Dropping without a
+/// successful commit rolls back, including a failure between statements.
+pub trait WriteTransaction {
+    fn run(&mut self, statement: &str, params: &Params) -> Result<ResultSet, SessionError>;
+    fn commit(self: Box<Self>) -> Result<(), SessionError>;
+}
+
 /// One open store. A session calls it from one thread at a time.
 pub trait EngineSession: Send {
     /// The limits resolved at the last open, if this engine can report them.
@@ -156,6 +163,19 @@ pub trait EngineSession: Send {
         params: &Params,
         namespace: Namespace,
     ) -> Result<Explained, SessionError>;
+
+    /// Start a transaction for a staged commit. Later statements can use
+    /// the ids returned by earlier ones. Only a writer can start one.
+    fn begin_write(
+        &mut self,
+        _options: &RunOptions,
+        _checkpoint: bool,
+        _cancel: &CancelToken,
+    ) -> Result<Box<dyn WriteTransaction + '_>, SessionError> {
+        Err(SessionError::Unsupported {
+            message: "This session cannot commit staged changes.".into(),
+        })
+    }
 
     /// Runs `statements` in order in one explicit transaction: all of them
     /// are committed, or, when one fails, none is. Each statement carries its

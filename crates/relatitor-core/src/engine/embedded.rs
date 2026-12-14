@@ -39,7 +39,7 @@ use std::time::{Duration, SystemTime};
 use relate::{AccessMode, CloneOptions, Database, OpenMode};
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
 
-use super::{ENGINE_VERSION, Engine, EngineSession, convert};
+use super::{ENGINE_VERSION, Engine, EngineSession, WriteTransaction, convert};
 use crate::catalog::{
     ColdCatalog, ConstraintEntry, ConstraintKind, EntityKind, IndexEntry, IndexKind,
     split_manifest_property,
@@ -383,6 +383,41 @@ impl RelateSession {
     }
 }
 
+/// A dedicated transaction connection. Never lift read access on the
+/// connection shared with Query, even briefly to run an edit.
+struct Transaction {
+    conn: relate::Connection,
+    path: Option<PathBuf>,
+    cancel: relate::CancelToken,
+    committed: bool,
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.conn.rollback();
+        }
+    }
+}
+
+impl WriteTransaction for Transaction {
+    fn run(&mut self, statement: &str, params: &Params) -> Result<ResultSet, SessionError> {
+        let result = self
+            .conn
+            .query_with_params_cancellable(statement, engine_params(params)?, self.cancel.clone())
+            .map_err(|err| session_error(&err, self.path.as_deref()))?;
+        Ok(convert::result_set(&result, None))
+    }
+
+    fn commit(mut self: Box<Self>) -> Result<(), SessionError> {
+        self.conn
+            .commit()
+            .map_err(|err| session_error(&err, self.path.as_deref()))?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
 impl EngineSession for RelateSession {
     fn open_limits(&self) -> Option<OpenLimits> {
         self.handle.as_ref().map(|handle| handle.limits)
@@ -482,26 +517,25 @@ impl EngineSession for RelateSession {
         })
     }
 
-    fn run_in_transaction(
+    fn begin_write(
         &mut self,
-        statements: &[(String, Params)],
         options: &RunOptions,
-    ) -> Result<(), SessionError> {
+        checkpoint: bool,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn WriteTransaction + '_>, SessionError> {
         if self.config.kind.is_read_only() {
             return Err(SessionError::Unsupported {
                 message: "a transaction that writes needs a writer session".into(),
             });
         }
-        // Every parameter is converted before the transaction starts, so a
-        // value the engine cannot take changes nothing.
-        let converted = statements
-            .iter()
-            .map(|(statement, params)| Ok((statement.as_str(), engine_params(params)?)))
-            .collect::<Result<Vec<_>, SessionError>>()?;
         let path = self.path();
         let handle = self.handle(options.safe_mode)?;
-        // A separate connection on the same database keeps the connection
-        // shared by Query and other read views read-only, even after an error.
+        if checkpoint {
+            handle
+                .db
+                .checkpoint()
+                .map_err(|err| session_error(&err, path.as_deref()))?;
+        }
         let mut conn = handle
             .db
             .connect()
@@ -510,17 +544,27 @@ impl EngineSession for RelateSession {
         conn.set_statement_timeout(options.timeout);
         conn.begin()
             .map_err(|err| session_error(&err, path.as_deref()))?;
-        for (statement, params) in converted {
-            if let Err(err) = conn.query_with_params(statement, params) {
-                // The statement's error is the one to report; a failed
-                // rollback leaves nothing committed either.
-                let _ = conn.rollback();
-                return Err(session_error(&err, path.as_deref()));
-            }
+        let token = relate::CancelToken::new();
+        let engine_token = token.clone();
+        cancel.on_cancel(move || engine_token.cancel());
+        Ok(Box::new(Transaction {
+            conn,
+            path,
+            cancel: token,
+            committed: false,
+        }))
+    }
+
+    fn run_in_transaction(
+        &mut self,
+        statements: &[(String, Params)],
+        options: &RunOptions,
+    ) -> Result<(), SessionError> {
+        let mut transaction = self.begin_write(options, false, &CancelToken::new())?;
+        for (statement, params) in statements {
+            transaction.run(statement, params)?;
         }
-        conn.commit()
-            .map(|_| ())
-            .map_err(|err| session_error(&err, path.as_deref()))
+        transaction.commit()
     }
 
     /// An explicit transaction on the session's connection, which pins the
