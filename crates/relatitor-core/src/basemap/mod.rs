@@ -25,6 +25,7 @@ pub mod model;
 pub mod outline;
 pub mod projection;
 pub mod rbt;
+pub mod regions;
 pub mod scale;
 pub mod simplify;
 pub mod tiers;

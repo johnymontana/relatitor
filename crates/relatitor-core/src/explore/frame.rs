@@ -23,7 +23,9 @@ use super::dates::{DatePath, DateRead};
 use super::filter::{
     AreaFilter, CompiledFilter, Filter, FilterError, Output, PropertyEquals, TextMatch, compile,
 };
-use super::map::{MAP_POINT_LIMIT, MapChoice, MapStatements};
+#[cfg(test)]
+use super::map::MAP_POINT_LIMIT;
+use super::map::{MapChoice, MapStatements};
 use super::state::{ProfileKey, ProfileState};
 use super::time::{self, Ask, Basis, TimeGrain, TimeProperty};
 use crate::query::param_row;
@@ -583,6 +585,7 @@ fn area_words(area: &AreaFilter) -> String {
             distance_words(*metres),
             place_words(*longitude, *latitude)
         ),
+        AreaFilter::Region { property, region } => format!("{property} in {}", region.name()),
         AreaFilter::Polygon { property, ring } => {
             format!("{property} inside a polygon of {} points", ring.len())
         }
@@ -689,7 +692,7 @@ pub fn show_cypher_for(
             super::scatter::metadata(filter, projection, colour.as_deref())
         }
         LensChoice::Map(map) => {
-            MapStatements::new(filter, &map.property, &map.weight, MAP_POINT_LIMIT)
+            MapStatements::for_lens(filter, &map.property, &map.weight, map.shade)
                 .map(|statements| statements.shown().clone())
         }
         LensChoice::Time {

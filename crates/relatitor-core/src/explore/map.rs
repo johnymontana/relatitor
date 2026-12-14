@@ -28,10 +28,12 @@ use super::filter::{CompiledFilter, Filter, FilterError, MAP_SRIDS, Output, Plac
 use super::path::PathStep;
 use super::profile::TypeProfile;
 use crate::basemap::projection::{GeoBox, LonLat};
+use crate::basemap::regions::{Index, Level, Shading, Tally};
 use crate::catalog::{Catalog, Owner, SchemaPattern, base_types};
 use crate::graph::result_view::caption_keys;
 use crate::result::{Graph, Node, ResultSet, Value, group_thousands};
 use crate::session::{Pending, RunOptions, Session};
+use std::sync::Arc;
 
 /// The most places the lens draws. Provisional: the 5,000 points of the
 /// issue's acceptance, which must pan and zoom smoothly.
@@ -68,6 +70,7 @@ impl Default for MapLensState {
 /// The Map lens's resolved point property and dot size for the shared label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapChoice {
+    pub shade: Option<Level>,
     pub property: String,
     pub weight: PlaceWeight,
 }
@@ -102,6 +105,7 @@ pub struct MapPoints {
     /// How many nodes of the label have a point the map cannot place.
     pub not_mappable: u64,
     pub polygon: Option<PolygonCounts>,
+    pub shading: Option<Arc<Shading>>,
     /// The statement the side panel shows: the places that pass the filter.
     pub statement: CompiledFilter,
 }
@@ -134,6 +138,7 @@ pub struct MapStatements {
     pub places: CompiledFilter,
     /// The places that pass the filter, when it has conditions.
     pub filtered: Option<CompiledFilter>,
+    pub regions: Option<(Level, CompiledFilter)>,
 }
 
 impl MapStatements {
@@ -163,12 +168,48 @@ impl MapStatements {
             srids,
             places,
             filtered,
+            regions: None,
         })
+    }
+
+    /// The same request drives the map and Show Cypher.
+    pub fn for_lens(
+        filter: &Filter,
+        property: &str,
+        weight: &PlaceWeight,
+        shade: Option<Level>,
+    ) -> Result<Self, FilterError> {
+        let mut statements = Self::new(filter, property, weight, MAP_POINT_LIMIT)?;
+        if let Some(level) = shade {
+            statements.shade(filter, property, level)?;
+        }
+        Ok(statements)
+    }
+
+    pub fn shade(
+        &mut self,
+        filter: &Filter,
+        property: &str,
+        level: Level,
+    ) -> Result<(), FilterError> {
+        let query = compile(
+            filter,
+            &Output::RegionPoints {
+                property: property.into(),
+                limit: REGION_PAGE,
+            },
+        )?;
+        self.regions = Some((level, query));
+        Ok(())
     }
 
     /// The statement the side panel shows.
     pub fn shown(&self) -> &CompiledFilter {
-        self.filtered.as_ref().unwrap_or(&self.places)
+        self.regions
+            .as_ref()
+            .map(|(_, q)| q)
+            .or(self.filtered.as_ref())
+            .unwrap_or(&self.places)
     }
 }
 
@@ -179,6 +220,19 @@ pub fn load_points(
     session: &Session,
     statements: MapStatements,
     options: RunOptions,
+) -> Pending<MapPoints> {
+    load_with_regions(session, statements, options, |_| None)
+}
+
+const REGION_PAGE: usize = 2048;
+
+/// The app supplies its shared tier C index. Reading and preparing the
+/// shading both run off the UI thread. No cap on candidate points.
+pub fn load_with_regions(
+    session: &Session,
+    statements: MapStatements,
+    options: RunOptions,
+    index: fn(Level) -> Option<Arc<Index>>,
 ) -> Pending<MapPoints> {
     let options = options.as_background();
     session.submit(move |engine, cancel| {
@@ -208,7 +262,35 @@ pub fn load_points(
             }
         }
         runner.check()?;
+        let shading = if let Some((level, query)) = &statements.regions {
+            let outlines =
+                index(*level).ok_or_else(|| crate::session::SessionError::Unsupported {
+                    message: "No outlines are available at this level.".into(),
+                })?;
+            let mut tally = Tally::new(outlines);
+            let (statement, mut params) = runner.resolve_boundary(query)?;
+            loop {
+                params.insert("skip".into(), Value::Integer(tally.total as i64));
+                let page = runner.run(statement, params.clone())?;
+                for row in &page.rows {
+                    runner.check()?;
+                    let [Value::Integer(_), Value::Point(point)] = row.as_slice() else {
+                        return Err(crate::session::SessionError::Engine {
+                            message: "Expected geographic coordinates for shading.".into(),
+                        });
+                    };
+                    tally.add(LonLat::new(point.x, point.y));
+                }
+                if page.rows.len() < REGION_PAGE {
+                    break;
+                }
+            }
+            Some(Arc::new(tally.finish()))
+        } else {
+            None
+        };
         Ok(MapPoints {
+            shading,
             places,
             mappable_total,
             not_mappable,

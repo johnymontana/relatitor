@@ -551,6 +551,7 @@ fn show_cypher_on_map_is_the_side_panels_places_statement() {
         PlaceWeight::Property("population".into()),
     ] {
         let choice = LensChoice::Map(MapChoice {
+            shade: None,
             property: "location".into(),
             weight: weight.clone(),
         });
@@ -567,6 +568,24 @@ fn show_cypher_on_map_is_the_side_panels_places_statement() {
             );
         }
     }
+}
+
+#[test]
+fn show_cypher_with_shading_reads_the_first_page_of_coordinates() {
+    let filter = Filter::label("City");
+    let level = crate::basemap::regions::Level::State;
+    let choice = LensChoice::Map(MapChoice {
+        property: "location".into(),
+        weight: PlaceWeight::Degree,
+        shade: Some(level),
+    });
+    let mut expected =
+        MapStatements::new(&filter, "location", &PlaceWeight::Degree, MAP_POINT_LIMIT).unwrap();
+    expected.shade(&filter, "location", level).unwrap();
+    let shown = show_cypher_for(&frame_on(Lens::Map, filter), &choice)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown, expected.regions.unwrap().1);
 }
 
 #[test]
@@ -595,6 +614,7 @@ fn show_cypher_for_any_choice_is_none_until_a_label_is_chosen() {
         LensChoice::Nodes,
         time_choice(TimeGrain::Day, Some(2024)),
         LensChoice::Map(MapChoice {
+            shade: None,
             property: "location".into(),
             weight: PlaceWeight::Degree,
         }),

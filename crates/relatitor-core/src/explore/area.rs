@@ -265,6 +265,7 @@ pub fn shape_of(area: &AreaFilter) -> Option<Shape> {
             centre: LonLat::new(*longitude, *latitude),
             metres: *metres,
         }),
+        AreaFilter::Region { .. } => None,
         AreaFilter::Polygon { ring, .. } => Some(Shape::Polygon(
             ring.iter()
                 .map(|&(lon, lat)| LonLat::new(lon, lat))
@@ -278,6 +279,7 @@ pub fn area_property(area: &AreaFilter) -> &str {
     match area {
         AreaFilter::Box { property, .. }
         | AreaFilter::Radius { property, .. }
+        | AreaFilter::Region { property, .. }
         | AreaFilter::Polygon { property, .. } => property,
     }
 }
@@ -288,6 +290,9 @@ pub fn engine_words(area: &AreaFilter) -> &'static str {
     match area {
         AreaFilter::Box { .. } => "The search ran in the engine (point.withinBBox).",
         AreaFilter::Radius { .. } => "The search ran in the engine (point.distance).",
+        AreaFilter::Region { .. } => {
+            "Relate returned WGS-84 points. The app tested region outlines and assigned near misses within 5 km."
+        }
         AreaFilter::Polygon { .. } => {
             "Relate returned points in the bounding box (point.withinBBox). The app tested each point against the polygon."
         }

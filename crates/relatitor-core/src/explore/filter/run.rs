@@ -28,8 +28,15 @@ impl CompiledFilter {
 
 impl Runner<'_> {
     pub(crate) fn filtered(&mut self, query: &CompiledFilter) -> Result<ResultSet, SessionError> {
+        let (output, params) = self.resolve_boundary(query)?;
+        self.run(output, params)
+    }
+    pub(crate) fn resolve_boundary<'q>(
+        &mut self,
+        query: &'q CompiledFilter,
+    ) -> Result<(&'q str, super::Params), SessionError> {
         let Some(SecondStep::PointInPolygon { output, params, .. }) = &query.second_step else {
-            return self.run(&query.statement, query.params.clone());
+            return Ok((&query.statement, query.params.clone()));
         };
         let selected = self.polygon_ids(query)?;
         let mut params = params.clone();
@@ -37,7 +44,7 @@ impl Runner<'_> {
             "polygonIds".into(),
             Value::List(selected.ids.into_iter().map(Value::Integer).collect()),
         );
-        self.run(output, params)
+        Ok((output, params))
     }
 
     pub(crate) fn polygon_ids(&mut self, query: &CompiledFilter) -> Result<Matches, SessionError> {

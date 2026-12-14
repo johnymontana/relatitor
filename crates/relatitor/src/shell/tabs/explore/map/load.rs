@@ -4,9 +4,10 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use gpui::Context;
+use relatitor_core::basemap::regions::Level;
 use relatitor_core::explore::filter::{Filter, PlaceWeight};
 use relatitor_core::explore::frame::filter_error_words;
-use relatitor_core::explore::map::{MAP_POINT_LIMIT, MapStatements, fit_box, load_points};
+use relatitor_core::explore::map::{MapStatements, fit_box, load_with_regions};
 use relatitor_core::session::RunOptions;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
@@ -88,8 +89,9 @@ fn request(
     property: &str,
     weight: &PlaceWeight,
     snapshot: SystemTime,
+    shade: Option<Level>,
 ) -> Result<Request, String> {
-    MapStatements::new(filter, property, weight, MAP_POINT_LIMIT)
+    MapStatements::for_lens(filter, property, weight, shade)
         .map(|statements| (statements, snapshot))
         .map_err(|err| filter_error_words(&err))
 }
@@ -113,6 +115,7 @@ pub(super) fn start(
         property,
         &lens.state.weight,
         session.snapshot_time(),
+        lens.shade,
     );
     if lens.load.settled_for(&wanted) {
         return;
@@ -133,7 +136,14 @@ pub(super) fn start(
     let previous = lens.load.previous_for(&request);
     let options = RunOptions::for_profile(&defaults);
     let started = lens.runner.update(cx, |r, cx| {
-        r.start(cx, || load_points(session, request.0.clone(), options))
+        r.start(cx, || {
+            load_with_regions(
+                session,
+                request.0.clone(),
+                options,
+                crate::ui::map::tiers::regions,
+            )
+        })
     });
     // Cancellation is cooperative. While an obsolete read finishes, keep
     // compatible dots but discard ownership of that read's completion.
@@ -151,7 +161,13 @@ fn current(shell: &Shell, id: DatabaseId) -> Option<Result<Request, String>> {
     let (filter, property) = target(shell, id)?;
     let snapshot = shell.route.workspace().get(id)?.session()?.snapshot_time();
     let weight = &shell.explore.get(id)?.map.state.weight;
-    Some(request(&filter, &property, weight, snapshot))
+    Some(request(
+        &filter,
+        &property,
+        weight,
+        snapshot,
+        shell.explore.get(id)?.map.shade,
+    ))
 }
 
 pub(super) fn settled(shell: &Shell, id: DatabaseId) -> bool {

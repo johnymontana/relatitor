@@ -105,6 +105,49 @@ pub fn side_panel(
         _ => "Top places".to_owned(),
     };
     panel = panel
+        .when_some(points.shading.as_ref(), |d, shading| {
+            let bands = relatitor_core::basemap::regions::BANDS;
+            let colours = crate::ui::map::basemap::amounts(theme);
+            d.child(SectionCaption::new(format!(
+                "{} · points",
+                shading.level().name()
+            )))
+            .child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "explore-map-bands".into())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(bands.into_iter().zip(colours).enumerate().map(
+                        |(i, (label, fill))| {
+                            div()
+                                .debug_selector(move || format!("explore-map-band-{i}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child(div().size(px(12.)).rounded(px(2.)).bg(fill))
+                                .child(label)
+                        },
+                    )),
+            )
+            .child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "explore-map-near".into())
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "{} assigned to the nearest outline within 5 km · {} unassigned",
+                        shading.near, shading.unassigned
+                    )),
+            )
+            .child(
+                SMALL
+                    .apply(div())
+                    .child("Click a region to filter all lenses."),
+            )
+        })
         .child(
             SectionCaption::new("Statement").end(
                 div().debug_selector(|| "explore-map-copy".into()).child(
@@ -134,14 +177,17 @@ pub fn side_panel(
         )
         .children(area.map(|area| {
             let n = in_area(&points.places);
-            let count = if let Some(counts) = points.polygon {
-                format!(
-                    "{} in the bounding box · {} inside the polygon",
-                    counts.candidates, counts.inside
-                )
-            } else {
-                format!("{} in the area", place_count_words(n))
-            };
+            let count =
+                if let (AreaFilter::Region { region, .. }, Some(counts)) = (area, points.polygon) {
+                    format!("{} points in {}", counts.inside, region.name())
+                } else if let Some(counts) = points.polygon {
+                    format!(
+                        "{} in the bounding box · {} inside the polygon",
+                        counts.candidates, counts.inside
+                    )
+                } else {
+                    format!("{} in the area", place_count_words(n))
+                };
             let ms = took.as_millis();
             div()
                 .debug_selector(|| "explore-map-area".into())
@@ -166,13 +212,15 @@ pub fn side_panel(
                         .child(SMALL.apply(div()).child(engine_words(area))),
                 )
         }))
-        .child(
-            SMALL
-                .apply(div())
-                .debug_selector(|| "explore-map-in-view".into())
-                .text_color(theme.text)
-                .child(in_view_words(in_view, area.is_some())),
-        )
+        .when(points.shading.is_none(), |d| {
+            d.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "explore-map-in-view".into())
+                    .text_color(theme.text)
+                    .child(in_view_words(in_view, area.is_some())),
+            )
+        })
         .child(SectionCaption::new(top_heading))
         .child(
             div()

@@ -404,7 +404,7 @@ fn compiled_view(
         .gap(px(8.))
         .child(SectionCaption::new("Statement"))
         .when(compiled.second_step.is_some(),|d|d.child(SMALL.apply(div()).text_color(theme.muted)
-            .child("This query returns one page of bounding-box candidates. Explore checks the polygon in the app before paging, ranking or counting.")))
+            .child("This query returns one page of candidates. Explore checks the outline in the app before paging, ranking or counting.")))
         .child(
             MONO.apply(div())
                 .debug_selector(|| "explore-cypher-statement".into())

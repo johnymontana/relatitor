@@ -192,12 +192,12 @@ fn dot_position(
 #[test]
 fn the_words_of_the_bar_and_panel() {
     assert_eq!(
-        basemap_words(4.25, false),
-        "Zoom 4.2 · Shading later · Lines off"
+        basemap_words(4.25, false, None),
+        "Zoom 4.2 · Shading off · Lines off"
     );
     assert_eq!(
-        basemap_words(6., true),
-        "Zoom 6.0 · Shading later · Lines on"
+        basemap_words(6., true, None),
+        "Zoom 6.0 · Shading off · Lines on"
     );
     assert_eq!(in_view_words(1, false), "1 place in view");
     assert_eq!(in_view_words(1_200, false), "1,200 places in view");
@@ -213,6 +213,7 @@ fn the_words_of_the_bar_and_panel() {
         mappable_total: total,
         not_mappable: 0,
         polygon: None,
+        shading: None,
         statement: relatitor_core::explore::filter::compile(
             &relatitor_core::explore::filter::Filter::label("City"),
             &relatitor_core::explore::filter::Output::Nodes { limit: 1 },
@@ -521,6 +522,10 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     // Draw from the north-west corner to the south-east corner.
     let nw = map_point(&shell, id, LonLat::new(-30., 70.), cx);
     let se = map_point(&shell, id, LonLat::new(40., 30.), cx);
+    let map_bounds = shell.read_with(cx, |s, cx| {
+        s.map_view(id).unwrap().read(cx).bounds().unwrap()
+    });
+    assert!(map_bounds.contains(&nw), "{nw:?} outside {map_bounds:?}");
     drag(nw, se, cx);
     let Some(AreaFilter::Box {
         property,
@@ -966,6 +971,10 @@ fn polygon_closes_with_enter_or_double_click_and_rejects_crossings(cx: &mut Test
         let a = map_point(&shell, id, LonLat::new(-30., -5.), cx);
         let b = map_point(&shell, id, LonLat::new(40., -5.), cx);
         let c = map_point(&shell, id, LonLat::new(5., 70.), cx);
+        let map_bounds = shell.read_with(cx, |s, cx| {
+            s.map_view(id).unwrap().read(cx).bounds().unwrap()
+        });
+        assert!(map_bounds.contains(&c), "{c:?} outside {map_bounds:?}");
         for point in [a, b, c] {
             cx.simulate_click(point, Modifiers::none());
             cx.run_until_parked();
@@ -1033,5 +1042,107 @@ fn polygon_closes_with_enter_or_double_click_and_rejects_crossings(cx: &mut Test
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!drawn("map-polygon-error", cx));
+    }
+}
+
+#[gpui::test]
+fn country_and_state_shading_in_both_themes(cx: &mut TestAppContext) {
+    use crate::theme::ActiveTheme;
+    use relatitor_core::basemap::{projection::LonLat, regions::Level};
+    use relatitor_core::explore::filter::AreaFilter;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = copy_of("typed") else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let id = open_map(&shell, &path, cx);
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let pos = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(pos, Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("explore-map-shade", cx);
+        settle(&shell, cx, "country shading", |s, _| s.map_settled(id));
+        let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+        shell.read_with(cx, |s, cx| {
+            let map = map.read(cx);
+            assert!(
+                !map.overlays()
+                    .iter()
+                    .any(|l| matches!(l.shape, OverlayShape::Dots(_)))
+            );
+            let shade = s
+                .explore
+                .get(id)
+                .unwrap()
+                .map
+                .points()
+                .unwrap()
+                .shading
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                (shade.level(), shade.total, shade.unassigned),
+                (Level::Country, 8, 0)
+            );
+            let theme = cx.theme();
+            assert_eq!(
+                crate::ui::map::basemap::amounts(theme),
+                [theme.h0, theme.h1, theme.h2, theme.h3, theme.h4]
+            );
+            assert!(!shade.frame(map.viewport())[1].is_empty());
+        });
+        for selector in [
+            "explore-map-band-0",
+            "explore-map-band-1",
+            "explore-map-band-2",
+            "explore-map-band-3",
+            "explore-map-band-4",
+        ] {
+            assert!(drawn(selector, cx), "{selector}");
+        }
+        assert!(drawn("explore-map-near", cx));
+        assert!(!drawn("explore-map-legend", cx));
+        let p = map_point(&shell, id, LonLat::new(37., 0.), cx);
+        cx.simulate_mouse_move(p, None, Modifiers::none());
+        cx.run_until_parked();
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(drawn("explore-map-region-tooltip", cx));
+        cx.simulate_click(p, Modifiers::none());
+        cx.run_until_parked();
+        settle(&shell, cx, "the Kenya filter", |s, _| s.map_settled(id));
+        let Some(AreaFilter::Region { region, .. }) = frame_area(&shell, id, cx) else {
+            panic!("region click did not set an area")
+        };
+        assert_eq!(region.name(), "Kenya");
+        assert_eq!(in_filter_names(&shell, id, cx), ["Nairobi"]);
+        shell.update(cx, |s, cx| s.clear_map_area(id, cx));
+        cx.run_until_parked();
+        click("explore-map-shade-level", cx);
+        settle(&shell, cx, "state shading", |s, _| s.map_settled(id));
+        shell.read_with(cx, |s, _| {
+            let shade = s
+                .explore
+                .get(id)
+                .unwrap()
+                .map
+                .points()
+                .unwrap()
+                .shading
+                .as_ref()
+                .unwrap();
+            assert_eq!(shade.level(), Level::State);
+        });
+        click("explore-map-shade", cx);
+        settle(&shell, cx, "dots", |s, _| s.map_settled(id));
+        assert!(drawn("explore-map-legend", cx));
+        assert!(map.read_with(cx, |m, _| {
+            m.overlays()
+                .iter()
+                .any(|l| matches!(l.shape, OverlayShape::Dots(_)))
+        }));
     }
 }

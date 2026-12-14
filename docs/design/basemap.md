@@ -142,12 +142,11 @@ After simplification, mapshaper reported 463 unrepaired intersections in A and 9
 
 Each polygon layer in [the manifest](../../assets/basemap/manifest.json) lists every intersection by kind and longitude, latitude. Mapshaper checks each shared arc once per layer. A self-crossing means both segments belong to at least one common ring. A touch means a vertex lies on another segment’s interior. Ordinary shared endpoints do not count. Two pairs of segments can meet at the same location, as at the Québec and Newfoundland and Labrador border in A. The build stops if a layer exceeds its limit in `scripts/basemap/manifest.mjs`.
 
-For country and state shading (ADR-0024), a self-crossing can put a point inside a small loop whose classification depends on the fill rule. Crossings between rings can make the same point fall in overlapping parts, as off Colombia and northern Canada in A. A touch requires a consistent rule for points on a boundary. The lake and county layers do not determine country or state membership. Lake crossings can affect the water fill. The counts describe the geometry, and region shading has yet to ship. The build reports the intersections without changing the shared borders.
+For country and state shading (ADR-0024), a self-crossing can put a point inside a small loop whose classification depends on the fill rule. Crossings between rings can make the same point fall in overlapping parts, as off Colombia and northern Canada in A. A touch requires a consistent rule for points on a boundary. The lake and county layers do not determine country or state membership. Lake crossings can affect the water fill. Region shading uses even-odd parity for rings and file order for shared edges and overlaps. The build reports the intersections without changing the shared borders.
 
 ## Not yet done
 
 - Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
-- A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
 
 ## Drawing
@@ -170,5 +169,6 @@ For country and state shading (ADR-0024), a self-crossing can put a point inside
 
 - **Dots.** One per place, sized by count. Faded outside a search area.
 - **Search.** Box becomes `point.withinBBox`. Circle becomes `point.distance`. Polygon sends its bounding box to the engine and tests the returned points in the app.
-- **Shading.** Counts points inside each country or state in the app and fills with the amounts scale in fixed bands. Dots hide.
+- **Shading (#96).** Dots hide. The map counts filtered points against tier C countries or states and provinces at every zoom, including points beyond the dot cap. This keeps membership stable as the basemap changes detail. Empty land uses h0. The four positive bands use h1 through h4 for 1–4, 5–19, 20–99 and 100 or more points. The legend uses the same scale.
+- **Coasts and borders.** Tier C outlines determine membership first. For a point outside every outline the map checks the nearest segment within 5 km, a provisional cutoff. It estimates the nearest position on the local tangent plane and checks the distance on the sphere. The map reports how many of these near misses were included and how many points remain unassigned. Exact ties go to the first outline in the file. A click filters with the same rule. If a live writer changes data between pages, totals can change during the read.
 - **Lines.** One curved line per pair of places joined by a path the user picks. Every line bends the same way, so direction reads without arrowheads. Built (issue #51): each line is a quadratic curve whose control point is a fifth of the chord away from its middle, to the right of the way from start to end; width follows the pair's path count on a square-root scale from 1 to 6 px; lines are drawn under the dots and labels may sit over them.

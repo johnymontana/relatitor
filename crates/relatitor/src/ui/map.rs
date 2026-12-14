@@ -92,6 +92,7 @@ pub const CONTEXT: &str = "MapView";
 
 /// The id of the search area's own layer.
 pub const AREA_LAYER: &str = "search-area";
+pub const REGION_LAYER: &str = "regions";
 
 actions!(
     map,
@@ -160,6 +161,7 @@ pub struct MapView {
     /// What the Fit button shows; the overlays' box, or the world, if unset.
     fit_box: Option<GeoBox>,
     overlays: Rc<Vec<OverlayLayer>>,
+    shading: Option<std::sync::Arc<relatitor_core::basemap::regions::Shading>>,
     /// The basemap's geometry and what is being built.
     basemap: BasemapState,
     scale_units: ScaleUnits,
@@ -210,6 +212,7 @@ impl MapView {
             pending_fit: None,
             fit_box: None,
             overlays: Rc::new(Vec::new()),
+            shading: None,
             basemap: BasemapState::default(),
             scale_units: units::system_scale_units(),
             drag: None,
@@ -247,6 +250,19 @@ impl MapView {
 
     /// Replaces the data layers. They draw in order, above the backdrop.
     pub fn set_overlays(&mut self, overlays: Vec<OverlayLayer>, cx: &mut Context<Self>) {
+        self.set_layers(overlays, None, cx);
+    }
+
+    pub fn set_layers(
+        &mut self,
+        overlays: Vec<OverlayLayer>,
+        shading: Option<std::sync::Arc<relatitor_core::basemap::regions::Shading>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shading.is_some() || shading.is_some() {
+            self.hovered = None;
+        }
+        self.shading = shading;
         self.overlays = Rc::new(overlays);
         cx.notify();
     }
@@ -561,7 +577,16 @@ impl MapView {
         let arcs = arcs_on_screen(&self.overlays, &self.viewport);
         let curves: Vec<(Vec<(f64, f64)>, f32)> =
             arcs.iter().map(|(_, _, p, w)| (p.clone(), *w)).collect();
-        let found = line_hit(&curves, (at.x, at.y))?;
+        let Some(found) = line_hit(&curves, (at.x, at.y)) else {
+            if self.tool != MapTool::Select {
+                return None;
+            }
+            let id = self
+                .shading
+                .as_ref()?
+                .hit(self.viewport.screen_to_lonlat(at))?;
+            return Some(((REGION_LAYER.into(), id), at));
+        };
         let (layer, arc, points, _) = &arcs[found];
         let (x, y) = points[points.len() / 2];
         // A clipped curve may have its midpoint outside the viewport.
@@ -787,6 +812,7 @@ impl Render for MapView {
         let theme = cx.theme().clone();
         let entity: Entity<MapView> = cx.entity();
         let overlays = self.overlays.clone();
+        let shading = self.shading.clone();
         let area = if self.vertices.is_empty() {
             self.area.clone()
         } else {
@@ -824,7 +850,14 @@ impl Render for MapView {
                     paint_ground(&viewport, bounds, &theme, window);
                     let labels = geometry.as_deref().map(|geometry| {
                         let frame = frame(geometry, &viewport);
-                        basemap::paint_layers(&frame, bounds, &theme, window);
+                        basemap::paint_layers(
+                            &frame,
+                            bounds,
+                            &theme,
+                            window,
+                            shading.as_deref(),
+                            &viewport,
+                        );
                         let occupied = occupied_rects(&overlays, &viewport);
                         basemap::paint_labels(
                             &frame, &occupied, &widths, bounds, &theme, window, cx,
