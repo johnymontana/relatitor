@@ -1,6 +1,7 @@
 //! Fleet home (#77). The GPUI thread handles interaction and the current
 //! snapshot. A single background watcher owns discovery while Fleet is visible.
 
+mod compare;
 mod table;
 mod view;
 
@@ -40,7 +41,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "fleet.compare",
         "Compare selected databases",
         Fleet,
-        AppOnly,
+        MapsTo::Relate("db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH"),
     ))?;
     r.register(ActionEntry::new::<QueryAcross>(
         "fleet.query_across",
@@ -90,6 +91,11 @@ enum Destination {
     QueryAcross,
 }
 
+enum Tool {
+    Compare(compare::CompareTab),
+    QueryAcross(Vec<Row>),
+}
+
 pub struct Fleet {
     table: Table,
     list: VirtualListState,
@@ -106,7 +112,7 @@ pub struct Fleet {
     notice: Option<String>,
     /// A frozen target list for the chosen tool (#79, #81). Discovery
     /// refreshes must never add databases to an action in progress.
-    tool: Option<(Destination, Vec<Row>)>,
+    tool: Option<Tool>,
 }
 
 impl Fleet {
@@ -171,14 +177,23 @@ impl Fleet {
 
     fn choose(&mut self, destination: Destination, cx: &mut Context<Shell>) {
         let targets = self.table.targets();
-        self.notice = if destination == Destination::Compare && !(2..=8).contains(&targets.len()) {
-            Some("Check two to eight databases to compare.".into())
-        } else if targets.is_empty() {
-            Some("Check the databases to query.".into())
-        } else {
-            self.tool = Some((destination, targets));
-            None
+        let selected = match destination {
+            Destination::Compare => {
+                compare::CompareTab::new(&targets, self.sources.settings_path.as_deref(), cx)
+                    .map(Tool::Compare)
+            }
+            Destination::QueryAcross if targets.is_empty() => {
+                Err("Check the databases to query.".into())
+            }
+            Destination::QueryAcross => Ok(Tool::QueryAcross(targets)),
         };
+        match selected {
+            Ok(tool) => {
+                self.tool = Some(tool);
+                self.notice = None;
+            }
+            Err(e) => self.notice = Some(e),
+        }
         cx.notify();
     }
 

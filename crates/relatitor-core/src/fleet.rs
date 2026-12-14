@@ -2,7 +2,9 @@
 //! The scan itself reads file metadata, checkpoint metadata and writer state.
 //! The caller can take a one-time snapshot or watch the same sources.
 
+pub mod compare;
 mod discover;
+mod read;
 pub mod table;
 mod watch;
 mod writers;

@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::catalog::{CatalogState, format_size};
 use relatitor_core::fleet::{Row, Status, table::Column};
 
-use super::{Destination, Shell, recent_name, table};
+use super::{Destination, Shell, Tool, recent_name, table};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, SMALL};
@@ -60,8 +60,11 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .icon(Icon::Database)
                 .on_click(cx.listener(|shell, _, _, cx| shell.open_dialog(cx))),
         );
-    let content = if let Some((destination, targets)) = &fleet.tool {
-        targets_view(*destination, targets, cx)
+    let content = if let Some(tool) = &fleet.tool {
+        match tool {
+            Tool::Compare(tab) => tab.render(cx),
+            Tool::QueryAcross(targets) => targets_view(targets, cx),
+        }
     } else {
         let grid = div()
             .flex()
@@ -559,11 +562,8 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
         .into_any_element()
 }
 
-fn targets_view(destination: Destination, targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
-    let title = match destination {
-        Destination::Compare => "Compare",
-        Destination::QueryAcross => "Query across",
-    };
+fn targets_view(targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
+    let title = "Query across";
     div()
         .id("fleet-targets")
         .debug_selector(|| "fleet-targets".into())

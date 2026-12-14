@@ -60,7 +60,26 @@ pub(crate) fn load_with(
             on_step: &on_step,
             step: 0,
         };
-        load_on(&mut runner)
+        load_on(&mut runner, None)
+    })
+}
+
+/// Unlike a property inferred from data, a declared constraint type exists
+/// even when the store is empty. Compare retains it from the same result.
+pub(crate) type ComparedCatalog = (Catalog, BTreeMap<String, String>);
+
+pub(crate) fn load_for_comparison(session: &Session) -> Pending<ComparedCatalog> {
+    session.submit(|engine, cancel| {
+        let mut runner = Runner {
+            engine,
+            options: &RunOptions::background(),
+            cancel,
+            on_step: &|_| {},
+            step: 0,
+        };
+        let mut types = BTreeMap::new();
+        let catalog = load_on(&mut runner, Some(&mut types))?;
+        Ok((catalog, types))
     })
 }
 
@@ -185,13 +204,26 @@ pub(crate) fn read_indexes(
 
 /// Every statement in turn. The catalog is built only after the last one, so
 /// an error or a cancel leaves none.
-fn load_on<F: Fn(usize)>(runner: &mut Runner<'_, F>) -> Result<Catalog, SessionError> {
+fn load_on<F: Fn(usize)>(
+    runner: &mut Runner<'_, F>,
+    types: Option<&mut BTreeMap<String, String>>,
+) -> Result<Catalog, SessionError> {
     let SchemaProperties {
         nodes: node_properties,
         relationships: relationship_properties,
     } = read_properties(|statement| runner.run(statement))?;
     let indexes = read_indexes(|statement| runner.run(statement))?;
-    let constraints = constraints(&runner.run(CONSTRAINTS)?)?;
+    let rows = runner.run(CONSTRAINTS)?;
+    let constraints = constraints(&rows)?;
+    if let Some(types) = types {
+        let name = column(&rows, CONSTRAINTS, "name")?;
+        let kind = column(&rows, CONSTRAINTS, "propertyType")?;
+        for row in &rows.rows {
+            if let (Some(name), Some(kind)) = (text(cell(row, name)), text(cell(row, kind))) {
+                types.insert(name.to_owned(), kind.to_owned());
+            }
+        }
+    }
     let nodes = runner.count(ALL_NODES)?;
     let relationships = runner.count(ALL_RELATIONSHIPS)?;
 

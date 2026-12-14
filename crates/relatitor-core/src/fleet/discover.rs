@@ -60,7 +60,7 @@ impl Discovery {
             }
         };
         if meta.is_file() {
-            if bundle(&path) {
+            if bundle(&path) && !is_settings(&path, self.excluded.as_deref()) {
                 self.paths.insert(path, Kind::Bundle);
             }
             return;
@@ -154,6 +154,12 @@ fn bundle(path: &Path) -> bool {
 
 fn regular(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+pub(super) fn is_settings(path: &Path, settings: Option<&Path>) -> bool {
+    settings.is_some_and(|settings| {
+        path == settings || same_file::is_same_file(settings, path).unwrap_or(false)
+    })
 }
 
 pub(super) fn canonical(path: &Path) -> PathBuf {

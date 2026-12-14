@@ -33,6 +33,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # (issue #278). The engine already depends on it, so it adds no crate.
 chrono-tz = "0.10"
 directories = "6"
+# Keep hard links to the settings bundle out of Fleet reads.
+same-file = "1"
 keyring = "4.2"
 log.workspace = true
 # Provider HTTPS requests run on a background thread with a bounded lifetime.
