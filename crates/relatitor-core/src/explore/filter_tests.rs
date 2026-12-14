@@ -305,7 +305,7 @@ fn a_page_orders_by_id_and_skips_with_parameters() {
 }
 
 #[test]
-fn a_polygon_pages_but_does_not_count() {
+fn a_polygon_filters_before_both_paging_and_counting() {
     let triangle = Filter {
         area: Some(AreaFilter::Polygon {
             property: "location".into(),
@@ -313,9 +313,11 @@ fn a_polygon_pages_but_does_not_count() {
         }),
         ..Filter::label("Place")
     };
-    assert_eq!(
-        compile(&triangle, &Output::Count),
-        Err(FilterError::PolygonNeedsNodes)
+    assert!(
+        compile(&triangle, &Output::Count)
+            .unwrap()
+            .second_step
+            .is_some()
     );
     let page = compile(&triangle, &Output::Page { skip: 0, limit: 10 }).unwrap();
     assert!(page.second_step.is_some());
@@ -484,14 +486,23 @@ fn no_value_appears_in_the_statement() {
         "zebra", "7731", "12.3456", "45.6789", "98.7654", "54.3219", "33.1357", "11.2468", "8642",
         "97531", "1999", "2087", "4321", "month",
     ];
-    let mut compiled_any = 0;
     for filter in &distinctive {
         for output in &outputs {
-            let Ok(compiled) = compile(filter, output) else {
-                assert!(matches!(filter.area, Some(AreaFilter::Polygon { .. })));
-                continue;
-            };
-            compiled_any += 1;
+            let compiled = compile(filter, output).unwrap();
+            if let Some(SecondStep::PointInPolygon { output, params, .. }) = &compiled.second_step {
+                for word in forbidden {
+                    assert!(
+                        !output.contains(word),
+                        "{word} is in the statement: {output}"
+                    );
+                }
+                for name in params.keys() {
+                    assert!(
+                        output.contains(&format!("${name}")),
+                        "unused output parameter {name}"
+                    );
+                }
+            }
             for word in forbidden {
                 assert!(
                     !compiled.statement.contains(word),
@@ -510,7 +521,6 @@ fn no_value_appears_in_the_statement() {
             }
         }
     }
-    assert_eq!(compiled_any, 7);
 }
 
 #[test]
@@ -543,29 +553,23 @@ fn a_polygon_gives_its_bounding_box_and_a_second_step() {
         ..Filter::label("Place")
     };
     let compiled = compile(&filter, &nodes()).unwrap();
-    assert_eq!(
-        compiled.statement,
-        format!("MATCH (n:`Place`)\nWHERE {BOX}\nRETURN n LIMIT $limit")
+    assert!(compiled.statement.contains(BOX));
+    assert!(
+        compiled
+            .statement
+            .contains("RETURN DISTINCT id(n) AS candidate")
     );
-    assert_eq!(
-        compiled.params,
-        params(&[
-            ("areaProperty", s("location")),
-            ("west", Value::Float(-10.0)),
-            ("south", Value::Float(30.0)),
-            ("east", Value::Float(20.0)),
-            ("north", Value::Float(60.0)),
-            ("limit", Value::Integer(100)),
-        ])
-    );
-    assert_eq!(
-        compiled.second_step,
-        Some(SecondStep::PointInPolygon { ring })
-    );
+    assert_eq!(compiled.params["west"], Value::Float(-10.));
+    assert_eq!(compiled.params["east"], Value::Float(20.));
+    let Some(SecondStep::PointInPolygon { output, params, .. }) = compiled.second_step else {
+        panic!("missing local check")
+    };
+    assert!(output.contains("id(n) IN $polygonIds"));
+    assert_eq!(params["limit"], Value::Integer(100));
 }
 
 #[test]
-fn a_polygon_needs_three_points_and_returns_only_nodes() {
+fn a_polygon_needs_three_points_and_supports_grouped_counts() {
     let polygon = |ring: Vec<(f64, f64)>| Filter {
         area: Some(AreaFilter::Polygon {
             property: "location".into(),
@@ -589,10 +593,7 @@ fn a_polygon_needs_three_points_and_returns_only_nodes() {
             limit: 10,
         },
     ] {
-        assert_eq!(
-            compile(&triangle, &output),
-            Err(FilterError::PolygonNeedsNodes)
-        );
+        assert!(compile(&triangle, &output).unwrap().second_step.is_some());
     }
 }
 

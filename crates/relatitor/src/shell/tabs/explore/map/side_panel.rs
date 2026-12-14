@@ -134,6 +134,14 @@ pub fn side_panel(
         )
         .children(area.map(|area| {
             let n = in_area(&points.places);
+            let count = if let Some(counts) = points.polygon {
+                format!(
+                    "{} in the bounding box · {} inside the polygon",
+                    counts.candidates, counts.inside
+                )
+            } else {
+                format!("{} in the area", place_count_words(n))
+            };
             let ms = took.as_millis();
             div()
                 .debug_selector(|| "explore-map-area".into())
@@ -145,7 +153,7 @@ pub fn side_panel(
                         .apply(div())
                         .debug_selector(|| "explore-map-in-area".into())
                         .text_color(theme.text)
-                        .child(format!("{} in the area · {ms} ms", place_count_words(n))),
+                        .child(format!("{count} · {ms} ms")),
                 )
                 .child(
                     div()

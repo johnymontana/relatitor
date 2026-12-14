@@ -11,7 +11,7 @@ use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
 
 use super::state::{ExploreTab, date_point};
-use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
+use crate::query_runner::{QueryRunner, RunEvent, RunState, guarded};
 use crate::shell::Shell;
 
 #[derive(Clone, Copy)]
@@ -154,7 +154,7 @@ impl CountReader {
         if self
             .runner
             .update(cx, |r, cx| {
-                run_statement(r, session, compiled.statement, compiled.params, options, cx)
+                r.start(cx, || compiled.read(session, guarded(options)))
             })
             .is_ok()
         {

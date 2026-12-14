@@ -648,11 +648,11 @@ fn lines_and_the_search_tools_share_the_map(cx: &mut TestAppContext) {
             )],
             cx,
         );
-        map.set_area(Some(area), cx);
+        map.set_area(Some(area.clone()), cx);
         map.fit(IBERIA, cx);
     });
     cx.run_until_parked();
-    assert_eq!(map.read_with(cx, |m, _| m.area()), Some(area));
+    assert_eq!(map.read_with(cx, |m, _| m.area()), Some(area.clone()));
     let arcs = map.read_with(cx, |m, _| m.painted_arcs());
     let [(a, c, b)] = arcs.as_slice() else {
         panic!("{arcs:?}");

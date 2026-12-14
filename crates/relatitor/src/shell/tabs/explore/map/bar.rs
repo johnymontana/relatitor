@@ -50,7 +50,12 @@ pub struct BarModel<'a> {
 }
 
 /// The tools, in the order the bar shows them.
-pub const TOOLS: [MapTool; 3] = [MapTool::Select, MapTool::Box, MapTool::Circle];
+pub const TOOLS: [MapTool; 4] = [
+    MapTool::Select,
+    MapTool::Box,
+    MapTool::Circle,
+    MapTool::Polygon,
+];
 
 /// The words and icon of a tool.
 pub fn tool_title(tool: MapTool) -> (&'static str, Icon) {
@@ -58,6 +63,7 @@ pub fn tool_title(tool: MapTool) -> (&'static str, Icon) {
         MapTool::Select => ("Select", Icon::Select),
         MapTool::Box => ("Box", Icon::BoxSelect),
         MapTool::Circle => ("Circle", Icon::CircleSelect),
+        MapTool::Polygon => ("Polygon", Icon::Polygon),
     }
 }
 

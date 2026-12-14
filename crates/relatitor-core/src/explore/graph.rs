@@ -57,8 +57,7 @@ pub const NODE_BY_ID: &str = "MATCH (n) WHERE id(n) = $id RETURN n LIMIT 1";
 pub const INCLUDED_WORDS: &str = "and the node you chose";
 
 /// The statements a lens runs: its rows, and the count of every node that
-/// matches. The count is `None` when the filter cannot be counted in the
-/// engine (a polygon, which the engine reads as its bounding box).
+/// matches. For a polygon, both run after the local containment check.
 /// `include` is a node that must be in the Graph lens's sample, read when
 /// the rows do not hold it ([`node_by_id`]); the Table lens has none.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +206,7 @@ pub(crate) fn read_sample(
     runner: &mut Runner<'_>,
     query: &LensQuery,
 ) -> Result<GraphSample, SessionError> {
-    let mut nodes = runner.run(&query.rows.statement, query.rows.params.clone())?;
+    let mut nodes = runner.filtered(&query.rows)?;
     let mut added = false;
     if let Some(include) = &query.include
         && include_id(include).is_some_and(|id| !holds_node(&nodes, id))
@@ -234,7 +233,7 @@ pub fn table_page(session: &Session, query: LensQuery, options: RunOptions) -> P
     let options = options.as_background();
     session.submit(move |engine, cancel| {
         let mut runner = Runner::new(engine, &options, cancel);
-        let rows = runner.run(&query.rows.statement, query.rows.params.clone())?;
+        let rows = runner.filtered(&query.rows)?;
         let total = count_of(&mut runner, query.count.as_ref())?;
         Ok(LensRows { rows, total })
     })
@@ -247,7 +246,7 @@ fn count_of(
     let Some(count) = count else {
         return Ok(None);
     };
-    let result = runner.run(&count.statement, count.params.clone())?;
+    let result = runner.filtered(count)?;
     Ok(match result.rows.first().and_then(|row| row.first()) {
         Some(Value::Integer(n)) => u64::try_from(*n).ok(),
         _ => None,

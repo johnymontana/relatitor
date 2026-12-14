@@ -212,6 +212,7 @@ fn the_words_of_the_bar_and_panel() {
         places: (0..n).map(|i| place(&i.to_string(), 1., true)).collect(),
         mappable_total: total,
         not_mappable: 0,
+        polygon: None,
         statement: relatitor_core::explore::filter::compile(
             &relatitor_core::explore::filter::Filter::label("City"),
             &relatitor_core::explore::filter::Output::Nodes { limit: 1 },
@@ -945,4 +946,92 @@ fn lens_lines_through_records_pair_nothing(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(drawn("explore-map-lines-list", cx));
+}
+
+#[gpui::test]
+fn polygon_closes_with_enter_or_double_click_and_rejects_crossings(cx: &mut TestAppContext) {
+    use crate::ui::map::MapTool;
+    use relatitor_core::basemap::projection::LonLat;
+    use relatitor_core::explore::filter::AreaFilter;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = copy_of("typed") else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let id = open_map(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.set_map_tool(id, MapTool::Polygon, cx));
+        cx.run_until_parked();
+        let a = map_point(&shell, id, LonLat::new(-30., -5.), cx);
+        let b = map_point(&shell, id, LonLat::new(40., -5.), cx);
+        let c = map_point(&shell, id, LonLat::new(5., 70.), cx);
+        for point in [a, b, c] {
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert!(frame_area(&shell, id, cx).is_none());
+        if choice == ThemeChoice::Dark {
+            cx.simulate_keystrokes("enter");
+        } else {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: c,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: c,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+            });
+        }
+        cx.run_until_parked();
+        let Some(AreaFilter::Polygon { ring, .. }) = frame_area(&shell, id, cx) else {
+            panic!("no polygon")
+        };
+        assert_eq!(ring.len(), 3);
+        settle(&shell, cx, "the polygon", |s, _| s.map_settled(id));
+        assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon", "Nairobi"]);
+        for selector in [
+            "explore-map-engine",
+            "explore-map-in-area",
+            "explore-map-statement",
+        ] {
+            assert!(drawn(selector, cx), "{selector}");
+        }
+        shell.read_with(cx, |s, _| {
+            let Presentation::Ready(read) = s.explore.get(id).unwrap().map.load.presentation()
+            else {
+                panic!("no results")
+            };
+            let counts = read.points.polygon.unwrap();
+            assert_eq!((counts.candidates, counts.inside), (3, 2));
+            assert!(read.points.statement.statement.contains("point.withinBBox"));
+        });
+        let move_to = map_point(&shell, id, LonLat::new(55., -5.), cx);
+        // The filter chip can reflow the bar. Resolve the corner again.
+        let corner = map_point(&shell, id, LonLat::new(40., -5.), cx);
+        drag(corner, move_to, cx);
+        let changed = frame_area(&shell, id, cx);
+        let Some(AreaFilter::Polygon { ring: updated, .. }) = &changed else {
+            panic!("no polygon after drag")
+        };
+        assert!((updated[1].0 - 55.).abs() < 1., "{updated:?}");
+        let corners = [(-10., 0.), (30., 30.), (-10., 30.), (30., 0.)];
+        for (lon, lat) in corners {
+            let point = map_point(&shell, id, LonLat::new(lon, lat), cx);
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(frame_area(&shell, id, cx), changed);
+        assert!(drawn("map-polygon-error", cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!drawn("map-polygon-error", cx));
+    }
 }

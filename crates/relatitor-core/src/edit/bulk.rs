@@ -143,9 +143,8 @@ impl Targets {
             .count()
     }
 
-    /// All ids in order from the same editor, in one session job. A
-    /// polygon requiring a second local step cannot be approximated by a
-    /// bounding box for a write, so the compiler refuses it.
+    /// All ids in order from the same editor, in one session job.
+    /// Only exact polygon matches can enter the target list.
     pub fn from_filter(session: &Session, filter: Filter, options: RunOptions) -> Pending<Self> {
         let editing = session.is_editor();
         session.submit(move |engine, cancel| {
@@ -173,6 +172,17 @@ impl Targets {
                 .map_err(|e| SessionError::Unsupported {
                     message: e.to_string(),
                 })?;
+                if query.second_step.is_some() {
+                    let mut runner = crate::explore::Runner::new(engine, &options, cancel);
+                    let inside = runner.polygon_ids(&query)?;
+                    return Ok(Self(
+                        inside
+                            .ids
+                            .into_iter()
+                            .map(|id| Target::Node(ElementId::Stored(id)))
+                            .collect(),
+                    ));
+                }
                 let page = engine.run(&query.statement, &query.params, &options, cancel)?;
                 for row in &page.rows {
                     let [Value::Integer(id)] = row.as_slice() else {
