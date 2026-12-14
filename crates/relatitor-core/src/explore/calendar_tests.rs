@@ -1,6 +1,6 @@
 use super::*;
 use crate::explore::profile::PropertyType;
-use crate::result::{DateTime, LocalDateTime, LocalTime, Value};
+use crate::result::{LocalDateTime, LocalTime, Value};
 
 fn d(year: i64, month: u8, day: u8) -> Date {
     Date { year, month, day }
@@ -317,15 +317,9 @@ fn the_range_set_follows_the_properties_kind() {
         })
     );
     let zoned = date_range("startsAt", &ZONED, chosen);
-    assert_eq!(
-        zoned.from,
-        Value::DateTime(DateTime {
-            date: d(2024, 3, 1),
-            time: midnight,
-            offset_seconds: 0,
-            zone: None
-        })
-    );
+    assert_eq!(zoned.from, Value::Date(chosen.0));
+    assert_eq!(zoned.to, Value::Date(chosen.1));
+    assert!(zoned.truncate_to_day);
     // The same as the Time lens's own rule for those days.
     assert_eq!(
         zoned,

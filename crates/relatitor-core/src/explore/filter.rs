@@ -127,6 +127,9 @@ pub struct DateRange {
     pub property: String,
     pub from: Value,
     pub to: Value,
+    /// Compare a zoned date-time's own calendar day to two DATE bounds
+    /// (issue #411). Otherwise compare the property directly.
+    pub truncate_to_day: bool,
 }
 
 /// A text match. With a fulltext `index` (from [`fulltext_index_for`]) the
@@ -217,8 +220,8 @@ pub enum Grain {
 }
 
 impl Grain {
-    /// The unit as `date.truncate` names it, passed as the parameter
-    /// `$grain`.
+    /// The unit as `date.truncate` names it, passed as `$grain` for a count
+    /// or `$dateGrain` for a range of days.
     pub fn unit(self) -> &'static str {
         match self {
             Self::Day => "day",
@@ -262,8 +265,8 @@ pub enum FilterError {
     /// box's south edge is north of its north edge, or the radius is
     /// negative.
     OutOfRange,
-    /// A date range's ends are not both dates, both local date-times or both
-    /// zoned date-times.
+    /// A date range's ends must have the same temporal kind. A range on
+    /// the truncated day must have two date bounds.
     NotDates,
     /// The text to match is empty.
     NoText,
@@ -415,20 +418,21 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
 
     // The dates, half-open.
     if let Some(dates) = &filter.dates {
-        let same_kind = matches!(
-            (&dates.from, &dates.to),
-            (Value::Date(_), Value::Date(_))
-                | (Value::LocalDateTime(_), Value::LocalDateTime(_))
-                | (Value::DateTime(_), Value::DateTime(_))
-        );
-        if !same_kind {
-            return Err(FilterError::NotDates);
-        }
+        let value = match (&dates.from, &dates.to, dates.truncate_to_day) {
+            (Value::Date(_), Value::Date(_), true) => {
+                params.insert("dateGrain".into(), Value::String(Grain::Day.unit().into()));
+                "date.truncate($dateGrain, n[$dateProperty])"
+            }
+            (Value::Date(_), Value::Date(_), false)
+            | (Value::LocalDateTime(_), Value::LocalDateTime(_), false)
+            | (Value::DateTime(_), Value::DateTime(_), false) => "n[$dateProperty]",
+            _ => return Err(FilterError::NotDates),
+        };
         params.insert("dateProperty".into(), property_value(&dates.property)?);
         params.insert("from".into(), dates.from.clone());
         params.insert("to".into(), dates.to.clone());
-        conditions.push("n[$dateProperty] >= $from".into());
-        conditions.push("n[$dateProperty] < $to".into());
+        conditions.push(format!("{value} >= $from"));
+        conditions.push(format!("{value} < $to"));
     }
 
     // The text, when no index serves it.

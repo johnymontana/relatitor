@@ -407,13 +407,13 @@ pub fn year_range(property: &str, kind: &PropertyKind, year: i32) -> DateRange {
         property: property.to_owned(),
         from,
         to,
+        truncate_to_day: false,
     }
 }
 
-/// What a click or a drag sets on the shared filter: the days `from` to
-/// `to_inclusive`, in either order, as a half-open range of the property's
-/// own kind. A `DATE` takes the dates; a local date-time midnight of each; a
-/// zoned date-time midnight UTC of each (provisional, see the pull request).
+/// A click or drag selects the days `from` to `to_inclusive` in either order.
+/// For zoned date-times, compare the same calendar days as the heatmap
+/// (issue #411). Local date-times still take local midnight at each end.
 pub fn day_range(property: &str, from: Date, to_inclusive: Date, kind: &PropertyKind) -> DateRange {
     let (first, last) = if from <= to_inclusive {
         (from, to_inclusive)
@@ -422,7 +422,6 @@ pub fn day_range(property: &str, from: Date, to_inclusive: Date, kind: &Property
     };
     let after = add_days(last, 1);
     let (from, to) = match kind {
-        PropertyKind::DateTime { zoned: true } => (utc_midnight(first), utc_midnight(after)),
         PropertyKind::DateTime { zoned: false } => (local_midnight(first), local_midnight(after)),
         _ => (Value::Date(first), Value::Date(after)),
     };
@@ -430,6 +429,7 @@ pub fn day_range(property: &str, from: Date, to_inclusive: Date, kind: &Property
         property: property.to_owned(),
         from,
         to,
+        truncate_to_day: matches!(kind, PropertyKind::DateTime { zoned: true }),
     }
 }
 

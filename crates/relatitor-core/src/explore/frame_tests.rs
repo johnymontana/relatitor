@@ -239,6 +239,7 @@ fn full_filter() -> Filter {
         }),
         dates: Some(DateRange {
             property: "on".into(),
+            truncate_to_day: false,
             from: date(2024, 1, 1),
             to: date(2024, 4, 1),
         }),
@@ -493,6 +494,7 @@ fn show_cypher_on_time_leaves_the_shared_date_range_out() {
     let mut with_dates = Filter::label("Event");
     with_dates.dates = Some(DateRange {
         property: "on".into(),
+        truncate_to_day: false,
         from: date(2024, 3, 1),
         to: date(2024, 3, 8),
     });

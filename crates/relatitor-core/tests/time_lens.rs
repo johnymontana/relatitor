@@ -13,9 +13,9 @@ mod support;
 
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::explore::PropertyKind;
-use relatitor_core::explore::filter::{CompiledFilter, Filter};
+use relatitor_core::explore::filter::{CompiledFilter, Filter, Output, compile};
 use relatitor_core::explore::time::{
-    Weekday, busiest, day_counts, heatmap, months, weeks, year_counts, year_statement,
+    Weekday, busiest, day_counts, day_range, heatmap, months, weeks, year_counts, year_statement,
     years_statement,
 };
 use relatitor_core::result::{Date, QueryKind, ResultSet, Value};
@@ -176,6 +176,69 @@ fn heatmap_counts_equal_a_direct_count() {
             assert!(checked > 12, "{property} {year}: {checked} days checked");
         }
     }
+}
+
+/// Issue #411. In both stores Event.on gives the expected date independently
+/// of the heatmap and the selection. Compare IDs as well as counts because
+/// two events can swap days in UTC without changing either count.
+fn check_zoned_selections(session: &Session) {
+    let mut filter = Filter::label("Event");
+    let page = Output::Page {
+        skip: 0,
+        limit: 100,
+    };
+    let events = run(session, &compile(&filter, &page).unwrap());
+    for year in [2024, 2025] {
+        let by_day = year_statement(&filter, "startsAt", &ZONED, year).unwrap();
+        let days = day_counts(year, &run(session, &by_day).rows);
+        for cell in heatmap(&days, Weekday::Monday) {
+            let day = cell.date;
+            let expected: Vec<_> = events
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let Value::Node(node) = &row[0] else {
+                        panic!("expected an event")
+                    };
+                    (node.properties["on"] == Value::Date(day)).then_some(node.id)
+                })
+                .collect();
+            filter.dates = Some(day_range("startsAt", day, day, &ZONED));
+            let selected = run(session, &compile(&filter, &page).unwrap());
+            let ids: Vec<_> = selected
+                .rows
+                .iter()
+                .map(|row| match &row[0] {
+                    Value::Node(node) => node.id,
+                    other => panic!("expected an event, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(ids.len() as u64, cell.count, "{day}");
+            assert_eq!(ids, expected, "{day}");
+        }
+    }
+}
+
+#[test]
+fn every_typed_starts_at_day_selects_the_events_counted() {
+    let Some(session) = open("typed") else { return };
+    check_zoned_selections(&session);
+}
+
+#[test]
+fn new_year_selection_keeps_each_events_own_day_across_opposite_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-year");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(
+            "CREATE (:Event {on: date('2024-12-31'), startsAt: datetime('2024-12-31T23:55:00-10:00')}), \
+                    (:Event {on: date('2025-01-01'), startsAt: datetime('2025-01-01T00:05:00+14:00')})",
+        ).unwrap();
+        db.checkpoint().unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    check_zoned_selections(&session);
 }
 
 /// Issue #336: on the `lens` fixture, `Record.noted` holds 18 ISO dates as

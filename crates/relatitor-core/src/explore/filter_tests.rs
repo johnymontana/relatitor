@@ -43,6 +43,7 @@ fn a_radius() -> AreaFilter {
 fn a_range() -> DateRange {
     DateRange {
         property: "on".into(),
+        truncate_to_day: false,
         from: date(2024, 1, 1),
         to: date(2025, 1, 1),
     }
@@ -189,6 +190,7 @@ fn date_ranges_take_local_and_zoned_date_times() {
         let filter = Filter {
             dates: Some(DateRange {
                 property: "startsAt".into(),
+                truncate_to_day: false,
                 from: from.clone(),
                 to: to.clone(),
             }),
@@ -197,7 +199,33 @@ fn date_ranges_take_local_and_zoned_date_times() {
         let compiled = compile(&filter, &nodes()).unwrap();
         assert_eq!(compiled.params["from"], from);
         assert_eq!(compiled.params["to"], to);
+        assert!(!compiled.statement.contains("date.truncate"));
     }
+}
+
+#[test]
+fn a_zoned_day_filter_is_independent_of_the_count_grain() {
+    let filter = Filter {
+        dates: Some(DateRange {
+            property: "startsAt".into(),
+            truncate_to_day: true,
+            ..a_range()
+        }),
+        ..Filter::label("Event")
+    };
+    let output = Output::CountsByGrain {
+        property: "startsAt".into(),
+        grain: Grain::Month,
+        limit: 12,
+    };
+    let compiled = compile(&filter, &output).unwrap();
+    assert!(compiled.statement.contains(
+        "WHERE date.truncate($dateGrain, n[$dateProperty]) >= $from\n  \
+         AND date.truncate($dateGrain, n[$dateProperty]) < $to"
+    ));
+    assert_eq!(compiled.params["dateProperty"], s("startsAt"));
+    assert_eq!(compiled.params["dateGrain"], s("day"));
+    assert_eq!(compiled.params["grain"], s("month"));
 }
 
 #[test]
@@ -226,6 +254,7 @@ fn a_date_range_needs_two_dates_of_one_kind() {
         let filter = Filter {
             dates: Some(DateRange {
                 property: "on".into(),
+                truncate_to_day: false,
                 from,
                 to,
             }),
@@ -592,6 +621,7 @@ fn no_value_appears_in_the_statement() {
             }),
             dates: Some(DateRange {
                 property: "zebra-7731-date".into(),
+                truncate_to_day: false,
                 from: date(1999, 12, 31),
                 to: date(2087, 11, 29),
             }),

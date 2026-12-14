@@ -340,6 +340,11 @@ fn the_year_statement_takes_the_year_in_the_propertys_own_kind() {
     ];
     for (property, kind, from, to) in cases {
         let compiled = year_statement(&filter, property, &kind, 2024).unwrap();
+        assert!(
+            compiled
+                .statement
+                .contains("WHERE n[$dateProperty] >= $from")
+        );
         assert_eq!(param(&compiled, "from"), &from, "{property}");
         assert_eq!(param(&compiled, "to"), &to, "{property}");
         assert_eq!(
@@ -402,8 +407,9 @@ fn a_click_or_a_drag_sets_a_half_open_range() {
     assert_eq!(drag.from, Value::Date(d(2024, 2, 28)));
     assert_eq!(drag.to, Value::Date(d(2024, 3, 2)));
     let year_end = day_range("startsAt", d(2024, 12, 31), d(2024, 12, 31), &ZONED);
-    assert_eq!(year_end.from, utc(d(2024, 12, 31)));
-    assert_eq!(year_end.to, utc(d(2025, 1, 1)));
+    assert_eq!(year_end.from, Value::Date(d(2024, 12, 31)));
+    assert_eq!(year_end.to, Value::Date(d(2025, 1, 1)));
+    assert!(year_end.truncate_to_day);
     let local_day = day_range("seen", d(2024, 3, 1), d(2024, 3, 1), &LOCAL);
     assert_eq!(local_day.to, local(d(2024, 3, 2)));
     // Each compiles as a shared range.
@@ -428,6 +434,7 @@ fn the_selected_days_come_back_from_the_range() {
     // A range that ends during a day covers that day.
     let range = DateRange {
         property: "seen".into(),
+        truncate_to_day: false,
         from: local(d(2024, 3, 1)),
         to: Value::LocalDateTime(LocalDateTime {
             date: d(2024, 3, 2),
@@ -1099,6 +1106,7 @@ fn the_inferred_statement_counts_by_value_with_parameters() {
     let mut filter = Filter::label("Record");
     filter.dates = Some(DateRange {
         property: "on".into(),
+        truncate_to_day: false,
         from: Value::Date(d(2024, 1, 1)),
         to: Value::Date(d(2025, 1, 1)),
     });

@@ -99,6 +99,7 @@ fn names(result: &ResultSet) -> Vec<String> {
 fn on_in_2024() -> DateRange {
     DateRange {
         property: "on".into(),
+        truncate_to_day: false,
         from: date(2024, 1, 1),
         to: date(2025, 1, 1),
     }
@@ -130,6 +131,7 @@ fn a_date_range_keeps_the_events_of_2024() {
     let filter = Filter {
         dates: Some(DateRange {
             property: "startsAt".into(),
+            truncate_to_day: false,
             from: utc(2024),
             to: utc(2025),
         }),

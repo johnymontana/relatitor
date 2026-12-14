@@ -12,7 +12,7 @@
 //!   inclusive, to exclusive.
 //! - [`date_range`] turns the days chosen into the shared filter's date range
 //!   through [`super::time::day_range`], so a zoned property follows the Time
-//!   lens's rule (midnight UTC, provisional).
+//!   lens's rule (each value's own day, issue #411).
 //! - [`summary_statement`] counts the nodes in the range by one property, for
 //!   the top items under the grid. The count under the grid is the sum of the
 //!   day counts over the range ([`range_count`]), so it matches the shading;
@@ -368,9 +368,8 @@ pub fn mode_of(chosen: (Date, Date), first: Weekday) -> PickMode {
     }
 }
 
-/// The shared filter's date range for the days chosen on `property`, of its
-/// own kind, through [`day_range`]: a `DATE` takes the dates, a local
-/// date-time midnight of each, and a zoned date-time midnight UTC of each.
+/// The shared filter's half-open date range for the days chosen on
+/// `property`, using the same [`day_range`] as the heatmap.
 pub fn date_range(property: &str, kind: &PropertyKind, chosen: (Date, Date)) -> DateRange {
     let (from, to) = chosen;
     day_range(property, from, add_days(to, -1).max(from), kind)
