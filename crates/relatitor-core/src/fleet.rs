@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::catalog::EntityKind;
 use crate::engine::{StoreMetadata, store_metadata};
-use crate::session::{Location, SessionError, SnapshotFormat, Store, StoreForm};
+use crate::session::{Location, SessionError, Store, StoreForm};
 use crate::settings::{SettingsError, SettingsStore, StoreIdentity};
 use discover::{Discovery, Kind, Stamp, canonical};
 use writers::Writers;
@@ -211,7 +211,7 @@ impl Registry {
                 store: Store {
                     location: Location::path(path),
                     form: StoreForm::MarkdownVault,
-                    snapshot_format: Some(SnapshotFormat::Markdown),
+                    snapshot_format: None,
                     format_version: None,
                     bundle_version: None,
                     engine_version: crate::engine::ENGINE_VERSION.into(),

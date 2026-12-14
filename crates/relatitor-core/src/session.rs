@@ -147,6 +147,11 @@ impl Session {
         config: OpenConfig,
     ) -> Result<Self, SessionError> {
         let store = engine.describe(location)?;
+        if store.unbootstrapped_vault() {
+            return Err(SessionError::Unsupported {
+                message: Store::VAULT_READ_ONLY.into(),
+            });
+        }
         // The engine can describe an ordinary folder or a collection of
         // Markdown notes without a manifest. Opening either as a writer
         // bootstraps a new database. Only edit an existing one. A bundle

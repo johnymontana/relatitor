@@ -2,12 +2,14 @@
 //! actions, the properties drawn by type, and the relationships grouped by
 //! type and direction.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, Div, ElementId, SharedString, Window, div, prelude::*, px};
 use relatitor_core::inspect::Neighbour;
 use relatitor_core::inspect::expand::ExpandRequest;
 use relatitor_core::result::{self, Map, Value, group_thousands};
+use relatitor_core::session::StoreForm;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 use relatitor_core::vectors::identical_pairs;
 
@@ -81,6 +83,7 @@ pub fn render(
                     id,
                     state.cells.cells(),
                     &node.properties,
+                    state.cells.vault_body(db, &node.properties),
                     &state.open_values,
                     &theme,
                     cx,
@@ -128,6 +131,8 @@ pub(super) struct PropertyCells {
     /// The node the cells were made from.
     node: Option<i64>,
     cells: Rc<[PropertyCell]>,
+    /// Share long note text between frames. Other nodes need no copy.
+    body: OnceCell<SharedString>,
 }
 
 impl PropertyCells {
@@ -136,6 +141,7 @@ impl PropertyCells {
         Self {
             node: None,
             cells: cells_of(properties),
+            body: OnceCell::new(),
         }
     }
 
@@ -152,7 +158,18 @@ impl PropertyCells {
         if !same {
             self.node = Some(node.id);
             self.cells = cells_of(&node.properties);
+            self.body.take();
         }
+    }
+
+    fn vault_body(&self, db: &OpenDatabase, properties: &Map) -> Option<SharedString> {
+        if db.session()?.store().form != StoreForm::MarkdownVault {
+            return None;
+        }
+        let Value::String(text) = properties.get("body")? else {
+            return None;
+        };
+        Some(self.body.get_or_init(|| text.clone().into()).clone())
     }
 
     pub(super) fn cells(&self) -> &[PropertyCell] {
@@ -314,6 +331,7 @@ pub(super) fn properties(
     id: DatabaseId,
     cells: &[PropertyCell],
     properties: &Map,
+    body: Option<SharedString>,
     open: &std::collections::HashSet<String>,
     theme: &Theme,
     cx: &mut Context<Shell>,
@@ -330,11 +348,32 @@ pub(super) fn properties(
             let rows: Vec<Div> = cells
                 .iter()
                 .enumerate()
+                .filter(|(_, cell)| body.is_none() || &*cell.key != "body")
                 .map(|(i, cell)| property_row(id, i, cell, open.contains(&*cell.key), theme, cx))
                 .collect();
             rows
         })
         .children(vector_notes(properties, theme))
+        .when_some(body, |d, text| {
+            // Plain text, including Markdown syntax. No URLs are loaded.
+            d.child(
+                div()
+                    .debug_selector(|| "inspector-vault-body".into())
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(
+                        SectionCaption::new("Note body").end(
+                            Button::icon_only("copy-vault-body", Icon::Copy, "Copy note body")
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.inspector_copy_property(id, "body", cx);
+                                })),
+                        ),
+                    )
+                    .child(BODY.apply(div()).px(px(12.)).child(text)),
+            )
+        })
 }
 
 pub(super) fn vector_notes<'a>(

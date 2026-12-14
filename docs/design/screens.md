@@ -38,7 +38,7 @@ One window. Three scopes share it: the fleet, one database, one element.
 The first screen. Every database Relatitor knows about, with facts read from store metadata the way `relate info` does, so nothing is opened or locked to list it. ADR-0037, ADR-0038.
 
 - A table: name, path, form (directory, `.rl`, markdown vault), snapshot format, size, node and relationship counts, last checkpoint, status, tags.
-- Status per database: idle, writer active, served on a port, or a markdown vault that has not been bootstrapped.
+- The status shows Idle, Writer active, Served with the port, or Vault. The preview says whether a Markdown vault is bootstrapped. An unbootstrapped vault opens read-only in memory, with no checkpoint. Edit and read-write serving explain why they are unavailable. The inspector shows the note body as full-width text with Copy (#84).
 - A database with an active writer is shown as locked. Its counts come from the last checkpoint and it is never opened.
 - The cold metadata read has no counts for JSON and Markdown codec stores. Their counts show as unknown until the store is opened; listing never opens it (ADR-0037, ADR-0006).
 - Databases that share a name are grouped automatically. A group can be selected as a whole and sent to Compare.

@@ -89,3 +89,12 @@ pub struct Store {
     /// engine that will open it.
     pub engine_version: String,
 }
+
+impl Store {
+    pub const VAULT_READ_ONLY: &str = "This Markdown vault is unbootstrapped. It opens read-only in memory to keep the notes folder unchanged.";
+
+    /// A folder loaded directly from its notes, without a Relate snapshot.
+    pub fn unbootstrapped_vault(&self) -> bool {
+        self.form == StoreForm::MarkdownVault && self.snapshot_format.is_none()
+    }
+}

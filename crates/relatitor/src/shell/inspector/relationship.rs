@@ -106,6 +106,7 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                     id,
                     state.cells.cells(),
                     &rel.properties,
+                    None,
                     &state.open_values,
                     &theme,
                     cx,

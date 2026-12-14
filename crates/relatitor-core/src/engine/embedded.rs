@@ -129,7 +129,15 @@ impl Engine for RelateEngine {
         }
         let info = relate_storage::store_info_uri(uri(path)?)
             .map_err(|err| session_error(&err, Some(path)))?;
-        Ok(describe_info(location, &info))
+        let mut store = describe_info(location, &info);
+        if store.form == StoreForm::Directory
+            && store.snapshot_format.is_none()
+            && info.wal_segments == 0
+            && crate::vault::has_source(path, usize::MAX)
+        {
+            store.form = StoreForm::MarkdownVault;
+        }
+        Ok(store)
     }
 
     fn describe_catalog(&self, location: &Location) -> Result<Option<ColdCatalog>, SessionError> {
@@ -316,6 +324,11 @@ impl Handle {
         if !config.may_open() {
             return Err(SessionError::Unsupported {
                 message: "only edit mode takes the writer lease (ADR-0006)".into(),
+            });
+        }
+        if config.kind != SessionKind::Snapshot && store.unbootstrapped_vault() {
+            return Err(SessionError::Unsupported {
+                message: Store::VAULT_READ_ONLY.into(),
             });
         }
         let path = store.location.as_path();

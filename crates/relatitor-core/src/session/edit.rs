@@ -31,6 +31,14 @@ impl Session {
                 reader: Ok(self),
             }));
         }
+        if self.store.unbootstrapped_vault() {
+            return Err(Box::new(EditRefusal {
+                reason: SessionError::Unsupported {
+                    message: super::Store::VAULT_READ_ONLY.into(),
+                },
+                reader: Ok(self),
+            }));
+        }
         let location = self.store.location.clone();
         let reader_kind = self.kind;
         let safe = self.safe_mode();

@@ -379,3 +379,23 @@ fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn vault_preview_names_the_bootstrap_state(cx: &mut TestAppContext) {
+    use relatitor_core::fleet::Registry;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/adr");
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let snapshot = Registry::default().scan(&Sources {
+            recents: vec![path.clone()],
+            ..Default::default()
+        });
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].status_name(), "Vault");
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("fleet-vault-state").is_some());
+        assert!(cx.debug_bounds("fleet-open").is_some());
+    }
+}

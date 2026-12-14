@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::{FolderIssue, Sources};
+use crate::vault;
 
 /// A watched root is depth zero. Add another folder to include deeper stores.
 pub const MAX_DEPTH: usize = 4;
@@ -114,19 +115,15 @@ impl Discovery {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if kind.is_file() {
-                if matches!(name.as_ref(), "ontology.json" | "ontology.yaml") {
-                    marked = true;
-                } else if !name.starts_with('.')
-                    && name.ends_with(".md")
-                    && !name.eq_ignore_ascii_case("index.md")
-                    && !name.eq_ignore_ascii_case("log.md")
-                {
-                    markdown = true;
-                }
+                marked |= vault::ontology(&name, &entry.path());
+                markdown |= vault::note(&name);
             }
             if descend && depth < MAX_DEPTH && (kind.is_dir() || bundle(&entry.path())) {
                 children.push(entry.path());
             }
+        }
+        if !descend && !marked && !markdown {
+            markdown = vault::has_source(&path, MAX_DEPTH);
         }
         for child in children {
             self.visit(child, depth + 1, true);

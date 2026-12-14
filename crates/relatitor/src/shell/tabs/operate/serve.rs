@@ -422,6 +422,15 @@ fn ready_to_start(
     let plan = panel.plan(cx)?;
     if plan.mode == ServeMode::ReadWrite
         && shell
+            .workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .is_some_and(|session| session.store().unbootstrapped_vault())
+    {
+        return Err(relatitor_core::session::Store::VAULT_READ_ONLY.into());
+    }
+    if plan.mode == ServeMode::ReadWrite
+        && shell
             .route()
             .workspace()
             .get(id)
