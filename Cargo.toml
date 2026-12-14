@@ -15,7 +15,7 @@ publish = false
 [workspace.dependencies]
 # Pinned by ADR-0003. Upgrading is its own pull request.
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", default-features = false }
 # The graph surface web view (ADR-0003, ADR-0008). macOS only for now.
 wry = "=0.58.2"
 

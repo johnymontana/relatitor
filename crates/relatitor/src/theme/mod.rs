@@ -17,14 +17,7 @@ mod token_tests;
 use gpui::{App, Global, Rgba, Subscription, Window, WindowAppearance};
 use relatitor_core::settings::{SettingsStore, ThemeChoice};
 
-pub use tokens::{LABEL_SLOTS, Theme, TokenGroup};
-
-/// Dark or light: what a theme looks like, and what the system asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Appearance {
-    Dark,
-    Light,
-}
+pub use tokens::{Appearance, LABEL_SLOTS, Theme, TokenGroup};
 
 impl From<WindowAppearance> for Appearance {
     fn from(appearance: WindowAppearance) -> Self {

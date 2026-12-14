@@ -137,7 +137,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - macOS: built and run, with the graph surface in a WKWebView. Verified on macOS only.
 - Windows: builds and passes the tests in CI, with the graph surface in a WebView2 child window; never run (#37).
 - Linux: builds and passes the tests in CI, and draws a labelled placeholder where the graph goes; never run.
-- Web: not started (M6).
+- Web (#89, #90). A GPUI viewer uses the NVL page and Relate in a worker. Build and test the static artifact as in `web/README.md`. Chrome on macOS has been tested with local JSON snapshots up to the 32 MiB input limit.
 
 Work left open by M0 is in issues #119 (what is left of the hands-on input pass on macOS) and #120 (copy, paste and undo in in-page text fields). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
 

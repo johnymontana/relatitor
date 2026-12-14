@@ -10,7 +10,7 @@ The pictures in this README were taken on a real database, the New York Times po
 
 ## Status
 
-**Version 0.1.0, an alpha for macOS on Apple silicon.** The app is verified on macOS only. Windows and Linux build and pass the tests in CI, and the app has never been run on them. The web build is not started.
+**Version 0.1.0, an alpha for macOS on Apple silicon.** The app is verified on macOS only. Windows and Linux build and pass the tests in CI, and the app has never been run on them. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
 
 M0 Foundations and M1 One database, read-only are built. M2 Lenses and operate is in progress; feature work is paused while the owner tests the alpha and reviews the design. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
 
@@ -65,6 +65,12 @@ cargo run -p relatitor -- --settings-dir /tmp/rt-try   # try it without touching
 cargo test --workspace                                 # run the tests
 ```
 
+### Browser viewer
+
+The [browser build instructions](web/README.md) cover the static viewer and its tests. Drop a JSON-snapshot `.rl` file up to 32 MiB, or open a copy you explicitly saved in browser storage. Use Overview, read-only Query, Explore and the inspector. Explore uses a sample or the returned nodes. For Parquet stores, convert a copy on desktop first.
+
+### Desktop settings
+
 The app keeps its settings in `settings.rl` in the platform config folder (`~/Library/Application Support/Relatitor/` on macOS). `--settings-dir` puts them, and the log, in another folder for one run.
 
 [`AGENTS.md`](AGENTS.md) lists every command, the debug modes and what each needs.
@@ -77,7 +83,6 @@ The app keeps its settings in `settings.rl` in the platform config folder (`~/Li
 - **Manage a fleet.** Find, compare, query across, back up and serve many databases.
 - **Import and sync.** CSV and Parquet import, and pull from and push to Neo4j.
 - **More lenses.** Embeddings as a scatter plot (Vectors), source documents beside what was extracted from them (Reader), polygon search and shading by region on the map.
-- **The web.** The app in a browser, with Relate compiled to WebAssembly.
 
 ## Build plan
 

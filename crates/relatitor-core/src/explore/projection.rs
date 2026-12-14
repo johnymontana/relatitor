@@ -135,6 +135,19 @@ pub fn project(
     })
 }
 
+/// Project values already returned by a query using the same sampling and
+/// PCA as the database lens. Used for the read-only browser result.
+pub(crate) fn from_rows(
+    property: Property,
+    rows: impl IntoIterator<Item = (i64, Vec<f64>)>,
+) -> Result<Projection, SessionError> {
+    let mut sample = Sample::new(property);
+    for (id, row) in rows {
+        sample.insert(id, row)?;
+    }
+    sample.finish(&CancelToken::new(), &mut |_| {})
+}
+
 fn check(cancel: &CancelToken) -> Result<(), SessionError> {
     if cancel.is_cancelled() {
         Err(SessionError::Cancelled)

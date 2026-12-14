@@ -13,7 +13,12 @@
 
 use gpui::{Rgba, rgba};
 
-use super::Appearance;
+/// Dark or light: what a theme looks like, and what the system asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Appearance {
+    Dark,
+    Light,
+}
 
 /// Declares the [`Theme`] struct and the table of its tokens from one list, so that
 /// the gallery and the tests always see every field.

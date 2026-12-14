@@ -13,13 +13,25 @@ const content = new Map([
   ["/dist/engine_bg.wasm", ["dist/engine_bg.wasm", "application/wasm"]],
 ]);
 
-// Only the five viewer resources are served. The fixture enters as a File.
-async function start(t) {
+// Test the exact staged viewer artifact. Only its public files can be
+// requested. A database always reaches the page through the File API.
+const site = new Map([
+  ...content,
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/viewer.js", ["viewer.js", "text/javascript"]],
+  ["/viewer.css", ["viewer.css", "text/css"]],
+  ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
+  ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
+  ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],
+]);
+
+async function start(t, viewer = false) {
+  const base = viewer ? new URL("./dist/site/", import.meta.url) : import.meta.url;
   const server = createServer(async (request, response) => {
-    const asset = content.get(request.url);
+    const asset = (viewer ? site : content).get(request.url);
     if (!asset) return response.writeHead(404).end();
     const [path, mime] = asset;
-    const bytes = await readFile(new URL(path, import.meta.url));
+    const bytes = await readFile(new URL(path, base));
     response.writeHead(200, { "Content-Type": mime }).end(bytes);
   });
   server.listen(0, "127.0.0.1");
@@ -137,3 +149,186 @@ test("Relate 1.6.0 in a dedicated worker", async t => {
     await page.close();
   });
 });
+
+async function viewerPage(browser, url, colorScheme, t) {
+  const page = await browser.newPage({ colorScheme, viewport: { width: 1130, height: 640 } });
+  const errors = [];
+  page.setDefaultTimeout(16000);
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => {
+    if (!request.url().startsWith(url + "/")) errors.push("Unexpected request " + request.url());
+  });
+  await page.goto(url);
+  await page.waitForFunction(() => window.nvlBridge && !document.querySelector("#files").hidden);
+  await page.evaluate(() => {
+    // Observe normal messages without replacing any part of the graph.
+    const post = window.ipc.postMessage;
+    window.renders = [];
+    window.popups = [];
+    window.ipc.postMessage = text => {
+      const message = JSON.parse(text);
+      if (message.t === "rendered" || message.t === "error") window.renders.push(message);
+      if (message.t === "popupResult") window.popups.push(message);
+      post(text);
+    };
+  });
+  t.after(async () => {
+    const failure = await page.evaluate(() => window.renders?.filter(item => item.t === "error") ?? []);
+    await page.close();
+    assert.deepEqual([...errors, ...failure], []);
+  });
+  return page;
+}
+
+async function status(page, expected) {
+  try {
+    await page.waitForFunction(text => document.querySelector("#status").textContent.includes(text), expected);
+  } catch (error) {
+    assert.fail("Expected " + expected + ", saw " + await page.textContent("#status") + ". " + error.message);
+  }
+}
+
+test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
+  const { browser, url } = await start(t, true);
+  const file = new Uint8Array(await readFile(new URL("../fixtures/out/browser.rl", import.meta.url)));
+  for (const theme of ["dark", "light"]) {
+    await t.test(theme + " drop, graph, query, inspector, refusal and reopen", async t => {
+      const page = await viewerPage(browser, url, theme, t);
+      await drop(page, file);
+      await status(page, "50 nodes in view");
+      await page.waitForFunction(() => window.renders.some(
+        event => event.nodeCount === 50 && event.relationshipCount === 120 && event.nonBlank
+      ));
+      const graph = page.locator("#viz");
+      const initial = await graph.boundingBox();
+      assert.ok(initial.y > 100 && initial.width < 1130 && initial.height > 200);
+      await page.setViewportSize({ width: 1230, height: 680 });
+      await page.waitForFunction(width => document.querySelector("#viz").clientWidth > width, initial.width);
+      assert.equal(await page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        return (await Array.fromAsync(root.keys())).length;
+      }), 0);
+      await page.mouse.click(130, 78); // Query in GPUI
+      await page.fill("#statement", "MATCH (p:Person) RETURN p LIMIT 1");
+      await page.click("#run");
+      await status(page, "1 of 1 rows");
+      await page.waitForFunction(() => window.renders.some(event => event.nodeCount === 1 && event.nonBlank));
+      const rect = await graph.boundingBox();
+      await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await status(page, "1 selected");
+      await graphMenus(page, rect);
+      await isolatedField(page);
+      await page.fill("#statement", "CREATE (:Person)");
+      await page.click("#run");
+      await page.waitForFunction(() => /read access mode|read-only/.test(document.querySelector("#status").textContent));
+      await page.fill("#statement", "MATCH (p:Person) RETURN p.name LIMIT 100");
+      await page.click("#run");
+      await status(page, "Table · 30 of 30 rows");
+      assert.equal(await graph.isVisible(), false);
+      await page.click("#keep");
+      await status(page, "Saved browser.rl");
+      await page.reload();
+      await page.click("#reopen");
+      await status(page, "50 nodes in view");
+    });
+
+    await t.test(theme + " result lenses", async t => {
+      const page = await viewerPage(browser, url, theme, t);
+      for (const [file, count, choices] of [
+        ["typed", 28, [["Map", 420], ["Time", 480]]],
+        ["document", 17, [["Reader", 422]]],
+        ["vectors", 20, [["Vectors", 422]]],
+      ]) {
+        await page.setInputFiles("#file", "../fixtures/out/browser-" + file + ".rl");
+        await status(page, count + " nodes in view");
+        await page.mouse.click(203, 78); // Explore
+        await page.mouse.click(360, 78); // Table
+        await status(page, "Table ·");
+        for (const [lens, x] of choices) {
+          await page.mouse.click(x, 78);
+          await status(page, lens + " ·");
+          assert.equal(await page.isVisible("#viz"), false);
+        }
+        await page.mouse.click(296, 78); // Graph
+        await status(page, "Graph ·");
+      }
+    });
+  }
+});
+
+async function graphMenus(page, rect) {
+  const panel = page.locator("#graph-popup");
+  const x = rect.x + rect.width / 2;
+  const y = rect.y + rect.height / 2;
+  const background = () => page.mouse.click(rect.x + 26, rect.y + 25, { button: "right" });
+  await page.mouse.click(rect.x + 22, rect.y + 22);
+  await status(page, "0 selected");
+  await page.mouse.click(x, y, { button: "right" });
+  await panel.waitFor();
+  assert.equal(await page.getByRole("menuitem").textContent(), "Show in Inspector");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await status(page, "1 selected");
+  await background();
+  await panel.waitFor();
+  assert.equal(await page.getByRole("menuitem").textContent(), "Fit graph");
+  // The outside press only closes the menu and does not clear the selection.
+  await page.mouse.click(rect.x + 32, rect.y + rect.height - 36);
+  await panel.waitFor({ state: "hidden" });
+  await status(page, "1 selected");
+  await background();
+  await panel.waitFor();
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await background();
+  await panel.waitFor();
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, 60);
+  await panel.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.popups.map(p => p.action)),
+    ["graph.inspect", null, null, null]);
+}
+
+// Exercise the shared bridge's editor only in the isolated test page. The
+// viewer itself never offers an edit. A synthetic clipboard is local to
+// this document. No clipboard permission, platform read or write is used.
+async function isolatedField(page) {
+  await page.evaluate(() => {
+    window.nvlBridge.receive({
+      cmd: "setPopup", reqId: null,
+      popup: {
+        id: 80001, at: { x: 30, y: 20 }, kind: "editor", title: "Field probe",
+        items: [{ action: "apply", label: "Apply", enabled: true }],
+        fields: [{ label: "Text", value: "Sample" }],
+      },
+    });
+  });
+  const input = page.getByRole("dialog").locator("input");
+  await input.waitFor();
+  const value = await input.evaluate(field => {
+    const memory = new DataTransfer();
+    field.select();
+    memory.setData("text/plain", field.value.slice(field.selectionStart, field.selectionEnd));
+    const simulate = type => field.dispatchEvent(new ClipboardEvent(type,
+      { clipboardData: memory, bubbles: true, cancelable: true }));
+    simulate("copy");
+    field.setSelectionRange(field.value.length, field.value.length);
+    if (simulate("paste")) {
+      // Untrusted clipboard events do not edit a native field themselves.
+      document.execCommand("insertText", false, memory.getData("text/plain"));
+    }
+    return field.value;
+  });
+  assert.equal(value, "SampleSample");
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await input.inputValue(), "Sample");
+  await input.evaluate(field => {
+    field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    field.dispatchEvent(new CompositionEvent("compositionend", { data: "界", bubbles: true }));
+  });
+  await page.keyboard.insertText("界");
+  await page.keyboard.press("Enter");
+  await input.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.popups.at(-1).values), ["Sample界"]);
+}

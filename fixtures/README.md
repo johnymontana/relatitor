@@ -35,7 +35,7 @@ The counts are what `relate info --database fixtures/out/<name>` reports, for th
 
 Source: [`src/basic.cypher`](src/basic.cypher).
 
-- The build also makes `fixtures/out/browser.rl`, a JSON snapshot of the same graph for the browser worker (#89).
+- The build also makes `fixtures/out/browser.rl`, a JSON snapshot of the same graph for the browser worker (#89). Browser viewer checks use the same JSON conversion of `typed`, `vectors` and `document`, under `browser-typed.rl`, `browser-vectors.rl` and `browser-document.rl` (#90).
 - Labels: `Person` (30), `Company` (10), `City` (10).
 - Relationships: `WORKS_AT` (30, with `since`), `LIVES_IN` (30), `KNOWS` (60, with `weight`).
 - Range index `company_name` on `:Company(name)`.

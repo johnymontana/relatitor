@@ -6043,6 +6043,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "wasm-bindgen",
  "windows 0.62.2",
  "wry",
 ]
