@@ -699,7 +699,7 @@ Still open:
 - **Week start on macOS (#412).** Still to check by hand against a change to First day of week in Language & Region. Leave and reopen Time, then check the first heatmap row and the first column of both date pickers.
 - **Week start on Windows (#412).** Repeat the same check after changing the first day of the week in Regional format.
 - **Week start on Linux (#412).** Repeat with a changed glibc time locale. A desktop that exports a new `LC_TIME` only to new processes needs a fresh launch for that environment change to reach the app.
-- **The alpha build on another Mac.** Version 0.1.0 is an alpha for macOS on Apple silicon (`docs/release.md`). Whether a build runs on a Mac other than the one that built it is checked outside this document.
+- **The alpha build on another Mac.** Version 0.2.0 is an alpha for macOS on Apple silicon (`docs/release.md`). Whether a build runs on a Mac other than the one that built it is checked outside this document.
 
 Facts found so far that later work must allow for (details in "Sessions" above):
 

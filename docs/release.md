@@ -29,7 +29,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-An alpha is a draft pre-release (a version below 1.0.0, now `0.1.0`), built for testing on a Mac other than the one that built it.
+An alpha is a draft pre-release (a version below 1.0.0, now `0.2.0`), built for testing on a Mac other than the one that built it.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
@@ -80,8 +80,8 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 
 ## Cutting a release
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml` (it is `0.1.0` now). Run `cargo build --workspace` so `Cargo.lock` follows, and merge that through a pull request.
-2. The owner tags the merge commit `v<version>`, for example `v0.1.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
+1. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
+2. The owner tags the merge commit `v<version>`, for example `v0.2.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
 3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. The owner opens the draft under Releases, checks the summary at the end of the Package step (it says whether the build was signed and notarised), fills in the template, and presses Publish.
 

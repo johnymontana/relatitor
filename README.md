@@ -10,7 +10,7 @@ The pictures in this README were taken on a real database, the New York Times po
 
 ## Status
 
-**Version 0.1.0, an alpha for macOS on Apple silicon.** Hands-on verification is on macOS only. Windows builds in CI. [Linux](docs/linux.md) has an experimental tarball and automated graph checks on X11 and XWayland. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
+**Version 0.2.0, the second alpha for macOS on Apple silicon.** Hands-on verification is on macOS only. Windows builds in CI. [Linux](docs/linux.md) has an experimental tarball and automated graph checks on X11 and XWayland. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
 
 The features below describe this checkout. See the [release guide](docs/release.md) for packaged builds and [verification notes](docs/architecture.md#not-yet-confirmed) for outstanding hands-on checks.
 
