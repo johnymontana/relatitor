@@ -12,6 +12,7 @@
 
 mod backup;
 mod engine_settings;
+mod import;
 mod serve;
 
 use std::cell::{Cell, RefCell};
@@ -34,6 +35,7 @@ actions!(
     [
         /// Show the Back up and convert panel of the database showing.
         BackUp,
+        Import,
         /// Show the Serve panel of the database showing.
         Serve,
     ]
@@ -49,6 +51,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Back up or convert the database",
         ActionScope::Database,
         MapsTo::Relate("relate clone"),
+    ))?;
+    r.register(ActionEntry::new::<Import>(
+        "operate.import",
+        "Import CSV or Parquet…",
+        ActionScope::Database,
+        MapsTo::Relate("relate import"),
     ))?;
     // Shows the Serve panel; serving starts only from its Start button.
     r.register(ActionEntry::new::<Serve>(
@@ -127,7 +135,12 @@ impl Shell {
 
 /// The root debug selectors of the Operate tab's panels, top to bottom: the
 /// names the start word `scroll:` takes on this tab (issue #392).
-pub(crate) const OPERATE_PANELS: [&str; 3] = ["serve-panel", "backup-panel", "limits-panel"];
+pub(crate) const OPERATE_PANELS: [&str; 4] = [
+    "serve-panel",
+    "backup-panel",
+    "import-panel",
+    "limits-panel",
+];
 
 /// Where panel `name` is in [`OPERATE_PANELS`], in any case.
 pub(crate) fn operate_panel_index(name: &str) -> Option<usize> {
@@ -145,6 +158,7 @@ pub struct OperateScroll {
     /// The panels' bounds on the last frame, top to bottom, as drawn there
     /// (moved by the scroll position).
     panels: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    show_import: Rc<Cell<bool>>,
     /// How many frames have drawn the panels.
     frames: Rc<Cell<u64>>,
 }
@@ -219,17 +233,23 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     };
     let id = db.id();
     // The panel is made on the first frame that shows it, outside the draw.
-    if shell.operate.get(id).is_none() || shell.serve.get(id).is_none() {
+    if shell.operate.get(id).is_none()
+        || shell.serve.get(id).is_none()
+        || !shell.operate.imports.contains_key(&id)
+    {
         let entity = cx.entity();
         window.defer(cx, move |_, cx| {
             entity.update(cx, |shell, cx| {
                 backup::ensure(shell, id, cx);
                 serve::ensure(shell, id, cx);
+                import::ensure(shell, id, cx);
                 cx.notify();
             });
         });
     }
     let scroll = &shell.operate.scroll;
+    let show_import = scroll.show_import.clone();
+    let entity = cx.weak_entity();
     let (panels, frames) = (scroll.panels.clone(), scroll.frames.clone());
     div()
         .id("operate")
@@ -245,12 +265,23 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .p(px(16.))
                 .max_w(px(960.))
                 // Where each panel is, for the start word `scroll:`.
-                .on_children_prepainted(move |bounds, _, _| {
+                .on_children_prepainted(move |bounds, window, cx| {
                     *panels.borrow_mut() = bounds;
+                    if show_import.replace(false) {
+                        let entity = entity.clone();
+                        window.defer(cx, move |_, cx| {
+                            entity
+                                .update(cx, |shell, cx| {
+                                    let _ = shell.scroll_operate_to("import-panel", cx);
+                                })
+                                .ok();
+                        });
+                    }
                     frames.set(frames.get().wrapping_add(1));
                 })
                 .child(serve::panel(shell, id, cx))
                 .child(backup::panel(shell, id, cx))
+                .child(import::panel(shell, id, cx))
                 .child(engine_settings::panel(shell, id, window, cx)),
         )
         .into_any_element()

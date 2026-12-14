@@ -159,6 +159,10 @@ The core's `src/basemap/` reads and prepares the basemap, with no UI: `rbt.rs`, 
 
 Fan-out and the Reader lens remain to be built.
 
+### File import
+
+Operate imports local files into a new store (#85). The UI collects labels, relationship types and typed headers. The core streams each comma-separated CSV with its new header into a private temporary folder. It copies Parquet files alongside two-record mapping files. Only a successful `relate import --check --json` creates a preview. Confirmation consumes it, rechecks the CLI, prepared files and destination, and compares final counts and schema with the preview. All file work and CLI calls run off the UI thread. Save mappings exports only headers and source-column mappings.
+
 ### Reading fleet rows without opening databases
 
 The registry reads each changed store through the same lock-free metadata path as `relate info`. A Parquet checkpoint has totals, indexes and constraints. Only the labels named by that catalog can be reported. There is no complete per-label breakdown. JSON and Markdown counts remain unknown. A folder containing visible Markdown notes or an ontology file without a checkpoint is an unbootstrapped vault candidate. Its displayed size covers files within the bounded walk.
