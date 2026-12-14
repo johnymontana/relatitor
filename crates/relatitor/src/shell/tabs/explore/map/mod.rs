@@ -241,7 +241,7 @@ fn profile(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfile>>
 /// What the lens shows for `id` now: the filter to read (its label is the
 /// label shown) and the point property, or `None` while there is nothing to
 /// read.
-fn target(shell: &Shell, id: DatabaseId) -> Option<(Filter, String)> {
+pub(super) fn target(shell: &Shell, id: DatabaseId) -> Option<(Filter, String)> {
     let profile = profile(shell, id)?;
     let points = point_properties(&profile);
     let db = shell.route.workspace().get(id)?;

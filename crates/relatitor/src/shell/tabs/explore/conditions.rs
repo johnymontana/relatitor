@@ -314,7 +314,13 @@ fn menu_body(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shel
     let date_why = super::dates::control_property(shell, id).err();
     let area_why = availability_in(&shell.explore_lenses(id), Lens::Map)
         .reason()
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| {
+            let filter = shell.explore_frame(id)?.filter.as_ref()?;
+            super::map::target(shell, id)
+                .is_none()
+                .then(|| format!("No point property on {}", filter.label))
+        });
 
     let text = ListRow::new("explore-add-text", "Text")
         .icon(Icon::Search)
