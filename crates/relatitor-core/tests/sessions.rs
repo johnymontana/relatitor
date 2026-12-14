@@ -390,48 +390,6 @@ fn closing_a_session_stops_its_statements_and_releases_the_store() {
 }
 
 #[test]
-fn safe_mode_refuses_an_unbounded_match_and_can_be_switched_off() {
-    let dir = tempfile::tempdir().expect("temporary directory");
-    let path = dir.path().join("people");
-    build_people(&path);
-    let session = open(&Location::path(&path), SessionKind::Snapshot);
-    let unbounded = "MATCH (p:Person) RETURN p.name AS name";
-
-    let err = session
-        .run(unbounded, Params::new(), RunOptions::default())
-        .wait()
-        .expect_err("safe mode refuses an unbounded MATCH");
-    assert!(
-        matches!(
-            err,
-            SessionError::Rejected {
-                reason: Rejection::SafeMode,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
-
-    let off = RunOptions {
-        safe_mode: false,
-        ..RunOptions::default()
-    };
-    let rows = session
-        .run(unbounded, Params::new(), off)
-        .wait()
-        .expect("runs with safe mode off");
-    assert_eq!(rows.rows.len(), 5);
-
-    // And back on again.
-    assert!(
-        session
-            .run(unbounded, Params::new(), RunOptions::default())
-            .wait()
-            .is_err()
-    );
-}
-
-#[test]
 fn statements_run_in_the_namespace_the_options_name() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let path = dir.path().join("people");
@@ -1012,3 +970,6 @@ fn the_engine_refuses_a_writer_built_outside_the_core() {
     // The refusal took no lease: a snapshot still opens.
     open(&Location::path(&path), SessionKind::Snapshot);
 }
+
+#[path = "sessions/safe_mode.rs"]
+mod safe_mode;

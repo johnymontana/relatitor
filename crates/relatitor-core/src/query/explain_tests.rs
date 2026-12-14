@@ -16,7 +16,7 @@ const WRITE: &str = "CREATE (:Planned {x: 1})";
 /// opened: a statement's safe mode must match its session's.
 fn guarded() -> RunOptions {
     RunOptions {
-        safe_mode: false,
+        safe_mode: Some(false),
         ..RunOptions::default()
     }
 }
@@ -229,12 +229,9 @@ fn people_and_companies(dir: &std::path::Path, safe_mode: bool) -> Session {
 
 /// Explain of `statement` with the session's own safe mode, as the app sends
 /// it, so the store is not opened again.
-fn explain_as_session(session: &Session, statement: &str) -> QueryRequest {
+fn explain_as_session(statement: &str) -> QueryRequest {
     QueryRequest {
-        options: RunOptions {
-            safe_mode: session.safe_mode(),
-            ..RunOptions::default()
-        },
+        options: QueryGuardrails::default().run_options(),
         ..explain(statement)
     }
 }
@@ -248,7 +245,7 @@ fn explain_under_safe_mode_refuses_an_unbounded_read() {
     let reader = people_and_companies(dir.path(), true);
     assert!(reader.safe_mode());
 
-    match start(&reader, &explain_as_session(&reader, UNBOUNDED)).wait() {
+    match start(&reader, &explain_as_session(UNBOUNDED)).wait() {
         Err(SessionError::Rejected {
             reason: Rejection::SafeMode,
             ..
@@ -265,13 +262,13 @@ fn explain_plans_an_unbounded_read_with_a_limit_or_safe_mode_off() {
 
     let safe = people_and_companies(dir.path(), true);
     let limited = format!("{UNBOUNDED} LIMIT 10");
-    let output = start(&safe, &explain_as_session(&safe, &limited))
+    let output = start(&safe, &explain_as_session(&limited))
         .wait()
         .expect("with a LIMIT, safe mode plans the read");
     assert!(output.plan().is_some_and(|p| p.operators().count() > 0));
     assert!(output.rows().is_none());
 
-    let output = start(&safe, &explain_as_session(&safe, WRITE))
+    let output = start(&safe, &explain_as_session(WRITE))
         .wait()
         .expect("safe mode plans a write on a read-only store");
     assert!(output.plan().is_some_and(|p| p.operators().count() > 0));
@@ -280,7 +277,7 @@ fn explain_plans_an_unbounded_read_with_a_limit_or_safe_mode_off() {
     let reader = people_and_companies(dir.path(), false);
     assert!(!reader.safe_mode());
     assert_eq!(planned(&reader), Value::Integer(0), "Explain wrote nothing");
-    let output = start(&reader, &explain_as_session(&reader, UNBOUNDED))
+    let output = start(&reader, &explain_as_session(UNBOUNDED))
         .wait()
         .expect("with safe mode off, the unbounded read plans");
     assert!(output.plan().is_some_and(|p| p.operators().count() > 0));

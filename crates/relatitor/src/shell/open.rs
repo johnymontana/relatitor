@@ -120,7 +120,7 @@ impl Shell {
                 .ok();
             }
             Ok(Ok(None)) | Err(_) => {}
-            Ok(Err(err)) => log::warn!("open: the open dialog failed: {err}"),
+            Ok(Err(_)) => crate::log_file::notice("open: the open dialog failed"),
         })
         .detach();
     }

@@ -18,7 +18,7 @@
 //!   panel shows it masked, with Show and Copy, and New credential replaces it.
 //!   With no secret store, as in tests, nothing starts.
 //! - **Running.** While a child runs, a timer every [`TICK`] takes its output
-//!   (redacted by the supervisor) into the log, the last [`KEPT_LOG`] lines,
+//!   (redacted by the supervisor) into the log, the last [`log::KEPT_LOG`] lines,
 //!   and checks it still runs. Readiness is a TCP connect to every port, on
 //!   the background executor. Past [`READY_TIMEOUT`] the panel says it is not
 //!   answering yet and keeps waiting. A child that ends on its own is shown as
@@ -31,7 +31,9 @@
 //! - **Stopping.** Stop, closing the database ([`ServePanels::drop_for`]) and
 //!   quitting the app ([`ServePanels::stop_all`]) all end the child.
 
-use std::collections::{HashMap, VecDeque};
+mod log;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,7 +46,7 @@ use relatitor_core::cli::{ChildId, CliStatus, ExitInfo, SHORT_GRACE, Supervisor}
 use relatitor_core::serve::{
     CREDENTIAL_PLACEHOLDER, CliOffer, PROBE_TIMEOUT, READY_TIMEOUT, SERVE_USER, ServeAuth,
     ServeMode, ServePlan, ServeProcess, Surface, all_answer, cli_offer, cli_program, command,
-    exit_words, failure_hint, generate_credential, snippets, suggested_ports, validate,
+    exit_words, generate_credential, snippets, suggested_ports, unexpected_exit, validate,
 };
 use relatitor_core::settings::{SecretKey, SecretValue, Secrets};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
@@ -62,15 +64,6 @@ use crate::ui::text_input::{InputEvent, TextInput};
 
 /// How often a running child's output and state are read.
 pub const TICK: Duration = Duration::from_millis(250);
-
-/// How many log lines the panel keeps.
-pub const KEPT_LOG: usize = 200;
-
-/// How many log lines the panel shows.
-const SHOWN_LOG: usize = 12;
-
-/// How many of the last lines a failure keeps.
-const FAILURE_TAIL: usize = 8;
 
 /// What the panel says when there is no secret store, as in tests.
 pub const NO_SECRET_STORE: &str =
@@ -104,10 +97,9 @@ pub enum ServeStatus {
         since: Instant,
     },
     Stopping,
-    /// It did not start, or it ended on its own: why, and its last lines.
+    /// It did not start, or it ended on its own. The log stays available.
     Failed {
         why: String,
-        tail: Vec<String>,
     },
 }
 
@@ -144,8 +136,7 @@ pub struct ServePanel {
     pub mode: ServeMode,
     pub status: ServeStatus,
     pub active: Option<Active>,
-    /// The child's output, redacted, the last [`KEPT_LOG`] lines.
-    pub log: VecDeque<String>,
+    log: log::ServeLog,
     /// Why the last Start did nothing.
     pub notice: Option<String>,
     /// Read-write Start was pressed and waits for confirmation.
@@ -185,22 +176,6 @@ impl ServePanel {
                 .active
                 .as_ref()
                 .is_some_and(|a| a.plan.mode == ServeMode::ReadWrite)
-    }
-
-    fn push_lines(&mut self, lines: Vec<String>) -> bool {
-        let any = !lines.is_empty();
-        for line in lines {
-            if self.log.len() == KEPT_LOG {
-                self.log.pop_front();
-            }
-            self.log.push_back(line);
-        }
-        any
-    }
-
-    fn tail(&self) -> Vec<String> {
-        let skip = self.log.len().saturating_sub(FAILURE_TAIL);
-        self.log.iter().skip(skip).cloned().collect()
     }
 }
 
@@ -321,7 +296,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             mode: ServeMode::ReadOnly,
             status: ServeStatus::Stopped { last: None },
             active: None,
-            log: VecDeque::new(),
+            log: log::ServeLog::default(),
             notice: None,
             confirming: false,
             reveal: false,
@@ -507,7 +482,7 @@ pub(super) fn start(
     };
     panel.confirming = false;
     panel.notice = None;
-    panel.log.clear();
+    panel.log = log::ServeLog::default();
     panel.status = ServeStatus::Starting {
         since: Instant::now(),
     };
@@ -590,10 +565,7 @@ fn started(
         Err(why) => {
             if let Some(panel) = shell.serve.get_mut(id) {
                 panel.active = None;
-                panel.status = ServeStatus::Failed {
-                    why,
-                    tail: Vec::new(),
-                };
+                panel.status = ServeStatus::Failed { why };
             }
         }
     }
@@ -625,19 +597,12 @@ fn tick(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
     if probe {
         active.probing = true;
     }
-    let mut changed = panel.push_lines(lines);
+    let mut changed = panel.log.push_lines(lines);
     if !running && ended_before {
         let exit = process.stop(child, Duration::ZERO);
-        let tail = panel.tail();
-        let mut why = format!(
-            "relate serve ended on its own: it {}.",
-            exit_words(exit.as_ref())
-        );
-        if let Some(hint) = failure_hint(&tail) {
-            why.push(' ');
-            why.push_str(hint);
-        }
-        panel.status = ServeStatus::Failed { why, tail };
+        panel.status = ServeStatus::Failed {
+            why: unexpected_exit(exit.as_ref(), plan.mode),
+        };
         panel.active = None;
         cx.notify();
         return false;
@@ -714,7 +679,7 @@ pub(super) fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -
         let (lines, exit) = stopping.await;
         this.update(cx, |shell, cx| {
             if let Some(panel) = shell.serve.get_mut(id) {
-                panel.push_lines(lines);
+                panel.log.push_lines(lines);
                 panel.active = None;
                 panel.status = ServeStatus::Stopped { last: exit };
                 cx.notify();
@@ -857,7 +822,7 @@ pub fn status_words(
             format!("Serving on 127.0.0.1 ({ports})."),
         ),
         ServeStatus::Stopping => (Icon::Clock, StatusTone::Muted, "Stopping…".to_owned()),
-        ServeStatus::Failed { why, .. } => (Icon::Error, StatusTone::Danger, why.clone()),
+        ServeStatus::Failed { why } => (Icon::Error, StatusTone::Danger, why.clone()),
     }
 }
 
@@ -1168,8 +1133,10 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
 
     let can_stop = panel.active.as_ref().is_some_and(|a| a.child.is_some())
         && !matches!(panel.status, ServeStatus::Stopping);
+    let (log_toggle, log) = panel.log.render(id, cx);
     let buttons = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(12.))
         .child(
@@ -1192,7 +1159,8 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
                         stop(shell, id, cx);
                     })),
             ),
-        );
+        )
+        .children(log_toggle);
 
     let (mark, tone, words) =
         status_words(&panel.status, panel.active.as_ref().map(|a| &a.plan), now);
@@ -1217,28 +1185,6 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
         .gap(px(8.))
         .child(div().text_color(colour).child(icon(mark).size(px(14.))))
         .child(div().flex_1().child(words));
-
-    let shown_lines: Vec<String> = match &panel.status {
-        ServeStatus::Failed { tail, .. } if panel.log.is_empty() => tail.clone(),
-        _ => {
-            let skip = panel.log.len().saturating_sub(SHOWN_LOG);
-            panel.log.iter().skip(skip).cloned().collect()
-        }
-    };
-    let log = (!shown_lines.is_empty()).then(|| {
-        MONO.apply(div())
-            .debug_selector(|| "serve-log".into())
-            .flex()
-            .flex_col()
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(4.))
-            .bg(theme.deep)
-            .border_1()
-            .border_color(theme.line)
-            .text_color(theme.muted)
-            .children(shown_lines.into_iter().map(|line| div().child(line)))
-    });
 
     // The snippets show while it serves, for the plan that runs.
     let snippet_rows = panel.active.as_ref().map(|active| {

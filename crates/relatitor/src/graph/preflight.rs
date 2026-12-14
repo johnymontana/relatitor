@@ -6,9 +6,8 @@
 //! would only time out; with another app keeping the keyboard, posted keys never
 //! reach the window. The self-test asks [`session`] before it opens its window, then
 //! activates the app and waits briefly for the window to become key, and [`verdict`]
-//! turns both answers into run or stop. When another app takes the front during the
-//! run, the self-test takes the key window back, at most [`TAKE_BACKS`] times
-//! ([`may_take_back`]).
+//! turns both answers into run or stop. During the run [`recovery`] decides when to
+//! take the key window back, at most [`TAKE_BACKS`] times.
 //!
 //! [`verdict`] is plain logic and is tested on every platform; [`session`] reads the
 //! macOS login session and returns [`Session::Unknown`] elsewhere.
@@ -51,14 +50,28 @@ pub const LOCKED: i32 = 12;
 /// Exit code: the window could not become the key window after activating the app.
 pub const NOT_KEY: i32 = 13;
 
-/// How many times a run takes the key window back after another app took it.
+/// How many times a run takes the key window back.
 pub const TAKE_BACKS: u32 = 3;
 
-/// Whether the run takes the key window back after losing it `times_lost` times in
-/// all. Past [`TAKE_BACKS`] another app keeps taking the keyboard, and the run stops
-/// with [`NOT_KEY`].
-pub fn may_take_back(times_lost: u32) -> bool {
-    times_lost <= TAKE_BACKS
+/// GPUI delivers activation changes asynchronously. By the time it reports a
+/// deactivation the self-test window may already be key again (#454).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    AlreadyKey,
+    TakeBack,
+    Stop,
+}
+
+/// Another window in this app can divert posted keys just as another app can.
+/// Count either loss, but only when AppKit still reports the window is not key.
+pub fn recovery(is_key: bool, taken_back: u32) -> Recovery {
+    if is_key {
+        Recovery::AlreadyKey
+    } else if taken_back < TAKE_BACKS {
+        Recovery::TakeBack
+    } else {
+        Recovery::Stop
+    }
 }
 
 /// Decides whether the self-test can run. `key_after_activation` is whether the
@@ -76,7 +89,7 @@ pub fn verdict(session: Session, key_after_activation: Option<bool>) -> Verdict 
         },
         (_, Some(false)) => Verdict::Stop {
             code: NOT_KEY,
-            reason: "the self-test window could not become the key window after activating the app: another app keeps the keyboard; bring the self-test to the front or close that app, and run again",
+            reason: "the self-test window could not become the key window after activating the app",
         },
         _ => Verdict::Run,
     }
@@ -143,10 +156,38 @@ pub fn session() -> Session {
     }
 }
 
+/// Report both the frontmost process and this process's actual key window.
+/// Class and window number identify a panel without logging any window titles.
+#[cfg(target_os = "macos")]
+pub fn key_window_report() -> String {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    let front = match frontmost_app() {
+        Some((_, true)) => "this app".to_owned(),
+        Some((name, false)) => name,
+        None => "none".to_owned(),
+    };
+    // SAFETY: on the main thread the shared NSApplication is live. Its keyWindow
+    // is nil or a live NSWindow, whose windowNumber is an NSInteger.
+    let key = unsafe {
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let window: *mut AnyObject = msg_send![app, keyWindow];
+        if let Some(window) = window.as_ref() {
+            let number: isize = msg_send![window, windowNumber];
+            let class = window.class().name().to_string_lossy();
+            format!("{class}#{number}")
+        } else {
+            "none".to_owned()
+        }
+    };
+    format!("front app: {front}, this app's key window: {key}")
+}
+
 /// The app AppKit has in front: its bundle identifier (or its process id when it has
 /// none), and whether it is this process. `None` when no app is in front.
 #[cfg(target_os = "macos")]
-pub fn frontmost_app() -> Option<(String, bool)> {
+fn frontmost_app() -> Option<(String, bool)> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
 
@@ -214,10 +255,13 @@ mod tests {
     }
 
     #[test]
-    fn the_key_window_is_taken_back_three_times_at_most() {
-        assert!(may_take_back(1));
-        assert!(may_take_back(TAKE_BACKS));
-        assert!(!may_take_back(TAKE_BACKS + 1));
+    fn only_a_current_key_loss_needs_a_take_back() {
+        for taken_back in 0..TAKE_BACKS {
+            assert_eq!(recovery(true, taken_back), Recovery::AlreadyKey);
+            assert_eq!(recovery(false, taken_back), Recovery::TakeBack);
+        }
+        assert_eq!(recovery(true, TAKE_BACKS), Recovery::AlreadyKey);
+        assert_eq!(recovery(false, TAKE_BACKS), Recovery::Stop);
     }
 
     #[test]

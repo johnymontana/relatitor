@@ -419,6 +419,21 @@ fn arcs_start_and_end_on_their_places() {
 }
 
 #[test]
+fn arcs_take_the_short_chord_before_bending_in_both_directions() {
+    // One pixel per degree of longitude, with the date line at both edges.
+    let v = Viewport::new(360., 360.);
+    for (from, to, dx) in [(179., -179., 2.), (-179., 179., -2.), (-10., 20., 30.)] {
+        let points = arc_on_screen(&v, LonLat::new(from, 0.), LonLat::new(to, 0.));
+        let (a, mid, b) = (points[0], points[ARC_SEGMENTS / 2], points[ARC_SEGMENTS]);
+        assert!((b.x - a.x - dx).abs() < 1e-9);
+        // With y down, eastbound arcs bow south, westbound arcs north.
+        assert!((mid.y - a.y - BEND * dx / 2.).abs() < 1e-9);
+        let shifts = v.copy_offsets(a.x.min(b.x), a.x.max(b.x));
+        assert_eq!(shifts.len(), if from.abs() == 179. { 2 } else { 1 });
+    }
+}
+
+#[test]
 fn the_line_under_the_pointer_is_found_top_most_first() {
     let a = (arc_points((0., 0.), (100., 0.), ARC_SEGMENTS), 2.);
     let b = (arc_points((0., 0.), (100., 0.), ARC_SEGMENTS), 6.);

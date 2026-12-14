@@ -196,7 +196,7 @@ fn the_statement_is_a_read_that_passes_safe_mode_with_no_value_written_in() {
         .expect("the search explains");
     assert_eq!(explained.query_kind, QueryKind::Read);
     // Safe mode on, as the app's session has it.
-    let options = RunOptions::background(true);
+    let options = RunOptions::background();
     let rows = session
         .run(request.statement, request.params.clone(), options)
         .wait()
@@ -235,7 +235,7 @@ fn a_stopped_search_ends_cancelled() {
         RunOptions {
             timeout: None,
             row_limit: None,
-            safe_mode: true,
+            safe_mode: Some(true),
             namespace: Namespace::Data,
         },
     );

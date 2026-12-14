@@ -712,3 +712,18 @@ fn the_report_names_what_was_left_out() {
         "No query was added to the library."
     );
 }
+
+#[test]
+fn a_staged_move_returns_the_validated_source_and_destination() {
+    let saved = vec![query("First"), with_values("  Second ")];
+    let mut library = vec![query("Other"), query("Third")];
+    let moved = transfer_to_library(&saved, &mut library, " second ", Transfer::Move).unwrap();
+    assert_eq!(moved.name, "Second");
+    let movement = moved.movement.unwrap();
+    assert_eq!(movement.source, saved[1]);
+    assert_eq!(movement.destination, library[2]);
+    assert_eq!(movement.destination.name, "Second");
+    let copied = transfer_to_library(&saved, &mut library, "first", Transfer::Copy).unwrap();
+    assert_eq!(copied.name, "First");
+    assert_eq!(copied.movement, None);
+}

@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use super::*;
 use crate::explore::profile::PropertyType;
 use crate::result::{Date, Value};
@@ -340,6 +342,11 @@ fn the_year_statement_takes_the_year_in_the_propertys_own_kind() {
     ];
     for (property, kind, from, to) in cases {
         let compiled = year_statement(&filter, property, &kind, 2024).unwrap();
+        assert!(
+            compiled
+                .statement
+                .contains("WHERE n[$dateProperty] >= $from")
+        );
         assert_eq!(param(&compiled, "from"), &from, "{property}");
         assert_eq!(param(&compiled, "to"), &to, "{property}");
         assert_eq!(
@@ -395,17 +402,18 @@ fn no_values_in(statement: &str) {
 #[test]
 fn a_click_or_a_drag_sets_a_half_open_range() {
     let one = day_range("on", d(2024, 3, 1), d(2024, 3, 1), &PropertyKind::Date);
-    assert_eq!(one.from, Value::Date(d(2024, 3, 1)));
-    assert_eq!(one.to, Value::Date(d(2024, 3, 2)));
+    assert_eq!(one.from(), Value::Date(d(2024, 3, 1)));
+    assert_eq!(one.to(), Value::Date(d(2024, 3, 2)));
     // Dragged backwards, across a month and a leap day.
     let drag = day_range("on", d(2024, 3, 1), d(2024, 2, 28), &PropertyKind::Date);
-    assert_eq!(drag.from, Value::Date(d(2024, 2, 28)));
-    assert_eq!(drag.to, Value::Date(d(2024, 3, 2)));
+    assert_eq!(drag.from(), Value::Date(d(2024, 2, 28)));
+    assert_eq!(drag.to(), Value::Date(d(2024, 3, 2)));
     let year_end = day_range("startsAt", d(2024, 12, 31), d(2024, 12, 31), &ZONED);
-    assert_eq!(year_end.from, utc(d(2024, 12, 31)));
-    assert_eq!(year_end.to, utc(d(2025, 1, 1)));
+    assert_eq!(year_end.from(), Value::Date(d(2024, 12, 31)));
+    assert_eq!(year_end.to(), Value::Date(d(2025, 1, 1)));
+    assert!(matches!(year_end.bounds, DateBounds::ZonedDays(..)));
     let local_day = day_range("seen", d(2024, 3, 1), d(2024, 3, 1), &LOCAL);
-    assert_eq!(local_day.to, local(d(2024, 3, 2)));
+    assert_eq!(local_day.to(), local(d(2024, 3, 2)));
     // Each compiles as a shared range.
     for range in [one, drag, year_end, local_day] {
         let mut filter = Filter::label("Event");
@@ -426,17 +434,19 @@ fn the_selected_days_come_back_from_the_range() {
         assert_eq!(selected_days(&range, "other"), None);
     }
     // A range that ends during a day covers that day.
-    let range = DateRange {
-        property: "seen".into(),
-        from: local(d(2024, 3, 1)),
-        to: Value::LocalDateTime(LocalDateTime {
-            date: d(2024, 3, 2),
-            time: LocalTime {
-                hour: 12,
-                ..MIDNIGHT
+    let range = DateRange::direct(
+        "seen",
+        DateBounds::Local(
+            local_midnight(d(2024, 3, 1)),
+            LocalDateTime {
+                date: d(2024, 3, 2),
+                time: LocalTime {
+                    hour: 12,
+                    ..MIDNIGHT
+                },
             },
-        }),
-    };
+        ),
+    );
     assert_eq!(
         selected_days(&range, "seen"),
         Some((d(2024, 3, 1), d(2024, 3, 2)))
@@ -520,94 +530,14 @@ fn the_lens_filter_drops_the_date_range_and_keeps_the_rest() {
 
 fn basis(seconds: u64, filter: Filter) -> Basis {
     Basis {
+        read: None,
         snapshot: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
         filter,
     }
 }
 
-#[test]
-fn the_state_asks_for_years_then_days_and_caches_them() {
-    let on = prop("Event", "on", PropertyKind::Date);
-    let mut state = TimeLensState::new();
-    assert_eq!(state.next_ask(), None);
-    assert!(state.rebase(basis(1, Filter::label("Event"))));
-    state.set_property(on.clone());
-    let years = Ask::Years {
-        property: on.clone(),
-    };
-    assert_eq!(state.next_ask(), Some(years.clone()));
-    state.store(&years, &[row(d(2024, 1, 1), 8), row(d(2025, 1, 1), 12)]);
-    // The latest year with data shows first.
-    assert_eq!(state.year_shown(), Some(2025));
-    let days = Ask::Days {
-        property: on.clone(),
-        year: 2025,
-    };
-    assert_eq!(state.next_ask(), Some(days.clone()));
-    state.store(&days, &[row(d(2025, 3, 4), 1)]);
-    // Then the months of the whole range.
-    let months = Ask::Months {
-        property: on.clone(),
-    };
-    assert_eq!(state.next_ask(), Some(months.clone()));
-    state.store(&months, &[row(d(2024, 5, 1), 8), row(d(2025, 3, 1), 12)]);
-    assert_eq!(state.next_ask(), None);
-    assert_eq!(state.days().unwrap().total(), 1);
-    assert_eq!(state.months().unwrap().len(), 2);
-
-    // The stepper moves a year at a time within the years with data.
-    assert_eq!(state.next_year(), None);
-    assert_eq!(state.previous_year(), Some(2024));
-    state.year = Some(2024);
-    assert_eq!(state.previous_year(), None);
-    assert_eq!(
-        state.next_ask(),
-        Some(Ask::Days {
-            property: on.clone(),
-            year: 2024
-        })
-    );
-    // The Year grain needs no days.
-    state.grain = TimeGrain::Year;
-    assert_eq!(state.next_ask(), None);
-    state.grain = TimeGrain::Day;
-
-    // The same basis keeps the counts; another snapshot or filter drops them.
-    assert!(!state.rebase(basis(1, Filter::label("Event"))));
-    state.year = Some(2025);
-    assert!(state.days().is_some());
-    assert!(state.rebase(basis(2, Filter::label("Event"))));
-    assert!(state.years().is_none());
-    assert!(state.days().is_none());
-    assert!(state.months().is_none());
-    assert_eq!(state.next_ask(), Some(years.clone()));
-}
-
-#[test]
-fn a_failed_count_is_not_asked_again_until_the_basis_changes() {
-    let on = prop("Event", "on", PropertyKind::Date);
-    let mut state = TimeLensState::new();
-    state.rebase(basis(1, Filter::label("Event")));
-    state.set_property(on.clone());
-    let ask = state.next_ask().unwrap();
-    state.fail(ask, "timed out");
-    assert_eq!(state.next_ask(), None);
-    assert_eq!(state.failure(), Some("timed out"));
-    state.rebase(basis(1, Filter::label("Place")));
-    assert_eq!(state.failure(), None);
-    assert!(state.next_ask().is_some());
-}
-
-#[test]
-fn another_property_starts_from_its_latest_year() {
-    let mut state = TimeLensState::new();
-    state.set_property(prop("Event", "on", PropertyKind::Date));
-    state.year = Some(2024);
-    state.set_property(prop("Event", "on", PropertyKind::Date));
-    assert_eq!(state.year, Some(2024));
-    state.set_property(prop("Event", "startsAt", ZONED));
-    assert_eq!(state.year, None);
-}
+#[path = "time_state_tests.rs"]
+mod state;
 
 #[test]
 fn ask_statements_match_the_functions() {
@@ -617,7 +547,7 @@ fn ask_statements_match_the_functions() {
         Ask::Years {
             property: on.clone()
         }
-        .statement(&filter),
+        .statement(&basis(1, filter.clone())),
         years_statement(&filter, "on")
     );
     assert_eq!(
@@ -625,7 +555,7 @@ fn ask_statements_match_the_functions() {
             property: on,
             year: 2024
         }
-        .statement(&filter),
+        .statement(&basis(1, filter.clone())),
         year_statement(&filter, "on", &PropertyKind::Date, 2024)
     );
 }
@@ -688,7 +618,7 @@ fn the_months_statement_counts_by_month_without_the_date_range() {
         Ask::Months {
             property: prop("Event", "on", PropertyKind::Date)
         }
-        .statement(&filter),
+        .statement(&basis(1, filter.clone())),
         months_statement(&filter, "on")
     );
 }
@@ -1097,11 +1027,7 @@ fn inferred_days_feed_the_heatmap_and_the_months() {
 #[test]
 fn the_inferred_statement_counts_by_value_with_parameters() {
     let mut filter = Filter::label("Record");
-    filter.dates = Some(DateRange {
-        property: "on".into(),
-        from: Value::Date(d(2024, 1, 1)),
-        to: Value::Date(d(2025, 1, 1)),
-    });
+    filter.dates = Some(year_range("on", &PropertyKind::Date, 2024));
     let compiled = inferred_statement(&filter, "noted").unwrap();
     let expected = compile(
         &Filter::label("Record"),
@@ -1154,20 +1080,20 @@ fn the_lens_statement_follows_the_kind() {
 fn show_cypher_for_an_inferred_property_is_the_inferred_statement() {
     use crate::explore::frame::{ExploreFrame, LensChoice, show_cypher_for};
     use crate::settings::Lens;
-    let frame = ExploreFrame {
-        lens: Lens::Time,
-        filter: Some(Filter::label("Record")),
-    };
+    let mut frame = ExploreFrame::new();
+    frame.lens = Lens::Time;
+    frame.set_label("Record");
     let property = prop("Record", "noted", TEXT_DATE);
     let shown = show_cypher_for(
         &frame,
         &LensChoice::Time {
+            point: None,
             property: property.clone(),
             grain: TimeGrain::Day,
             year: Some(2021),
         },
     );
-    let expected = inferred_statement(&lens_filter(frame.filter.as_ref(), &property), "noted");
+    let expected = inferred_statement(&lens_filter(frame.filter(), &property), "noted");
     assert_eq!(shown, Some(expected));
 }
 
@@ -1283,6 +1209,7 @@ fn an_inferred_property_needs_one_read() {
     assert!(!grain_offered(&year.kind, TimeGrain::Day));
     // A new basis drops the inferred counts.
     state.rebase(Basis {
+        read: None,
         snapshot: SystemTime::UNIX_EPOCH,
         filter: Filter::label("Record"),
     });
@@ -1312,8 +1239,11 @@ fn spark_catalog() -> Catalog {
                 "RANKED",
                 vec![
                     property("at", &["DATE NOT NULL"]),
+                    property("ended", &["ZONED DATETIME"]),
+                    property("mixed", &["STRING", "INTEGER"]),
                     property("note", &["STRING"]),
                     property("rank", &["INTEGER NOT NULL"]),
+                    property("score", &["INTEGER", "FLOAT"]),
                 ],
             ),
             rel(
@@ -1334,6 +1264,8 @@ fn spark_series_need_a_date_and_a_number() {
         properties: vec![
             typed_entry(rel("ABOUT"), "since", PropertyKind::Date),
             typed_entry(rel("RANKED"), "at", PropertyKind::Date),
+            typed_entry(rel("RANKED"), "ended", ZONED),
+            typed_entry(rel("RANKED"), "note", TEXT_DATE),
             typed_entry(rel("ROAD"), "opened", PropertyKind::Date),
             typed_entry(Owner::Label("City".into()), "founded", PropertyKind::Date),
         ],
@@ -1341,18 +1273,13 @@ fn spark_series_need_a_date_and_a_number() {
     };
     let series = spark_series(&profile, &spark_catalog());
     assert_eq!(
-        series,
+        series.iter().map(spark_caption).collect::<Vec<_>>(),
         [
-            SparkSeries {
-                relationship_type: "RANKED".into(),
-                date_property: "at".into(),
-                value_property: "rank".into(),
-            },
-            SparkSeries {
-                relationship_type: "ROAD".into(),
-                date_property: "opened".into(),
-                value_property: "km".into(),
-            },
+            "RANKED rank over at",
+            "RANKED score over at",
+            "RANKED rank over ended",
+            "RANKED score over ended",
+            "ROAD km over opened",
         ]
     );
     assert!(spark_series(&TypeProfile::default(), &spark_catalog()).is_empty());

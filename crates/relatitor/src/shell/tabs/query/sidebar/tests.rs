@@ -9,9 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{
-    Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
-};
+use gpui::{Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::{CatalogState, Count};
 use relatitor_core::query::history::store_identity;
 use relatitor_core::query::sample::{SAMPLE_LIMIT, label_sample, relationship_type_sample};
@@ -23,6 +21,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, ShellLayout,
 };
 
+pub(super) use super::super::tests::bounds;
 use super::catalog::{EntryRow, entry_rows};
 use super::row_menu::RowMenu;
 use super::saved::{KEEP_VALUES_LABEL, NAMES_ONLY_NOTE, VALUES_NOTE, confirm_words};
@@ -216,13 +215,6 @@ fn type_index(
 pub(super) fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-}
-
-/// Where the element with debug selector `selector` was drawn, if it was.
-pub(super) fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
-    // The test context takes a selector that lives for the whole test run.
-    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-    cx.debug_bounds(selector)
 }
 
 pub(super) fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestContext) {
@@ -1610,41 +1602,4 @@ fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_dark(cx: &mut TestAppC
 #[gpui::test]
 fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_light(cx: &mut TestAppContext) {
     a_saved_time_loads_as_a_time_row_and_runs_as_a_time(ThemeChoice::Light, cx);
-}
-
-/// The ten kinds' line is a sideways scroll that stays inside the Params
-/// panel at the default window size and at the narrowest, where the kinds
-/// are wider than the panel (issue #351).
-#[gpui::test]
-fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext) {
-    use relatitor_core::shell::MIN_WINDOW;
-
-    let (_db_dir, path) = small_store();
-    let (shell, cx) = open_shell(None, cx);
-    let id = open_query(&shell, &path, cx);
-    set_editor(&shell, id, "RETURN $t AS t", cx);
-    shell.update(cx, |s, _| {
-        s.query.get_mut(id).unwrap().params.set_open(true)
-    });
-    let mut measure = |width: f32, height: f32| {
-        cx.simulate_resize(size(px(width), px(height)));
-        cx.run_until_parked();
-        redraw(&shell, cx);
-        let panel = bounds("query-params-panel", cx).expect("the Params panel");
-        let scroll = bounds("param-kinds-0", cx).expect("the kinds' scroll");
-        let line = bounds("param-kinds-line-0", cx).expect("the kinds' line");
-        assert!(
-            scroll.left() >= panel.left() && scroll.right() <= panel.right(),
-            "at {width} wide the scroll {scroll:?} runs past the panel {panel:?}"
-        );
-        (panel, line)
-    };
-    // Whether they fit at 1280 depends on the real fonts, which headless
-    // tests do not shape; that was checked by eye in both themes.
-    measure(1280., 800.);
-    let (panel, line) = measure(MIN_WINDOW.0, MIN_WINDOW.1);
-    assert!(
-        line.right() > panel.right(),
-        "at the narrowest the kinds {line:?} are wider than {panel:?}, so they scroll"
-    );
 }

@@ -11,7 +11,7 @@
 //! running, the stub and any watchdog it found, pass or fail, so no process
 //! outlives a test.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -128,9 +128,17 @@ impl Drop for Guard {
 /// Starts the helper with `stub` and waits until it has started the stub. Returns
 /// the stub's pid; the helper and the stub are in `guard`.
 fn start_helper(stub: &Stub, guard: &mut Guard) -> u32 {
-    let mut helper = Command::new(env!("CARGO_BIN_EXE_relatitor-supervisor-helper"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_relatitor-supervisor-helper"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::DETACHED_PROCESS;
+        // Exercise both Stop and Job Object cleanup with no parent console.
+        command.creation_flags(DETACHED_PROCESS.0);
+    }
+    let mut helper = command
         .arg(&stub.program)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -275,6 +283,24 @@ fn a_child_that_ignores_the_clean_stop_still_ends_with_its_parent() {
     assert!(!stub.exited_cleanly());
 }
 
+/// On Windows the helper checks it has no console before and after Stop (#376).
+#[test]
+fn the_helper_stops_its_child_cleanly_even_when_detached_on_windows() {
+    let stub = Stub::new("serve");
+    let mut guard = Guard::default();
+    let pid = start_helper(&stub, &mut guard);
+    let helper = guard.helper.as_mut().unwrap();
+    writeln!(helper.stdin.as_mut().unwrap(), "stop").unwrap();
+    let start = Instant::now();
+    while helper.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < DEADLINE, "the helper did not finish Stop");
+        std::thread::sleep(POLL);
+    }
+    assert!(helper.wait().unwrap().success(), "the helper failed");
+    assert!(stub.exited_cleanly(), "the stub's exit handler did not run");
+    assert!(!running(pid), "the helper left its child running");
+}
+
 #[test]
 fn a_clean_stop_lets_the_child_run_its_exit_handler() {
     let stub = Stub::new("serve");
@@ -291,17 +317,10 @@ fn a_clean_stop_lets_the_child_run_its_exit_handler() {
         .stop(id, Duration::from_secs(10))
         .expect("a child to stop");
     assert!(stub.heartbeat_stops());
-    #[cfg(unix)]
     assert!(clean_stop_available());
-    if clean_stop_available() {
-        eprintln!("clean stop: the child was asked to end");
-        assert!(stub.exited_cleanly(), "the stub's exit handler did not run");
-        assert_eq!(exit.code, Some(0), "{exit:?}");
-        assert_eq!(exit.signal, None, "{exit:?}");
-    } else {
-        eprintln!("no shared console: the child was stopped by force");
-        assert!(!stub.exited_cleanly());
-    }
+    assert!(stub.exited_cleanly(), "the stub's exit handler did not run");
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    assert_eq!(exit.signal, None, "{exit:?}");
 }
 
 #[test]

@@ -25,7 +25,7 @@ fn open(store: &Path) -> Session {
 }
 
 fn catalog_of(session: &Session) -> Catalog {
-    Catalog::load(session, RunOptions::background(session.safe_mode()))
+    Catalog::load(session, RunOptions::background())
         .wait()
         .expect("the catalog loads")
 }
@@ -33,13 +33,9 @@ fn catalog_of(session: &Session) -> Catalog {
 fn profile_of(store: &Path) -> TypeProfile {
     let session = open(store);
     let catalog = catalog_of(&session);
-    profile_types(
-        &session,
-        &catalog,
-        RunOptions::background(session.safe_mode()),
-    )
-    .wait()
-    .unwrap_or_else(|err| panic!("profile of {}: {err}", store.display()))
+    profile_types(&session, &catalog, RunOptions::background())
+        .wait()
+        .unwrap_or_else(|err| panic!("profile of {}: {err}", store.display()))
 }
 
 fn label(name: &str) -> Owner {
@@ -321,7 +317,7 @@ fn profiling_a_fixture_issues_no_write() {
             let session = open(&copy);
             let catalog = catalog_of(&session);
             let (profile, statements) =
-                profile_types_logged(&session, &catalog, RunOptions::background(true))
+                profile_types_logged(&session, &catalog, RunOptions::background())
                     .wait()
                     .unwrap_or_else(|err| panic!("{at}: {err}"));
             assert!(!profile.properties.is_empty(), "{at}");
@@ -359,7 +355,7 @@ fn every_profile_statement_passes_safe_mode() {
             "{name}: the app opens with safe mode on"
         );
         let catalog = catalog_of(&session);
-        let options = RunOptions::background(true);
+        let options = RunOptions::background();
         let (with_safe, statements) = profile_types_logged(&session, &catalog, options)
             .wait()
             .unwrap_or_else(|err| panic!("{name}: {err}"));
@@ -393,15 +389,11 @@ fn a_cancelled_profile_ends_cancelled() {
         RunOptions {
             timeout: None,
             row_limit: None,
-            safe_mode: session.safe_mode(),
+            safe_mode: None,
             namespace: Namespace::Data,
         },
     );
-    let pending = profile_types(
-        &session,
-        &catalog,
-        RunOptions::background(session.safe_mode()),
-    );
+    let pending = profile_types(&session, &catalog, RunOptions::background());
     pending.cancel();
     endless.cancel_token().cancel();
     assert_eq!(pending.wait(), Err(SessionError::Cancelled));

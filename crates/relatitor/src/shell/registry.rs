@@ -394,6 +394,7 @@ pub const PROVIDERS: &[Provider] = &[
     crate::shell::inspector::register_schema_link_actions,
     super::tabs::query::history::register_actions,
     super::tabs::query::sidebar::register_actions,
+    super::tabs::query::sidebar::row_menu::register_actions,
     super::open::register_actions,
     super::tabs::query::namespace::register_actions,
     super::tabs::register_overview_actions,

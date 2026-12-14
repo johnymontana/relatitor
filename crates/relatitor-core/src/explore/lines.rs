@@ -23,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::Runner;
 use super::filter::{CompiledFilter, FilterError, MAP_SRIDS};
+pub use super::path::PathStep;
 use crate::basemap::projection::LonLat;
+use crate::basemap::viewport::{ScreenPoint, Viewport};
 use crate::catalog::SchemaPattern;
 use crate::cypher::quote_name;
 use crate::graph::result_view::caption_keys;
@@ -54,16 +56,6 @@ pub const ARC_SEGMENTS: usize = 24;
 /// stays quick. Far more than [`MAX_CANDIDATES`] needs.
 const FRONTIER_CAP: usize = 10_000;
 
-/// One relationship of a candidate path: its type, whether it is followed
-/// from its start to its end (`forward`) or the other way, and the label it
-/// leads to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PathStep {
-    pub rel_type: String,
-    pub forward: bool,
-    pub to: String,
-}
-
 /// A path between two point-bearing labels, as the schema has it: from a
 /// label, through 1 to [`MAX_STEPS`] relationships.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -85,11 +77,7 @@ impl CandidatePath {
     pub fn words(&self) -> String {
         let mut words = self.from.clone();
         for step in &self.steps {
-            if step.forward {
-                words.push_str(&format!(" -{}-> {}", step.rel_type, step.to));
-            } else {
-                words.push_str(&format!(" <-{}- {}", step.rel_type, step.to));
-            }
+            words.push_str(&step.words());
         }
         words
     }
@@ -134,22 +122,7 @@ pub fn candidate_paths(
                 continue;
             }
             for pattern in &patterns {
-                let mut steps = Vec::new();
-                if pattern.from == at {
-                    steps.push(PathStep {
-                        rel_type: pattern.rel_type.clone(),
-                        forward: true,
-                        to: pattern.to.clone(),
-                    });
-                }
-                if pattern.to == at {
-                    steps.push(PathStep {
-                        rel_type: pattern.rel_type.clone(),
-                        forward: false,
-                        to: pattern.from.clone(),
-                    });
-                }
-                for step in steps {
+                for step in PathStep::from_pattern(pattern, &at) {
                     let mut longer = path.clone();
                     longer.steps.push(step);
                     if point_labels.iter().any(|l| l == longer.to()) {
@@ -194,21 +167,12 @@ fn pattern_text(path: &CandidatePath) -> Result<String, FilterError> {
     let mut text = format!("(a:{})", quote_name(&path.from));
     let last = path.steps.len() - 1;
     for (i, step) in path.steps.iter().enumerate() {
-        if step.to.is_empty() || step.rel_type.is_empty() {
-            return Err(FilterError::NoLabel);
-        }
-        let rel = quote_name(&step.rel_type);
-        if step.forward {
-            text.push_str(&format!("-[:{rel}]->"));
-        } else {
-            text.push_str(&format!("<-[:{rel}]-"));
-        }
         let name = if i == last {
             "b".to_owned()
         } else {
             format!("x{}", i + 1)
         };
-        text.push_str(&format!("({name}:{})", quote_name(&step.to)));
+        text.push_str(&step.pattern_end(&name).ok_or(FilterError::NoLabel)?);
     }
     Ok(text)
 }
@@ -528,6 +492,20 @@ pub fn arc_points(from: (f64, f64), to: (f64, f64), segments: usize) -> Vec<(f64
                 u * u * from.1 + 2. * u * t * c.1 + t * t * to.1,
             )
         })
+        .collect()
+}
+
+/// Project the two places as a continuous path before bending the chord.
+/// Across the date line the end may be just outside the current world.
+/// Paint and hit-test the same curve at each [`Viewport::copy_offsets`] shift.
+pub fn arc_on_screen(viewport: &Viewport, from: LonLat, to: LonLat) -> Vec<ScreenPoint> {
+    let ends = viewport.path_to_screen(&[from, to]);
+    let [from, to] = ends.as_slice() else {
+        return Vec::new();
+    };
+    arc_points((from.x, from.y), (to.x, to.y), ARC_SEGMENTS)
+        .into_iter()
+        .map(|(x, y)| ScreenPoint::new(x, y))
         .collect()
 }
 

@@ -14,8 +14,8 @@
 //! text holds paths, counts, timings, a variable name and the settings store's
 //! notices, never a secret (ADR-0034, ADR-0053), statement text or parameter
 //! values. A test fails when a new file calls it, so that the new caller is
-//! reviewed too. A panic hook writes the panic's message, location and thread,
-//! then runs the hook that was there before, which prints the usual message.
+//! reviewed too. A panic hook records only the thread and location. The message
+//! can contain private data (#471), so only the previous hook prints it.
 //!
 //! If the log cannot be opened or written, the app runs on without it and says so
 //! once on standard error. The names, the size and the first line are provisional.
@@ -174,8 +174,8 @@ pub fn about_text(path: Option<&Path>) -> String {
 /// The previous panic hook, as [`std::panic::take_hook`] returns it.
 pub type PreviousHook = Box<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
 
-/// A panic hook that appends the panic's message, location and thread to the log
-/// at `path`, then runs `previous`. It takes no lock, so a panic on a thread that
+/// A panic hook that appends the thread and location to the log at `path`, then
+/// runs `previous`. It takes no lock, so a panic on a thread that
 /// holds the log's lock cannot deadlock it: it opens the file afresh, makes one
 /// write and ignores every error.
 pub fn panic_hook(
@@ -183,12 +183,11 @@ pub fn panic_hook(
     previous: PreviousHook,
 ) -> impl Fn(&PanicHookInfo<'_>) + Send + Sync + 'static {
     move |info| {
-        let message = info.payload_as_str().unwrap_or("(no message)");
         let location = info
             .location()
             .map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column()));
         let thread = std::thread::current();
-        let line = panic_line(message, location, thread.name().unwrap_or("unnamed"));
+        let line = panic_line(location, thread.name().unwrap_or("unnamed"));
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
             let _ = file.write_all(line.as_bytes());
         }
@@ -196,10 +195,10 @@ pub fn panic_hook(
     }
 }
 
-/// The log's lines for a panic, ending in a line end.
-fn panic_line(message: &str, location: Option<String>, thread: &str) -> String {
+/// The log entry for a panic, including the trailing newline.
+fn panic_line(location: Option<String>, thread: &str) -> String {
     let at = location.unwrap_or_else(|| "an unknown place".to_owned());
-    format!("relatitor: panic in thread '{thread}' at {at}: {message}\n")
+    format!("relatitor: panic in thread '{thread}' at {at}\n")
 }
 
 #[cfg(test)]
@@ -311,20 +310,26 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_reaches_the_log() {
+    fn a_panic_logs_the_thread_and_location_without_the_payload() {
+        const STATEMENT: &str = "MATCH (n:PrivateLabel) WHERE n.name = $name RETURN n";
+        const PARAMETER: &str = "parameter-marker";
+        const SECRET: &str = "secret-marker";
+
         let dir = TempDir::new("panic");
         let path = dir.0.join(LOG_FILE);
         std::panic::set_hook(Box::new(panic_hook(path.clone(), std::panic::take_hook())));
         let joined = std::thread::Builder::new()
             .name("log-panic-test".into())
-            .spawn(|| panic!("log-panic-marker"))
+            .spawn(|| panic!("{STATEMENT}\nname={PARAMETER} secret={SECRET}"))
             .unwrap()
             .join();
         assert!(joined.is_err());
         let text = read(&path);
-        assert!(text.contains("log-panic-marker"), "{text}");
+        assert!(text.contains("panic in thread 'log-panic-test'"), "{text}");
         assert!(text.contains("log_file.rs:"), "{text}");
-        assert!(text.contains("log-panic-test"), "{text}");
+        for marker in ["MATCH", "PrivateLabel", PARAMETER, SECRET] {
+            assert!(!text.contains(marker), "{text}");
+        }
     }
 
     #[test]
@@ -348,9 +353,17 @@ mod tests {
     /// only paths, counts, timings, a variable name and the settings store's
     /// notices, never a secret, statement text or parameter values. A new caller
     /// is added here after the same review.
-    const REVIEWED_CALLERS: [&str; 4] = [
+    const REVIEWED_CALLERS: [&str; 12] = [
+        "device_zone.rs",
         "services.rs",
         "settings_dir.rs",
+        "shell/inspector/state.rs",
+        "shell/inspector/state/neighbours.rs",
+        "shell/mod.rs",
+        "shell/open.rs",
+        "shell/preferences.rs",
+        "shell/tabs/query/history/mod.rs",
+        "shell/tabs/query/sidebar/library/persistence.rs",
         "ui/map/tiers.rs",
         "window.rs",
     ];

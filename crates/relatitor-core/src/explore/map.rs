@@ -19,13 +19,16 @@
 //! - [`hit`] finds the dot under the pointer, in screen space, for hover and
 //!   click.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::Runner;
+pub use super::dates::DatePath;
+use super::dates::TimeProperty;
 use super::filter::{CompiledFilter, Filter, FilterError, MAP_SRIDS, Output, PlaceWeight, compile};
+use super::path::PathStep;
 use super::profile::TypeProfile;
 use crate::basemap::projection::{GeoBox, LonLat};
-use crate::catalog::{Catalog, Owner, base_types};
+use crate::catalog::{Catalog, Owner, SchemaPattern, base_types};
 use crate::graph::result_view::caption_keys;
 use crate::result::{Graph, Node, ResultSet, Value, group_thousands};
 use crate::session::{Pending, RunOptions, Session};
@@ -60,6 +63,13 @@ impl Default for MapLensState {
             weight: PlaceWeight::Degree,
         }
     }
+}
+
+/// The Map lens's resolved point property and dot size for the shared label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapChoice {
+    pub property: String,
+    pub weight: PlaceWeight,
 }
 
 /// One place on the map.
@@ -137,10 +147,10 @@ impl MapStatements {
             },
         )?;
         let places = places_statement(&base, property, weight, limit)?;
-        let filtered = if *filter == base {
-            None
-        } else {
+        let filtered = if filter.has_conditions() {
             Some(places_statement(filter, property, weight, limit)?)
+        } else {
+            None
         };
         Ok(Self {
             srids,
@@ -299,6 +309,41 @@ pub fn resolve_property(
         Some(label) => points.iter().find(|(l, _)| l == label).cloned(),
         None => points.first().cloned(),
     })
+}
+
+/// The maximum number of paths shown at once in the Map picker.
+pub const MAX_DATE_PATHS: usize = 100;
+
+/// Real date properties only, direct first and then in schema-step order.
+/// Only the distinct steps are materialized. Consumers can stop after
+/// the picker limit and one extra row to detect truncation.
+pub fn date_paths<'a>(
+    profile: &'a TypeProfile,
+    patterns: &[SchemaPattern],
+    label: &'a str,
+) -> impl Iterator<Item = DatePath> + 'a {
+    let steps: BTreeSet<_> = patterns
+        .iter()
+        .flat_map(|p| PathStep::from_pattern(p, label))
+        .collect();
+    std::iter::once(None)
+        .chain(steps.into_iter().map(Some))
+        .flat_map(move |step| {
+            profile.dates().filter_map(move |p| {
+                let Owner::Label(owner) = &p.owner else {
+                    return None;
+                };
+                let to = step.as_ref().map_or(label, |s| s.to.as_str());
+                (owner == to).then(|| DatePath {
+                    step: step.clone(),
+                    date: TimeProperty {
+                        label: owner.clone(),
+                        property: p.property.clone(),
+                        kind: p.kind.clone(),
+                    },
+                })
+            })
+        })
 }
 
 /// The numeric properties of `label` in the catalog: those whose every value

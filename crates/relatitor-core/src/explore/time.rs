@@ -27,10 +27,10 @@
 //! # State
 //!
 //! [`TimeLensState`] holds the property, the year and the grain, and caches
-//! the year list per property and the day counts per property and year. The
-//! cache is for one [`Basis`]: the session's snapshot time and the filter the
-//! counts were made over. A new snapshot or another filter clears it, so the
-//! lens runs again; that is the lenses' one re-run rule.
+//! the year list per property and the day counts per property and year.
+//! The [`Basis`] includes the snapshot time, the non-date conditions and any
+//! brush traversal with the resolved point property. Any change clears the
+//! counts and failures. A new selection of days leaves them intact.
 //!
 //! # Months, gaps and weekdays (issue #45)
 //!
@@ -67,17 +67,24 @@
 //! # Sparkline (issue #336)
 //!
 //! For the selected node, a relationship property over time:
-//! [`spark_series`] finds the relationship types with a real date and a
-//! number, and [`spark_statement`] reads the node's relationships of the
-//! first, at most [`SPARK_LIMIT`], oldest first.
+//! [`spark_series`] pairs real dates and numbers on each relationship type.
+//! [`spark_statement`] reads the node's relationships for the chosen series,
+//! at most [`SPARK_LIMIT`], oldest first.
+
+mod state;
+
+pub use state::{Ask, Basis, TimeLensState};
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
-use std::time::SystemTime;
 
 use chrono::{Datelike, NaiveDate};
 
-use super::filter::{CompiledFilter, DateRange, Filter, FilterError, Grain, Output, compile};
+use super::dates::DateBounds;
+pub use super::dates::TimeProperty;
+use super::filter::{
+    CompiledFilter, DateRange, DateSource, Filter, FilterError, Grain, Output, compile,
+    compile_date_counts,
+};
 use super::profile::{PropertyKind, TypeProfile, YEAR_RANGE};
 use crate::catalog::{Catalog, Owner, base_types, reads_as_date};
 use crate::query::param_row;
@@ -217,16 +224,8 @@ fn row_of(day: Weekday, first: Weekday) -> u8 {
     (day.from_monday() + 7 - first.from_monday()) % 7
 }
 
-/// A date or date-time property of a label: what drives the lens.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TimeProperty {
-    pub label: String,
-    pub property: String,
-    pub kind: PropertyKind,
-}
-
 impl TimeProperty {
-    /// `Label.property`, as the picker lists it and as the cache keys it.
+    /// `Label.property`, as the picker lists it.
     pub fn name(&self) -> String {
         format!("{}.{}", self.label, self.property)
     }
@@ -262,6 +261,10 @@ fn is_inferred_kind(kind: &PropertyKind) -> bool {
     )
 }
 
+fn is_lens_kind(kind: &PropertyKind) -> bool {
+    matches!(kind, PropertyKind::Date | PropertyKind::DateTime { .. }) || is_inferred_kind(kind)
+}
+
 /// Every date and date-time property of every label the profiler found
 /// ([`TypeProfile::dates`]), those of `label` first, each group in the
 /// profile's order. Relationship properties are left out: the lens counts
@@ -295,15 +298,7 @@ pub fn lens_properties(profile: &TypeProfile, label: Option<&str>) -> Vec<TimePr
     let candidates: Vec<TimeProperty> = profile
         .properties
         .iter()
-        .filter(|p| {
-            matches!(
-                p.kind,
-                PropertyKind::Date
-                    | PropertyKind::DateTime { .. }
-                    | PropertyKind::TextDate { .. }
-                    | PropertyKind::YearInteger
-            )
-        })
+        .filter(|p| is_lens_kind(&p.kind))
         .filter_map(|p| match &p.owner {
             Owner::Label(l) => Some(TimeProperty {
                 label: l.clone(),
@@ -349,15 +344,12 @@ pub fn lens_filter(frame: Option<&Filter>, property: &TimeProperty) -> Filter {
 /// The statement that counts `filter`'s nodes per year of `property`, at
 /// most [`YEAR_LIMIT`] years. The filter's date range is left out.
 pub fn years_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
-    let mut filter = filter.clone();
-    filter.dates = None;
-    compile(
-        &filter,
-        &Output::CountsByGrain {
-            property: property.to_owned(),
-            grain: Grain::Year,
-            limit: YEAR_LIMIT,
-        },
+    compile_date_counts(
+        filter,
+        DateSource::direct(property),
+        Grain::Year,
+        YEAR_LIMIT,
+        None,
     )
 }
 
@@ -370,15 +362,12 @@ pub fn year_statement(
     kind: &PropertyKind,
     year: i32,
 ) -> Result<CompiledFilter, FilterError> {
-    let mut filter = filter.clone();
-    filter.dates = Some(year_range(property, kind, year));
-    compile(
-        &filter,
-        &Output::CountsByGrain {
-            property: property.to_owned(),
-            grain: Grain::Day,
-            limit: DAY_LIMIT,
-        },
+    compile_date_counts(
+        filter,
+        DateSource::direct(property),
+        Grain::Day,
+        DAY_LIMIT,
+        Some(&year_bounds(kind, year)),
     )
 }
 
@@ -388,63 +377,54 @@ pub fn year_statement(
 /// at midnight UTC, so that a value whose own day is in the year is inside
 /// whatever its offset.
 pub fn year_range(property: &str, kind: &PropertyKind, year: i32) -> DateRange {
+    DateRange::direct(property, year_bounds(kind, year))
+}
+
+fn year_bounds(kind: &PropertyKind, year: i32) -> DateBounds {
     let year = i64::from(year);
-    let (from, to) = match kind {
-        PropertyKind::DateTime { zoned: true } => (
+    let first = date(year, 1, 1);
+    let after = date(year + 1, 1, 1);
+    match kind {
+        PropertyKind::DateTime { zoned: true } => DateBounds::Zoned(
             utc_midnight(date(year - 1, 12, 31)),
             utc_midnight(date(year + 1, 1, 2)),
         ),
-        PropertyKind::DateTime { zoned: false } => (
-            local_midnight(date(year, 1, 1)),
-            local_midnight(date(year + 1, 1, 1)),
-        ),
-        _ => (
-            Value::Date(date(year, 1, 1)),
-            Value::Date(date(year + 1, 1, 1)),
-        ),
-    };
-    DateRange {
-        property: property.to_owned(),
-        from,
-        to,
+        PropertyKind::DateTime { zoned: false } => {
+            DateBounds::Local(local_midnight(first), local_midnight(after))
+        }
+        _ => DateBounds::Dates(first, after),
     }
 }
 
-/// What a click or a drag sets on the shared filter: the days `from` to
-/// `to_inclusive`, in either order, as a half-open range of the property's
-/// own kind. A `DATE` takes the dates; a local date-time midnight of each; a
-/// zoned date-time midnight UTC of each (provisional, see the pull request).
+/// A click or drag selects the days `from` to `to_inclusive` in either order.
+/// For zoned date-times, compare the same calendar days as the heatmap
+/// (issue #411). Local date-times still take local midnight at each end.
 pub fn day_range(property: &str, from: Date, to_inclusive: Date, kind: &PropertyKind) -> DateRange {
-    let (first, last) = if from <= to_inclusive {
-        (from, to_inclusive)
-    } else {
-        (to_inclusive, from)
-    };
-    let after = add_days(last, 1);
-    let (from, to) = match kind {
-        PropertyKind::DateTime { zoned: true } => (utc_midnight(first), utc_midnight(after)),
-        PropertyKind::DateTime { zoned: false } => (local_midnight(first), local_midnight(after)),
-        _ => (Value::Date(first), Value::Date(after)),
-    };
-    DateRange {
-        property: property.to_owned(),
-        from,
-        to,
+    let first = from.min(to_inclusive);
+    let after = add_days(from.max(to_inclusive), 1);
+    DateRange::direct(property, day_bounds(kind, first, after))
+}
+
+pub(super) fn day_bounds(kind: &PropertyKind, first: Date, after: Date) -> DateBounds {
+    match kind {
+        PropertyKind::DateTime { zoned: false } => {
+            DateBounds::Local(local_midnight(first), local_midnight(after))
+        }
+        PropertyKind::DateTime { zoned: true } => DateBounds::ZonedDays(first, after),
+        _ => DateBounds::Dates(first, after),
     }
 }
 
 /// The days a shared date range covers, first and last, when it is on
 /// `property`: what the lens draws as selected.
 pub fn selected_days(range: &DateRange, property: &str) -> Option<(Date, Date)> {
-    if range.property != property {
+    if range.property() != property {
         return None;
     }
-    let first = value_day(&range.from)?;
-    let (end, midnight) = match &range.to {
-        Value::Date(d) => (*d, true),
-        Value::LocalDateTime(t) => (t.date, t.time == MIDNIGHT),
-        Value::DateTime(t) => (t.date, t.time == MIDNIGHT),
-        _ => return None,
+    let (first, end, midnight) = match &range.bounds {
+        DateBounds::Dates(a, b) | DateBounds::ZonedDays(a, b) => (*a, *b, true),
+        DateBounds::Local(a, b) => (a.date, b.date, b.time == MIDNIGHT),
+        DateBounds::Zoned(a, b) => (a.date, b.date, b.time == MIDNIGHT),
     };
     let last = if midnight { add_days(end, -1) } else { end };
     (first <= last).then_some((first, last))
@@ -701,20 +681,20 @@ fn date(year: i64, month: u8, day: u8) -> Date {
     Date { year, month, day }
 }
 
-fn local_midnight(date: Date) -> Value {
-    Value::LocalDateTime(LocalDateTime {
+fn local_midnight(date: Date) -> LocalDateTime {
+    LocalDateTime {
         date,
         time: MIDNIGHT,
-    })
+    }
 }
 
-fn utc_midnight(date: Date) -> Value {
-    Value::DateTime(DateTime {
+fn utc_midnight(date: Date) -> DateTime {
+    DateTime {
         date,
         time: MIDNIGHT,
         offset_seconds: 0,
         zone: None,
-    })
+    }
 }
 
 fn to_naive(day: Date) -> Option<NaiveDate> {
@@ -753,235 +733,6 @@ fn year_ends(year: i32) -> Option<(NaiveDate, NaiveDate)> {
     ))
 }
 
-/// What the lens's counts were made over: the session's snapshot time and
-/// the filter. When either changes, the cached counts are dropped.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Basis {
-    pub snapshot: SystemTime,
-    pub filter: Filter,
-}
-
-/// A count the lens needs and has not got.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Ask {
-    /// The years with data, for the stepper and the Year bars.
-    Years { property: TimeProperty },
-    /// The days of one year.
-    Days { property: TimeProperty, year: i32 },
-    /// The months with data over the whole range, for the all-months chart
-    /// and the gaps.
-    Months { property: TimeProperty },
-    /// Every value of an inferred property, counted (issue #336): the years,
-    /// the days and the months all come from this one read.
-    Inferred { property: TimeProperty },
-}
-
-impl Ask {
-    /// The statement that answers it, over `filter`.
-    pub fn statement(&self, filter: &Filter) -> Result<CompiledFilter, FilterError> {
-        match self {
-            Self::Years { property } => years_statement(filter, &property.property),
-            Self::Days { property, year } => {
-                year_statement(filter, &property.property, &property.kind, *year)
-            }
-            Self::Months { property } => months_statement(filter, &property.property),
-            Self::Inferred { property } => inferred_statement(filter, &property.property),
-        }
-    }
-}
-
-/// The Time lens of one open database: the property, year and grain shown,
-/// and the counts read for them.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct TimeLensState {
-    pub property: Option<TimeProperty>,
-    /// The year chosen with the stepper; `None` shows the latest with data.
-    pub year: Option<i32>,
-    pub grain: TimeGrain,
-    basis: Option<Basis>,
-    years: HashMap<String, Arc<Vec<(i32, u64)>>>,
-    days: HashMap<(String, i32), Arc<DayCounts>>,
-    /// The months with data per property, oldest first.
-    months: HashMap<String, Arc<Vec<MonthCount>>>,
-    /// The values of inferred properties, read and counted (issue #336).
-    inferred: HashMap<String, Arc<InferredCounts>>,
-    /// A count that failed, and why, so it is not asked for again until the
-    /// basis changes.
-    failed: Option<(Ask, String)>,
-}
-
-impl TimeLensState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Shows `property`, from its latest year with data. Integer years have
-    /// no day, so a year property shows the Year grain.
-    pub fn set_property(&mut self, property: TimeProperty) {
-        if self.property.as_ref() != Some(&property) {
-            if property.is_year() {
-                self.grain = TimeGrain::Year;
-            }
-            self.property = Some(property);
-            self.year = None;
-        }
-    }
-
-    /// The counts read for the inferred property shown, once read.
-    pub fn inferred(&self) -> Option<&Arc<InferredCounts>> {
-        let property = self.property.as_ref().filter(|p| p.is_inferred())?;
-        self.inferred.get(&property.name())
-    }
-
-    /// Keeps the counts when `basis` is the one they were made over, else
-    /// drops them. Returns whether they were dropped.
-    pub fn rebase(&mut self, basis: Basis) -> bool {
-        if self.basis.as_ref() == Some(&basis) {
-            return false;
-        }
-        self.basis = Some(basis);
-        self.years.clear();
-        self.days.clear();
-        self.months.clear();
-        self.inferred.clear();
-        self.failed = None;
-        true
-    }
-
-    pub fn basis(&self) -> Option<&Basis> {
-        self.basis.as_ref()
-    }
-
-    /// The years with data of the property shown, once read.
-    pub fn years(&self) -> Option<&Arc<Vec<(i32, u64)>>> {
-        self.years.get(&self.property.as_ref()?.name())
-    }
-
-    /// The year shown: the one chosen, else the latest with data.
-    pub fn year_shown(&self) -> Option<i32> {
-        self.year
-            .or_else(|| self.years().and_then(|y| y.last()).map(|(y, _)| *y))
-    }
-
-    /// The day counts of the year shown, once read.
-    pub fn days(&self) -> Option<&Arc<DayCounts>> {
-        let property = self.property.as_ref()?;
-        self.days.get(&(property.name(), self.year_shown()?))
-    }
-
-    /// The months with data of the property shown, oldest first, once read.
-    /// [`all_months`] fills the empty ones between.
-    pub fn months(&self) -> Option<&Arc<Vec<MonthCount>>> {
-        self.months.get(&self.property.as_ref()?.name())
-    }
-
-    /// Why the last count failed, while the basis is unchanged.
-    pub fn failure(&self) -> Option<&str> {
-        self.failed.as_ref().map(|(_, why)| why.as_str())
-    }
-
-    /// The next count to read for what is shown, if any: the years first,
-    /// then the days of the year shown, unless the grain is Year, then the
-    /// months of the whole range. Nothing more once the years are read and
-    /// there are none. A count that failed is not asked for again.
-    ///
-    /// An inferred property needs one read only, [`Ask::Inferred`]: its
-    /// years, days and months all come from it.
-    pub fn next_ask(&self) -> Option<Ask> {
-        let property = self.property.clone()?;
-        let ask = if property.is_inferred() {
-            if self.inferred.contains_key(&property.name()) {
-                return None;
-            }
-            Ask::Inferred { property }
-        } else if self.years().is_none() {
-            Ask::Years { property }
-        } else {
-            let year = self.year_shown()?;
-            if self.grain != TimeGrain::Year && self.days().is_none() {
-                Ask::Days { property, year }
-            } else if self.months().is_none() {
-                Ask::Months { property }
-            } else {
-                return None;
-            }
-        };
-        match &self.failed {
-            Some((failed, _)) if *failed == ask => None,
-            _ => Some(ask),
-        }
-    }
-
-    /// Keeps the rows that answered `ask`.
-    pub fn store(&mut self, ask: &Ask, rows: &[Vec<Value>]) {
-        match ask {
-            Ask::Years { property } => {
-                self.years
-                    .insert(property.name(), Arc::new(year_counts(rows)));
-            }
-            Ask::Days { property, year } => {
-                self.days
-                    .insert((property.name(), *year), Arc::new(day_counts(*year, rows)));
-            }
-            Ask::Months { property } => {
-                self.months
-                    .insert(property.name(), Arc::new(month_counts(rows)));
-            }
-            Ask::Inferred { property } => self.store_inferred(property, rows),
-        }
-    }
-
-    /// Keeps the counts of an inferred property and, from them, its years,
-    /// the days of every year from the first to the last with data (only
-    /// those with data when that is more than [`YEAR_LIMIT`] years), and its
-    /// months, so the charts read them as they read real dates. Integer
-    /// years have no days and no months.
-    fn store_inferred(&mut self, property: &TimeProperty, rows: &[Vec<Value>]) {
-        let name = property.name();
-        let counts = inferred_counts(rows, &property.kind);
-        self.years
-            .insert(name.clone(), Arc::new(counts.years.clone()));
-        if !property.is_year() {
-            for (year, _) in year_bars(&counts.years) {
-                self.days.insert(
-                    (name.clone(), year),
-                    Arc::new(day_counts_from(&counts, year)),
-                );
-            }
-            self.months
-                .insert(name.clone(), Arc::new(inferred_months(&counts)));
-        }
-        self.inferred.insert(name, Arc::new(counts));
-    }
-
-    /// Records that `ask` failed.
-    pub fn fail(&mut self, ask: Ask, why: impl Into<String>) {
-        self.failed = Some((ask, why.into()));
-    }
-
-    /// The first and last year with data.
-    fn year_span(&self) -> Option<(i32, i32)> {
-        let years = self.years()?;
-        Some((years.first()?.0, years.last()?.0))
-    }
-
-    /// The year before the one shown, while it is not before the first with
-    /// data. Years in between without data are shown, empty.
-    pub fn previous_year(&self) -> Option<i32> {
-        let (first, _) = self.year_span()?;
-        let year = self.year_shown()?;
-        (year > first).then(|| year - 1)
-    }
-
-    /// The year after the one shown, while it is not after the last with
-    /// data.
-    pub fn next_year(&self) -> Option<i32> {
-        let (_, last) = self.year_span()?;
-        let year = self.year_shown()?;
-        (year < last).then(|| year + 1)
-    }
-}
-
 /// At most this many month buckets are asked for: as many years as the year
 /// list holds.
 pub const MONTH_LIMIT: usize = YEAR_LIMIT * 12;
@@ -990,15 +741,12 @@ pub const MONTH_LIMIT: usize = YEAR_LIMIT * 12;
 /// the whole range, at most [`MONTH_LIMIT`] months, oldest first. The
 /// filter's date range is left out, as in [`years_statement`].
 pub fn months_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
-    let mut filter = filter.clone();
-    filter.dates = None;
-    compile(
-        &filter,
-        &Output::CountsByGrain {
-            property: property.to_owned(),
-            grain: Grain::Month,
-            limit: MONTH_LIMIT,
-        },
+    compile_date_counts(
+        filter,
+        DateSource::direct(property),
+        Grain::Month,
+        MONTH_LIMIT,
+        None,
     )
 }
 
@@ -1344,13 +1092,7 @@ pub fn lens_statement(
     grain: TimeGrain,
     year: Option<i32>,
 ) -> Result<CompiledFilter, FilterError> {
-    if property.is_inferred() {
-        return inferred_statement(filter, &property.property);
-    }
-    match (grain, year) {
-        (TimeGrain::Year, _) | (_, None) => years_statement(filter, &property.property),
-        (_, Some(year)) => year_statement(filter, &property.property, &property.kind, year),
-    }
+    Ask::for_lens(property, grain, year).on_read(filter, None)
 }
 
 /// The values of an inferred property that were not read as a date or a
@@ -1378,6 +1120,21 @@ pub struct InferredCounts {
 }
 
 impl InferredCounts {
+    /// Split the dated entries once. The same gap years as the year bars
+    /// get an empty chart so the stepper can show them without another read.
+    fn by_year(&self) -> impl Iterator<Item = DayCounts> {
+        let mut grouped = HashMap::<i64, BTreeMap<Date, u64>>::new();
+        for (&day, &count) in &self.days {
+            grouped.entry(day.year).or_default().insert(day, count);
+        }
+        year_bars(&self.years)
+            .into_iter()
+            .map(move |(year, _)| DayCounts {
+                year,
+                by_day: grouped.remove(&i64::from(year)).unwrap_or_default(),
+            })
+    }
+
     /// Every node whose value was read.
     pub fn total(&self) -> u64 {
         self.years.iter().map(|(_, c)| c).sum()
@@ -1451,8 +1208,7 @@ pub fn day_counts_from(inferred: &InferredCounts, year: i32) -> DayCounts {
         year,
         by_day: inferred
             .days
-            .iter()
-            .filter(|(day, _)| day.year == i64::from(year))
+            .range(date(i64::from(year), 1, 1)..=date(i64::from(year), 12, 31))
             .map(|(day, count)| (*day, *count))
             .collect(),
     }
@@ -1528,31 +1284,34 @@ pub struct SparkSeries {
 /// limit: the words say how many are drawn.
 pub const SPARK_LIMIT: usize = 500;
 
-/// The relationship types that can draw a sparkline, in the catalog's order:
-/// each with a date or date-time property the profiler found
-/// ([`TypeProfile::dates`]) and a property whose every value is an integer or
-/// a float in the catalog. One series per type, its first date and its first
-/// number (provisional: the lens draws the first series; a picker is later).
+/// Every real date or date-time paired with every numeric property of
+/// the same relationship type (#457). Catalog order keeps the first date
+/// and the first number of the first eligible type as the default.
 pub fn spark_series(profile: &TypeProfile, catalog: &Catalog) -> Vec<SparkSeries> {
-    catalog
-        .relationship_types
-        .iter()
-        .filter_map(|t| {
-            let owner = Owner::RelationshipType(t.name.clone());
-            let date = profile.dates().find(|p| p.owner == owner)?;
-            let value = t.properties.iter().find(|p| {
-                let types = base_types(&p.types);
-                p.name != date.property
-                    && !types.is_empty()
-                    && types.iter().all(|t| matches!(*t, "INTEGER" | "FLOAT"))
-            })?;
-            Some(SparkSeries {
-                relationship_type: t.name.clone(),
-                date_property: date.property.clone(),
-                value_property: value.name.clone(),
+    let mut series = Vec::new();
+    for rel in &catalog.relationship_types {
+        let owner = Owner::RelationshipType(rel.name.clone());
+        let numeric: Vec<_> = rel
+            .properties
+            .iter()
+            .filter(|value| {
+                let types = base_types(&value.types);
+                !types.is_empty() && types.iter().all(|t| matches!(*t, "INTEGER" | "FLOAT"))
             })
-        })
-        .collect()
+            .collect();
+        for date in profile.dates().filter(|p| p.owner == owner) {
+            for value in &numeric {
+                if value.name != date.property {
+                    series.push(SparkSeries {
+                        relationship_type: rel.name.clone(),
+                        date_property: date.property.clone(),
+                        value_property: value.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    series
 }
 
 /// The sparkline's statement: the node's relationships of the series' type,

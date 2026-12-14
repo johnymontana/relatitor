@@ -38,12 +38,12 @@ fn options_keep_safe_mode_and_always_have_a_timeout() {
     let options = inspect_options(RunOptions {
         timeout: None,
         row_limit: Some(10),
-        safe_mode: true,
+        safe_mode: Some(true),
         namespace: Namespace::System,
     });
     assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
     assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     assert_eq!(options.namespace, Namespace::Data);
     let set = inspect_options(RunOptions {
         timeout: Some(std::time::Duration::from_secs(5)),

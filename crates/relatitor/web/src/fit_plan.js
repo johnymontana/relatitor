@@ -26,6 +26,9 @@
 // Nothing else arms it: an update or upsert, a restyle, a selection, a zoom, a Fit and
 // an ordinary resize keep the person's viewport.
 //
+// With settled positions (issue #408), setGraph already holds the full layout.
+// It skips the fit and shows the following setViewport immediately.
+//
 // A viewport in the fit's place (issue #165). When the person comes back to a graph tab,
 // Rust sends that tab's graph and then `setViewport` with the zoom and pan the tab was
 // left with. The page keeps it as the pending viewport, and at every moment the plan
@@ -50,7 +53,7 @@
 // that node at FIT_MAX_ZOOM (NVL's natural size, where captions show) instead of fitting
 // or showing a pending viewport (`fitOrRestore` with `focus`, `focusView`); the node
 // moves while the layout runs, so the timer's early step centres it and `layoutDone`
-// centres it again, as the fit does. A focus replaces a pending viewport. When no fit
+// centres it again, as the fit does. A pending viewport remains a fallback until the focus resolves. When no fit
 // is waiting, the page centres the node at once. The next `setGraph` drops a pending
 // focus, and a node the page does not hold (no position) is not focused: the page does
 // what it would have done without the focus.
@@ -129,6 +132,51 @@ export function fitZoom({ bounds, radius = 0, width, height, margin = FIT_MARGIN
   return { zoom, panX: (bounds.minX + bounds.maxX) / 2, panY: (bounds.minY + bounds.maxY) / 2 }
 }
 
+// A quarter turn swaps the spans, so swapping the view's dimensions gives
+// exactly the zoom after the turn. Only turn when the zoom improves (#435).
+export function fitLayout({ positions, layout, fresh, pinned, captions = true, ...frame }) {
+  const bounds = fitBounds(positions)
+  const view = fitZoom({ ...frame, bounds })
+  const fit = { zoom: view?.zoom, positions: null }
+  if (!fresh || layout !== 'forceDirected' || pinned || !view || view.zoom >= FIT_MAX_ZOOM ||
+      positions.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y))) return fit
+
+  const turned = fitZoom({ ...frame, bounds, width: frame.height, height: frame.width })
+  if (turned.zoom > view.zoom) {
+    fit.zoom = turned.zoom
+    fit.positions = positions.map(({ id, x, y }) => ({ id, x: -y, y: x }))
+  }
+
+  // A nearly square layout can still leave every caption hidden. Try the
+  // first whole pixel above NVL's caption threshold, keeping the whole graph.
+  const target = 16 / frame.radius
+  if (captions && fit.zoom < target && target <= FIT_MAX_ZOOM) {
+    const spaced = captionSpacing(fit.positions ?? positions, frame, target)
+    if (spaced) return { zoom: target, positions: spaced }
+  }
+  return fit
+}
+
+// Shrink only the spans that run out of room at the target zoom. Invert
+// fitZoom's screen-size formula and reserve the largest radius for every node.
+function captionSpacing(positions, { width, height, radius, pixelRatio = 1, margin = FIT_MARGIN }, zoom) {
+  const diameter = 2 * radius * pixelRatio
+  const roomX = (width - 2 * margin) * pixelRatio / zoom
+  const roomY = (height - 2 * margin) * pixelRatio / zoom
+  // Skip the pair checks when the discs alone would fill the view.
+  if (Math.min(roomX, roomY) <= diameter || positions.length * Math.PI * (diameter / 2) ** 2 > roomX * roomY) return null
+  const bounds = fitBounds(positions)
+  const sx = Math.min(1, (roomX - diameter) / (bounds.maxX - bounds.minX))
+  const sy = Math.min(1, (roomY - diameter) / (bounds.maxY - bounds.minY))
+  const spaced = []
+  for (const p of positions) {
+    const x = p.x * sx, y = p.y * sy
+    if (spaced.some((other) => Math.hypot(x - other.x, y - other.y) <= diameter)) return null
+    spaced.push({ id: p.id, x, y })
+  }
+  return spaced
+}
+
 /** The moments at which the page may fit. */
 export const FIT_MOMENTS = Object.freeze(['layoutDone', 'timer', 'resize'])
 
@@ -147,14 +195,30 @@ export function armsFit(command) {
 
 /**
  * The fit state right after a command that arms it: a fit is pending when there is
- * something to fit, and the new layout has not settled yet.
+ * something to fit and the graph has no settled positions to restore.
  *
  * @param {object} graph
  * @param {number} graph.nodes - how many nodes the graph has
- * @returns {{ pending: boolean, settled: boolean }}
+ * @param {boolean} [graph.restored] - the tab already has a settled layout
+ * @returns {{ pending: object | null, settled: boolean }}
  */
-export function armFit({ nodes }) {
-  return { pending: nodes > 0, settled: false }
+export function armFit({ nodes, restored = false }, previous = null) {
+  const pending = nodes > 0 && !restored ? previous ?? { viewport: null, focus: null } : null
+  return { pending, settled: restored }
+}
+
+// Layout, timer and size events share one transition. The targets travel
+// with the pending fit through provisional fits and disappear together.
+export function advanceFit(state, { why, width, height, moving = true }, focusViewport) {
+  const settled = state.settled || why === 'layoutDone' || (why === 'timer' && !moving)
+  const plan = fitPlan({ pending: !!state.pending, width, height, why, settled })
+  const focus = plan.fit && state.pending.focus != null ? focusViewport(state.pending.focus) : null
+  const step = fitOrRestore({ plan, viewport: state.pending?.viewport, focus })
+  return {
+    state: { settled, pending: plan.pending ? state.pending : null },
+    report: why === 'layoutDone' || (settled && !state.settled) || step.fresh,
+    ...step,
+  }
 }
 
 /**
@@ -216,20 +280,13 @@ export function focusView({ position, zoom = FIT_MAX_ZOOM }) {
  * @param {object} state
  * @param {{ fit: boolean, pending: boolean }} state.plan - what `fitPlan` said
  * @param {object | null} state.viewport - the pending viewport, if Rust sent one
- * @param {string | null} [state.focus] - the pending focus (a node id), if Rust sent one
- *   (issue #436); left out, the result has no `focus`
- * @returns {{ action: 'fit' | 'restore' | 'focus' | 'none', viewport: object | null,
- *   focus?: string | null }} what to do now, and the pending viewport and focus
- *   afterwards: kept while a fit is still pending, so a later moment that fits again
- *   shows them again. A focus wins over a viewport.
+ * @param {object | null} [state.focus] - the viewport of the node at its current position
+ * @returns {{ action: 'fit' | 'show' | 'none', view: object | null,
+ *   fresh: boolean }} Only a final whole-graph fit can change settled positions.
  */
 export function fitOrRestore({ plan, viewport, focus }) {
-  if (focus !== undefined) {
-    const keepFocus = plan.pending ? focus : null
-    if (plan.fit && focus) return { action: 'focus', viewport: plan.pending ? viewport : null, focus: keepFocus }
-    return { ...fitOrRestore({ plan, viewport }), focus: keepFocus }
-  }
-  const keep = plan.pending ? viewport : null
-  if (!plan.fit) return { action: 'none', viewport: keep }
-  return viewport ? { action: 'restore', viewport: keep } : { action: 'fit', viewport: null }
+  if (!plan.fit) return { action: 'none', view: null, fresh: false }
+  const view = focus ?? viewport
+  if (view) return { action: 'show', view, fresh: false }
+  return { action: 'fit', view: null, fresh: !plan.pending }
 }

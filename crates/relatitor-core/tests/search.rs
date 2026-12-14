@@ -35,7 +35,7 @@ fn search(session: &Session, text: &str) -> Result<SearchOutcome, SessionError> 
         plan,
         text.to_owned(),
         HashMap::new(),
-        RunOptions::background(session.safe_mode()),
+        RunOptions::background(),
     )
     .wait()
 }
@@ -155,13 +155,25 @@ fn a_cancelled_search_stops() {
     let catalog = Catalog::load(&session, RunOptions::default())
         .wait()
         .expect("the catalog loads");
+    // The session takes jobs in order. Keep the search queued until we
+    // cancel it, or it can finish before the test thread calls cancel (#431).
+    let blocker = session.run(
+        "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n",
+        Default::default(),
+        RunOptions {
+            timeout: None,
+            ..RunOptions::background()
+        },
+    );
     let pending = search_nodes(
         &session,
         plan(&catalog, None),
         "member".into(),
         HashMap::new(),
-        RunOptions::background(true),
+        RunOptions::background(),
     );
     pending.cancel();
-    assert!(matches!(pending.wait(), Err(SessionError::Cancelled)));
+    blocker.cancel();
+    assert_eq!(blocker.wait().unwrap_err(), SessionError::Cancelled);
+    assert_eq!(pending.wait(), Err(SessionError::Cancelled));
 }

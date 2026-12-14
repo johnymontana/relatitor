@@ -351,7 +351,7 @@ impl Shell {
         let request = similar::similar_request(state.node, choice, state.count);
         // A background read: the default timeout and the session's safe
         // mode, so the store is never opened again (ADR-0048).
-        let options = RunOptions::background(session.safe_mode());
+        let options = RunOptions::background();
         let to_run = request.clone();
         let started = state.runner.update(cx, |runner, cx| {
             runner.start(cx, || similar::find_similar(session, &to_run, options))

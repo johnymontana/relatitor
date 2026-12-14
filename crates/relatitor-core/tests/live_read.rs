@@ -176,7 +176,7 @@ fn a_read_refuses_a_second_read_and_a_change_of_safe_mode_and_ends_on_reopen() {
     assert!(engine.begin_read(&options()).is_err());
     // A change of safe mode would open the store again and drop the state.
     let other = RunOptions {
-        safe_mode: !engine.safe_mode(),
+        safe_mode: Some(!engine.safe_mode()),
         ..options()
     };
     let err = engine
@@ -228,7 +228,7 @@ fn a_node_read_while_the_writer_commits_has_counts_and_rows_that_agree() {
     )
     .expect("open live");
     let safe = RunOptions {
-        safe_mode: true,
+        safe_mode: Some(true),
         ..RunOptions::default()
     };
     let id = match session

@@ -18,7 +18,7 @@ use relatitor_core::graph::style::{Legend, MAX_NODE_SIZE, MIN_NODE_SIZE};
 use relatitor_core::graph::{GraphModel, LABEL_SLOTS};
 use relatitor_core::query::RunKind;
 use relatitor_core::query::history::store_identity;
-use relatitor_core::settings::{ColourSlot, SettingsStore, ThemeChoice};
+use relatitor_core::settings::{ColourSlot, Lens, SettingsStore, ThemeChoice};
 use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
 
 use crate::query_runner::POLL_INTERVAL;
@@ -307,6 +307,47 @@ fn the_query_graph_takes_the_saved_slots_and_a_second_run_keeps_them(cx: &mut Te
     assert_eq!(slot_of(&model, "Person"), 3);
     assert_eq!(slot_of(&model, "City"), 1);
     assert_eq!(slot_of(&model, "Company"), 2);
+}
+
+#[gpui::test]
+fn a_lens_edit_leaves_query_styling_current(cx: &mut TestAppContext) {
+    let Some((_dir, path, _settings)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, ALL, cx);
+    let applied = |s: &Shell| {
+        let relatitor_core::shell::PreferencesState::Loaded(prefs) =
+            s.workspace().get(id).unwrap().preferences()
+        else {
+            panic!("preferences loaded")
+        };
+        s.query
+            .get(id)
+            .unwrap()
+            .applied_style
+            .as_ref()
+            .unwrap()
+            .matches(&prefs.label_colours, &prefs.graph_style)
+    };
+    shell.update(cx, |s, cx| {
+        assert!(applied(s));
+        s.change_preferences(id, |p| p.lenses.last_lens = Some(Lens::Map), cx);
+        assert!(applied(s));
+        s.change_preferences(
+            id,
+            |p| p.label_colours.assign("City", ColourSlot::new(4).unwrap()),
+            cx,
+        );
+        assert!(!applied(s));
+        s.change_preferences(id, |p| p.lenses.last_lens = Some(Lens::Time), cx);
+        assert!(!applied(s));
+    });
+    cx.run_until_parked();
+    assert_eq!(slot_of(&query_graph(&shell, id, cx), "City"), 4);
+    assert_eq!(table_slot(&shell, id, "City", cx), Some(4));
+    assert!(shell.read_with(cx, |s, _| applied(s)));
 }
 
 #[gpui::test]

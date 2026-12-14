@@ -254,6 +254,23 @@ fn the_form_and_format_choices_change_the_path_and_the_command(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn only_markdown_shows_the_copy_time_note(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        for format in backup::FORMATS.into_iter().rev() {
+            let markdown = format == Some(SnapshotFormat::Markdown);
+            shell.update(cx, |s, cx| backup::set_format(s, id, format, cx));
+            cx.run_until_parked();
+            assert_eq!(drawn("backup-markdown-note", cx), markdown);
+        }
+    }
+}
+
+#[gpui::test]
 fn an_existing_target_shows_its_notice_and_starts_nothing(cx: &mut TestAppContext) {
     let Some((scratch, store)) = copy_of("basic") else {
         return;
@@ -549,16 +566,66 @@ fn a_failed_settings_read_shows_the_reason(cx: &mut TestAppContext) {
     assert!(!ended);
 }
 
-/// A safe-mode reopen gives the session a new snapshot time, and the panel
-/// reads the settings again for it.
+/// A safe-mode reopen gives the session a new snapshot time. The panel
+/// shows the options of the new handle and reads the settings again.
 #[gpui::test]
 fn a_safe_mode_reopen_reads_the_settings_again(cx: &mut TestAppContext) {
     let Some((_scratch, store)) = copy_of("basic") else {
         return;
     };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
-    let id = open_operate(&shell, &store, cx);
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        check_reopened_settings(shell, &store, cx);
+    }
+}
+
+fn check_reopened_settings(shell: Entity<Shell>, store: &Path, cx: &mut VisualTestContext) {
+    let id = open_operate(&shell, store, cx);
     settle(&shell, cx, "the settings read", settings_read(id));
+    redraw(&shell, cx);
+    let check_opening = |cx: &mut VisualTestContext| {
+        let limits = shell.read_with(cx, |s, _| {
+            s.workspace()
+                .get(id)
+                .unwrap()
+                .session()
+                .unwrap()
+                .open_limits()
+                .unwrap()
+        });
+        for (name, value) in [
+            (
+                "Graph size limit",
+                engine_settings::byte_limit(limits.graph_bytes.value),
+            ),
+            (
+                "Max traversal depth",
+                limits.traversal_depth.value.to_string(),
+            ),
+            (
+                "Memory per expression value",
+                engine_settings::byte_limit(limits.expression_bytes.value),
+            ),
+            (
+                "Concurrent workspace limit",
+                engine_settings::byte_limit(limits.workspace_bytes.value),
+            ),
+        ] {
+            let selector = Box::leak(format!("opening-{name}-{value}").into_boxed_str());
+            assert!(drawn(selector, cx), "{selector}");
+        }
+        for selector in [
+            "opening-Access-Read-only · snapshot",
+            "opening-Ontology preview requested-on",
+            "opening-Total process memory limit-not reported",
+            "limits-db.format",
+        ] {
+            assert!(drawn(selector, cx), "{selector}");
+        }
+    };
+    check_opening(cx);
+    assert!(drawn("opening-Safe mode-on", cx));
+    assert!(!drawn("opening-Safe mode-off", cx));
     let before = shell.read_with(cx, |s, _| {
         s.operate
             .engine_settings
@@ -599,6 +666,10 @@ fn a_safe_mode_reopen_reads_the_settings_again(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Operate, cx));
     redraw(&shell, cx);
     settle(&shell, cx, "the second read", settings_read(id));
+    redraw(&shell, cx);
+    check_opening(cx);
+    assert!(drawn("opening-Safe mode-off", cx));
+    assert!(!drawn("opening-Safe mode-on", cx));
     let (after, now, needle) = cx.update(|_, cx| {
         let s = shell.read(cx);
         let panel = s.operate.engine_settings.get(id).expect("a panel");
@@ -614,6 +685,23 @@ fn a_safe_mode_reopen_reads_the_settings_again(cx: &mut TestAppContext) {
     assert_ne!(after, before, "read again for the new snapshot");
     assert_eq!(after, now);
     assert_eq!(needle, "checkpoint", "the search is kept across reads");
+
+    shell.update(cx, |s, cx| s.toggle_live(cx));
+    settle(&shell, cx, "the live session", |s, _| {
+        s.workspace().get(id).unwrap().session().unwrap().kind()
+            == relatitor_core::session::SessionKind::Live
+    });
+    redraw(&shell, cx);
+    assert!(drawn("opening-Access-Read-only · live", cx));
+    assert!(!drawn("opening-Access-Read-only · snapshot", cx));
+    assert!(drawn("opening-Safe mode-off", cx));
+}
+
+#[test]
+fn opening_limits_keep_exact_bytes_and_distinguish_no_cap() {
+    assert_eq!(engine_settings::byte_limit(0), "none");
+    assert_eq!(engine_settings::byte_limit(256 << 20), "256 MiB");
+    assert_eq!(engine_settings::byte_limit(1_234_567), "1234567 B");
 }
 
 #[test]

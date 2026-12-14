@@ -5,10 +5,11 @@
 //! ([`relatitor_core::query::params_from_rows`]); nothing here builds Cypher.
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, div, prelude::*, px};
-use relatitor_core::query::{ParamKind, ParamRow};
+use relatitor_core::query::{ParamDiagnostic, ParamKind, ParamRow};
+use relatitor_core::result::readable_datetime;
 use relatitor_core::shell::DatabaseId;
 
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
@@ -156,7 +157,7 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                 .position(|k| *k == row.kind)
                 .unwrap_or(0);
             let kinds = ParamKind::ALL.iter().fold(
-                SegmentedControl::new(("param-kind", at)),
+                SegmentedControl::new(("param-kind", at)).wrap(),
                 |control, kind| control.option(Segment::new(kind.title())),
             );
             let shell_kind = shell.clone();
@@ -167,9 +168,7 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                         .ok();
                 }
             });
-            // Ten kinds are wider than the room beside a name and a value, so
-            // they take their own line under the row, from its left edge
-            // (issues #193, #351).
+            let diagnostic = row.kind.diagnostic(row.value.read(cx).text());
             div()
                 .flex()
                 .flex_col()
@@ -192,24 +191,28 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                             )),
                         ),
                 )
-                // Ten kinds are wider than the narrowest Query tab, so the
-                // line scrolls sideways inside the panel there rather than
-                // running past it (issue #351).
-                .child(
-                    div()
-                        .id(("param-kinds", at))
-                        .debug_selector(move || format!("param-kinds-{at}"))
-                        .w_full()
-                        .overflow_x_scroll()
-                        .child(
-                            div().flex().child(
-                                div()
-                                    .debug_selector(move || format!("param-kinds-line-{at}"))
-                                    .flex_none()
-                                    .child(kinds),
-                            ),
-                        ),
+                .when_some(
+                    diagnostic,
+                    |this, ParamDiagnostic::ClockGap { moved_to }| {
+                        this.child(
+                            SMALL
+                                .apply(div())
+                                .debug_selector(move || format!("param-moved-{at}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_color(theme.warn)
+                                .child(icon(Icon::Warning).size(px(12.)))
+                                .child(format!(
+                                    "Clocks skipped this time. Moved forward to {}.",
+                                    readable_datetime(&moved_to)
+                                )),
+                        )
+                    },
                 )
+                // Keep the kinds left-aligned under the fields, wrapping only
+                // when they cannot fit on one line (#452).
+                .child(div().flex().child(kinds))
         });
     div()
         .debug_selector(|| "query-params-panel".into())

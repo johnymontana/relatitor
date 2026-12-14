@@ -18,6 +18,8 @@
 
 pub mod convert;
 mod embedded;
+#[cfg(test)]
+pub(crate) mod recording;
 
 pub use embedded::RelateEngine;
 
@@ -27,8 +29,8 @@ use std::time::SystemTime;
 use crate::catalog::ColdCatalog;
 use crate::result::ResultSet;
 use crate::session::{
-    CancelToken, Explained, Location, Namespace, OpenConfig, Params, RunOptions, SessionError,
-    SnapshotFormat, Store,
+    CancelToken, Explained, Location, Namespace, OpenConfig, OpenLimits, Params, RunOptions,
+    SessionError, SnapshotFormat, Store,
 };
 
 /// The engine version compiled into this build. The status bar shows it, and
@@ -110,6 +112,11 @@ pub trait Engine: Send + Sync {
 
 /// One open store. A session calls it from one thread at a time.
 pub trait EngineSession: Send {
+    /// The limits resolved at the last open, if this engine can report them.
+    fn open_limits(&self) -> Option<OpenLimits> {
+        None
+    }
+
     /// Whether safe mode is on for the store as it is open now.
     fn safe_mode(&self) -> bool;
 

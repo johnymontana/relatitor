@@ -374,12 +374,18 @@ fn labels_never_overlap_each_other_or_the_data(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_scale_bar_reads_round_distances(cx: &mut TestAppContext) {
     let (map, cx) = open(cx);
-    for (lat, zoom, label) in [
-        (0., 2., "2,000 km"),
-        (40.4, 6., "100 km"),
-        (40.4, 8., "20 km"),
+    for (units, lat, zoom, label) in [
+        (ScaleUnits::Metric, 0., 2., "2,000 km"),
+        (ScaleUnits::Metric, 40.4, 6., "100 km"),
+        (ScaleUnits::Metric, 40.4, 8., "20 km"),
+        (ScaleUnits::Imperial, 0., 2., "2,000 mi"),
+        (ScaleUnits::Imperial, 40.4, 6., "100 mi"),
+        (ScaleUnits::Imperial, 40.4, 8., "20 mi"),
     ] {
-        map.update(cx, |m, cx| m.set_view(LonLat::new(-3.7, lat), zoom, cx));
+        map.update(cx, |m, cx| {
+            m.scale_units = units;
+            m.set_view(LonLat::new(-3.7, lat), zoom, cx);
+        });
         cx.run_until_parked();
         assert_eq!(
             map.read_with(cx, |m, _| m.painted_scale()).as_deref(),
@@ -700,6 +706,68 @@ fn lines_and_the_search_tools_share_the_map(cx: &mut TestAppContext) {
     );
     // The line is still drawn with the new area.
     assert_eq!(map.read_with(cx, |m, _| m.overlays().len()), 1);
+}
+
+/// At world zoom both copies of the date line are visible. Each direction
+/// has its own bend and each copy must anchor the tooltip where it was hit.
+#[gpui::test]
+fn hover_and_click_follow_both_copies_of_a_date_line_arc(cx: &mut TestAppContext) {
+    use super::overlay::ArcLine;
+
+    let (map, cx) = open(cx);
+    let mut events = cx.events::<MapEvent, _>(&map);
+    let a = LonLat::new(179., -40.);
+    let b = LonLat::new(-179., 40.);
+    map.update(cx, |map, cx| {
+        map.set_view(LonLat::new(0., 0.), 1., cx);
+        map.set_overlays(
+            vec![OverlayLayer::new(
+                "lines",
+                OverlayShape::Arcs(vec![
+                    ArcLine {
+                        from: a,
+                        to: b,
+                        width: 2.,
+                    },
+                    ArcLine {
+                        from: b,
+                        to: a,
+                        width: 2.,
+                    },
+                ]),
+                OverlayColour::LabelSlot(0),
+            )],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let v = viewport(&map, cx);
+    let middle = v.width() / 2.;
+    let y = v.height() / 2.;
+    let bend = (v.lonlat_to_screen(a).y - v.lonlat_to_screen(b).y) * 0.1;
+    for (arc, offset) in [(0, bend), (1, -bend)] {
+        let target = Some(("lines".into(), arc));
+        for seam in [middle - v.world_size() / 2., middle + v.world_size() / 2.] {
+            let x = seam + offset;
+            let at = window_point(&map, ScreenPoint::new(x, y), cx);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(events.try_recv(), Ok(MapEvent::Hover(target.clone())));
+            let anchor = map.read_with(cx, |m, _| m.hover_anchor()).unwrap();
+            assert!(close(anchor.x, x, 0.01), "{anchor:?} near {x}");
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(events.try_recv(), Ok(MapEvent::Click(target.clone())));
+        }
+    }
+    // Nothing crosses Greenwich.
+    let centre = window_point(&map, ScreenPoint::new(middle, y), cx);
+    cx.simulate_mouse_move(centre, None, Modifiers::none());
+    cx.simulate_click(centre, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(events.try_recv(), Ok(MapEvent::Hover(None)));
+    assert_eq!(events.try_recv(), Ok(MapEvent::Click(None)));
 }
 
 #[test]

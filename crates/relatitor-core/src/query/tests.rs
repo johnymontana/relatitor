@@ -215,14 +215,12 @@ fn the_defaults_always_have_a_timeout_and_a_row_limit() {
 #[test]
 fn run_options_always_carry_a_timeout() {
     let g = QueryGuardrails::default();
-    for safe_mode in [true, false] {
-        let options = g.run_options(safe_mode);
-        assert_eq!(options.timeout, Some(Duration::from_secs(30)));
-        assert_eq!(options.row_limit, Some(1000));
-        assert_eq!(options.safe_mode, safe_mode);
-    }
+    let options = g.run_options();
+    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
+    assert_eq!(options.row_limit, Some(1000));
+    assert_eq!(options.safe_mode, None);
     let g = g.with_namespace(Namespace::System);
-    assert_eq!(g.run_options(false).namespace, Namespace::System);
+    assert_eq!(g.run_options().namespace, Namespace::System);
 }
 
 #[test]
@@ -259,14 +257,12 @@ fn all_rows_keeps_every_row_and_keeps_the_timeout() {
         .with_row_limit(RowLimit::All)
         .expect("All rows is always allowed");
     assert_eq!(g.row_limit, RowLimit::All);
-    for safe_mode in [true, false] {
-        let options = g.run_options(safe_mode);
-        assert_eq!(options.row_limit, None, "no row is dropped");
-        assert_eq!(options.timeout, Some(Duration::from_secs(30)));
-    }
+    let options = g.run_options();
+    assert_eq!(options.row_limit, None, "no row is dropped");
+    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
     // The timeout stays on and can still change, but never go.
     let g = g.with_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(g.run_options(false).timeout, Some(Duration::from_secs(5)));
+    assert_eq!(g.run_options().timeout, Some(Duration::from_secs(5)));
     assert_eq!(
         g.with_timeout(Duration::ZERO),
         Err(GuardrailError::TimeoutRequired)
@@ -479,7 +475,7 @@ fn check_reports_every_missing_parameter_for_every_kind() {
             statement: "RETURN $x, $y".into(),
             params: Params::from([("y".to_owned(), Value::Integer(1))]),
             kind,
-            options: QueryGuardrails::default().run_options(true),
+            options: QueryGuardrails::default().run_options(),
         };
         assert_eq!(
             check(&request),
@@ -491,7 +487,7 @@ fn check_reports_every_missing_parameter_for_every_kind() {
         statement: "RETURN '$x' AS text".into(),
         params: Params::new(),
         kind: RunKind::Run,
-        options: QueryGuardrails::default().run_options(true),
+        options: QueryGuardrails::default().run_options(),
     };
     assert_eq!(check(&ok), Ok(()));
     assert_eq!(
@@ -718,7 +714,7 @@ fn in_namespace(
     kind: RunKind,
     namespace: Namespace,
 ) -> Result<QueryOutput, crate::session::SessionError> {
-    let mut options = QueryGuardrails::default().run_options(session.safe_mode());
+    let mut options = QueryGuardrails::default().run_options();
     options.namespace = namespace;
     let request = QueryRequest {
         statement: statement.into(),

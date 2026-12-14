@@ -118,7 +118,9 @@ fn reads_basic() {
 }
 ```
 
-`support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`. `support::relate_cli()` does the same when the `relate` CLI is not on `PATH`; only the checks that compare with the CLI use it.
+`support::fixture(name)` returns the directory store and `support::fixture_rl(name)` the `.rl` file. When a fixture has not been built, they print a line saying the test is skipped and how to build the fixtures, and return `None`.
+
+Only the checks that compare with the CLI use `support::relate_cli()`. Like the app, it looks for `relate` on `PATH` first, then in the usual install folders. On macOS and Linux these are `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, in that order. On Windows it checks `%LOCALAPPDATA%\Programs\relate`. If the CLI is missing, the helper prints a skip message and returns `None`.
 
 Set `RELATITOR_REQUIRE_FIXTURES=1` to make a missing fixture fail the test instead of skipping it. Set `RELATITOR_REQUIRE_RELATE_CLI=1` to make a missing `relate` CLI fail the CLI checks too.
 

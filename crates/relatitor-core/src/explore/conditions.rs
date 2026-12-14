@@ -18,7 +18,8 @@
 //!   over the filter without its own equality, at most [`EQUALS_CHOICES`] of
 //!   them, for the value picker. The cap is how many the picker lists, not a
 //!   protection; the statement timeout bounds the work (ADR-0048).
-//! - [`add_text`] and [`add_equals`] put a condition on the frame's filter.
+//! - [`ExploreFrame::add_text`](super::frame::ExploreFrame::add_text) and
+//!   [`ExploreFrame::add_equals`](super::frame::ExploreFrame::add_equals) put a condition on the frame's filter.
 //!   The filter holds one condition of each kind: a second replaces the
 //!   first.
 //!
@@ -29,7 +30,6 @@ use std::fmt;
 
 use super::TypeProfile;
 use super::filter::{CompiledFilter, Filter, FilterError, Output, PropertyEquals, TextMatch};
-use super::frame::ExploreFrame;
 use super::profile::PropertyKind;
 use crate::catalog::{Catalog, Owner, base_types};
 use crate::query::{ParamError, ParamKind, parse_param};
@@ -199,22 +199,6 @@ pub fn equals_choices_statement(
             limit: EQUALS_CHOICES,
         },
     )
-}
-
-/// Puts the text match on the frame's filter, replacing one already there.
-/// Refused while no label is chosen.
-pub fn add_text(frame: &mut ExploreFrame, text: TextMatch) -> Result<(), ConditionError> {
-    let filter = frame.filter.as_mut().ok_or(ConditionError::NoLabel)?;
-    filter.text = Some(text);
-    Ok(())
-}
-
-/// Puts the equality on the frame's filter, replacing one already there.
-/// Refused while no label is chosen.
-pub fn add_equals(frame: &mut ExploreFrame, equals: PropertyEquals) -> Result<(), ConditionError> {
-    let filter = frame.filter.as_mut().ok_or(ConditionError::NoLabel)?;
-    filter.equals = Some(equals);
-    Ok(())
 }
 
 #[cfg(test)]

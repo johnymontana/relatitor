@@ -457,6 +457,9 @@ impl Shell {
     /// a Params row that is not a value refuses the save as Run does. A
     /// completed save keeps the switch's choice for the next one (issue #322).
     pub(in crate::shell) fn submit_saved_name(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        if !self.saved_edit_ready(id, cx) {
+            return;
+        }
         let Some(tab) = self.query.get(id) else {
             return;
         };
@@ -553,6 +556,9 @@ impl Shell {
     /// Deletes the saved statement Delete was pressed on, here and in the
     /// settings store.
     fn delete_saved(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        if !self.saved_edit_ready(id, cx) {
+            return;
+        }
         let Some(index) = self
             .query
             .get(id)

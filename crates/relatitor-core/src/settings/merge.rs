@@ -9,11 +9,16 @@
 //! handle started from (the base), and the stored value otherwise.
 //!
 //! The merge is by field. A field that both handles changed takes the value
-//! saved last, whole: the recents, the saved queries and the label colours
-//! are each one field.
+//! saved last, whole: the recents, each database's saved queries and the
+//! label colours are each one field. The Library merges by query (issue #386).
+
+use std::fmt;
+use std::sync::Arc;
 
 use super::app::AppSettings;
-use super::database::DatabasePreferences;
+use super::database::{DatabasePreferences, SavedQuery};
+use crate::query::library::MAX_LIBRARY_QUERIES;
+use crate::query::saved::find;
 
 /// `new` where it differs from `base`, else `stored`.
 fn pick<T: PartialEq + Clone>(stored: &T, base: &T, new: &T) -> T {
@@ -70,6 +75,80 @@ pub(super) fn merge_app(
     }
 }
 
+/// Changes relative to the last snapshot read by this handle. Pending
+/// transfers do not alter either snapshot.
+#[derive(Debug)]
+pub(super) struct DatabaseChange {
+    pub base: Option<DatabasePreferences>,
+    pub new: DatabasePreferences,
+}
+
+impl DatabaseChange {
+    /// Preserve later field edits over the source snapshot the writer committed.
+    pub fn rebase(&mut self, committed: &DatabasePreferences) {
+        if let Some(base) = &self.base {
+            self.new = merge_database(committed, base, &self.new);
+        }
+        self.base = Some(committed.clone());
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct LibraryChange {
+    pub base: Arc<[SavedQuery]>,
+    pub new: Arc<[SavedQuery]>,
+}
+
+/// Conflicts discovered under the settings writer lease, after validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryConflict {
+    Capacity,
+    DestinationMissing,
+}
+
+impl fmt::Display for LibraryConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capacity => write!(
+                f,
+                "The library holds at most {MAX_LIBRARY_QUERIES} queries. Delete one first."
+            ),
+            Self::DestinationMissing => {
+                f.write_str("The library entry was changed or removed. The saved query was kept.")
+            }
+        }
+    }
+}
+
+/// A validated move owns both rows. The destination name may be trimmed.
+/// Neither a later reorder nor a new statement with the same name can
+/// redirect a move to a different saved query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryMove {
+    pub(crate) source: SavedQuery,
+    pub(crate) destination: SavedQuery,
+}
+
+impl LibraryMove {
+    /// Apply the source half after delivery, also used for in-memory lists.
+    pub fn remove_source(self, prefs: &mut DatabasePreferences) {
+        prefs.saved_queries.retain(|q| q != &self.source);
+    }
+
+    pub(super) fn apply(
+        self,
+        library: Result<&[&SavedQuery], &LibraryConflict>,
+        prefs: &mut DatabasePreferences,
+    ) -> Result<(), LibraryConflict> {
+        let rows = library.map_err(|error| *error)?;
+        if !rows.contains(&&self.destination) {
+            return Err(LibraryConflict::DestinationMissing);
+        }
+        self.remove_source(prefs);
+        Ok(())
+    }
+}
+
 /// One database's preferences to write: the fields this handle changed from
 /// `base` to `new`, and the others as `stored` holds them.
 pub(super) fn merge_database(
@@ -106,6 +185,66 @@ pub(super) fn merge_database(
     }
 }
 
+/// Apply only this handle's edits, matching names as Save and Rename do.
+/// A name missing from both copies belongs to another handle. A name
+/// unchanged in both stays deleted if another handle removed it.
+pub(super) fn merge_library<'a>(
+    stored: &'a [SavedQuery],
+    base: &[SavedQuery],
+    new: &'a [SavedQuery],
+) -> Result<Vec<&'a SavedQuery>, LibraryConflict> {
+    let merged = if stored == base {
+        // Preserve the exact order, including a rename in place.
+        new.iter().collect()
+    } else {
+        merge_by_name(stored, base, new)
+    };
+    // Two handles can each fit their additions but together exceed the
+    // read limit. Reject the edit without truncating either handle's list.
+    if merged.len() > MAX_LIBRARY_QUERIES {
+        return Err(LibraryConflict::Capacity);
+    }
+    Ok(merged)
+}
+
+impl LibraryChange {
+    /// A later snapshot was edited on top of a refused save. Replay only
+    /// the later changes against the handle's last accepted copy. The
+    /// writer checks capacity against the actual store on the next save.
+    pub fn rebase(&mut self, accepted: Arc<[SavedQuery]>) {
+        self.new = merge_by_name(&accepted, &self.base, &self.new)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.base = accepted;
+    }
+}
+
+fn merge_by_name<'a>(
+    stored: &'a [SavedQuery],
+    base: &[SavedQuery],
+    new: &'a [SavedQuery],
+) -> Vec<&'a SavedQuery> {
+    let mut merged = Vec::new();
+    for query in stored {
+        let before = find(base, &query.name).map(|i| &base[i]);
+        let after = find(new, &query.name).map(|i| &new[i]);
+        if before == after {
+            merged.push(query);
+        } else if let Some(changed) = after {
+            merged.push(changed);
+        }
+    }
+    for query in new {
+        if find(stored, &query.name).is_none()
+            && find(base, &query.name).is_none_or(|i| base[i] != *query)
+        {
+            merged.push(query);
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +253,25 @@ mod tests {
         ThemeChoice,
     };
     use crate::shell::{Rect, WindowPlacement};
+
+    #[test]
+    fn library_names_ignore_case_and_the_last_edit_to_a_query_wins() {
+        let old = crate::query::saved::new_saved_query(
+            "People".into(),
+            "RETURN 1".into(),
+            &crate::session::Params::new(),
+            true,
+        );
+        let mut other = old.clone();
+        other.name = "PEOPLE".into();
+        let mut mine = old.clone();
+        mine.description = "New description".into();
+        let base = [old];
+        let stored = [other];
+        let new = [mine];
+        assert_eq!(merge_library(&stored, &base, &base).unwrap(), [&stored[0]]);
+        assert_eq!(merge_library(&stored, &base, &new).unwrap(), [&new[0]]);
+    }
 
     /// Changes one field of the app settings.
     type AppEdit = fn(&mut AppSettings);

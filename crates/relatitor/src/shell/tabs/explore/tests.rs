@@ -14,12 +14,12 @@ use relatitor_core::explore::frame::{
     ChipKind, NO_POINTS, NO_VECTORS, availability_in, lens_output,
 };
 use relatitor_core::query::param_row;
-use relatitor_core::settings::{Guardrails, Lens, SettingsStore, ThemeChoice};
+use relatitor_core::settings::{Lens, SettingsStore, ThemeChoice};
 use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
 
 use super::filter_bar::{CHOOSE_LABEL, chip_selector};
 use super::lens_arrives;
-use super::state::{ExplorePopover, KEY_RECHECK, profile_run_options};
+use super::state::{ExplorePopover, KEY_RECHECK};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
@@ -204,17 +204,7 @@ fn every_lens_names_what_builds_it() {
 }
 
 #[test]
-fn the_profile_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
-    let defaults = Guardrails::default();
-    let session = relatitor_core::session::Session::open_snapshot(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-    )
-    .expect("a store in memory");
-    let options = profile_run_options(&session, &defaults);
-    assert_eq!(options.timeout, Some(defaults.timeout()));
-    assert_eq!(options.safe_mode, session.safe_mode());
-    assert_eq!(options.row_limit, None);
+fn profile_keys_are_rechecked_at_most_once_a_second() {
     assert!(KEY_RECHECK >= Duration::from_secs(1));
 }
 
@@ -286,7 +276,7 @@ fn removing_a_chip_changes_the_filter(cx: &mut TestAppContext) {
     let id = open_explore(&shell, &path, cx);
     assert!(drawn("explore-label-pill", cx));
     assert_eq!(
-        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone()),
+        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned()),
         None,
         "{CHOOSE_LABEL}"
     );
@@ -304,7 +294,7 @@ fn removing_a_chip_changes_the_filter(cx: &mut TestAppContext) {
     assert!(drawn(chip, cx));
     assert!(drawn("explore-clear", cx));
     click(remove, cx);
-    let filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone());
+    let filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned());
     assert_eq!(filter, Some(Filter::label("Person")));
     assert!(!drawn(chip, cx));
     assert!(!drawn("explore-clear", cx));
@@ -315,7 +305,7 @@ fn removing_a_chip_changes_the_filter(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     click("explore-clear", cx);
-    let filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone());
+    let filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned());
     assert_eq!(filter, Some(Filter::label("Person")));
 }
 
@@ -416,7 +406,7 @@ fn the_last_lens_comes_back_after_a_restart(cx: &mut TestAppContext) {
         });
         assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Time, cx)));
         let key = shell.read_with(cx, |s, _| {
-            crate::shell::style::identity(s.workspace().get(id).unwrap())
+            crate::shell::preferences::identity(s.workspace().get(id).unwrap())
         });
         store.flush().expect("the lens is saved");
         shell.update(cx, |s, cx| s.close_database(id, cx));
@@ -577,7 +567,7 @@ fn a_filter_set_on_the_graph_lens_is_active_in_the_table_lens(cx: &mut TestAppCo
     assert!(!shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().draws_graph()));
     settle_lens(&shell, id, cx, "the City page");
     let filter = shell.read_with(cx, |s, _| {
-        s.explore_frame(id).unwrap().filter.clone().unwrap()
+        s.explore_frame(id).unwrap().filter().cloned().unwrap()
     });
     assert_eq!(filter, Filter::label("City"));
     let ran = shell.read_with(cx, |s, _| {
@@ -786,7 +776,7 @@ fn node_outside(
             .run(
                 "MATCH (n) WHERE $label IN labels(n) AND NOT id(n) IN $ids RETURN n LIMIT 1",
                 params,
-                RunOptions::background(session.safe_mode()),
+                RunOptions::background(),
             )
             .wait()
             .expect("the read runs")
@@ -813,7 +803,7 @@ fn after_hit(
         (
             s.route().tab(),
             frame.lens,
-            frame.filter.as_ref().map(|f| f.label.clone()),
+            frame.filter().map(|f| f.label.clone()),
             s.workspace().get(id).and_then(|db| db.selection().cloned()),
         )
     })
@@ -942,7 +932,7 @@ fn a_search_hit_on_another_label_switches_the_label(cx: &mut TestAppContext) {
         )
     );
     assert_eq!(
-        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone()),
+        shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned()),
         Some(Filter::label("Member")),
         "the City conditions are dropped"
     );
@@ -978,16 +968,16 @@ fn shared_dates(
 ) -> Option<(relatitor_core::result::Value, relatitor_core::result::Value)> {
     shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .and_then(|f| f.dates.as_ref())
-            .map(|r| (r.from.clone(), r.to.clone()))
+            .map(|r| (r.from(), r.to()))
     })
 }
 
 /// The words of the dates chip of `id`, from the core.
 fn dates_chip(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| {
-        let filter = s.explore_frame(id)?.filter.as_ref()?;
+        let filter = s.explore_frame(id)?.filter()?;
         relatitor_core::explore::frame::chips(filter)
             .into_iter()
             .find(|chip| chip.kind == ChipKind::Dates)
@@ -1022,7 +1012,8 @@ fn a_day_chosen_by_keyboard_in_the_time_panel_shows_as_the_chip_in_the_map_lens(
         assert!(s.select_lens(id, Lens::Time, cx));
     });
     settle(&shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+        s.time_lens(id)
+            .is_some_and(|l| l.state.property().is_some())
     });
     shell.update(cx, |s, cx| {
         s.set_time_property_named(id, "Event.on", cx)
@@ -1131,7 +1122,7 @@ fn the_date_popover_reads_the_years_counts_and_shades_them(cx: &mut TestAppConte
         let counts = s.explore_dates(id).unwrap().counts();
         (
             counts.days().map(|d| d.total()),
-            counts.property.as_ref().map(|p| p.name()),
+            counts.property().map(|p| p.name()),
         )
     });
     assert_eq!((total, property.as_deref()), (Some(12), Some("Event.on")));
@@ -1373,309 +1364,4 @@ fn a_label_change_on_the_table_lens_drops_the_hits_node(cx: &mut TestAppContext)
     assert!(!shown.contains(&node), "the hit's node is not on the graph");
 }
 
-/// The Explore filter and the popover open, for the Add control's tests.
-fn filter_of(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Option<Filter> {
-    shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone())
-}
-
-fn popover_of(
-    shell: &Entity<Shell>,
-    id: DatabaseId,
-    cx: &mut VisualTestContext,
-) -> Option<ExplorePopover> {
-    shell.read_with(cx, |s, _| s.explore.get(id).and_then(|t| t.popover))
-}
-
-/// Types `text` into the Add control's field.
-fn type_condition(shell: &Entity<Shell>, id: DatabaseId, text: &str, cx: &mut VisualTestContext) {
-    let input = shell.read_with(cx, |s, _| s.explore.get(id).unwrap().add.input.clone());
-    input.update(cx, |i, cx| i.set_text(text, cx));
-    cx.run_until_parked();
-}
-
-/// Show Cypher shows exactly what the compiler makes of the frame's filter
-/// for the lens showing.
-fn assert_show_cypher_matches(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
-    let (filter, lens) = shell.read_with(cx, |s, _| {
-        let frame = s.explore_frame(id).unwrap();
-        (frame.filter.clone().unwrap(), frame.lens)
-    });
-    let expected = compile(&filter, &lens_output(lens)).unwrap();
-    let shown = shell
-        .update(cx, |s, cx| s.open_show_cypher(id, cx))
-        .expect("a label is chosen")
-        .expect("it compiles");
-    assert_eq!(shown.statement, expected.statement);
-    assert_eq!(shown.params, expected.params);
-    cx.run_until_parked();
-    assert!(drawn("explore-cypher-statement", cx));
-    shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
-    cx.run_until_parked();
-}
-
-fn text_condition_through_the_ui(choice: ThemeChoice, cx: &mut TestAppContext) {
-    let Some((_dir, path, _)) = copy_of("typed") else {
-        return;
-    };
-    let (shell, cx) = open_shell(choice, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    // Before a label, Add is disabled.
-    assert!(drawn("explore-add-condition-disabled", cx));
-    click("explore-add-condition", cx);
-    assert_eq!(popover_of(&shell, id, cx), None);
-
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
-    cx.run_until_parked();
-    assert!(!drawn("explore-add-condition-disabled", cx));
-    click("explore-add-condition", cx);
-    assert_eq!(
-        popover_of(&shell, id, cx),
-        Some(ExplorePopover::AddCondition)
-    );
-    assert!(drawn("explore-add-menu", cx));
-    click("explore-add-text", cx);
-    assert_eq!(popover_of(&shell, id, cx), Some(ExplorePopover::AddText));
-    assert!(drawn("explore-add-step", cx));
-    // Only strings are listed; the mixed `code` and the integer `year` are
-    // not.
-    assert!(drawn("explore-add-property-title", cx));
-    assert!(!drawn("explore-add-property-code", cx));
-    assert!(!drawn("explore-add-property-year", cx));
-    click("explore-add-property-title", cx);
-    // An empty field adds nothing and says why.
-    click("explore-add-submit", cx);
-    assert!(drawn("explore-add-error", cx));
-    assert_eq!(filter_of(&shell, id, cx), Some(Filter::label("Event")));
-    type_condition(&shell, id, "2024-0", cx);
-    click("explore-add-submit", cx);
-    assert_eq!(popover_of(&shell, id, cx), None);
-    let filter = filter_of(&shell, id, cx).unwrap();
-    assert_eq!(
-        filter.text,
-        Some(TextMatch {
-            text: "2024-0".into(),
-            property: Some("title".into()),
-            index: None,
-        })
-    );
-    let (chip, remove) = chip_selector(ChipKind::Text);
-    assert!(drawn(chip, cx));
-    assert_show_cypher_matches(&shell, id, cx);
-    // The engine runs it: the six events of January to June 2024.
-    settle_lens(&shell, id, cx, "the Graph lens on the text");
-    assert_eq!(explore_nodes(&shell, id, cx), 6);
-    click(remove, cx);
-    assert!(!drawn(chip, cx));
-    assert_eq!(filter_of(&shell, id, cx), Some(Filter::label("Event")));
-}
-
-/// Issue #396: a text condition added through the Add control shows as a
-/// chip, Show Cypher matches the compiler, and its × removes it.
-#[gpui::test]
-fn a_text_condition_adds_a_removable_chip(cx: &mut TestAppContext) {
-    text_condition_through_the_ui(ThemeChoice::Dark, cx);
-}
-
-#[gpui::test]
-fn a_text_condition_adds_a_removable_chip_in_the_light_theme(cx: &mut TestAppContext) {
-    text_condition_through_the_ui(ThemeChoice::Light, cx);
-}
-
-/// Issue #396: a fulltext index on the label that covers the property is
-/// used (provisional).
-#[gpui::test]
-fn a_text_condition_uses_a_fulltext_index_when_one_covers_the_property(cx: &mut TestAppContext) {
-    let Some((_dir, path, _)) = copy_of("vectors") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Item", cx));
-    shell
-        .update(cx, |s, cx| s.add_explore_text(id, "text", "red", cx))
-        .expect("the text match is added");
-    cx.run_until_parked();
-    let filter = filter_of(&shell, id, cx).unwrap();
-    assert_eq!(
-        filter.text.as_ref().and_then(|t| t.index.as_deref()),
-        Some("item_text")
-    );
-    let shown = shell
-        .update(cx, |s, cx| s.open_show_cypher(id, cx))
-        .unwrap()
-        .unwrap();
-    assert!(
-        shown
-            .statement
-            .starts_with("CALL db.index.fulltext.queryNodes($textIndex, $text)"),
-        "{}",
-        shown.statement
-    );
-    assert_show_cypher_matches(&shell, id, cx);
-    assert!(drawn(chip_selector(ChipKind::Text).0, cx));
-    // The engine runs it: the six red items.
-    settle_lens(&shell, id, cx, "the Graph lens on the index");
-    assert_eq!(explore_nodes(&shell, id, cx), 6);
-}
-
-/// Issue #396: an equals condition, read as the property's kind; a value
-/// that does not read shows why and adds nothing.
-#[gpui::test]
-fn an_equals_condition_adds_a_removable_chip(cx: &mut TestAppContext) {
-    use relatitor_core::result::Value;
-    let Some((_dir, path, _)) = copy_of("typed") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
-    cx.run_until_parked();
-    click("explore-add-condition", cx);
-    click("explore-add-equals", cx);
-    assert_eq!(popover_of(&shell, id, cx), Some(ExplorePopover::AddEquals));
-    // Long text is not offered for equality.
-    assert!(!drawn("explore-add-property-summary", cx));
-    click("explore-add-property-year", cx);
-    type_condition(&shell, id, "abc", cx);
-    click("explore-add-submit", cx);
-    assert!(drawn("explore-add-error", cx));
-    let error = shell.read_with(cx, |s, _| {
-        s.explore.get(id).unwrap().add.error().map(str::to_owned)
-    });
-    assert_eq!(error.as_deref(), Some("The value is not a whole number."));
-    assert_eq!(filter_of(&shell, id, cx).unwrap().equals, None);
-    assert_eq!(popover_of(&shell, id, cx), Some(ExplorePopover::AddEquals));
-
-    type_condition(&shell, id, "2024", cx);
-    click("explore-add-submit", cx);
-    assert_eq!(popover_of(&shell, id, cx), None);
-    let equals = filter_of(&shell, id, cx).unwrap().equals.unwrap();
-    assert_eq!(
-        (equals.property.as_str(), equals.value),
-        ("year", Value::Integer(2024))
-    );
-    let (chip, remove) = chip_selector(ChipKind::Equals);
-    assert!(drawn(chip, cx));
-    assert_show_cypher_matches(&shell, id, cx);
-    // The engine runs it: the eight events of 2024.
-    settle_lens(&shell, id, cx, "the Graph lens on the year");
-    assert_eq!(explore_nodes(&shell, id, cx), 8);
-    click(remove, cx);
-    assert!(!drawn(chip, cx));
-    assert_eq!(filter_of(&shell, id, cx).unwrap().equals, None);
-}
-
-/// Issue #396: the Equals step lists the property's commonest values, read
-/// by the core's bounded statement; clicking one adds it.
-#[gpui::test]
-fn the_value_picker_lists_top_values(cx: &mut TestAppContext) {
-    use relatitor_core::result::Value;
-    let Some((_dir, path, _)) = copy_of("typed") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
-    cx.run_until_parked();
-    click("explore-add-condition", cx);
-    click("explore-add-equals", cx);
-    click("explore-add-property-year", cx);
-    let year_choices = move |s: &Shell| {
-        s.explore
-            .get(id)
-            .and_then(|t| t.add.choices().cloned())
-            .and_then(Result::ok)
-            .filter(|rows| {
-                !rows.is_empty()
-                    && rows
-                        .iter()
-                        .all(|(v, _)| matches!(v, Value::Integer(y) if *y > 2000))
-            })
-    };
-    settle(&shell, cx, "the year choices", move |s, _| {
-        year_choices(s).is_some()
-    });
-    assert_eq!(
-        shell.read_with(cx, |s, _| year_choices(s)),
-        Some(vec![(Value::Integer(2025), 12), (Value::Integer(2024), 8)])
-    );
-    assert!(drawn("explore-add-choices", cx));
-    click("explore-add-choice-0", cx);
-    let equals = filter_of(&shell, id, cx).unwrap().equals.unwrap();
-    assert_eq!(
-        (equals.property.as_str(), equals.value),
-        ("year", Value::Integer(2025))
-    );
-    assert_eq!(popover_of(&shell, id, cx), None);
-    assert!(drawn(chip_selector(ChipKind::Equals).0, cx));
-    assert!(shell.read_with(cx, |s, cx| !s.explore.get(id).unwrap().add.is_busy(cx)));
-}
-
-/// Issue #396: the Date row opens the date control's own picker.
-#[gpui::test]
-fn the_date_row_opens_the_date_picker(cx: &mut TestAppContext) {
-    let Some((_dir, path, _)) = copy_of("typed") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
-    cx.run_until_parked();
-    click("explore-add-condition", cx);
-    assert!(!drawn("explore-add-date-reason", cx));
-    click("explore-add-date", cx);
-    assert_eq!(popover_of(&shell, id, cx), Some(ExplorePopover::Dates));
-    assert!(drawn("explore-dates-popover", cx));
-}
-
-/// Issue #396: the Area rows show the Map lens with its Box or Circle tool.
-#[gpui::test]
-fn the_area_row_shows_the_map_lens_with_the_box_tool(cx: &mut TestAppContext) {
-    use crate::ui::map::MapTool;
-    let Some((_dir, path, _)) = copy_of("typed") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Place", cx));
-    cx.run_until_parked();
-    click("explore-add-condition", cx);
-    assert!(!drawn("explore-add-box-reason", cx));
-    // Place has no date property: the Date row says so.
-    assert!(drawn("explore-add-date-reason", cx));
-    click("explore-add-box", cx);
-    assert_eq!(lens_of(&shell, id, cx), Lens::Map);
-    assert_eq!(popover_of(&shell, id, cx), None);
-    assert_eq!(
-        shell.read_with(cx, |s, cx| s.map_tool(id, cx)),
-        Some(MapTool::Box)
-    );
-    click("explore-add-condition", cx);
-    click("explore-add-circle", cx);
-    assert_eq!(
-        shell.read_with(cx, |s, cx| s.map_tool(id, cx)),
-        Some(MapTool::Circle)
-    );
-}
-
-/// Issue #396: with no point property the Area rows are disabled with the
-/// Map lens's reason.
-#[gpui::test]
-fn the_area_row_is_disabled_without_points(cx: &mut TestAppContext) {
-    let Some((_dir, path, _)) = copy_of("basic") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
-    let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Person", cx));
-    cx.run_until_parked();
-    click("explore-add-condition", cx);
-    assert!(drawn("explore-add-box-reason", cx));
-    assert!(drawn("explore-add-circle-reason", cx));
-    click("explore-add-box", cx);
-    assert_eq!(lens_of(&shell, id, cx), Lens::Graph);
-    assert_eq!(
-        popover_of(&shell, id, cx),
-        Some(ExplorePopover::AddCondition)
-    );
-}
+mod conditions;

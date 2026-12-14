@@ -608,43 +608,84 @@ fn read_write_of_a_single_file_store_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn show_full_log_restores_folded_lines_and_keeps_the_credential_masked(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let fake = Arc::new(Fake::default());
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), cx);
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| {
+            let credential = super::SecretValue::new("test-password");
+            let cmd = super::command(&super::ServePlan::new(&store), &credential);
+            s.serve.credential = Some(credential);
+            // The supervisor redacts every line before handing it to the panel.
+            s.serve.get_mut(id).unwrap().log.push_lines(vec![
+                "hint: report failing or confusing commands".to_owned(),
+                cmd.redact("    auth relatitor:test-password"),
+            ]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Even an all-hint log has a way to read it.
+        assert!(!drawn("serve-log", cx));
+        click("serve-log-toggle", cx);
+        assert!(drawn("serve-log", cx));
+        shell.read_with(cx, |s, _| {
+            let panel = s.serve.get(id).unwrap();
+            assert!(!panel.reveal);
+            assert_eq!(
+                panel.log.shown_lines(),
+                [
+                    "hint: report failing or confusing commands",
+                    "    auth <redacted>"
+                ]
+            );
+        });
+        click("serve-log-toggle", cx);
+        assert!(!drawn("serve-log", cx));
+    }
+}
+
+#[gpui::test]
 fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext) {
     let Some((_scratch, store)) = copy_of("basic") else {
         return;
     };
     let fake = Arc::new(Fake::default());
-    let (shell, cx) = open_shell(
-        ThemeChoice::Dark,
-        &fake,
-        ready(),
-        Some(AppSecrets::memory()),
-        cx,
-    );
-    let id = open_operate(&shell, &store, cx);
-    let port = free_port(6);
-    shell
-        .update(cx, |s, cx| {
-            s.set_serve_port(id, Surface::Http, port, cx);
-            s.start_serving(id, ServeMode::ReadOnly, cx)
-        })
-        .unwrap();
-    running(&shell, id, cx);
-    fake.end_all(&["Error: Failed to open Relate: storage locked: /x/.relate.writer"]);
-    settle(&shell, cx, "the failure", |s, _| {
-        s.serve
-            .get(id)
-            .is_some_and(|p| matches!(p.status, ServeStatus::Failed { .. }))
-    });
-    let ServeStatus::Failed { why, tail } = status(&shell, id, cx) else {
-        unreachable!()
-    };
-    assert!(
-        why.contains("ended on its own") && why.contains("writer lease"),
-        "{why}"
-    );
-    assert!(tail.iter().any(|l| l.contains("storage locked")));
-    assert!(drawn("serve-failed", cx));
-    assert_eq!(fake.running(), 0, "it is never restarted");
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), cx);
+        let id = open_operate(&shell, &store, cx);
+        let port = free_port(6);
+        shell
+            .update(cx, |s, cx| {
+                s.set_serve_port(id, Surface::Http, port, cx);
+                s.start_serving(id, ServeMode::ReadOnly, cx)
+            })
+            .unwrap();
+        running(&shell, id, cx);
+        let mut lines = vec!["Error: Failed to open Relate: storage locked: /x/.relate.writer"];
+        lines.extend(["hint: report failing or confusing commands"; super::log::SHOWN_LOG]);
+        fake.end_all(&lines);
+        settle(&shell, cx, "the failure", |s, _| {
+            s.serve
+                .get(id)
+                .is_some_and(|p| matches!(p.status, ServeStatus::Failed { .. }))
+        });
+        let ServeStatus::Failed { why } = status(&shell, id, cx) else {
+            unreachable!()
+        };
+        // A read-only server never tries to take the writer lease. Misleading
+        // human output is still displayed, but cannot change the diagnosis.
+        assert!(why.contains("exited with code 1"), "{why}");
+        assert!(!why.contains("writer lease"), "{why}");
+        let tail = shell.read_with(cx, |s, _| s.serve.get(id).unwrap().log.shown_lines());
+        assert!(tail.iter().any(|line| line.contains("storage locked")));
+        assert!(!tail.iter().any(|line| line.contains("hint:")));
+        assert!(drawn("serve-failed", cx));
+        assert_eq!(fake.running(), 0, "it is never restarted");
+    }
 }
 
 #[gpui::test]
@@ -739,7 +780,6 @@ fn status_words_say_what_runs_and_when_it_does_not_answer() {
     let (_, tone, _) = status_words(
         &ServeStatus::Failed {
             why: "no".to_owned(),
-            tail: Vec::new(),
         },
         None,
         now,

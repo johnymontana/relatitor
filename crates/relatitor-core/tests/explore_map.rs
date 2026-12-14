@@ -1,7 +1,7 @@
 //! Issue #49: the Map lens's places on the `typed` and `lens` fixtures.
 //!
 //! Every statement is planned first (it must be a read) and runs under
-//! `RunOptions::background(true)`: a timeout and safe mode on, on a snapshot
+//! `RunOptions::background()`: a timeout and safe mode on, on a snapshot
 //! opened with safe mode on. The tests skip with a message when the fixtures
 //! have not been built (`scripts/build-fixtures.sh`), unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`.
@@ -52,7 +52,7 @@ fn load(session: &Session, filter: &Filter, weight: PlaceWeight, limit: usize) -
     if let Some(filtered) = &statements.filtered {
         assert_read(session, filtered);
     }
-    load_points(session, statements, RunOptions::background(true))
+    load_points(session, statements, RunOptions::background())
         .wait()
         .expect("the places load")
 }

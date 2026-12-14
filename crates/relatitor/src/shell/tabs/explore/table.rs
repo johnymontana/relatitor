@@ -27,11 +27,11 @@ use relatitor_core::explore::graph::{
     table_page, table_query,
 };
 use relatitor_core::graph::style::slot_map;
+use relatitor_core::session::RunOptions;
 use relatitor_core::settings::{LabelColours, Lens};
 use relatitor_core::shell::DatabaseId;
 
 use super::super::query::views::table::ResultTable;
-use super::state::profile_run_options;
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -157,7 +157,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
-        let options = profile_run_options(session, &defaults);
+        let options = RunOptions::for_profile(&defaults);
         let query = key.0.clone();
         let started = runner.update(cx, |r, cx| {
             r.start(cx, || table_page(session, query, options))
@@ -328,7 +328,7 @@ pub(super) fn render(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     cx.defer_in(window, move |shell, _, cx| prepare(shell, id, cx));
-    let Some(filter) = shell.explore_frame(id).and_then(|f| f.filter.as_ref()) else {
+    let Some(filter) = shell.explore_frame(id).and_then(|f| f.filter()) else {
         return super::choose_a_label(Lens::Table);
     };
     if let Err(err) = table_query(filter, 0) {

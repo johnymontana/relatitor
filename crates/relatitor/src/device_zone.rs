@@ -20,12 +20,12 @@ pub fn init(cx: &mut App) {
         Ok(name) => {
             let zone = result::parse_zone(&name);
             if zone.is_none() {
-                log::warn!("the device's time zone is not one the app knows; times show as stored");
+                crate::log_file::notice("The device's time zone is unknown. Times show as stored.");
             }
             zone
         }
-        Err(err) => {
-            log::warn!("could not read the device's time zone ({err}); times show as stored");
+        Err(_) => {
+            crate::log_file::notice("Could not read the device's time zone. Times show as stored.");
             None
         }
     };

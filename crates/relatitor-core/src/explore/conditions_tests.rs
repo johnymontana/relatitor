@@ -6,6 +6,7 @@ use crate::catalog::{
     CatalogSource, Count, EntityKind, IndexEntry, IndexKind, LabelEntry, PropertyEntry,
 };
 use crate::explore::filter::compile;
+use crate::explore::frame::ExploreFrame;
 use crate::explore::frame::{ChipKind, chips, lens_output, show_cypher};
 use crate::explore::profile::PropertyType;
 use crate::result::Date;
@@ -232,8 +233,8 @@ fn a_text_condition_shows_its_chip_and_the_compilers_statement() {
     ] {
         let mut frame = frame_on(label);
         let text = text_condition(&catalog, label, property, "ev").unwrap();
-        add_text(&mut frame, text).unwrap();
-        let filter = frame.filter.clone().unwrap();
+        frame.add_text(text).unwrap();
+        let filter = frame.filter().cloned().unwrap();
         let shown = show_cypher(&frame).unwrap().unwrap();
         assert_eq!(shown, compile(&filter, &lens_output(Lens::Graph)).unwrap());
         assert_eq!(shown.params.get("text"), Some(&Value::String("ev".into())));
@@ -248,11 +249,9 @@ fn a_text_condition_shows_its_chip_and_the_compilers_statement() {
     }
     // With the index the statement starts from it.
     let mut frame = frame_on("Item");
-    add_text(
-        &mut frame,
-        text_condition(&catalog, "Item", "text", "ev").unwrap(),
-    )
-    .unwrap();
+    frame
+        .add_text(text_condition(&catalog, "Item", "text", "ev").unwrap())
+        .unwrap();
     let shown = show_cypher(&frame).unwrap().unwrap();
     assert!(
         shown
@@ -268,12 +267,10 @@ fn an_equals_condition_shows_its_chip_and_the_compilers_statement() {
     let catalog = catalog();
     let props = condition_properties(&catalog, None, "Event");
     let mut frame = frame_on("Event");
-    add_equals(
-        &mut frame,
-        equals_condition(find(&props, "year"), "2024").unwrap(),
-    )
-    .unwrap();
-    let filter = frame.filter.clone().unwrap();
+    frame
+        .add_equals(equals_condition(find(&props, "year"), "2024").unwrap())
+        .unwrap();
+    let filter = frame.filter().cloned().unwrap();
     let shown = show_cypher(&frame).unwrap().unwrap();
     assert_eq!(shown, compile(&filter, &lens_output(Lens::Table)).unwrap());
     assert_eq!(shown.params.get("equalsValue"), Some(&Value::Integer(2024)));
@@ -284,12 +281,10 @@ fn an_equals_condition_shows_its_chip_and_the_compilers_statement() {
     assert_eq!(chip.text, "year = 2024");
 
     // A second equality replaces the first.
-    add_equals(
-        &mut frame,
-        equals_condition(find(&props, "title"), "Event 2024-01").unwrap(),
-    )
-    .unwrap();
-    let filter = frame.filter.clone().unwrap();
+    frame
+        .add_equals(equals_condition(find(&props, "title"), "Event 2024-01").unwrap())
+        .unwrap();
+    let filter = frame.filter().cloned().unwrap();
     assert_eq!(
         filter.equals.as_ref().map(|e| e.property.as_str()),
         Some("title")
@@ -310,11 +305,11 @@ fn a_condition_needs_a_label() {
     let catalog = catalog();
     let mut frame = ExploreFrame::new();
     let text = text_condition(&catalog, "Event", "title", "x").unwrap();
-    assert_eq!(add_text(&mut frame, text), Err(ConditionError::NoLabel));
+    assert_eq!(frame.add_text(text), Err(ConditionError::NoLabel));
     let props = condition_properties(&catalog, None, "Event");
     let equals = equals_condition(find(&props, "year"), "1").unwrap();
-    assert_eq!(add_equals(&mut frame, equals), Err(ConditionError::NoLabel));
-    assert_eq!(frame.filter, None);
+    assert_eq!(frame.add_equals(equals), Err(ConditionError::NoLabel));
+    assert_eq!(frame.filter(), None);
 }
 
 #[test]

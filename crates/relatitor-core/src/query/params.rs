@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::cypher::{TokenKind, tokenize};
-use crate::result::{Map, Value};
+use crate::result::{DateTime, Map, Value};
 use crate::session::Params;
 
 mod temporal_text;
@@ -65,8 +65,7 @@ pub enum ParamKind {
     /// A calendar date, such as `2024-05-01`.
     Date,
     /// A date and a time of day, such as `2024-05-01T09:30:00+02:00`: zoned
-    /// with `Z` or an offset, and a zone's name in brackets after it if
-    /// wanted; local without.
+    /// with `Z`, an offset or a zone name in brackets, local otherwise.
     Datetime,
     /// A time of day, such as `09:30:00+02:00`: zoned with `Z` or an offset,
     /// local without. A time zone's name is refused, since a time of day has
@@ -95,6 +94,18 @@ impl ParamKind {
         ParamKind::Null,
         ParamKind::Json,
     ];
+
+    /// The notice to show while editing a valid value. Skip parsing large
+    /// strings and JSON on each redraw. Only datetimes can have a notice.
+    pub fn diagnostic(self, text: &str) -> Option<ParamDiagnostic> {
+        if self != Self::Datetime {
+            return None;
+        }
+        match parse(self, text).ok()? {
+            ParsedParam::Exact(_) => None,
+            ParsedParam::Adjusted(diagnostic) => Some(diagnostic),
+        }
+    }
 
     /// The word the panel shows.
     pub fn title(self) -> &'static str {
@@ -137,7 +148,7 @@ pub enum ParamError {
     NotADuration,
     /// A datetime names a time zone that is not in the IANA database.
     UnknownZone(String),
-    /// A datetime names a time zone but gives no offset.
+    /// The date is beyond the range where the zone's offset can be found.
     ZoneWithoutOffset,
     /// A datetime's offset is not one its time zone uses at that date and
     /// time.
@@ -162,7 +173,7 @@ impl fmt::Display for ParamError {
             Self::NotADuration => example(f, "a duration", ParamKind::Duration),
             Self::UnknownZone(zone) => write!(f, "names an unknown time zone, {zone}"),
             Self::ZoneWithoutOffset => f.write_str(
-                "names a time zone without an offset; give both, such as \
+                "is outside the range of the time zone rules. Give an offset, such as \
                  2024-05-01T09:30:00+02:00[Europe/Berlin]",
             ),
             Self::ZoneOffsetMismatch(zone) => {
@@ -186,9 +197,32 @@ fn example(f: &mut fmt::Formatter<'_>, what: &str, kind: ParamKind) -> fmt::Resu
 
 impl std::error::Error for ParamError {}
 
+/// An adjustment made while reading valid parameter text. The field keeps
+/// the text as typed, and execution uses the value shown in the notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamDiagnostic {
+    /// The named zone's clock skipped the requested local time.
+    ClockGap { moved_to: DateTime },
+}
+
+/// An adjustment carries the value itself so it cannot disagree with the
+/// value passed to the engine.
+#[derive(Debug, PartialEq)]
+enum ParsedParam {
+    Exact(Value),
+    Adjusted(ParamDiagnostic),
+}
+
 /// The value `text` gives as `kind`. Spaces around a number, a boolean, a
 /// date, a datetime, a time or a duration are ignored; a string is kept as typed.
 pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
+    Ok(match parse(kind, text)? {
+        ParsedParam::Exact(value) => value,
+        ParsedParam::Adjusted(ParamDiagnostic::ClockGap { moved_to }) => Value::DateTime(moved_to),
+    })
+}
+
+fn parse(kind: ParamKind, text: &str) -> Result<ParsedParam, ParamError> {
     let trimmed = text.trim();
     match kind {
         ParamKind::String => Ok(Value::String(text.to_owned())),
@@ -210,7 +244,7 @@ pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
         ParamKind::Date => temporal_text::parse_date(trimmed)
             .map(Value::Date)
             .ok_or(ParamError::NotADate),
-        ParamKind::Datetime => temporal_text::parse_datetime(trimmed),
+        ParamKind::Datetime => return temporal_text::parse_datetime(trimmed),
         ParamKind::Time => temporal_text::parse_time_of_day(trimmed),
         ParamKind::Duration => temporal_text::parse_duration(trimmed)
             .map(Value::Duration)
@@ -220,6 +254,7 @@ pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
             .map(|json| from_json(&json))
             .map_err(|err| ParamError::BadJson(err.to_string())),
     }
+    .map(ParsedParam::Exact)
 }
 
 fn from_json(json: &serde_json::Value) -> Value {

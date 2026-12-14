@@ -6,9 +6,13 @@
 //! two features share is stored once; coordinates are integers on a fixed
 //! grid in degrees, stored as zigzag varint deltas; attributes are columns.
 //! The files are not compressed, so the reader needs only the standard
-//! library. [`rbt`] has the byte layout and the reader, and [`model`] the
-//! plain layers and features a tier resolves into. [`projection`] and
-//! [`viewport`] are the Web Mercator projection and the map's viewport (#48).
+//! library. [`rbt`] defines the byte layout and reads each tier. The private
+//! `varint` module provides its byte cursor and decodes LEB128 and zigzag
+//! integers. [`model`] holds the layers and features a tier resolves into.
+//! In test builds, `tests` checks the reader against the encoder in `write`.
+//!
+//! [`projection`] and [`viewport`] are the Web Mercator projection and the
+//! map's viewport (#48).
 //! [`tiers`], [`cull`], [`simplify`], [`outline`], [`geometry`], [`labels`]
 //! and [`scale`] are what the map element needs to draw the tiers (#333):
 //! the tier for a zoom, culling to the view, simplifying in screen space, the

@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,9 +16,10 @@ use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
     StoreIdentity,
 };
+use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
-use super::writer::{self, AppChange, Batch, DatabaseChange};
+use super::writer::{self, AppChange, Batch, QueuedDatabase};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
@@ -47,6 +48,67 @@ impl fmt::Debug for SettingsStore {
         f.debug_struct("SettingsStore")
             .field("root", &self.inner.shared.root)
             .finish_non_exhaustive()
+    }
+}
+
+/// Receipt for one queued Library edit. A capacity conflict affects only
+/// the Library and any paired moves. Store failures still use the notice.
+pub struct LibrarySave(mpsc::Receiver<LibraryReceipt>);
+
+/// A database's source rows after the transaction, even on a conflict.
+#[derive(Debug, Clone)]
+pub struct LibrarySource {
+    pub id: StoreIdentity,
+    pub preferences: Arc<DatabasePreferences>,
+}
+
+#[derive(Debug)]
+pub enum LibraryReceipt {
+    Edited,
+    Moved(LibrarySource),
+    Rejected {
+        error: LibrarySaveError,
+        source: Option<LibrarySource>,
+    },
+}
+
+impl LibraryReceipt {
+    fn committed(outcome: Result<(), LibraryConflict>, source: Option<LibrarySource>) -> Self {
+        match (outcome, source) {
+            (Ok(()), None) => Self::Edited,
+            (Ok(()), Some(source)) => Self::Moved(source),
+            (Err(conflict), source) => Self::Rejected {
+                error: LibrarySaveError::Conflict(conflict),
+                source,
+            },
+        }
+    }
+}
+
+/// Why one Library save did not commit.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LibrarySaveError {
+    /// A recoverable conflict with another handle's changes.
+    Conflict(LibraryConflict),
+    /// The store's notice explains why saving stopped.
+    Unavailable,
+}
+
+impl LibrarySave {
+    /// Wait off the UI thread for the transaction containing this edit.
+    pub fn wait(self) -> Result<(), LibrarySaveError> {
+        match self.wait_with_source() {
+            LibraryReceipt::Edited | LibraryReceipt::Moved(_) => Ok(()),
+            LibraryReceipt::Rejected { error, .. } => Err(error),
+        }
+    }
+
+    /// Return the committed preferences from the same transaction as the move.
+    pub fn wait_with_source(self) -> LibraryReceipt {
+        self.0.recv().unwrap_or(LibraryReceipt::Rejected {
+            error: LibrarySaveError::Unavailable,
+            source: None,
+        })
     }
 }
 
@@ -107,6 +169,8 @@ pub(super) struct State {
     /// by [`StoreIdentity::key`]: what a later save of them is merged from
     /// (issue #245).
     known: BTreeMap<String, DatabasePreferences>,
+    /// The library as last loaded or queued by this handle (issue #386).
+    library: Arc<[SavedQuery]>,
     pub pending: Batch,
     /// Counts of saves queued and written, for `flush`.
     pub queued: u64,
@@ -115,6 +179,58 @@ pub(super) struct State {
 }
 
 impl State {
+    /// A move has its own result even when several edits shared a batch.
+    /// Reconcile the cache and later saves before sending each receipt.
+    pub fn finish_library(&mut self, batch: Batch, result: writer::LibraryResults) {
+        let Some(library) = batch.library else { return };
+        if result.edit.is_err() {
+            self.library = if let Some(pending) = &mut self.pending.library {
+                pending.rebase(library.base);
+                Arc::clone(&pending.new)
+            } else {
+                library.base
+            };
+        }
+        for moved in result.moves {
+            let key = moved.source.id.key();
+            let committed = &moved.source.preferences;
+            let latest = if let Some(pending) = self.pending.databases.get_mut(&key) {
+                pending.change.rebase(committed);
+                &pending.change.new
+            } else {
+                committed.as_ref()
+            };
+            self.known.insert(key, latest.clone());
+            for (reply, outcome) in moved.replies {
+                let _ = reply.send(LibraryReceipt::committed(
+                    outcome,
+                    Some(moved.source.clone()),
+                ));
+            }
+        }
+        for reply in batch.library_replies {
+            let _ = reply.send(LibraryReceipt::committed(result.edit, None));
+        }
+    }
+
+    fn queue_database(
+        &mut self,
+        id: &StoreIdentity,
+        new: DatabasePreferences,
+    ) -> &mut QueuedDatabase {
+        let key = id.key();
+        let base = self.known.insert(key.clone(), new.clone());
+        self.pending
+            .databases
+            .entry(key)
+            .and_modify(|pending| pending.change.new.clone_from(&new))
+            .or_insert_with(|| QueuedDatabase {
+                id: id.clone(),
+                change: DatabaseChange { base, new },
+                moves: Vec::new(),
+            })
+    }
+
     fn saves_allowed(&self) -> bool {
         self.notice.as_ref().is_none_or(|n| !n.saves_disabled())
     }
@@ -311,9 +427,9 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         {
             let state = lock(&shared.state);
-            if let Some((_, change)) = state.pending.databases.get(&id.key()) {
+            if let Some(pending) = state.pending.databases.get(&id.key()) {
                 // `save_database` recorded it as known when it was queued.
-                return Ok(change.new.clone());
+                return Ok(pending.change.new.clone());
             }
             if !state.readable {
                 return Ok(DatabasePreferences::default());
@@ -356,21 +472,34 @@ impl SettingsStore {
     /// meanwhile, such as a saved query, is kept (issue #245). Preferences
     /// this handle never loaded or saved are written whole.
     pub fn save_database(&self, id: &StoreIdentity, prefs: &DatabasePreferences) {
+        self.queue_preferences(id, None, prefs);
+    }
+
+    /// Save only fields actually edited in a view. An unrelated style edit
+    /// must not write stale saved rows back after a move has committed.
+    pub fn save_database_edit(
+        &self,
+        id: &StoreIdentity,
+        before: &DatabasePreferences,
+        after: &DatabasePreferences,
+    ) {
+        self.queue_preferences(id, Some(before), after);
+    }
+
+    fn queue_preferences(
+        &self,
+        id: &StoreIdentity,
+        before: Option<&DatabasePreferences>,
+        prefs: &DatabasePreferences,
+    ) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            let key = id.key();
-            // A change already queued keeps the copy it started from.
-            let base = match state.pending.databases.remove(&key) {
-                Some((_, pending)) => pending.base,
-                None => state.known.get(&key).cloned(),
+            let new = match (state.known.get(&id.key()), before) {
+                (Some(known), Some(old)) => merge_database(known, old, prefs),
+                _ => prefs.clone(),
             };
-            state.known.insert(key.clone(), prefs.clone());
-            let change = DatabaseChange {
-                base,
-                new: prefs.clone(),
-            };
-            state.pending.databases.insert(key, (id.clone(), change));
+            state.queue_database(id, new);
             self.queue(state);
         }
     }
@@ -511,31 +640,78 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         {
             let state = lock(&shared.state);
-            if let Some(library) = &state.pending.library {
-                return Ok(library.clone());
+            if let Some(change) = &state.pending.library {
+                return Ok(change.new.to_vec());
             }
             if !state.readable {
                 return Ok(Vec::new());
             }
         }
-        if !shared.store_path().exists() {
-            return Ok(Vec::new());
+        let queries = if shared.store_path().exists() {
+            let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+            model::read_library(&session).map_err(SettingsError::Engine)?
+        } else {
+            Vec::new()
+        };
+        let mut state = lock(&shared.state);
+        // A save queued during this read already recorded a newer copy.
+        if state.pending.library.is_none() {
+            state.library = queries.as_slice().into();
         }
-        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        model::read_library(&session).map_err(SettingsError::Engine)
+        Ok(queries)
     }
 
-    /// Queues a save of the whole library, which replaces the one saved. The
-    /// library is one field and the last save wins: two windows that change
-    /// it each save their own list (issue #54). A query's parameter values
-    /// are written only when it keeps them, as a database's saved queries'.
-    pub fn save_library(&self, queries: &[SavedQuery]) {
+    /// Queues changes since this handle last loaded or saved the library.
+    /// Unchanged queries keep their stored values, including removals.
+    /// Edits to the same query take the later save (issue #386).
+    /// The returned receipt reports capacity conflicts independently of
+    /// [`Self::flush`]. Reload the Library to see another handle's changes.
+    pub fn save_library(&self, queries: &[SavedQuery]) -> LibrarySave {
+        self.queue_library(queries, None)
+    }
+
+    /// Queue both sides of a move under one lock. The source row stays in
+    /// its database if another handle filled the Library first.
+    pub fn save_library_move(
+        &self,
+        queries: &[SavedQuery],
+        id: &StoreIdentity,
+        source: &DatabasePreferences,
+        movement: LibraryMove,
+    ) -> LibrarySave {
+        self.queue_library(queries, Some((id, source, movement)))
+    }
+
+    fn queue_library(
+        &self,
+        queries: &[SavedQuery],
+        source: Option<(&StoreIdentity, &DatabasePreferences, LibraryMove)>,
+    ) -> LibrarySave {
         self.ensure_loaded();
+        let (reply, result) = mpsc::channel();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            state.pending.library = Some(queries.to_vec());
+            let new = Arc::from(queries);
+            let base = std::mem::replace(&mut state.library, Arc::clone(&new));
+            let change = state.pending.library.get_or_insert_with(|| LibraryChange {
+                base,
+                new: Arc::clone(&new),
+            });
+            change.new = new;
+            if let Some((id, source, movement)) = source {
+                // The move is a separate intent. A reopened database sees
+                // the original list until delivery, even across later saves.
+                let prefs = state.known.get(&id.key()).unwrap_or(source).clone();
+                state
+                    .queue_database(id, prefs)
+                    .moves
+                    .push((movement, reply));
+            } else {
+                state.pending.library_replies.push(reply);
+            }
             self.queue(state);
         }
+        LibrarySave(result)
     }
 
     /// Waits until every save queued so far is written, or given up. For quit
@@ -747,180 +923,4 @@ fn move_aside(path: &Path, reason: &str) -> SettingsNotice {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::{Location, Store};
-
-    /// An engine that reports every store as written by a newer engine.
-    struct TooNewEngine;
-
-    impl Engine for TooNewEngine {
-        fn version(&self) -> &str {
-            crate::engine::ENGINE_VERSION
-        }
-
-        fn describe(&self, _: &Location) -> Result<Store, SessionError> {
-            Err(SessionError::FormatTooNew {
-                store_format: 99,
-                engine_version: crate::engine::ENGINE_VERSION.into(),
-            })
-        }
-
-        fn open(
-            &self,
-            _: &Store,
-            _: OpenConfig,
-        ) -> Result<Box<dyn crate::engine::EngineSession>, SessionError> {
-            panic!("a store too new to describe is never opened")
-        }
-    }
-
-    fn quick() -> Retry {
-        Retry {
-            attempts: 2,
-            pause: Duration::from_millis(10),
-        }
-    }
-
-    #[test]
-    fn nothing_is_created_until_something_is_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("never");
-        let store = SettingsStore::at(&root);
-        assert_eq!(store.store_path(), root.join(STORE_FILE));
-        assert_eq!(store.load_app(), AppSettings::default());
-        assert_eq!(store.notice(), None);
-        let id = StoreIdentity::new("/data/a.rl", None);
-        assert_eq!(
-            store.load_database(&id).unwrap(),
-            DatabasePreferences::default()
-        );
-        assert!(store.history(&id).unwrap().is_empty());
-        store.flush().unwrap();
-        assert!(!root.exists());
-
-        // The first save creates the folder and the store.
-        store.update_app(|app| app.history_stores_values = true);
-        store.flush().unwrap();
-        assert!(root.join(STORE_FILE).is_file());
-    }
-
-    #[test]
-    fn a_store_from_a_newer_engine_is_left_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let bytes = b"written by a newer engine".to_vec();
-        fs::write(&path, &bytes).unwrap();
-
-        let store = SettingsStore::with_engine(dir.path(), Box::new(TooNewEngine), quick());
-        assert_eq!(store.load_app(), AppSettings::default());
-        let notice = store.notice().expect("a notice");
-        assert!(
-            matches!(&notice, SettingsNotice::NewerEngine { message } if message.contains("99")),
-            "{notice:?}"
-        );
-        assert!(notice.saves_disabled());
-
-        store.update_app(|app| app.history_stores_values = true);
-        assert!(store.load_app().history_stores_values, "kept for this run");
-        store.save_database(
-            &StoreIdentity::new("/data/a.rl", None),
-            &DatabasePreferences::default(),
-        );
-        assert!(matches!(
-            store.flush(),
-            Err(SettingsError::Unavailable(
-                SettingsNotice::NewerEngine { .. }
-            ))
-        ));
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(names.len(), 1, "nothing moved aside or added");
-    }
-
-    #[test]
-    fn a_writer_held_in_this_process_shows_the_locked_behaviour() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SettingsStore::with_engine(dir.path(), Box::new(RelateEngine), quick());
-        store.update_app(|app| app.default_guardrails.row_limit = 7);
-        store.flush().unwrap();
-
-        // Another writer takes the lease, as another Relatitor would.
-        let holder =
-            Session::open_writer(&RelateEngine, &Location::path(store.store_path()), false)
-                .unwrap();
-
-        // A fresh store cannot read it: defaults, the notice, no saving.
-        let blocked = SettingsStore::with_engine(dir.path(), Box::new(RelateEngine), quick());
-        assert_eq!(blocked.load_app(), AppSettings::default());
-        assert!(matches!(
-            blocked.notice(),
-            Some(SettingsNotice::Locked { .. })
-        ));
-
-        // The first store, already loaded, tries to save, retries, then stops.
-        store.update_app(|app| app.default_guardrails.row_limit = 8);
-        let err = store.flush().unwrap_err();
-        assert!(
-            matches!(
-                err,
-                SettingsError::Unavailable(SettingsNotice::Locked { .. })
-            ),
-            "{err}"
-        );
-        store.update_app(|app| app.default_guardrails.row_limit = 9);
-        store.flush().unwrap_err();
-
-        drop(holder);
-        let later = SettingsStore::at(dir.path());
-        assert_eq!(later.load_app().default_guardrails.row_limit, 7);
-        assert_eq!(later.notice(), None);
-    }
-
-    #[test]
-    fn a_store_that_cannot_be_read_by_this_process_is_not_moved() {
-        // A folder where the store file should be: it cannot be opened as a
-        // file on any platform, and is left alone.
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join(STORE_FILE)).unwrap();
-        let store = SettingsStore::at(dir.path());
-        assert_eq!(store.load_app(), AppSettings::default());
-        let notice = store.notice().expect("a notice");
-        assert!(
-            matches!(notice, SettingsNotice::Unavailable { .. }),
-            "{notice:?}"
-        );
-        store.update_app(|app| app.theme = super::super::ThemeChoice::Dark);
-        assert!(store.flush().is_err());
-        assert!(dir.path().join(STORE_FILE).is_dir());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn write_failures_map_to_notices() {
-        let path = Path::new("settings.rl");
-        assert!(matches!(
-            write_failure(path, SessionError::Locked { path: path.into() }),
-            SettingsNotice::Locked { .. }
-        ));
-        assert!(matches!(
-            write_failure(
-                path,
-                SessionError::FormatTooNew {
-                    store_format: 3,
-                    engine_version: "1".into()
-                }
-            ),
-            SettingsNotice::NewerEngine { .. }
-        ));
-        assert!(matches!(
-            write_failure(
-                path,
-                SessionError::Io {
-                    message: "x".into()
-                }
-            ),
-            SettingsNotice::Unavailable { .. }
-        ));
-    }
-}
+mod tests;

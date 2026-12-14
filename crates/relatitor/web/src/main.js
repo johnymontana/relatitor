@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { armFit, fitBounds, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival } from './fit_plan.js'
+import { advanceFit, armFit, fitLayout, focusView, viewportOnArrival } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -101,11 +101,9 @@ const computedColour = (css) => {
 }
 
 // ---- NVL -----------------------------------------------------------------------
-let fitPending = false // a new graph waits for its fit (see fitIfPending)
-let layoutSettled = false // the current graph's first layout has settled
+let graphRequest = null // request id of the setGraph these reports belong to
+let fit = armFit({ nodes: 0 })
 let fitTimer = null // the fallback fit after a layout switch or Re-run layout
-let pendingViewport = null // a viewport Rust sent to show in the fit's place (issue #165)
-let pendingFocus = null // a node Rust asked to centre in the fit's place (issue #436)
 let viewportTimer = null // the viewport report waiting for the zoom or pan to rest
 const container = document.getElementById('viz')
 const nvl = new NVL(container, [], [], {
@@ -116,7 +114,6 @@ const nvl = new NVL(container, [], [], {
   ...(styling() ? { styling: styling() } : {}),
 }, {
   onLayoutDone: () => {
-    layoutSettled = true
     fitIfPending('layoutDone')
     checkRendered('layoutDone')
   },
@@ -316,17 +313,24 @@ new ResizeObserver(() => {
 // person zooms in. A small graph is zoomed in as far as it still fits whole, up to
 // NVL's natural size (issue #315): `fitZoom` gives the fit its lowest zoom, and NVL
 // zooms to the larger of that and its own fit, in the same animation.
-function fitNodes(ids) {
+function fitNodes(ids, fresh = false) {
   const set = new Set(ids)
   const radius = ids.reduce((r, id) => Math.max(r, nodes.get(id)?.size ?? nvl.getNodeById(id)?.size ?? 25), 0)
-  const view = fitZoom({
-    bounds: fitBounds(nvl.getNodePositions().filter((p) => set.has(p.id))),
+  const positions = nvl.getNodePositions().filter((p) => set.has(p.id))
+  const fit = fitLayout({
+    positions,
+    layout,
+    fresh: fresh && positions.length === ids.length,
+    captions: style.nodeCaptions,
+    // A drag pins in NVL before Rust gets the move.
+    pinned: fresh && ids.some((id) => nodes.get(id)?.pinned || nvl.getNodeById(id)?.pinned),
     radius,
     width: container.clientWidth,
     height: container.clientHeight,
     pixelRatio: window.devicePixelRatio || 1,
   })
-  nvl.fit(ids, view ? { minZoom: view.zoom } : undefined)
+  if (fit.positions) nvl.setNodePositions(fit.positions, false)
+  nvl.fit(ids, fit.zoom ? { minZoom: fit.zoom } : undefined)
   // The fit animates; its end reports the viewport (onZoomTransitionDone). This later
   // report covers an animation whose end never comes, as in a hidden window.
   reportViewport(FIT_REPORT_MS)
@@ -339,13 +343,21 @@ function fitNodes(ids) {
 // shows it where it would have fitted the graph (./fit_plan.js, fitOrRestore).
 const VIEWPORT_REST_MS = 150
 const FIT_REPORT_MS = 1000
+// The settled layout is not a set of user moves. Report it once at rest,
+// never on each tick of the layout or each change of the viewport.
+function reportPositions() {
+  if (graphRequest === null || !nodes.size) return
+  const positions = nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y }))
+  if (positions.length !== nodes.size || positions.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return
+  toHost({ t: 'layoutPositions', setGraph: graphRequest, positions })
+}
 function sendViewport() {
   clearTimeout(viewportTimer)
   viewportTimer = null
   const zoom = nvl.getScale()
   const pan = nvl.getPan()
   if (![zoom, pan?.x, pan?.y].every(Number.isFinite)) return
-  toHost({ t: 'viewport', zoom, panX: pan.x, panY: pan.y })
+  if (graphRequest !== null) toHost({ t: 'viewport', setGraph: graphRequest, zoom, panX: pan.x, panY: pan.y })
 }
 function reportViewport(delay = VIEWPORT_REST_MS) {
   clearTimeout(viewportTimer)
@@ -359,41 +371,29 @@ function showViewport(v) {
   nvl.setZoomAndPan(v.zoom, v.panX, v.panY)
   reportViewport()
 }
-// Centres a node at NVL's natural size (issue #436), from where the layout has it now,
-// and reports the viewport so Rust keeps it for the tab (issue #165). False when the
-// page does not hold the node or has no position for it yet.
-function showFocus(id) {
-  if (!nodes.has(id)) return false
-  const view = focusView({ position: nvl.getNodePositions().find((p) => p.id === id) })
-  if (!view) return false
-  showViewport(view)
-  return true
+// Recompute the viewport on every fit because the node can move between
+// the timer, layout completion and the first nonzero resize (issue #436).
+function focusViewport(id) {
+  if (!nodes.has(id)) return null
+  return focusView({ position: nvl.getNodePositions().find((p) => p.id === id) })
 }
 
 // A new graph is fitted whole once its first layout settles, without pressing Fit, and
-// so is the graph after a layout switch or Re-run layout (issue #314). `fitPending` is
+// so is the graph after a layout switch or Re-run layout (issue #314). `fit.pending` is
 // armed by setGraph, setLayout and relayout; ./fit_plan.js says when to fit and when
 // the fit is done. Nothing else refits: an update, a restyle, a selection or an
-// ordinary resize keeps the person's viewport. (`fitPending` and `layoutSettled` are
+// ordinary resize keeps the person's viewport. (`fit.pending` and `fit.settled` are
 // declared above NVL, whose layoutDone callback reads them.)
 function fitIfPending(why) {
-  const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
-  const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
-  fitPending = plan.pending
-  // A viewport Rust sent for this graph is shown in the fit's place (issue #165), and a
-  // node Rust asked to focus is centred in it, before any viewport (issue #436).
-  const viewport = pendingViewport
-  const focus = pendingFocus
-  let step = fitOrRestore({ plan, viewport, focus })
-  pendingViewport = step.viewport
-  pendingFocus = step.focus
-  if (step.action === 'focus') {
-    // A node the page does not hold is ignored: the page does what it would have done.
-    if (showFocus(focus)) return
-    step = fitOrRestore({ plan, viewport })
-  }
-  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id))
-  else if (step.action === 'restore') showViewport(viewport)
+  const step = advanceFit(fit, {
+    why, width: container.clientWidth, height: container.clientHeight,
+    moving: why === 'timer' && nvl.isLayoutMoving(),
+  }, focusViewport)
+  fit = step.state
+  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), step.fresh)
+  else if (step.action === 'show') showViewport(step.view)
+  // A deferred final fit can move nodes after the initial position report.
+  if (step.report) reportPositions()
 }
 
 // Arms the fit for a layout that is about to start. Called before NVL is told to lay
@@ -401,11 +401,9 @@ function fitIfPending(why) {
 // (a hierarchical layout, or one with nothing to move) is fitted by the 3 s timer, which
 // takes a layout that has stopped moving as settled.
 function armLayoutFit() {
-  const armed = armFit({ nodes: nvl.getNodes().length })
-  fitPending = armed.pending
-  layoutSettled = armed.settled
+  fit = armFit({ nodes: nvl.getNodes().length }, fit.pending)
   clearTimeout(fitTimer)
-  fitTimer = fitPending ? setTimeout(() => fitIfPending('timer'), 3000) : null
+  fitTimer = fit.pending ? setTimeout(() => fitIfPending('timer'), 3000) : null
 }
 
 // ---- render check --------------------------------------------------------------
@@ -467,30 +465,40 @@ function setGraph(m) {
   // A viewport report still waiting is about the graph going away: it goes first, so
   // Rust files it under the tab being left (issue #165).
   flushViewport()
+  if (!fit.settled && !nvl.isLayoutMoving()) reportPositions()
+  graphRequest = null
   nvl.removeRelationshipsWithIds(nvl.getRelationships().map((r) => r.id))
   nvl.removeNodesWithIds(nvl.getNodes().map((n) => n.id))
+  // Returning to a tab uses the exact coordinates Rust kept. Free layout
+  // leaves them in place without pinning anything. A new graph, a structural
+  // change or a layout command uses the tab's chosen algorithm again.
+  const restoring = m.positions.length > 0
+  layout = m.layout
+  nvl.setLayout(restoring ? 'free' : layout)
   nodes.clear()
   rels.clear()
   m.nodes.forEach((n) => nodes.set(n.id, n))
   m.relationships.forEach((r) => rels.set(r.id, r))
   const sn = new Set(m.selection.nodes), sr = new Set(m.selection.relationships)
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n, sn.has(n.id))), m.relationships.map((r) => nvlRel(r, sr.has(r.id))))
+  if (restoring) nvl.setNodePositions(m.positions, false)
+  graphRequest = m.reqId
   renderPending = m.nodes.length > 0
-  fitPending = m.nodes.length > 0
-  layoutSettled = false
-  // A viewport sent for the graph before is never shown on this one.
-  pendingViewport = null
-  // So is a node Rust asked to focus on the graph before (issue #436).
-  pendingFocus = null
+  fit = armFit({ nodes: m.nodes.length, restored: restoring })
   // A layout switch's fallback fit does not carry over to a new graph.
   clearTimeout(fitTimer)
   fitTimer = null
   clearTimeout(renderTimer)
-  if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
+  if (restoring) checkRendered('restored')
+  else if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
   return { ...counts(), selection: selectionNow() }
 }
 
 function upsert(m) {
+  if (m.cmd === 'add') {
+    fit.settled = false
+    nvl.setLayout(layout)
+  }
   m.nodes.forEach((n) => nodes.set(n.id, n))
   m.relationships.forEach((r) => rels.set(r.id, r))
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n)), m.relationships.map((r) => nvlRel(r)))
@@ -527,6 +535,7 @@ function relayout() {
   // The graph is fitted again once the new layout settles (issue #314).
   if (layout === 'forceDirected') {
     armLayoutFit()
+    nvl.setLayout(layout)
     nvl.setNodePositions(nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y })), true)
   } else {
     nvl.setLayout(layout === 'free' ? 'forceDirected' : 'free')
@@ -599,6 +608,8 @@ const handlers = {
   add: (m) => upsert(m),
   update: (m) => upsert(m),
   remove: (m) => {
+    fit.settled = false
+    nvl.setLayout(layout)
     m.relationships.forEach((id) => rels.delete(id))
     m.nodes.forEach((id) => nodes.delete(id))
     nvl.removeRelationshipsWithIds(m.relationships)
@@ -642,20 +653,21 @@ const handlers = {
   zoomBy: (m) => { nvl.setZoom(nvl.getScale() * m.factor); reportViewport(); return { scale: nvl.getScale() } },
   setViewport: (m) => {
     const viewport = { zoom: m.zoom, panX: m.panX, panY: m.panY }
-    const arrival = viewportOnArrival({ pending: fitPending, viewport })
-    pendingViewport = arrival.viewport
+    const arrival = viewportOnArrival({ pending: !!fit.pending, viewport })
+    if (fit.pending) fit.pending.viewport = arrival.viewport
     if (arrival.show) showViewport(viewport)
     return { shown: arrival.show, scale: nvl.getScale() }
   },
   // Centres a node in the fit's place (issue #436): kept for the fit that is waiting,
-  // in place of any viewport waiting there, or shown now when none is.
+  // with any saved viewport as a fallback, or shown now if no fit is waiting.
   focus: (m) => {
-    if (fitPending) {
-      pendingFocus = m.node
-      pendingViewport = null
+    if (fit.pending) {
+      fit.pending.focus = m.node
       return { shown: false, held: nodes.has(m.node) }
     }
-    return { shown: showFocus(m.node), held: nodes.has(m.node), scale: nvl.getScale() }
+    const view = focusViewport(m.node)
+    if (view) showViewport(view)
+    return { shown: view !== null, held: nodes.has(m.node), scale: nvl.getScale() }
   },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
   setTheme: (m) => setTheme(m.theme),

@@ -4,7 +4,6 @@
 //! whenever its element is not painted, as when its tab is not shown. This is the
 //! spike's `--host native` path (`spikes/nvl-gpui-desktop/src/host.rs`).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -36,12 +35,12 @@ pub struct NativeHost {
 
 impl NativeHost {
     /// Builds the web view. `init_script` runs before the page, ahead of the guards.
-    /// Page messages go to `tx`; the paths of each file drop on the view go to `drops`.
+    /// Page messages go to `tx`, and native drag transitions go to `drops`.
     pub fn new(
         init_script: &str,
         background: (u8, u8, u8, u8),
         tx: UnboundedSender<String>,
-        drops: UnboundedSender<Vec<PathBuf>>,
+        drops: UnboundedSender<super::FileDrag>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self, String> {

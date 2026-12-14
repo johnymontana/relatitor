@@ -1,13 +1,20 @@
 use super::*;
 use crate::catalog::{CatalogSource, Count, IndexEntry};
-use crate::result::{Date, DateTime, LocalDateTime, LocalTime};
+use crate::result::Date;
+
+#[path = "filter_tests/dates.rs"]
+mod dates;
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
 }
 
-fn date(year: i64, month: u8, day: u8) -> Value {
-    Value::Date(Date { year, month, day })
+fn day(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+fn date(year: i64, month: u8, number: u8) -> Value {
+    Value::Date(day(year, month, number))
 }
 
 fn params(entries: &[(&str, Value)]) -> Params {
@@ -41,11 +48,7 @@ fn a_radius() -> AreaFilter {
 }
 
 fn a_range() -> DateRange {
-    DateRange {
-        property: "on".into(),
-        from: date(2024, 1, 1),
-        to: date(2025, 1, 1),
-    }
+    DateRange::direct("on", DateBounds::Dates(day(2024, 1, 1), day(2025, 1, 1)))
 }
 
 fn contains(text: &str) -> TextMatch {
@@ -129,110 +132,6 @@ fn a_radius_uses_distance() {
             ("limit", Value::Integer(100)),
         ])
     );
-}
-
-#[test]
-fn a_date_range_is_half_open() {
-    let filter = Filter {
-        dates: Some(a_range()),
-        ..Filter::label("Event")
-    };
-    let compiled = compile(&filter, &nodes()).unwrap();
-    assert_eq!(
-        compiled.statement,
-        "MATCH (n:`Event`)\n\
-         WHERE n[$dateProperty] >= $from\n  AND n[$dateProperty] < $to\n\
-         RETURN n LIMIT $limit"
-    );
-    assert_eq!(
-        compiled.params,
-        params(&[
-            ("dateProperty", s("on")),
-            ("from", date(2024, 1, 1)),
-            ("to", date(2025, 1, 1)),
-            ("limit", Value::Integer(100)),
-        ])
-    );
-}
-
-#[test]
-fn date_ranges_take_local_and_zoned_date_times() {
-    let time = LocalTime {
-        hour: 9,
-        minute: 0,
-        second: 0,
-        nanosecond: 0,
-    };
-    let local = |year| {
-        Value::LocalDateTime(LocalDateTime {
-            date: Date {
-                year,
-                month: 1,
-                day: 1,
-            },
-            time,
-        })
-    };
-    let zoned = |year| {
-        Value::DateTime(DateTime {
-            date: Date {
-                year,
-                month: 1,
-                day: 1,
-            },
-            time,
-            offset_seconds: 3600,
-            zone: None,
-        })
-    };
-    for (from, to) in [(local(2024), local(2025)), (zoned(2024), zoned(2025))] {
-        let filter = Filter {
-            dates: Some(DateRange {
-                property: "startsAt".into(),
-                from: from.clone(),
-                to: to.clone(),
-            }),
-            ..Filter::label("Event")
-        };
-        let compiled = compile(&filter, &nodes()).unwrap();
-        assert_eq!(compiled.params["from"], from);
-        assert_eq!(compiled.params["to"], to);
-    }
-}
-
-#[test]
-fn a_date_range_needs_two_dates_of_one_kind() {
-    for (from, to) in [
-        (s("2024-01-01"), date(2025, 1, 1)),
-        (date(2024, 1, 1), Value::Integer(2025)),
-        (date(2024, 1, 1), Value::Null),
-        (
-            date(2024, 1, 1),
-            Value::LocalDateTime(LocalDateTime {
-                date: Date {
-                    year: 2025,
-                    month: 1,
-                    day: 1,
-                },
-                time: LocalTime {
-                    hour: 0,
-                    minute: 0,
-                    second: 0,
-                    nanosecond: 0,
-                },
-            }),
-        ),
-    ] {
-        let filter = Filter {
-            dates: Some(DateRange {
-                property: "on".into(),
-                from,
-                to,
-            }),
-            ..Filter::label("Event")
-        };
-        assert_eq!(compile(&filter, &nodes()), Err(FilterError::NotDates));
-    }
 }
 
 #[test]
@@ -337,41 +236,6 @@ fn nothing_equals_null() {
         ..Filter::label("Event")
     };
     assert_eq!(compile(&filter, &nodes()), Err(FilterError::NullValue));
-}
-
-#[test]
-fn counts_by_grain_truncate_dates_into_buckets() {
-    let output = Output::CountsByGrain {
-        property: "on".into(),
-        grain: Grain::Month,
-        limit: 500,
-    };
-    let compiled = compile(&Filter::label("Event"), &output).unwrap();
-    assert_eq!(
-        compiled.statement,
-        "MATCH (n:`Event`)\n\
-         WITH date.truncate($grain, n[$grainProperty]) AS bucket\n\
-         WHERE bucket IS NOT NULL\n\
-         RETURN bucket, count(*) AS count\n\
-         ORDER BY bucket LIMIT $limit"
-    );
-    assert_eq!(
-        compiled.params,
-        params(&[
-            ("grain", s("month")),
-            ("grainProperty", s("on")),
-            ("limit", Value::Integer(500)),
-        ])
-    );
-}
-
-#[test]
-fn each_grain_names_its_unit() {
-    let units: Vec<_> = [Grain::Day, Grain::Week, Grain::Month, Grain::Year]
-        .into_iter()
-        .map(Grain::unit)
-        .collect();
-    assert_eq!(units, ["day", "week", "month", "year"]);
 }
 
 #[test]
@@ -502,33 +366,6 @@ fn every_filter_combines_with_nodes() {
 }
 
 #[test]
-fn every_filter_combines_with_counts_by_grain() {
-    let output = Output::CountsByGrain {
-        property: "on".into(),
-        grain: Grain::Week,
-        limit: 60,
-    };
-    let compiled = compile(&everything(), &output).unwrap();
-    assert_eq!(
-        compiled.statement,
-        format!(
-            "MATCH (n:`Event`)\n{ALL_CONDITIONS}\n\
-             WITH date.truncate($grain, n[$grainProperty]) AS bucket\n\
-             WHERE bucket IS NOT NULL\n\
-             RETURN bucket, count(*) AS count\n\
-             ORDER BY bucket LIMIT $limit"
-        )
-    );
-    let mut expected = everything_params();
-    expected.extend([
-        ("grain", s("week")),
-        ("grainProperty", s("on")),
-        ("limit", Value::Integer(60)),
-    ]);
-    assert_eq!(compiled.params, params(&expected));
-}
-
-#[test]
 fn every_filter_combines_with_counts_by_property() {
     let output = Output::CountsByProperty {
         property: "code".into(),
@@ -590,11 +427,10 @@ fn no_value_appears_in_the_statement() {
                 east: 98.7654,
                 north: 54.3219,
             }),
-            dates: Some(DateRange {
-                property: "zebra-7731-date".into(),
-                from: date(1999, 12, 31),
-                to: date(2087, 11, 29),
-            }),
+            dates: Some(DateRange::direct(
+                "zebra-7731-date",
+                DateBounds::Dates(day(1999, 12, 31), day(2087, 11, 29)),
+            )),
             text: Some(TextMatch {
                 text: "zebra-7731-text".into(),
                 property: Some("zebra-7731-prop".into()),

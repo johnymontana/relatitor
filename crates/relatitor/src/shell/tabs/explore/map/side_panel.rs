@@ -11,7 +11,7 @@ use relatitor_core::result::group_thousands;
 use relatitor_core::shell::DatabaseId;
 
 use super::super::filter_bar::highlighted_lines;
-use super::{MapLens, visible_box};
+use super::{MapLens, Presentation, visible_box};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -45,15 +45,31 @@ pub fn side_panel(
         .border_l_1()
         .border_color(theme.line)
         .bg(theme.ground);
-    let Some(points) = lens.points() else {
-        return panel
-            .child(
-                SMALL
-                    .apply(div())
-                    .text_color(theme.muted)
-                    .child("The places are being read."),
-            )
-            .into_any_element();
+    let presentation = lens.load.presentation();
+    let (points, took) = match &presentation {
+        Presentation::Loading { .. } => {
+            return panel
+                .child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "explore-map-side-loading".into())
+                        .text_color(theme.muted)
+                        .child("The places are being read."),
+                )
+                .into_any_element();
+        }
+        Presentation::Failed(_) => {
+            return panel
+                .child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "explore-map-side-failed".into())
+                        .text_color(theme.danger)
+                        .child("The places could not be read."),
+                )
+                .into_any_element();
+        }
+        Presentation::Ready(read) => (&read.points, read.took),
     };
     let statement = points.statement.statement.clone();
     let lines = highlighted_lines(&statement, theme);
@@ -118,10 +134,7 @@ pub fn side_panel(
         )
         .children(area.map(|area| {
             let n = in_area(&points.places);
-            let took = lens
-                .took
-                .map(|t| format!(" · {} ms", t.as_millis()))
-                .unwrap_or_default();
+            let ms = took.as_millis();
             div()
                 .debug_selector(|| "explore-map-area".into())
                 .flex()
@@ -132,7 +145,7 @@ pub fn side_panel(
                         .apply(div())
                         .debug_selector(|| "explore-map-in-area".into())
                         .text_color(theme.text)
-                        .child(format!("{} in the area{took}", place_count_words(n))),
+                        .child(format!("{} in the area · {ms} ms", place_count_words(n))),
                 )
                 .child(
                     div()
@@ -150,7 +163,7 @@ pub fn side_panel(
                 .apply(div())
                 .debug_selector(|| "explore-map-in-view".into())
                 .text_color(theme.text)
-                .child(in_view_words(in_view)),
+                .child(in_view_words(in_view, area.is_some())),
         )
         .child(SectionCaption::new(top_heading))
         .child(
@@ -165,11 +178,13 @@ pub fn side_panel(
     panel.into_any_element()
 }
 
-/// "8 places in view".
-pub fn in_view_words(n: usize) -> String {
-    match n {
-        1 => "1 place in view".to_owned(),
-        n => format!("{} places in view", group_thousands(n)),
+/// The visible count includes only dots that pass the filter.
+pub fn in_view_words(n: usize, has_area: bool) -> String {
+    let places = place_count_words(n);
+    if has_area {
+        format!("{places} in the area and in view")
+    } else {
+        format!("{places} in view")
     }
 }
 

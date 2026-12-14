@@ -31,12 +31,12 @@
 //!   reports a snapshot-pin error, so a read is held only for a few short
 //!   statements.
 
+mod options;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use relate::{
-    AccessMode, CloneOptions, Database, OpenMode, OpenOptions, PreviewFeature, PreviewFeatures,
-};
+use relate::{AccessMode, CloneOptions, Database, OpenMode};
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
 
 use super::{ENGINE_VERSION, Engine, EngineSession, convert};
@@ -46,8 +46,8 @@ use crate::catalog::{
 };
 use crate::result::ResultSet;
 use crate::session::{
-    CancelToken, Explained, Location, Namespace, OpenConfig, Params, Rejection, RunOptions,
-    SessionError, SessionKind, SnapshotFormat, Store, StoreForm,
+    CancelToken, Explained, Location, Namespace, OpenConfig, OpenLimits, Params, Rejection,
+    RunOptions, SessionError, SessionKind, SnapshotFormat, Store, StoreForm,
 };
 
 /// The Relate engine compiled into this build.
@@ -272,6 +272,7 @@ fn entity(relationship: bool) -> EntityKind {
 /// declared first so it is dropped before the database.
 struct Handle {
     conn: relate::Connection,
+    limits: OpenLimits,
     /// Only held: dropping it stops the store's background threads (the
     /// follower, the checkpoint timer) and releases the store.
     _db: Database,
@@ -305,22 +306,18 @@ impl Handle {
             }
             SessionKind::Writer => OpenMode::Writable,
         };
-        let preview = if config.ontology_preview {
-            PreviewFeatures::none().with_feature(PreviewFeature::Ontology)
-        } else {
-            PreviewFeatures::none()
-        };
-        let options = OpenOptions {
-            safe_mode: config.safe_mode,
-            preview,
-            ..OpenOptions::with_mode(mode)
-        };
+        let (options, limits) =
+            options::for_open(mode, config).map_err(|err| session_error(&err, path))?;
         let db = Database::open_with(uri, options).map_err(|err| session_error(&err, path))?;
         let mut conn = db.connect().map_err(|err| session_error(&err, path))?;
         if config.kind.is_read_only() {
             conn.set_access_mode(AccessMode::Read);
         }
-        Ok(Self { conn, _db: db })
+        Ok(Self {
+            conn,
+            limits,
+            _db: db,
+        })
     }
 }
 
@@ -338,7 +335,8 @@ struct RelateSession {
 
 impl RelateSession {
     /// The open handle, reopened first if safe mode has to change.
-    fn handle(&mut self, safe_mode: bool) -> Result<&mut Handle, SessionError> {
+    fn handle(&mut self, safe_mode: Option<bool>) -> Result<&mut Handle, SessionError> {
+        let safe_mode = safe_mode.unwrap_or(self.config.safe_mode);
         if safe_mode != self.config.safe_mode || self.handle.is_none() {
             if self.reading {
                 // Opening the store again would drop the read's state, and
@@ -390,6 +388,10 @@ impl RelateSession {
 }
 
 impl EngineSession for RelateSession {
+    fn open_limits(&self) -> Option<OpenLimits> {
+        self.handle.as_ref().map(|handle| handle.limits)
+    }
+
     fn safe_mode(&self) -> bool {
         self.config.safe_mode
     }
@@ -463,8 +465,7 @@ impl EngineSession for RelateSession {
         let params = engine_params(params)?;
         let path = self.path();
         let read_only = self.config.kind.is_read_only();
-        let safe_mode = self.config.safe_mode;
-        let handle = self.handle(safe_mode)?;
+        let handle = self.handle(None)?;
         set_namespace(&mut handle.conn, namespace, path.as_deref())?;
         // Planning a write changes nothing, so the read access mode is lifted
         // while the statement is classified. A read-only store still cannot

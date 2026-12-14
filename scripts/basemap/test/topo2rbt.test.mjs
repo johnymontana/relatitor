@@ -1,10 +1,11 @@
 // Tests of the RBT1 converter and the read-back used by the manifest. They
-// need no Natural Earth data: run with `npm test` in scripts/basemap.
+// use the committed tiers without any downloads. Run with `npm test` in scripts/basemap.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { tierEntry } from "../manifest.mjs";
+import { manifest, tierEntry } from "../manifest.mjs";
 import { read, unzigzag } from "../rbt-read.mjs";
 import { Bytes, COLUMN, KIND, columnType, convert, roundHalfAway, valueText, zigzag } from "../topo2rbt.mjs";
 import { TIERS } from "../tiers.mjs";
@@ -190,4 +191,69 @@ test("the tiers follow ADR-0055", () => {
       ["C", null, null, 0.0001, []],
     ],
   );
+});
+
+test("the polygon check counts shared arcs once and leaves other layers out", () => {
+  const tier = TIERS[0];
+  const topo = {
+    arcs: [
+      [[0, 0], [2, 2], [0, 2]],
+      [[0, 0], [2, 0], [0, 2]],
+      [[1, -1], [3, -1], [3, 3], [1, 3], [1, -1]],
+      [[-1, 0.5], [4, 0.5]],
+    ],
+    objects: {
+      // One bow tie, also referenced backwards.
+      countries: { geometries: [{ type: "Polygon", arcs: [[0, -2]] }, { type: "Polygon", arcs: [[1, -1]] }] },
+      lakes: { geometries: [{ type: "Polygon", arcs: [[2]] }] },
+      rivers: { geometries: [{ type: "LineString", arcs: [3] }] },
+    },
+  };
+  const { bytes } = convert(topo, { grid: tier.grid });
+  const [polygons, , lines] = read(bytes).layers;
+  assert.deepEqual([...polygons.ringsByArc.values()], [[0, 1], [0, 1]]);
+  assert.equal(lines.ringsByArc.size, 0);
+  const [countries, lakes, rivers] = tierEntry(tier, bytes).layers;
+  assert.equal(countries.intersections, 1);
+  assert.deepEqual(countries.intersection_locations, ["self-crossing 1.000000, 1.000000"]);
+  assert.equal(lakes.intersections, 0);
+  assert.deepEqual(lakes.intersection_locations, []);
+  assert.equal(rivers.intersections, undefined);
+});
+
+test("the manifest distinguishes a touch on the final grid from crossings between rings", () => {
+  const tier = TIERS[0];
+  const topo = {
+    arcs: [
+      // Rounding to tier A's grid puts the vertex at (1, 0) on the bottom edge.
+      [[0, 0], [2, 0], [2, 2], [1, 0.0001], [0, 2], [0, 0]],
+      [[4, 0], [6, 0], [6, 2], [4, 2], [4, 0]],
+      [[5, 1], [7, 1], [7, 3], [5, 3], [5, 1]],
+    ],
+    objects: { admin1: { geometries: [{ type: "MultiPolygon", arcs: [[[0]], [[1]], [[2]]] }] } },
+  };
+  const { bytes } = convert(topo, { grid: tier.grid });
+  const [layer] = tierEntry(tier, bytes).layers;
+  assert.equal(layer.intersections, 3);
+  assert.deepEqual(layer.intersection_locations.sort(), [
+    "crossing between rings 5.000000, 2.000000",
+    "crossing between rings 6.000000, 1.000000",
+    "self-touch 1.000000, 0.000000",
+  ]);
+});
+
+test("a polygon layer above its tier's intersection limit stops the build", () => {
+  const topo = {
+    arcs: [[[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]]],
+    objects: { lakes: { geometries: [{ type: "Polygon", arcs: [[0]] }] } },
+  };
+  const tier = TIERS[0];
+  const { bytes } = convert(topo, { grid: tier.grid });
+  assert.throws(() => tierEntry(tier, bytes), /tier A lakes: intersection count 1 exceeds limit 0/);
+});
+
+test("the shipped tiers reproduce the manifest including the remaining intersections", () => {
+  const dir = new URL("../../../assets/basemap/", import.meta.url);
+  const recorded = JSON.parse(readFileSync(new URL("manifest.json", dir), "utf8"));
+  assert.deepEqual(manifest(fileURLToPath(dir)), recorded);
 });

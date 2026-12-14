@@ -39,15 +39,13 @@ const START_VAR: &str = "RELATITOR_SHELL_START";
 /// process started the layout was known, and the store's notice if it has one.
 fn saved_layout(cx: &App) -> (Option<SettingsStore>, ShellLayout) {
     let Some(store) = crate::settings_dir::store(cx) else {
-        log::warn!("shell: settings unavailable, sizes will not be saved");
         return (None, ShellLayout::default());
     };
     let layout = store.load_app().shell.sanitized();
     let ms = crate::started().elapsed().as_millis();
-    log::info!("settings: layout known after {ms} ms");
     crate::log_file::notice(&format!("settings: layout known after {ms} ms"));
     if let Some(notice) = store.notice() {
-        crate::log_file::notice(&notice.message());
+        crate::settings_dir::report_store_notice(&notice);
     }
     (Some(store), layout)
 }

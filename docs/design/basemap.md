@@ -121,15 +121,32 @@ Features per tier:
 
 The manifest counts, per layer, the features at or below each integer zoom a tier serves: zooms 0 to 2 in A, 3 to 5 in B, 6 to 9 in C. For zooms 1 to 9 they equal the "Features by zoom" table above in every column. A tier also holds features that appear later within its own range (tier A's rivers with `min_zoom` from 2 to below 3, for example), which is why its feature count can be above its last zoom's count.
 
-mapshaper reports intersections it could not repair after simplifying: 463 in tier A and 9,909 in tier B, over all layers, as in the spike; tier C is not simplified. Where they lie is not yet checked (see below).
-
 To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `scripts/basemap/fetch.sh` if the sources are missing (it downloads only the listed files and checks each one), then `scripts/basemap/build-all.sh`. `build-all.sh` downloads nothing: it checks every source against its SHA-256, builds each tier's TopoJSON with mapshaper, converts it to RBT1 with `scripts/basemap/topo2rbt.mjs`, and writes the manifest from the tier files. Two runs give the same bytes. `topo2rbt.mjs` is a Node port of the spike's Rust converter and writes the same bytes as it for every tier; `npm test` in `scripts/basemap` holds it to bytes the spike's converter wrote. No CI job runs the pipeline, since it needs the sources.
+
+### Polygon intersections (#356)
+
+After simplification, mapshaper reported 463 unrepaired intersections in A and 9,909 in B across all layers. Those totals include lines such as roads and rivers. For shading, the build checks each polygon layer separately on the final RBT1 grid. The check includes tier C because rounding alone can change a ring even at full detail.
+
+| Tier | Layer | Self-crossings | Crossings between rings | Touches | Total and build limit |
+|---|---|---:|---:|---:|---:|
+| A | Countries | 11 | 4 | 4 | 19 |
+| A | Admin 1 | 5 | 2 | 3 | 10 |
+| A | Lakes | 0 | 0 | 0 | 0 |
+| B | Countries | 0 | 0 | 5 | 5 |
+| B | Admin 1 | 0 | 0 | 2 | 2 |
+| B | Lakes | 0 | 4 | 2 | 6 |
+| C | Countries | 8 | 0 | 4 | 12 |
+| C | Admin 1 | 12 | 0 | 4 | 16 |
+| C | Admin 2 | 2 | 0 | 1 | 3 |
+| C | Lakes | 4 | 9 | 1 | 14 |
+
+Each polygon layer in [the manifest](../../assets/basemap/manifest.json) lists every intersection by kind and longitude, latitude. Mapshaper checks each shared arc once per layer. A self-crossing means both segments belong to at least one common ring. A touch means a vertex lies on another segment’s interior. Ordinary shared endpoints do not count. Two pairs of segments can meet at the same location, as at the Québec and Newfoundland and Labrador border in A. The build stops if a layer exceeds its limit in `scripts/basemap/manifest.mjs`.
+
+For country and state shading (ADR-0024), a self-crossing can put a point inside a small loop whose classification depends on the fill rule. Crossings between rings can make the same point fall in overlapping parts, as off Colombia and northern Canada in A. A touch requires a consistent rule for points on a boundary. The lake and county layers do not determine country or state membership. Lake crossings can affect the water fill. The counts describe the geometry, and region shading has yet to ship. The build reports the intersections without changing the shared borders.
 
 ## Not yet done
 
 - Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
-- Units for the scale bar: it is metric only for now. The owner decided on 13 Dec 2026 that it should follow the system's units (issue #324, item 30); that is not built yet (issue #393).
-- Where the unrepaired intersections after simplifying lie (463 in tier A, 9,909 in tier B): line layers such as roads and rivers cross by nature, but a crossing in a polygon ring could affect shading.
 - A near-miss rule for shading. In one sample 261 of 3,965 points fell in no country outline: some are seas, others sit just off a simplified coast.
 - Name matching for places that are areas.
 
@@ -146,7 +163,7 @@ To rebuild, with Node: `(cd scripts/basemap && npm ci --ignore-scripts)`, then `
 - Country and county borders are drawn from the tier's shared arcs, each arc once, so a border between neighbours is no darker than a coast. Natural Earth cuts features at ±180° and closes Antarctica along the south pole; those seam edges are left out of the lines, and each copy of the world is drawn on its own, so no line joins across the antimeridian.
 - Per tier and integer zoom, the features are projected and simplified in screen space (vertices nearer than half a pixel are dropped) on the background executor. Each paint scales that geometry to the zoom, culls it to the view on every copy of the world, clips it to the view and builds one path per layer.
 - Labels: country names below zoom 6 where the name fits inside the country's largest part, at its area-weighted centre; populated places with a dot from their `min_zoom`. They are placed greedily (countries first, then places by lower `min_zoom`), never overlap each other, the data's points, the scale bar or the credit, and are drawn only whole. Each name is drawn over a halo in the land colour (`--m-land`), so it reads over roads, rivers and borders: the name painted eight times, 1.2 px away in each direction, under the name itself, as the brief's 2.4 px land-coloured stroke (#394).
-- A metric scale bar at the bottom left (1, 2 or 5 times a power of ten, measured at the view's centre) and the credit "Made with Natural Earth", from the manifest, at the bottom right.
+- The scale bar at the bottom left uses the system's measurement preference when the map opens (#393, issue #324 item 30). It shows kilometres or miles, switching to metres or feet below one kilometre or mile. The bar measures distance at the centre of the view and rounds down to 1, 2 or 5 times a power of ten in the chosen unit. If the preference is unavailable, the bar uses metric units. The credit "Made with Natural Earth" from the manifest sits at the bottom right.
 - Measured on 12 Dec 2026 on the owner's Mac, in the gallery's 640 by 360 map, release build, with `RELATITOR_GALLERY_MEASURE=1`: a pan across the world, a pan over Europe at zoom 6 and a zoom from the world to zoom 8 each ran at a median and 95th percentile of 16.7 ms a frame (the display's 60 Hz); the longest frames were 26, 26 and 71 ms. A debug build is much slower (63, 33 and 29 ms medians). Decoding took 3, 15 and 53 ms for tiers A, B and C in the release build, 16, 112 and 403 ms in the debug build. The embedded tiers add 12.0 MB to the debug binary.
 
 ## Data on the map

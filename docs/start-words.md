@@ -43,6 +43,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `select:node:<n>` and `select:rel:<n>`, also written `select:relationship:<n>` (the n-th node or relationship of the Query graph, from 0)
 - `select:label:<Label>`
 - `select:type:<TYPE>`
+- `select-many:<n>` selects the first `n` nodes of the current tab’s graph (Overview, Query or Explore’s Graph lens) as a box selection does. It skips the step if the graph has fewer nodes (issue #434)
 - `style` opens the style panel
 - `colour-by:<Label>:<property>` colours that label of the database showing by the property, as the style panel does, once its preferences are read
 - `schema-profile:<Label>:<property>` shows the Schema tab, filters it to the label and profiles that property, waits, and prints what the row found as `relatitor: start: schema profile found: …`
@@ -94,6 +95,7 @@ Each word has a line below, under its area; words the text describes together sh
 ## Elsewhere
 
 - `open-palette`
+- `about` (Settings, at the About section)
 - `shortcuts` (Settings, at the shortcuts)
 - `theme:dark`, `theme:light`, `theme:auto` (this run only)
 - `wait:<seconds>` (decimals allowed, up to 60)

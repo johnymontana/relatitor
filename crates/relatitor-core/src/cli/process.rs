@@ -121,8 +121,7 @@ pub(crate) const POLL: Duration = Duration::from_millis(20);
 /// killed. Returns each child's exit status, in order, when it could be read.
 ///
 /// The clean stop is SIGTERM on Unix, sent with `kill(2)`. On Windows it is
-/// Ctrl+Break to the child's own process group, where the app's console is shared;
-/// with no shared console the child is ended with `TerminateProcess` at once.
+/// Ctrl+Break to the child's own process group, even when the app is detached.
 pub(crate) fn stop_children(children: &mut [Child], grace: Duration) -> Vec<Option<ExitStatus>> {
     let mut statuses: Vec<Option<ExitStatus>> = children
         .iter_mut()

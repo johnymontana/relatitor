@@ -23,16 +23,12 @@ fn open(store: &Path) -> Session {
 }
 
 fn profile_of(session: &Session) -> TypeProfile {
-    let catalog = Catalog::load(session, RunOptions::background(session.safe_mode()))
+    let catalog = Catalog::load(session, RunOptions::background())
         .wait()
         .expect("the catalog loads");
-    profile_types(
-        session,
-        &catalog,
-        RunOptions::background(session.safe_mode()),
-    )
-    .wait()
-    .expect("the profile is read")
+    profile_types(session, &catalog, RunOptions::background())
+        .wait()
+        .expect("the profile is read")
 }
 
 fn offered(profile: &TypeProfile) -> Vec<Lens> {
@@ -111,19 +107,21 @@ fn show_cypher_matches_the_compiler_and_runs() {
         let session = open(&store);
         let mut frame = ExploreFrame::new();
         frame.set_label("Person");
-        frame.filter.as_mut().unwrap().text = Some(TextMatch {
-            text: "PERSON 0".into(),
-            property: Some("name".into()),
-            index: None,
-        });
+        frame
+            .add_text(TextMatch {
+                text: "PERSON 0".into(),
+                property: Some("name".into()),
+                index: None,
+            })
+            .unwrap();
         let shown = show_cypher(&frame).unwrap().expect("it compiles");
-        let compiled = compile(frame.filter.as_ref().unwrap(), &lens_output(frame.lens)).unwrap();
+        let compiled = compile(frame.filter().unwrap(), &lens_output(frame.lens)).unwrap();
         assert_eq!(shown, compiled);
         let rows = session
             .run(
                 &shown.statement,
                 shown.params.clone(),
-                RunOptions::background(true),
+                RunOptions::background(),
             )
             .wait()
             .expect("the statement runs under safe mode");

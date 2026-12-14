@@ -43,8 +43,7 @@ pub fn check(request: &QueryRequest) -> Result<(), MissingParameters> {
 /// Sends `request` to `session` and returns at once. Run and Profile run the
 /// statement with the request's options; Explain plans it without running it,
 /// in the namespace the options name, so Run and Explain agree on it.
-/// The caller passes [`Session::safe_mode`] in the options, so the store is
-/// not opened again.
+/// The app leaves safe mode unset to follow the session at execution.
 pub fn start(session: &Session, request: &QueryRequest) -> Pending<QueryOutput> {
     let statement = request.statement.clone();
     let params = request.params.clone();

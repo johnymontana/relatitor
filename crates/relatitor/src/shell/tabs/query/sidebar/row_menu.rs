@@ -10,12 +10,11 @@
 //!   first).
 //! - Library row: Copy to this database, Rename, then Delete (asks first).
 //!
-//! The keyboard reaches every action: Tab to the row's More button (a tab
-//! stop, as every button is), Enter or Space opens the menu, which takes the
-//! focus; Up and Down move, Enter picks, Escape closes (ADR-0010, the
-//! `ContextMenu` key context). When the menu closes the focus goes back where
-//! it was, the More button, unless the pick moved it on (Rename gives the
-//! name field the focus).
+//! Shift-F10 on the focused row or Enter or Space on its More button opens
+//! the menu and gives it focus (issue #406). Up and Down move, Enter picks,
+//! Escape closes (ADR-0010, the `ContextMenu` key context). Focus returns to
+//! the original control unless the pick moved it on (Rename gives the name
+//! field the focus).
 //!
 //! One menu is open at a time in a database's sidebar ([`OpenRowMenu`] in its
 //! `SidebarState`). It keeps the name the row had when it opened: if the list
@@ -23,15 +22,35 @@
 //! not the same does nothing. A change to the library closes it.
 
 use gpui::{
-    Anchor, AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable, Subscription,
-    Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, Context, DismissEvent, Div, Entity, FocusHandle, Focusable, Subscription,
+    Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
+use relatitor_core::query::library::Transfer;
 use relatitor_core::shell::DatabaseId;
 
+use super::SavedEdit;
+
 use crate::icons::Icon;
-use crate::shell::Shell;
+use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
 use crate::ui::button::Button;
 use crate::ui::context_menu::{ContextMenu, MenuItem};
+
+actions!(sidebar, [ShowRowMenu]);
+
+/// The key context of a saved or library row (issue #406).
+pub const CONTEXT: &str = "SidebarRow";
+
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(
+        ActionEntry::new::<ShowRowMenu>(
+            "sidebar.open_row_menu",
+            "Open the More menu",
+            ActionScope::Sidebar,
+            MapsTo::AppOnly,
+        )
+        .shortcut("shift-f10", Some(CONTEXT), "Shift+F10"),
+    )
+}
 
 /// The tooltip and accessible name of a row's More button.
 pub const MORE_LABEL: &str = "More actions";
@@ -46,12 +65,13 @@ pub enum RowMenu {
 }
 
 impl RowMenu {
-    /// The debug selector of the row's More button: `saved-more-0`.
-    pub fn more_selector(self) -> String {
-        match self {
-            Self::Saved(at) => format!("saved-more-{at}"),
-            Self::Library(at) => format!("library-more-{at}"),
-        }
+    /// All controls in a row use the same list prefix and index.
+    pub(super) fn selector(self, control: &str) -> String {
+        let (list, at) = match self {
+            Self::Saved(at) => ("saved", at),
+            Self::Library(at) => ("library", at),
+        };
+        format!("{list}-{control}-{at}")
     }
 
     /// The items of the row's menu, in order. Delete is last, after a
@@ -112,10 +132,6 @@ impl RowAction {
     /// The debug selector of the item in `row`'s menu, the old button's:
     /// `saved-rename-1`.
     pub fn selector(self, row: RowMenu) -> String {
-        let (list, at) = match row {
-            RowMenu::Saved(at) => ("saved", at),
-            RowMenu::Library(at) => ("library", at),
-        };
         let what = match self {
             Self::CopyToLibrary => "copy-to-library",
             Self::MoveToLibrary => "move-to-library",
@@ -123,7 +139,7 @@ impl RowAction {
             Self::Rename => "rename",
             Self::Delete => "delete",
         };
-        format!("{list}-{what}-{at}")
+        row.selector(what)
     }
 }
 
@@ -143,24 +159,42 @@ impl OpenRowMenu {
     }
 }
 
-/// A row's More button, with its menu under it when it is open. The menu
-/// drops down from the button, its right edge on the button's, and moves to
-/// the other side when it would leave the window.
-pub(super) fn more_button(
+/// Finish a saved or library row. Its tab stops share one shortcut. The menu
+/// itself is a child, so drop the row context while the menu has focus.
+pub(super) fn row_with_menu(
+    content: Div,
     id: DatabaseId,
     row: RowMenu,
     menu: Option<Entity<ContextMenu>>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let selector = row.more_selector();
-    let element_id = match row {
-        RowMenu::Saved(at) => ("saved-more", at),
-        RowMenu::Library(at) => ("library-more", at),
-    };
+    content
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .mx(px(4.))
+        .when(menu.is_none(), |this| {
+            this.key_context(CONTEXT).on_action(cx.listener(
+                move |shell, _: &ShowRowMenu, window, cx| shell.open_row_menu(id, row, window, cx),
+            ))
+        })
+        .child(more_button(id, row, menu, cx))
+        .into_any_element()
+}
+
+/// A row's More button, with its menu under it when it is open. The menu
+/// drops down from the button, its right edge on the button's, and moves to
+/// the other side when it would leave the window.
+fn more_button(
+    id: DatabaseId,
+    row: RowMenu,
+    menu: Option<Entity<ContextMenu>>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     div()
-        .debug_selector(move || selector.clone())
+        .debug_selector(move || row.selector("more"))
         .child(
-            Button::icon_only(element_id, Icon::More, MORE_LABEL).on_click(
+            Button::icon_only(row.selector("more"), Icon::More, MORE_LABEL).on_click(
                 cx.listener(move |shell, _, window, cx| shell.open_row_menu(id, row, window, cx)),
             ),
         )
@@ -270,9 +304,43 @@ impl Shell {
         cx.notify();
     }
 
-    /// Closes the More menu of database `id`'s sidebar, if one is open.
-    pub(in crate::shell) fn close_row_menu(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        self.update_query_tab(id, cx, |tab, _| tab.sidebar.row_menu = None);
+    /// A Library edit changes indices in every tab. A new-query draft
+    /// and database-local controls have no Library index.
+    pub(super) fn library_rows_changed(&mut self) {
+        self.library.confirm_delete = None;
+        for db in self.route.workspace().iter() {
+            let Some(tab) = self.query.get_mut(db.id()) else {
+                continue;
+            };
+            let sidebar = &mut tab.sidebar;
+            if matches!(sidebar.editing, Some(SavedEdit::RenameLibrary(_))) {
+                sidebar.editing = None;
+            }
+            if matches!(
+                sidebar.row_menu.as_ref().map(|m| m.row),
+                Some(RowMenu::Library(_))
+            ) {
+                sidebar.row_menu = None;
+            }
+        }
+    }
+
+    /// Only this database's saved rows were replaced.
+    pub(super) fn saved_rows_changed(&mut self, id: DatabaseId) {
+        let Some(tab) = self.query.get_mut(id) else {
+            return;
+        };
+        let sidebar = &mut tab.sidebar;
+        sidebar.confirm_delete = None;
+        if matches!(sidebar.editing, Some(SavedEdit::Rename(_))) {
+            sidebar.editing = None;
+        }
+        if matches!(
+            sidebar.row_menu.as_ref().map(|m| m.row),
+            Some(RowMenu::Saved(_))
+        ) {
+            sidebar.row_menu = None;
+        }
     }
 
     /// An item of `row`'s menu was picked: calls what the row's button used
@@ -290,11 +358,11 @@ impl Shell {
             return;
         }
         match (row, action) {
-            (RowMenu::Saved(at), RowAction::CopyToLibrary) => {
-                self.copy_saved_to_library_at(id, at, cx)
+            (RowMenu::Saved(_), RowAction::CopyToLibrary) => {
+                self.copy_saved_to_library(id, name, Transfer::Copy, cx)
             }
-            (RowMenu::Saved(at), RowAction::MoveToLibrary) => {
-                self.move_saved_to_library_at(id, at, cx)
+            (RowMenu::Saved(_), RowAction::MoveToLibrary) => {
+                self.copy_saved_to_library(id, name, Transfer::Move, cx)
             }
             (RowMenu::Saved(at), RowAction::Rename) => self.start_renaming(id, at, window, cx),
             (RowMenu::Saved(at), RowAction::Delete) => self.ask_to_delete_saved(id, at, cx),
@@ -357,7 +425,7 @@ mod tests {
             RowAction::CopyToDatabase.selector(RowMenu::Library(0)),
             "library-copy-to-database-0"
         );
-        assert_eq!(RowMenu::Library(2).more_selector(), "library-more-2");
-        assert_eq!(RowMenu::Saved(0).more_selector(), "saved-more-0");
+        assert_eq!(RowMenu::Library(2).selector("more"), "library-more-2");
+        assert_eq!(RowMenu::Saved(0).selector("more"), "saved-more-0");
     }
 }

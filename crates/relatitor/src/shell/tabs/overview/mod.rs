@@ -71,12 +71,10 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
 }
 
 /// Starts loading database `id`'s catalog if it has not loaded for its
-/// current session, whatever tab shows. For the Schema tab (#20) and
-/// completion (#22).
+/// current session, whatever tab shows.
 ///
 /// Cheap to call every frame: it returns at once when the catalog has loaded,
 /// or is loading, for the session's current snapshot time.
-#[cfg_attr(not(test), allow(dead_code))] // #20 and #22 are its first callers.
 pub(in crate::shell) fn ensure_catalog(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     state::ensure(shell, id, cx)
 }

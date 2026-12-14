@@ -47,6 +47,8 @@ pub struct QueryTab {
     pub view: ResultView,
     #[allow(dead_code)] // Read by the views #24, #25, #27 and #28 build.
     pub views: ResultViews,
+    /// Last inputs applied to the Query graph and table chips.
+    pub(in crate::shell) applied_style: Option<crate::shell::style::AppliedStyle>,
     /// The statement sent last, as it was sent.
     pub last_request: Option<QueryRequest>,
     /// The last result's counts, worked out once when it arrived.
@@ -144,6 +146,7 @@ impl QueryTab {
             notice: None,
             view: ResultView::default(),
             views: ResultViews::default(),
+            applied_style: None,
             last_request: None,
             summary: None,
             history: super::history::HistoryState::new(db, cx),

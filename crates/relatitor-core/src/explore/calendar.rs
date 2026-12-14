@@ -11,8 +11,8 @@
 //!   anchor and the days chosen. The days chosen are half-open: from
 //!   inclusive, to exclusive.
 //! - [`date_range`] turns the days chosen into the shared filter's date range
-//!   through [`super::time::day_range`], so a zoned property follows the Time
-//!   lens's rule (midnight UTC, provisional).
+//!   like [`super::time::day_range`], so a zoned property follows the Time
+//!   lens's rule (each value's own day, issue #411).
 //! - [`summary_statement`] counts the nodes in the range by one property, for
 //!   the top items under the grid. The count under the grid is the sum of the
 //!   day counts over the range ([`range_count`]), so it matches the shading;
@@ -23,9 +23,11 @@
 
 use chrono::{Datelike, NaiveDate};
 
-use super::filter::{CompiledFilter, DateRange, Filter, FilterError, Output, compile};
+use super::filter::{
+    CompiledFilter, DateBounds, DateRange, DateSource, Filter, FilterError, date_summary,
+};
 use super::profile::{PropertyKind, TypeProfile};
-use super::time::{DayCounts, Weekday, add_days, band, day_range, day_words, selected_days};
+use super::time::{DayCounts, Weekday, add_days, band, day_bounds, day_words, selected_days};
 use crate::catalog::Owner;
 use crate::result::{CAPTION_KEYS, Date, Value};
 
@@ -206,7 +208,7 @@ fn shown_of(day: Date) -> (i32, u8) {
 
 /// The days from `a` to `b`, in either order, both included, as a half-open
 /// range.
-fn span(a: Date, b: Date) -> (Date, Date) {
+pub fn span(a: Date, b: Date) -> (Date, Date) {
     let (first, last) = if a <= b { (a, b) } else { (b, a) };
     (first, add_days(last, 1))
 }
@@ -368,12 +370,15 @@ pub fn mode_of(chosen: (Date, Date), first: Weekday) -> PickMode {
     }
 }
 
-/// The shared filter's date range for the days chosen on `property`, of its
-/// own kind, through [`day_range`]: a `DATE` takes the dates, a local
-/// date-time midnight of each, and a zoned date-time midnight UTC of each.
+/// The shared filter's half-open date range for the days chosen on
+/// `property`, using the same day bounds as the heatmap.
 pub fn date_range(property: &str, kind: &PropertyKind, chosen: (Date, Date)) -> DateRange {
+    DateRange::direct(property, date_bounds(kind, chosen))
+}
+
+pub(super) fn date_bounds(kind: &PropertyKind, chosen: (Date, Date)) -> DateBounds {
     let (from, to) = chosen;
-    day_range(property, from, add_days(to, -1).max(from), kind)
+    day_bounds(kind, from, to.max(add_days(from, 1)))
 }
 
 const MONTH_TITLES: [&str; 12] = [
@@ -457,15 +462,7 @@ pub fn summary_statement(
     by: &str,
     limit: usize,
 ) -> Result<CompiledFilter, FilterError> {
-    let mut filter = filter.clone();
-    filter.dates = Some(range.clone());
-    compile(
-        &filter,
-        &Output::CountsByProperty {
-            property: by.to_owned(),
-            limit,
-        },
-    )
+    date_summary(filter, DateSource::from(range), &range.bounds, by, limit)
 }
 
 /// The rows of [`summary_statement`]: each value and its count, most first.

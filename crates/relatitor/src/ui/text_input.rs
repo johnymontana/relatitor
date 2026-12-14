@@ -183,8 +183,11 @@ impl TextInput {
     /// Changes the placeholder after the input is made, as when what the
     /// input is for changes.
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.placeholder = text.into();
-        cx.notify();
+        let text = text.into();
+        if self.placeholder != text {
+            self.placeholder = text;
+            cx.notify();
+        }
     }
 
     /// The placeholder.

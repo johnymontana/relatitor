@@ -143,7 +143,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     // session's own safe mode, which the Query tab's pill can change. Loading
     // with the session's own setting never reopens the store, which would
     // refresh a snapshot (ADR-0048).
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
 
     let runner = cx.new(|_| QueryRunner::<Catalog>::new());
     let vectors = cx.new(|_| QueryRunner::<Vec<VectorDimensions>>::new());
@@ -298,7 +298,7 @@ fn start_schema(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(tab) = shell.overview.get(id) else {
         return;
     };
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let refused = tab.schema.update(cx, |runner, cx| {
         runner.start(cx, || load_schema_patterns(session, options))
     });
@@ -331,7 +331,7 @@ fn start_vectors(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(tab) = shell.overview.get(id) else {
         return;
     };
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let refused = tab.vectors.update(cx, |runner, cx| {
         runner.start(cx, || vector_dimensions(session, catalog, options))
     });

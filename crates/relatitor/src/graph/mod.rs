@@ -34,6 +34,10 @@
 // most of the surface does.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod drag;
+pub use drag::DroppedPaths;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use drag::FileDrag;
 pub mod bridge;
 mod child_frame;
 pub mod keys;
@@ -55,7 +59,9 @@ mod web_view;
 
 use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
 use relatitor_core::graph::bridge::{GraphStyle, Layout, Mode, ThemeColours};
-use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, ModelError, Selection};
+use relatitor_core::graph::{
+    GraphModel, GraphNode, GraphRelationship, ModelError, NodePosition, Selection,
+};
 use relatitor_core::shell::Viewport;
 use serde_json::json;
 
@@ -78,18 +84,6 @@ pub struct SurfaceOptions {
 /// [`FromPage::UnhandledKey`], which says what the page made of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedKey(pub String);
-
-/// Files or folders dropped on the web view, in the order the system gave them. The
-/// native drop handler takes them before WebKit can navigate to one, so the owner can
-/// open them as it opens a drop on the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DroppedPaths(pub Vec<std::path::PathBuf>);
-
-/// What a drop on the web view becomes: nothing when it carried no paths, as a drag
-/// of text does.
-pub fn dropped(paths: Vec<std::path::PathBuf>) -> Option<DroppedPaths> {
-    (!paths.is_empty()).then_some(DroppedPaths(paths))
-}
 
 /// The options of the self-test, `relatitor --selftest` (see [`selftest`] on macOS).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +190,8 @@ fn allowed(options: SurfaceOptions, cmd: &ToPage) -> bool {
 pub struct GraphSurface {
     #[cfg(target_os = "macos")]
     host: Option<host::NativeHost>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    file_hover: bool,
     /// Shared with the slot's canvas, which places the child window after each paint.
     #[cfg(target_os = "windows")]
     host: Option<std::rc::Rc<child_host::ChildHost>>,
@@ -207,6 +203,8 @@ pub struct GraphSurface {
     mode: Mode,
     theme: ThemeColours,
     link: Link,
+    /// Request id of the latest graph delivered to the page.
+    graph_request: u64,
     /// What the run told the page; it also decides whether debug commands go out.
     options: SurfaceOptions,
     /// The last error the page reported, or that delivering a command met.
@@ -253,6 +251,8 @@ impl GraphSurface {
         let mut surface = Self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             host: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            file_hover: false,
             error: None,
             model,
             style: GraphStyle::default(),
@@ -260,6 +260,7 @@ impl GraphSurface {
             mode: Mode::default(),
             theme: colours,
             link: Link::new(),
+            graph_request: 0,
             options,
             last_error: None,
             slot: Default::default(),
@@ -285,7 +286,7 @@ impl GraphSurface {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
-        let (drops_tx, drops) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
+        let (drops_tx, drops) = futures::channel::mpsc::unbounded();
         match host::NativeHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window, cx) {
             Ok(host) => {
                 use gpui::Focusable as _;
@@ -321,7 +322,7 @@ impl GraphSurface {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
-        let (drops_tx, drops) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
+        let (drops_tx, drops) = futures::channel::mpsc::unbounded();
         match child_host::ChildHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window) {
             Ok(host) => {
                 self.host = Some(std::rc::Rc::new(host));
@@ -343,7 +344,7 @@ impl GraphSurface {
     fn start_pumps(
         &mut self,
         mut rx: futures::channel::mpsc::UnboundedReceiver<String>,
-        mut drops: futures::channel::mpsc::UnboundedReceiver<Vec<std::path::PathBuf>>,
+        mut drops: futures::channel::mpsc::UnboundedReceiver<FileDrag>,
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
@@ -359,15 +360,24 @@ impl GraphSurface {
             }
         }));
         self._drop_pump = Some(cx.spawn(async move |this, cx| {
-            while let Some(paths) = drops.next().await {
-                let Some(event) = dropped(paths) else {
-                    continue;
-                };
-                if this.update(cx, |_, cx| cx.emit(event)).is_err() {
+            while let Some(drag) = drops.next().await {
+                if this.update(cx, |this, cx| this.on_drag(drag, cx)).is_err() {
                     break;
                 }
             }
         }));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn on_drag(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
+        let before = self.file_hover;
+        let drop = drag.apply(&mut self.file_hover);
+        if before != self.file_hover {
+            cx.notify();
+        }
+        if let Some(event) = drop {
+            cx.emit(event);
+        }
     }
 
     /// The shell drew a frame without this surface, as when its tab or its database
@@ -413,6 +423,9 @@ impl GraphSurface {
     /// Runs a command's script in the page. On Linux there is no page, so nothing is
     /// ever ready and nothing gets here.
     fn deliver(&mut self, cmd: &Command) {
+        if let ToPage::SetGraph { .. } = &cmd.body {
+            self.graph_request = cmd.req_id.expect("the link numbers every command");
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(host) = &self.host
             && let Err(err) = host.post(&bridge::script(cmd))
@@ -421,14 +434,23 @@ impl GraphSurface {
             log::warn!("graph surface: {message}");
             self.last_error = Some(message);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = cmd;
     }
 
-    /// Replaces the graph, keeping nothing of the old one.
-    pub fn set_graph(&mut self, model: GraphModel) -> u64 {
+    /// The last graph delivered, including the snapshot sent at page ready.
+    pub fn graph_request(&self) -> u64 {
+        self.graph_request
+    }
+
+    /// Replaces the graph with a tab's model and, on return, its settled layout.
+    pub fn set_graph(
+        &mut self,
+        model: GraphModel,
+        layout: Layout,
+        positions: Vec<NodePosition>,
+    ) -> u64 {
         self.model = model;
-        self.send(self.model.snapshot())
+        self.layout = layout;
+        self.send(self.model.snapshot_with_layout(layout, positions))
     }
 
     /// Adds nodes and relationships, replacing any with the same id.
@@ -628,11 +650,8 @@ impl GraphSurface {
             ToPage::SetStyle {
                 style: self.style.clone(),
             },
-            ToPage::SetLayout {
-                layout: self.layout,
-            },
             ToPage::SetMode { mode: self.mode },
-            self.model.snapshot(),
+            self.model.snapshot_with_layout(self.layout, Vec::new()),
         ]
     }
 
@@ -704,6 +723,9 @@ impl Render for GraphSurface {
                     .absolute()
                     .top_0()
                     .left_0()
+                    .when(self.file_hover, |canvas| {
+                        canvas.bg(crate::theme::with_alpha(cx.theme().accent, 0.12))
+                    })
                     .size_full(),
             )
             .into_any_element()
@@ -783,21 +805,6 @@ mod tests {
             options.parse_flag(&flag, &mut rest)?;
         }
         Ok(options)
-    }
-
-    #[test]
-    fn a_drop_with_no_paths_is_nothing() {
-        assert_eq!(dropped(Vec::new()), None);
-    }
-
-    #[test]
-    fn a_drop_keeps_its_paths_in_order() {
-        let paths = vec![
-            std::path::PathBuf::from("/data/b.rl"),
-            std::path::PathBuf::from("/data/a"),
-            std::path::PathBuf::from("/data/photo.png"),
-        ];
-        assert_eq!(dropped(paths.clone()), Some(DroppedPaths(paths)));
     }
 
     #[test]

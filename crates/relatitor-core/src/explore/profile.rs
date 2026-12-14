@@ -88,7 +88,7 @@ pub const LONG_TEXT_MAX: usize = 500;
 pub const YEAR_RANGE: std::ops::RangeInclusive<i64> = 1000..=2100;
 
 /// What kind of value a property holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PropertyKind {
     /// A `POINT`, with the coordinate systems seen in the sample, sorted.
     Point { srids: Vec<u32> },

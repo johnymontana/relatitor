@@ -81,7 +81,6 @@ pub fn load(id: TierId) -> Arc<DrawTier> {
                 }
             };
             let ms = start.elapsed().as_secs_f64() * 1e3;
-            log::info!("basemap: tier {} decoded in {ms:.0} ms", id.letter());
             crate::log_file::notice(&format!(
                 "basemap: tier {} decoded in {ms:.0} ms",
                 id.letter()

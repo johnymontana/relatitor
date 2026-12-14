@@ -1,7 +1,7 @@
 //! Issue #51: lines between places on the `lens` and `typed` fixtures.
 //!
 //! Every statement is planned first (it must be a read) and runs under
-//! `RunOptions::background(true)`: a timeout and safe mode on, on a snapshot
+//! `RunOptions::background()`: a timeout and safe mode on, on a snapshot
 //! opened with safe mode on. The tests skip with a message when the fixtures
 //! have not been built (`scripts/build-fixtures.sh`), unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`.
@@ -57,14 +57,14 @@ fn places(session: &Session, label: &str, property: &str) -> Vec<Place> {
         MAP_POINT_LIMIT,
     )
     .expect("compiles");
-    load_points(session, statements, RunOptions::background(true))
+    load_points(session, statements, RunOptions::background())
         .wait()
         .expect("the places load")
         .places
 }
 
 fn paths(session: &Session, from: &str) -> Vec<CandidatePath> {
-    let patterns = load_schema_patterns(session, RunOptions::background(true))
+    let patterns = load_schema_patterns(session, RunOptions::background())
         .wait()
         .expect("the patterns load");
     let found = candidate_paths(&patterns, &[from.to_owned()], from, 3);
@@ -130,7 +130,7 @@ fn road_lines_join_the_cities_the_roads_join() {
         &session,
         compiled,
         LINE_PAIR_LIMIT,
-        RunOptions::background(true),
+        RunOptions::background(),
     )
     .wait()
     .expect("the pairs load under safe mode");
@@ -198,7 +198,7 @@ fn road_lines_join_the_cities_the_roads_join() {
     )
     .unwrap();
     assert_read(&session, &compiled);
-    let words = load_paths(&session, compiled, RunOptions::background(true))
+    let words = load_paths(&session, compiled, RunOptions::background())
         .wait()
         .expect("the paths load");
     assert_eq!(words, ["Porto -ROAD-> Coimbra"]);
@@ -221,7 +221,7 @@ fn lines_start_only_at_the_places_given() {
         &session,
         compiled,
         LINE_PAIR_LIMIT,
-        RunOptions::background(true),
+        RunOptions::background(),
     )
     .wait()
     .unwrap();
@@ -234,7 +234,7 @@ fn lines_start_only_at_the_places_given() {
         &session,
         compiled,
         LINE_PAIR_LIMIT,
-        RunOptions::background(true),
+        RunOptions::background(),
     )
     .wait()
     .unwrap();
@@ -250,7 +250,7 @@ fn the_pair_cap_applies_and_is_stated() {
     let two = find(&paths(&session, "City"), "City -ROAD-> City -ROAD-> City");
     let compiled = lines_statement(&two, "location", "location", &ids(&cities), 3).unwrap();
     assert_read(&session, &compiled);
-    let read = load_pairs(&session, compiled, 3, RunOptions::background(true))
+    let read = load_pairs(&session, compiled, 3, RunOptions::background())
         .wait()
         .expect("the pairs load under safe mode");
     assert_eq!(read.pairs.len(), 3);
@@ -281,7 +281,7 @@ fn paths_through_another_label_run_under_safe_mode() {
         &session,
         compiled,
         LINE_PAIR_LIMIT,
-        RunOptions::background(true),
+        RunOptions::background(),
     )
     .wait()
     .expect("the pairs load under safe mode");
@@ -304,7 +304,7 @@ fn paths_through_another_label_run_under_safe_mode() {
         &session,
         compiled,
         LINE_PAIR_LIMIT,
-        RunOptions::background(true),
+        RunOptions::background(),
     )
     .wait()
     .expect("a three-step path loads under safe mode");
@@ -322,12 +322,7 @@ fn paths_through_another_label_run_under_safe_mode() {
     )
     .unwrap();
     assert_read(&typed, &compiled);
-    load_pairs(
-        &typed,
-        compiled,
-        LINE_PAIR_LIMIT,
-        RunOptions::background(true),
-    )
-    .wait()
-    .expect("the typed pairs load under safe mode");
+    load_pairs(&typed, compiled, LINE_PAIR_LIMIT, RunOptions::background())
+        .wait()
+        .expect("the typed pairs load under safe mode");
 }

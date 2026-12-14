@@ -13,12 +13,12 @@ use relatitor_core::catalog::{
     Catalog, CatalogSource, CatalogState, Count, LabelEntry, Mark, PropertyEntry,
 };
 use relatitor_core::session::{Params, RunOptions, SessionError};
-use relatitor_core::settings::{Guardrails, ThemeChoice};
+use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, RAIL_WIDTH, ShellLayout,
 };
 
-use super::state::{BUSY, ROW_HEIGHT, profile_run_options};
+use super::state::{BUSY, ROW_HEIGHT};
 use super::table::{mandatory_text, mark_icon, mark_is_warning, profile_failure};
 use super::{count_line, load_failure};
 use crate::query_runner::POLL_INTERVAL;
@@ -102,9 +102,12 @@ impl Drop for Scratch {
 /// returned guard is dropped.
 fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
     let from = fixture(name)?;
+    // Parallel tests can read the same clock tick on macOS (#370).
+    static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "relatitor-schema-{name}-{}-{}",
+        "relatitor-schema-{name}-{}-{}-{}",
         std::process::id(),
+        COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
@@ -113,6 +116,19 @@ fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
     let to = dir.join(name);
     copy_store(&from, &to);
     Some((Scratch(dir), to))
+}
+
+#[test]
+fn dropping_one_fixture_copy_leaves_the_other_intact() {
+    let worker = std::thread::spawn(|| copy_of("basic.rl"));
+    let other = copy_of("basic.rl");
+    let Some((dir, first)) = worker.join().expect("copy thread finished") else {
+        return;
+    };
+    let (_other_dir, second) = other.expect("the same fixture is available");
+    assert_ne!(first.parent(), second.parent());
+    drop(dir);
+    assert!(second.is_file());
 }
 
 fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
@@ -661,51 +677,6 @@ fn closing_the_database_drops_its_schema_tab(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, _| s.schema.get(id).is_none()));
-}
-
-#[gpui::test]
-fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode(cx: &mut TestAppContext) {
-    let Some((_dir, basic)) = copy_of("basic") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
-    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
-    let options = shell.read_with(cx, |s, _| {
-        let session = s.workspace().get(id).unwrap().session().unwrap();
-        (
-            profile_run_options(
-                session,
-                &Guardrails {
-                    timeout_secs: 0,
-                    safe_mode: false,
-                    row_limit: 10,
-                },
-            ),
-            session.safe_mode(),
-        )
-    });
-    let (options, safe) = options;
-    assert_eq!(
-        options.timeout,
-        Some(relatitor_core::session::DEFAULT_TIMEOUT)
-    );
-    assert_eq!(options.row_limit, None);
-    assert_eq!(options.safe_mode, safe, "the session's own setting");
-    assert_eq!(options.namespace, relatitor_core::session::Namespace::Data);
-
-    // A timeout set in Settings is kept.
-    let options = shell.read_with(cx, |s, _| {
-        let session = s.workspace().get(id).unwrap().session().unwrap();
-        profile_run_options(
-            session,
-            &Guardrails {
-                timeout_secs: 60,
-                ..Guardrails::default()
-            },
-        )
-    });
-    assert_eq!(options.timeout, Some(std::time::Duration::from_secs(60)));
-    assert_eq!(options.row_limit, None);
 }
 
 #[test]

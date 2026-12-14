@@ -1,9 +1,9 @@
 //! Property rows, marks, filters, date reading and profile statements
-//! (issue #20). No store: the catalogs are built by hand.
+//! (issue #20). The guardrail test runs against Relate in memory.
 
 use super::*;
+use crate::engine::recording::assert_background_reads;
 use crate::result::{Date, DateTime, LocalTime, Tz, Value, Vector, readable_datetime};
-use crate::session::RunOptions;
 use crate::vectors::VectorData;
 
 fn prop(name: &str, types: &[&str], mandatory: Option<bool>) -> PropertyEntry {
@@ -301,22 +301,16 @@ fn which_statements_run_follows_the_types_seen() {
 
 #[test]
 fn profiles_always_run_with_a_timeout_and_no_row_limit() {
-    let options = RunOptions::unguarded().as_background();
-    assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
-    assert_eq!(options.row_limit, None);
-    assert!(!options.safe_mode);
-
-    let given = RunOptions {
-        timeout: Some(std::time::Duration::from_secs(5)),
-        row_limit: Some(10),
-        safe_mode: true,
-        namespace: crate::session::Namespace::System,
-    };
-    let options = given.as_background();
-    assert_eq!(options.timeout, Some(std::time::Duration::from_secs(5)));
-    assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
-    assert_eq!(options.namespace, crate::session::Namespace::Data);
+    let property = row(Owner::Label("Event".into()), "note", &["STRING"]);
+    let steps = profile_statements(&property);
+    assert_eq!(steps.len(), 4);
+    let statements: Vec<_> = steps
+        .iter()
+        .map(|(statement, _)| statement.as_str())
+        .collect();
+    assert_background_reads(&statements, |session, options| {
+        profile(session, &property, options).wait().unwrap();
+    });
 }
 
 #[test]

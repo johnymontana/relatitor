@@ -38,6 +38,7 @@ mod open;
 mod pages;
 mod palette;
 mod panel;
+mod preferences;
 mod registry;
 mod shortcuts;
 // Debug aid: the start words of `RELATITOR_SHELL_START` (issue #244).
@@ -241,9 +242,8 @@ impl Shell {
                 // Saves run on the settings store's thread; wait for them so the
                 // last layout is on disk before the process ends.
                 if let Some(store) = &this.persist.store
-                    && let Err(err) = store.flush()
+                    && !crate::settings_dir::flush_on_quit(store)
                 {
-                    log::warn!("shell: settings were not saved on quit: {err}");
                     this.refresh_settings_notice(cx);
                 }
                 async {}
@@ -328,7 +328,7 @@ impl Shell {
                 let identity = relatitor_core::query::history::store_identity(&database);
                 store
                     .load_guardrails(&identity)
-                    .map_err(|err| log::warn!("settings: saved guardrails not read: {err}"))
+                    .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
                     .ok()
                     .flatten()
             });
@@ -484,7 +484,13 @@ impl Shell {
         if db.state() != &OpenState::Open || model.nodes().is_empty() {
             return;
         }
-        self.surfaces.get_or_create(db.id(), tab, model, window, cx);
+        let layout = if tab == DatabaseTab::Query {
+            self.graph_layout(db.id())
+        } else {
+            Default::default()
+        };
+        self.surfaces
+            .get_or_create(db.id(), tab, model, layout, window, cx);
     }
 
     pub fn layout(&self) -> &ShellLayout {
@@ -624,6 +630,7 @@ impl Render for Shell {
         self.surfaces.begin_frame();
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
+        preferences::prepare(self, cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 

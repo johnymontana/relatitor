@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::catalog::Owner;
 use crate::explore::document::DocumentShape;
-use crate::explore::filter::{DateRange, PropertyEquals, TextMatch};
+use crate::explore::filter::{DateBounds, DateRange, PlaceWeight, PropertyEquals, TextMatch};
 use crate::explore::profile::{PropertyKind, PropertyType};
 use crate::result::Date;
 use crate::session::{SessionError, SessionKind};
@@ -53,8 +53,12 @@ fn offered(row: &[(Lens, Availability)]) -> Vec<Lens> {
         .collect()
 }
 
-fn date(year: i64, month: u8, day: u8) -> Value {
-    Value::Date(Date { year, month, day })
+fn day(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+fn date(year: i64, month: u8, number: u8) -> Value {
+    Value::Date(day(year, month, number))
 }
 
 #[test]
@@ -237,11 +241,10 @@ fn full_filter() -> Filter {
             latitude: 51.5074,
             metres: 5_000.0,
         }),
-        dates: Some(DateRange {
-            property: "on".into(),
-            from: date(2024, 1, 1),
-            to: date(2024, 4, 1),
-        }),
+        dates: Some(DateRange::direct(
+            "on",
+            DateBounds::Dates(day(2024, 1, 1), day(2024, 4, 1)),
+        )),
         text: Some(TextMatch {
             text: "ada".into(),
             property: Some("name".into()),
@@ -266,6 +269,7 @@ fn the_frame_starts_on_graph_with_no_filter() {
 #[test]
 fn choosing_a_label_keeps_conditions_only_for_the_same_label() {
     let mut frame = ExploreFrame {
+        brush: Brush::Off,
         lens: Lens::Table,
         filter: Some(full_filter()),
     };
@@ -279,6 +283,7 @@ fn choosing_a_label_keeps_conditions_only_for_the_same_label() {
 #[test]
 fn removing_a_chip_removes_its_condition_and_clear_keeps_the_label() {
     let mut frame = ExploreFrame {
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(full_filter()),
     };
@@ -296,6 +301,7 @@ fn removing_a_chip_removes_its_condition_and_clear_keeps_the_label() {
     assert_eq!(frame.filter, Some(Filter::label("Event")));
 
     let mut frame = ExploreFrame {
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(full_filter()),
     };
@@ -392,6 +398,7 @@ fn distances_and_places_in_words() {
 fn show_cypher_is_the_compiled_filter_for_the_lens_showing() {
     for lens in LENSES {
         let frame = ExploreFrame {
+            brush: Brush::Off,
             lens,
             filter: Some(full_filter()),
         };
@@ -417,6 +424,7 @@ fn a_filter_that_does_not_compile_shows_its_words() {
         index: None,
     });
     let frame = ExploreFrame {
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(filter),
     };
@@ -438,6 +446,7 @@ fn on_property() -> TimeProperty {
 
 fn time_choice(grain: TimeGrain, year: Option<i32>) -> LensChoice {
     LensChoice::Time {
+        point: None,
         property: on_property(),
         grain,
         year,
@@ -446,6 +455,7 @@ fn time_choice(grain: TimeGrain, year: Option<i32>) -> LensChoice {
 
 fn frame_on(lens: Lens, filter: Filter) -> ExploreFrame {
     ExploreFrame {
+        brush: Brush::Off,
         lens,
         filter: Some(filter),
     }
@@ -491,11 +501,10 @@ fn show_cypher_on_time_by_year_or_before_a_year_is_known_is_the_years_statement(
 #[test]
 fn show_cypher_on_time_leaves_the_shared_date_range_out() {
     let mut with_dates = Filter::label("Event");
-    with_dates.dates = Some(DateRange {
-        property: "on".into(),
-        from: date(2024, 3, 1),
-        to: date(2024, 3, 8),
-    });
+    with_dates.dates = Some(DateRange::direct(
+        "on",
+        DateBounds::Dates(day(2024, 3, 1), day(2024, 3, 8)),
+    ));
     let without = Filter::label("Event");
     for (grain, year) in [(TimeGrain::Day, Some(2024)), (TimeGrain::Year, None)] {
         let choice = time_choice(grain, year);
@@ -530,6 +539,37 @@ fn show_cypher_on_time_with_the_frame_on_another_label_counts_that_label_alone()
 }
 
 #[test]
+fn show_cypher_on_map_is_the_side_panels_places_statement() {
+    let plain = Filter::label("City");
+    let mut filtered = plain.clone();
+    filtered.equals = Some(PropertyEquals {
+        property: "country".into(),
+        value: Value::String("PT".into()),
+    });
+    for weight in [
+        PlaceWeight::Degree,
+        PlaceWeight::Property("population".into()),
+    ] {
+        let choice = LensChoice::Map(MapChoice {
+            property: "location".into(),
+            weight: weight.clone(),
+        });
+        for filter in [&plain, &filtered] {
+            let expected =
+                MapStatements::new(filter, "location", &weight, MAP_POINT_LIMIT).unwrap();
+            let shown = show_cypher_for(&frame_on(Lens::Map, filter.clone()), &choice)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&shown, expected.shown());
+            assert_eq!(
+                shown.params.get("limit"),
+                Some(&Value::Integer(MAP_POINT_LIMIT as i64))
+            );
+        }
+    }
+}
+
+#[test]
 fn show_cypher_for_nodes_is_the_frame_s_nodes_statement() {
     for lens in LENSES {
         let frame = frame_on(lens, full_filter());
@@ -547,10 +587,147 @@ fn show_cypher_for_nodes_is_the_frame_s_nodes_statement() {
 #[test]
 fn show_cypher_for_any_choice_is_none_until_a_label_is_chosen() {
     let frame = ExploreFrame {
+        brush: Brush::Off,
         lens: Lens::Time,
         filter: None,
     };
-    for choice in [LensChoice::Nodes, time_choice(TimeGrain::Day, Some(2024))] {
+    for choice in [
+        LensChoice::Nodes,
+        time_choice(TimeGrain::Day, Some(2024)),
+        LensChoice::Map(MapChoice {
+            property: "location".into(),
+            weight: PlaceWeight::Degree,
+        }),
+    ] {
         assert_eq!(show_cypher_for(&frame, &choice), None);
     }
+}
+
+#[test]
+fn direct_ranges_follow_the_property_and_keep_their_label_conditions() {
+    let mut frame = frame_on(Lens::Time, full_filter());
+    let on = on_property();
+    let before = frame.filter.clone();
+    let snapshot = SystemTime::UNIX_EPOCH;
+    let direct = frame.time_basis(snapshot, &on, Some("location"));
+    assert_eq!(direct.read, None, "Time includes nodes without points");
+    frame.lens = Lens::Map;
+    let path = frame.date_path().unwrap();
+    assert_eq!(path.date, on);
+    assert!(path.step.is_none());
+    let first = frame.time_basis(snapshot, &on, Some("location"));
+    assert_ne!(first, direct);
+    assert_ne!(first, frame.time_basis(snapshot, &on, Some("other")));
+    assert_eq!(frame.filter, before, "preparing Map never rewrites a range");
+    frame.set_date_path(path);
+    frame.set_time_property(&on);
+    assert_eq!(frame.filter, before);
+    frame.set_time_property(&TimeProperty {
+        property: "other".into(),
+        ..on.clone()
+    });
+    let filter = frame.filter.as_ref().unwrap();
+    assert!(filter.dates.is_none());
+    assert_eq!(filter.area, full_filter().area);
+    assert_eq!(filter.text, full_filter().text);
+    assert_eq!(filter.equals, full_filter().equals);
+    frame.set_label("Place");
+    assert_eq!(frame.date_path(), None);
+}
+
+#[test]
+fn a_related_date_keeps_the_place_and_requires_the_same_step_and_property() {
+    use crate::explore::path::PathStep;
+    let mut filter = full_filter();
+    filter.label = "Place".into();
+    let mut frame = frame_on(Lens::Map, filter);
+    let on = on_property();
+    let path = |forward| DatePath {
+        date: on.clone(),
+        step: Some(PathStep {
+            rel_type: "AT".into(),
+            forward,
+            to: "Event".into(),
+        }),
+    };
+    frame.set_date_path(path(false));
+    assert!(
+        frame.filter.as_ref().unwrap().dates.is_none(),
+        "a same-named direct date is different"
+    );
+    let chosen = (day(2024, 1, 1), day(2024, 4, 1));
+    let wrong_label = TimeProperty {
+        label: "Place".into(),
+        ..on.clone()
+    };
+    assert!(!frame.select_dates(&wrong_label, chosen));
+    assert!(frame.filter().unwrap().dates.is_none());
+    assert_eq!(path(false).caption("Place"), "Place <-AT- Event.on");
+    assert_eq!(path(true).caption("Place"), "Place -AT-> Event.on");
+    assert!(frame.select_dates(&on, chosen));
+    assert_eq!(frame.brush, Brush::Filtered);
+    assert!(frame.uses_date(&on));
+    assert!(!frame.uses_date(&TimeProperty {
+        label: "Place".into(),
+        ..on.clone()
+    }));
+    frame.set_time_property(&on);
+    assert_eq!(
+        frame
+            .filter
+            .as_ref()
+            .unwrap()
+            .dates
+            .as_ref()
+            .unwrap()
+            .step(),
+        path(false).step.as_ref()
+    );
+    frame.set_date_path(path(true));
+    assert!(frame.filter.as_ref().unwrap().dates.is_none());
+    assert!(frame.select_dates(&on, chosen));
+    frame.remove_dates();
+    assert_eq!(frame.date_path(), Some(path(true)));
+    let next = TimeProperty {
+        property: "at".into(),
+        ..on.clone()
+    };
+    frame.set_time_property(&next);
+    assert_eq!(frame.date_path().unwrap().date, next);
+    assert_eq!(frame.date_path().unwrap().step, path(true).step);
+    let filter = frame.filter.as_ref().unwrap();
+    assert_eq!(filter.label, "Place");
+    assert_eq!(filter.area, full_filter().area);
+    assert_eq!(filter.text, full_filter().text);
+    let choice = LensChoice::Time {
+        point: Some("location".into()),
+        property: next.clone(),
+        grain: TimeGrain::Day,
+        year: Some(2024),
+    };
+    let basis = frame.time_basis(SystemTime::UNIX_EPOCH, &next, Some("location"));
+    let expected = Ask::Days {
+        property: next,
+        year: 2024,
+    }
+    .statement(&basis);
+    assert_eq!(show_cypher_for(&frame, &choice), Some(expected));
+    frame.set_time_property(&TimeProperty {
+        kind: PropertyKind::YearInteger,
+        ..on
+    });
+    assert_eq!(frame.filter, Some(Filter::label("Event")));
+    assert_eq!(frame.date_path(), None);
+}
+
+#[test]
+fn an_inferred_property_rejects_a_stray_date_range() {
+    let mut frame = frame_on(Lens::Time, full_filter());
+    let inferred = TimeProperty {
+        kind: PropertyKind::YearInteger,
+        ..on_property()
+    };
+    assert!(frame.rejects_dates(&inferred));
+    frame.remove_dates();
+    assert!(!frame.rejects_dates(&inferred));
 }

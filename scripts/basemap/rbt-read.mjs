@@ -3,7 +3,7 @@
 // The manifest is written from what this reads back, not from the TopoJSON,
 // so it describes the shipped bytes. Not the app's reader, which is Rust in
 // the core (#357).
-import { COLUMN, MAGIC } from "./topo2rbt.mjs";
+import { COLUMN, KIND, MAGIC } from "./topo2rbt.mjs";
 
 class Cursor {
   constructor(bytes) {
@@ -86,29 +86,32 @@ export function read(bytes) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   for (let n = c.count(); n > 0; n--) strings.push(decoder.decode(c.take(c.count())));
   const arcCount = c.count();
-  let pointCount = 0;
+  // Keep the integer grid for intersection checks. Deltas run across arcs.
+  const lengths = [];
+  const xs = [];
+  const ys = [];
+  let x = 0;
+  let y = 0;
   for (let a = 0; a < arcCount; a++) {
     const n = c.count();
-    pointCount += n;
+    lengths.push(n);
     for (let k = 0; k < n; k++) {
-      c.u();
-      c.u();
+      x += c.i();
+      y += c.i();
+      xs.push(x);
+      ys.push(y);
     }
   }
   const str = (i) => {
     if (strings[i] === undefined) throw new Error("bad string index");
     return strings[i];
   };
-  const checkRef = (r) => {
-    const a = r >= 0 ? r : -r - 1;
-    if (a >= arcCount) throw new Error("arc reference out of range");
-  };
   const layers = [];
   for (let n = c.count(); n > 0; n--) {
     const start = c.pos;
     const name = str(c.u());
     const kind = c.byte();
-    if (kind > 2) throw new Error("bad layer kind");
+    if (kind > KIND.Polygon) throw new Error("bad layer kind");
     const columns = [];
     for (let k = c.count(); k > 0; k--) {
       const cname = str(c.u());
@@ -117,31 +120,42 @@ export function read(bytes) {
       columns.push({ name: cname, ty, values: [] });
     }
     const features = c.count();
-    let prev = 0;
-    const refs = () => {
-      for (let k = c.count(); k > 0; k--) {
-        prev += c.i();
-        checkRef(prev);
-      }
-    };
+    const ringsByArc = new Map();
+    const readPart = partDecoder(c, kind, arcCount, ringsByArc);
     for (let f = 0; f < features; f++) {
-      const parts = c.count();
-      for (let p = 0; p < parts; p++) {
-        if (kind === 0) {
-          c.u();
-          c.u();
-        } else if (kind === 1) {
-          refs();
-        } else {
-          for (let r = c.count(); r > 0; r--) refs();
-        }
-      }
+      for (let parts = c.count(); parts > 0; parts--) readPart();
     }
     for (const col of columns) {
       for (let f = 0; f < features; f++) col.values.push(value(col.ty, c.u(), strings));
     }
-    layers.push({ name, kind, features, columns, bytes: c.pos - start });
+    layers.push({ name, kind, features, columns, ringsByArc, bytes: c.pos - start });
   }
   if (c.pos !== bytes.length) throw new Error("trailing bytes");
-  return { version, grid, strings, arcCount, pointCount, layers };
+  return { version, grid, strings, arcCount, pointCount: xs.length, lengths, xs, ys, layers };
+}
+
+// Arc deltas continue across parts and features within one layer.
+function partDecoder(c, kind, arcCount, ringsByArc) {
+  if (kind === KIND.Point) return () => { c.u(); c.u(); };
+  let prev = 0;
+  function arc() {
+    prev += c.i();
+    const a = prev >= 0 ? prev : -prev - 1;
+    if (a >= arcCount) throw new Error("arc reference out of range");
+    return a;
+  }
+  if (kind === KIND.Line) return () => {
+    for (let k = c.count(); k > 0; k--) arc();
+  };
+  let ring = 0;
+  return () => {
+    for (let r = c.count(); r > 0; r--) {
+      for (let k = c.count(); k > 0; k--) {
+        const a = arc();
+        if (!ringsByArc.has(a)) ringsByArc.set(a, []);
+        ringsByArc.get(a).push(ring);
+      }
+      ring++;
+    }
+  };
 }

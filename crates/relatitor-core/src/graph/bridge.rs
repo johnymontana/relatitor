@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 7;
+pub const BRIDGE_VERSION: u32 = 8;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,9 @@ pub enum ToPage {
         nodes: Vec<GraphNode>,
         relationships: Vec<GraphRelationship>,
         selection: Selection,
+        layout: Layout,
+        /// The tab's settled layout, separate from user pins. Empty for a new graph.
+        positions: Vec<NodePosition>,
     },
     /// Add these elements, replacing any with the same id.
     Add {
@@ -403,9 +406,17 @@ pub enum FromPage {
     /// stopped for a moment, not for every step of it. `zoom` is NVL's scale and the
     /// pan is the point, in layout coordinates, at the centre of the view.
     Viewport {
+        /// The request id of the graph this report belongs to.
+        set_graph: u64,
         zoom: f64,
         pan_x: f64,
         pan_y: f64,
+    },
+    /// The page's settled layout for this setGraph request (issue #408).
+    /// Unlike NodesMoved, this never pins nodes.
+    LayoutPositions {
+        set_graph: u64,
+        positions: Vec<NodePosition>,
     },
     /// The answer to a command that has a request id. `detail` is what the page read
     /// back after it ran the command.
@@ -424,7 +435,7 @@ pub enum FromPage {
 
 impl FromPage {
     /// Every message name, in declaration order.
-    pub const KINDS: [&'static str; 17] = [
+    pub const KINDS: [&'static str; 18] = [
         "ready",
         "rendered",
         "nodeClick",
@@ -440,6 +451,7 @@ impl FromPage {
         "error",
         "resized",
         "viewport",
+        "layoutPositions",
         "ack",
         "resources",
     ];
@@ -462,6 +474,7 @@ impl FromPage {
             Self::Error { .. } => "error",
             Self::Resized { .. } => "resized",
             Self::Viewport { .. } => "viewport",
+            Self::LayoutPositions { .. } => "layoutPositions",
             Self::Ack { .. } => "ack",
             Self::Resources { .. } => "resources",
         }
@@ -545,6 +558,21 @@ pub mod samples {
         ]
     }
 
+    fn positions() -> Vec<NodePosition> {
+        vec![
+            NodePosition {
+                id: BIG_ID.into(),
+                x: 4.,
+                y: 5.25,
+            },
+            NodePosition {
+                id: "2".into(),
+                x: 12.5,
+                y: -3.,
+            },
+        ]
+    }
+
     fn relationships() -> Vec<GraphRelationship> {
         vec![GraphRelationship {
             id: "10".into(),
@@ -571,6 +599,8 @@ pub mod samples {
     pub fn to_page() -> Vec<Command> {
         let bodies = vec![
             ToPage::SetGraph {
+                layout: Layout::default(),
+                positions: positions(),
                 nodes: nodes(),
                 relationships: relationships(),
                 selection: selection(),
@@ -715,9 +745,14 @@ pub mod samples {
                 height: 480.,
             },
             FromPage::Viewport {
+                set_graph: 1,
                 zoom: 0.75,
                 pan_x: 12.25,
                 pan_y: -30.,
+            },
+            FromPage::LayoutPositions {
+                set_graph: 1,
+                positions: positions(),
             },
             FromPage::Ack {
                 cmd: "setSelection".into(),
@@ -1001,11 +1036,14 @@ mod tests {
             }
             .is_debug_only()
         );
-        let report: FromPage =
-            serde_json::from_str(r#"{"t":"viewport","zoom":0.5,"panX":10,"panY":-2.25}"#).unwrap();
+        let report: FromPage = serde_json::from_str(
+            r#"{"t":"viewport","setGraph":1,"zoom":0.5,"panX":10,"panY":-2.25}"#,
+        )
+        .unwrap();
         assert_eq!(
             report,
             FromPage::Viewport {
+                set_graph: 1,
                 zoom: 0.5,
                 pan_x: 10.,
                 pan_y: -2.25

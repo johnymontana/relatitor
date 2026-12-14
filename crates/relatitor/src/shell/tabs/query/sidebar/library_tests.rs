@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use relatitor_core::query::library::{CheckOutcome, export_json};
+use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
+use relatitor_core::query::library::{CheckOutcome, Transfer, export_json};
 use relatitor_core::query::{QueryOutput, RunKind};
 use relatitor_core::result::Value;
 use relatitor_core::session::{Params, Rejection, SessionError};
@@ -64,6 +64,12 @@ fn library(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<SavedQuery>
 
 fn library_loaded(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settle(shell, cx, "the library loaded", |s, _| s.library().loaded);
+}
+
+fn library_ready(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the Library edit completed", |s, _| {
+        s.library().ready()
+    });
 }
 
 fn notice(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
@@ -341,6 +347,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
+    library_ready(&shell, cx);
     // Again: the library has the name, so nothing changes, and it says why.
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
@@ -357,6 +364,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     // Moving One takes it out of the database's list.
     pick_from_menu(&shell, "saved-more-1", "saved-move-to-library-1", cx);
+    library_ready(&shell, cx);
     assert_eq!(saved_queries(&shell, id, cx).len(), 1);
     assert_eq!(library(&shell, cx).len(), 2);
     assert_eq!(library(&shell, cx)[1].name, "One");
@@ -383,6 +391,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
     click("library-delete-confirm", Modifiers::none(), cx);
     assert_eq!(library(&shell, cx).len(), 1);
 
+    library_ready(&shell, cx);
     // Rename with a description, through the name field.
     redraw(&shell, cx);
     pick_from_menu(&shell, "library-more-0", "library-rename-0", cx);
@@ -584,6 +593,7 @@ fn a_library_row_shows_its_statement_at_the_default_width(
 
     // The keyboard: More takes the focus with a click, Escape closes the
     // menu, the focus is back on More and Enter opens it again.
+    library_ready(&shell, cx);
     click("library-more-0", Modifiers::none(), cx);
     assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
     redraw(&shell, cx);
@@ -643,6 +653,62 @@ fn a_library_row_shows_its_statement_at_the_default_width_in_light(cx: &mut Test
     a_library_row_shows_its_statement_at_the_default_width(ThemeChoice::Light, cx);
 }
 
+/// Shift-F10 belongs to the focused row, even when another row is first
+/// in the list. The open menu and the editor keep their own keys (#406).
+fn check_shift_f10(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("row-menu");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    save_as(&shell, id, "RETURN 2", "Two", cx);
+
+    for (selector, row, item) in [
+        ("saved-row-1", RowMenu::Saved(1), "saved-copy-to-library-1"),
+        (
+            "library-row-0",
+            RowMenu::Library(0),
+            "library-copy-to-database-0",
+        ),
+    ] {
+        click(selector, Modifiers::none(), cx);
+        let before = cx.update(|window, cx| window.focused(cx).unwrap());
+        press("shift-f10", cx);
+        assert_eq!(open_menu(&shell, id, cx), Some(row));
+        assert!(bounds(item, cx).is_some());
+        let focus = shell.read_with(cx, |s, cx| {
+            let open = s.query.get(id).unwrap().sidebar.row_menu.as_ref().unwrap();
+            open.menu.focus_handle(cx)
+        });
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        press("shift-f10", cx);
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        press("escape", cx);
+        assert_eq!(open_menu(&shell, id, cx), None);
+        assert!(cx.update(|window, _| before.is_focused(window)));
+    }
+
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    press("shift-f10", cx);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+    assert_eq!(result(&shell, id, cx), ResultSlot::Empty);
+}
+
+#[gpui::test]
+fn shift_f10_opens_the_focused_rows_menu_in_dark(cx: &mut TestAppContext) {
+    check_shift_f10(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn shift_f10_opens_the_focused_rows_menu_in_light(cx: &mut TestAppContext) {
+    check_shift_f10(ThemeChoice::Light, cx);
+}
+
 /// A change to the library closes a library row's menu, and a pick on a row
 /// whose name changed does nothing (issue #385).
 #[gpui::test]
@@ -655,6 +721,7 @@ fn a_library_change_closes_a_row_menu(cx: &mut TestAppContext) {
     library_loaded(&shell, cx);
     save_as(&shell, id, PEOPLE, "People", cx);
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    library_ready(&shell, cx);
     click("library-more-0", Modifiers::none(), cx);
     assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
     let file = export_json(&[SavedQuery {
@@ -668,4 +735,132 @@ fn a_library_change_closes_a_row_menu(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.import_library_bytes(file.as_bytes(), cx));
     assert_eq!(library(&shell, cx).len(), 2);
     assert_eq!(open_menu(&shell, id, cx), None);
+}
+
+fn concurrent_move(choice: ThemeChoice, cx: &mut TestAppContext) {
+    use relatitor_core::query::library::{MAX_LIBRARY_QUERIES, TransferError};
+
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("race");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    let before = saved_queries(&shell, id, cx);
+    let key = shell.read_with(cx, |s, _| {
+        crate::shell::preferences::identity(s.workspace().get(id).unwrap())
+    });
+    settings.flush().unwrap();
+
+    // Another window fills the Library after this window loaded it.
+    let other = SettingsStore::at(folder.path());
+    let full: Vec<_> = (0..MAX_LIBRARY_QUERIES)
+        .map(|i| SavedQuery {
+            name: format!("Other {i}"),
+            ..before[0].clone()
+        })
+        .collect();
+    other.save_library(&full).wait().unwrap();
+    pick_from_menu(&shell, "saved-more-0", "saved-move-to-library-0", cx);
+    library_ready(&shell, cx);
+    redraw(&shell, cx);
+    assert_eq!(
+        notice(&shell, cx),
+        Some(TransferError::LibraryFull.to_string())
+    );
+    assert!(cx.debug_bounds("library-notice").is_some());
+    assert_eq!(library(&shell, cx), full);
+    assert_eq!(saved_queries(&shell, id, cx), before);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert!(settings.notice().is_none());
+    settings.flush().unwrap();
+    assert_eq!(other.load_database(&key).unwrap().saved_queries, before);
+
+    // Unrelated saves still work after the refusal.
+    save_as(&shell, id, "RETURN 2", "Two", cx);
+    settings.flush().unwrap();
+    assert_eq!(
+        SettingsStore::at(folder.path())
+            .load_database(&key)
+            .unwrap()
+            .saved_queries
+            .len(),
+        2
+    );
+}
+
+#[gpui::test]
+fn rejected_move_restores_source_dark(cx: &mut TestAppContext) {
+    concurrent_move(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn rejected_move_restores_source_light(cx: &mut TestAppContext) {
+    concurrent_move(ThemeChoice::Light, cx);
+}
+
+#[gpui::test]
+fn a_reopened_source_sees_the_committed_move(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("move-reopen");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let old = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, old, PEOPLE, "People", cx);
+    save_as(&shell, old, "RETURN 2", "Two", cx);
+    settings.flush().unwrap();
+
+    // Close in the same UI update so the receipt cannot have arrived.
+    shell.update(cx, |s, cx| {
+        s.copy_saved_to_library(old, "People", Transfer::Move, cx);
+        assert!(s.library().moving_from(s.workspace().get(old).unwrap()));
+        let db = s.workspace().get(old).unwrap();
+        assert_eq!(
+            super::saved_list(db).unwrap().len(),
+            2,
+            "source stays until delivery"
+        );
+        s.close_database(old, cx);
+    });
+    settle(&shell, cx, "close the source", |s, _| {
+        s.workspace().get(old).is_none()
+    });
+    let new = open_query(&shell, &path, cx);
+    assert_ne!(old, new);
+    library_ready(&shell, cx);
+    let saved = saved_queries(&shell, new, cx);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Two");
+    assert_eq!(library(&shell, cx)[0].name, "People");
+}
+
+#[gpui::test]
+fn a_move_receipt_preserves_a_new_query_draft(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("move-draft");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+
+    // Open and edit the draft in the same update as the move so the
+    // writer cannot have delivered its receipt to the sidebar yet.
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.copy_saved_to_library(id, "People", Transfer::Move, cx);
+            s.start_saving(id, window, cx);
+            let name = s.query.get(id).unwrap().sidebar.name_input.clone();
+            name.update(cx, |input, cx| input.set_text("My new draft", cx));
+        });
+    });
+    library_ready(&shell, cx);
+    assert!(saved_queries(&shell, id, cx).is_empty());
+    shell.read_with(cx, |s, cx| {
+        let sidebar = &s.query.get(id).unwrap().sidebar;
+        assert_eq!(sidebar.editing, Some(SavedEdit::New));
+        assert_eq!(sidebar.name_input.read(cx).text(), "My new draft");
+    });
 }

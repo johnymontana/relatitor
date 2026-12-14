@@ -7,10 +7,12 @@
 //! `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips the test
 //! with a message.
 
+mod params;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Pixels, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::query::{
     QueryFailure, QueryGuardrails, QueryOutput, QueryRequest, QueryResult, ResultSummary, RowLimit,
     RunKind, row_limit_label,
@@ -241,6 +243,13 @@ pub(super) fn focus_editor(shell: &Entity<Shell>, id: DatabaseId, cx: &mut Visua
     cx.run_until_parked();
 }
 
+/// Where the element with debug selector `selector` was drawn, if it was.
+pub(super) fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    // The test context takes a selector that lives for the whole test run.
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    cx.debug_bounds(selector)
+}
+
 pub(super) fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
@@ -282,55 +291,6 @@ fn showing_query_makes_its_tab_with_the_toolbar_and_pills(cx: &mut TestAppContex
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, _| s.query.get(id).is_none()));
-}
-
-#[gpui::test]
-fn a_missing_parameter_is_reported_and_nothing_runs(cx: &mut TestAppContext) {
-    let Some((_dir, path)) = basic_copy() else {
-        return;
-    };
-    let (shell, cx) = open_shell(cx);
-    let id = open_query(&shell, &path, cx);
-    set_statement(&shell, id, "RETURN $x AS x", cx);
-    run(&shell, id, RunKind::Run, cx);
-    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
-    let text = notice_text(&shell, id, cx);
-    assert!(text.contains("$x"), "{text}");
-    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().params.is_open()));
-    redraw(&shell, cx);
-    assert!(drawn("query-notice", cx));
-    assert!(drawn("query-params-panel", cx));
-
-    // Explain checks too.
-    run(&shell, id, RunKind::Explain, cx);
-    assert_eq!(runner_state(&shell, id, cx), RunState::Idle);
-
-    // With a value in the row the editor made, it runs.
-    shell.update(cx, |s, cx| {
-        let tab = s.query.get_mut(id).unwrap();
-        assert_eq!(tab.params.rows().len(), 1);
-        tab.params.set_kind(0, query::ParamKind::Integer, cx);
-        tab.params.set_rows(
-            &[query::ParamRow {
-                name: "x".into(),
-                kind: query::ParamKind::Integer,
-                text: "7".into(),
-            }],
-            cx,
-        );
-    });
-    run(&shell, id, RunKind::Run, cx);
-    assert!(matches!(
-        settle_runner(&shell, id, cx),
-        RunState::Finished { .. }
-    ));
-    let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
-        panic!("a result");
-    };
-    assert_eq!(result.output.rows().unwrap().rows, [[Value::Integer(7)]]);
-    assert_eq!(result.request.params["x"], Value::Integer(7));
-    assert_eq!(notice(&shell, id, cx), None);
 }
 
 #[gpui::test]
@@ -489,7 +449,7 @@ fn safe_mode_changes_only_when_idle_and_says_the_snapshot_was_refreshed(cx: &mut
         result.request.options.timeout,
         Some(Duration::from_secs(30))
     );
-    assert!(!result.request.options.safe_mode);
+    assert_eq!(result.request.options.safe_mode, None);
     let rows = result.output.rows().unwrap();
     assert_eq!(rows.rows.len(), 10);
     assert!(rows.truncated);
@@ -732,37 +692,12 @@ fn choosing_all_rows_sets_the_pill_and_runs_without_a_limit(cx: &mut TestAppCont
     assert!(!drawn("table-truncation-note", cx), "the table is not cut");
 }
 
-#[gpui::test]
-fn the_params_rows_follow_the_statement(cx: &mut TestAppContext) {
-    let Some((_dir, path)) = basic_copy() else {
-        return;
-    };
-    let (shell, cx) = open_shell(cx);
-    let id = open_query(&shell, &path, cx);
-    let names = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| {
-            s.query
-                .get(id)
-                .unwrap()
-                .params
-                .to_rows(cx)
-                .into_iter()
-                .map(|row| row.name)
-                .collect::<Vec<_>>()
-        })
-    };
-    set_statement(&shell, id, "RETURN $a, $b", cx);
-    assert_eq!(names(&shell, cx), ["a", "b"]);
-    set_statement(&shell, id, "RETURN $b // $c is a comment", cx);
-    assert_eq!(names(&shell, cx), ["b"]);
-}
-
 pub(super) fn request(kind: RunKind) -> QueryRequest {
     QueryRequest {
         statement: "MATCH (n) RETURN n".into(),
         params: Params::new(),
         kind,
-        options: QueryGuardrails::default().run_options(true),
+        options: QueryGuardrails::default().run_options(),
     }
 }
 

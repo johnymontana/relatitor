@@ -532,6 +532,15 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
                 .child(forms)
                 .child(formats),
         )
+        .when(panel.format == Some(SnapshotFormat::Markdown), |this| {
+            this.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "backup-markdown-note".into())
+                    .text_color(theme.muted)
+                    .child("Markdown writes one file per node, so copying a large database can take a long time."),
+            )
+        })
         .child(command_row)
         .child(div().flex().items_center().gap(px(12.)).child(back_up))
         .children(status)

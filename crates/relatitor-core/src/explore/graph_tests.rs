@@ -77,11 +77,7 @@ fn relationships_among_take_the_ids_as_a_parameter() {
     assert!(RELS_AMONG.ends_with("LIMIT $limit"));
     let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
     let nodes = session
-        .run(
-            "RETURN 1 AS x",
-            Params::new(),
-            RunOptions::background(session.safe_mode()),
-        )
+        .run("RETURN 1 AS x", Params::new(), RunOptions::background())
         .wait()
         .unwrap();
     // No node cell, no id.
@@ -140,7 +136,7 @@ fn node_ids(rows: &ResultSet) -> Vec<i64> {
 fn a_sample_holds_its_nodes_and_only_the_relationships_among_them() {
     let dir = tempfile::tempdir().unwrap();
     let session = chain_store(dir.path());
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     // The whole label: 30 nodes and the 29 NEXT among them; no TO, whose
     // other end is not in the sample.
     let sample = sample_graph(
@@ -187,7 +183,7 @@ fn a_sample_holds_its_nodes_and_only_the_relationships_among_them() {
 fn pages_do_not_overlap_and_the_total_is_right() {
     let dir = tempfile::tempdir().unwrap();
     let session = chain_store(dir.path());
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let filter = Filter::label("Thing");
     // Pages of 12 through the compiler's Page output, as the lens pages.
     let page = |skip: usize| {
@@ -237,7 +233,7 @@ fn a_filter_narrows_the_count_too() {
     let rows = table_page(
         &session,
         table_query(&filter, 0).unwrap(),
-        RunOptions::background(session.safe_mode()),
+        RunOptions::background(),
     )
     .wait()
     .unwrap();
@@ -268,7 +264,7 @@ fn a_page_shows_as_a_node_and_a_typed_column_per_property() {
     let page = table_page(
         &session,
         table_query(&Filter::label("P"), 0).unwrap(),
-        RunOptions::background(session.safe_mode()),
+        RunOptions::background(),
     )
     .wait()
     .unwrap();
@@ -305,7 +301,7 @@ fn sample_and_log(
     session: &Session,
     query: LensQuery,
 ) -> (GraphSample, Vec<crate::explore::Statement>) {
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     session
         .submit(move |engine, cancel| {
             let mut runner = crate::explore::Runner::new(engine, &options, cancel);
@@ -324,7 +320,7 @@ fn thing_id(session: &Session, i: i64) -> i64 {
         .run(
             "MATCH (n:Thing) WHERE n.i = $i RETURN n LIMIT 1",
             params,
-            RunOptions::background(session.safe_mode()),
+            RunOptions::background(),
         )
         .wait()
         .unwrap();
@@ -422,13 +418,9 @@ fn a_node_outside_the_sample_is_read_by_its_id_and_added() {
     assert_eq!(log.iter().filter(|s| s.text == NODE_BY_ID).count(), 1);
 
     // The job sample_graph runs reads the same.
-    let sample = sample_graph(
-        &session,
-        small(Some(outside)),
-        RunOptions::background(session.safe_mode()),
-    )
-    .wait()
-    .unwrap();
+    let sample = sample_graph(&session, small(Some(outside)), RunOptions::background())
+        .wait()
+        .unwrap();
     assert!(sample.added);
     assert_eq!(sample.nodes.query_kind, QueryKind::Read);
 }

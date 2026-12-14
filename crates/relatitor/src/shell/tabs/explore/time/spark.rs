@@ -3,9 +3,8 @@
 //! the lens's right panel, as the brief draws one article's rank across its
 //! snapshots.
 //!
-//! - The series comes from the core ([`spark_series`]): the first
-//!   relationship type, in the catalog's order, with a real date and a
-//!   number (provisional; a picker is later).
+//! - The picker offers each relationship type's real dates paired with
+//!   its numbers ([`spark_series`], issue #457). The first is the default.
 //! - For the database's selected node (the first selected element, when it
 //!   is a node) the core's [`spark_statement`] is read on the lens's own
 //!   [`QueryRunner`], with the session's safe mode and the default timeout
@@ -28,15 +27,18 @@ use relatitor_core::explore::time::{
 };
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{Date, ResultSet};
+use relatitor_core::session::RunOptions;
 use relatitor_core::shell::{DatabaseId, OpenState, Selected};
 
-use super::super::state::profile_run_options;
 use super::profile_of;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::typography::{BODY, MONO, SMALL};
+use crate::ui::list_row::ListRow;
+use crate::ui::pill::Pill;
+use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::progress::InlineProgress;
 use crate::ui::section_caption::SectionCaption;
 
@@ -56,6 +58,8 @@ type SparkResult = Result<Vec<(Date, f64)>, String>;
 
 /// The sparkline's runner and what it read.
 pub(crate) struct Spark {
+    choice: Option<SparkSeries>,
+    picker_open: bool,
     runner: Entity<QueryRunner<ResultSet>>,
     running: Option<SparkKey>,
     read: Option<(SparkKey, SparkResult)>,
@@ -74,6 +78,8 @@ impl Spark {
             }),
         ];
         Self {
+            choice: None,
+            picker_open: false,
             runner,
             running: None,
             read: None,
@@ -96,15 +102,11 @@ impl Spark {
     }
 }
 
-/// The series the lens draws for `id`: the first the core finds, once the
-/// catalog and the type profile are read.
-pub(crate) fn series_of(shell: &Shell, id: DatabaseId) -> Option<SparkSeries> {
-    let db = shell.route().workspace().get(id)?;
-    let CatalogState::Loaded(catalog) = db.catalog() else {
-        return None;
-    };
-    let profile = profile_of(shell, id)?;
-    spark_series(&profile, catalog).into_iter().next()
+/// The choices for the picker, the series shown and the read it needs.
+pub(super) struct Wanted {
+    choices: Vec<SparkSeries>,
+    pub series: SparkSeries,
+    pub key: Option<SparkKey>,
 }
 
 /// The node selected in `id`, as Relate's integer id.
@@ -117,22 +119,36 @@ fn selected_node(shell: &Shell, id: DatabaseId) -> Option<i64> {
 
 /// What the sparkline needs now: the series, and the key once a node is
 /// selected.
-pub(crate) fn wanted(shell: &Shell, id: DatabaseId) -> Option<(SparkSeries, Option<SparkKey>)> {
-    let series = series_of(shell, id)?;
+pub(super) fn wanted(shell: &Shell, id: DatabaseId) -> Option<Wanted> {
     let db = shell.route().workspace().get(id)?;
+    let CatalogState::Loaded(catalog) = db.catalog() else {
+        return None;
+    };
+    let profile = profile_of(shell, id)?;
+    let choices = spark_series(&profile, catalog);
+    // A catalog refresh can reorder the choices or remove the selected series.
+    let choice = &shell.time_lens(id)?.spark.choice;
+    let series = choice
+        .as_ref()
+        .filter(|s| choices.contains(s))
+        .unwrap_or(choices.first()?)
+        .clone();
     let snapshot = db.session()?.snapshot_time();
     let key = selected_node(shell, id).map(|node| SparkKey {
         node,
         series: series.clone(),
         snapshot,
     });
-    Some((series, key))
+    Some(Wanted {
+        choices,
+        series,
+        key,
+    })
 }
 
-/// Before the next frame: reads the sparkline of the selected node when it
-/// has not been read for it. A read still running for another node is
-/// stopped first.
-pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+/// Read the chosen series, stopping a read still running for another
+/// node, series or snapshot first.
+fn ensure(shell: &mut Shell, id: DatabaseId, key: SparkKey, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
     let Some(db) = shell.route().workspace().get(id) else {
         return;
@@ -140,10 +156,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     if db.state() != &OpenState::Open {
         return;
     }
-    let Some((_, Some(key))) = wanted(shell, id) else {
-        return;
-    };
-    let Some(spark) = shell.explore.get(id).map(|tab| &tab.time.spark) else {
+    let Some(spark) = shell.time_lens(id).map(|lens| &lens.spark) else {
         return;
     };
     if spark.points_for(&key).is_some() || spark.running.as_ref() == Some(&key) {
@@ -154,15 +167,10 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         runner.update(cx, |r, cx| r.stop(cx));
         return;
     }
-    let Some(session) = shell
-        .route()
-        .workspace()
-        .get(id)
-        .and_then(|db| db.session())
-    else {
+    let Some(session) = db.session() else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = RunOptions::for_profile(&defaults);
     let (statement, params) = spark_statement(key.node, &key.series);
     let started = runner.update(cx, |r, cx| {
         run_statement(r, session, statement, params, options, cx)
@@ -210,9 +218,33 @@ pub fn spark_colours(theme: &Theme) -> (Rgba, Rgba) {
 
 /// The sparkline section of the right panel; nothing when no relationship
 /// type has a date and a number.
-pub(super) fn spark_section(shell: &Shell, id: DatabaseId, theme: &Theme) -> Option<AnyElement> {
-    let (series, key) = wanted(shell, id)?;
-    let spark = &shell.explore.get(id)?.time.spark;
+pub(super) fn spark_section(
+    shell: &Shell,
+    id: DatabaseId,
+    theme: &Theme,
+    window: &Window,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let Wanted {
+        choices,
+        series,
+        key,
+    } = wanted(shell, id)?;
+    if let Some(key) = key.clone() {
+        cx.defer_in(window, move |shell, _, cx| ensure(shell, id, key, cx));
+    }
+    let spark = &shell.time_lens(id)?.spark;
+    let mut heading = SectionCaption::new("Over time");
+    if choices.len() > 1 {
+        heading = heading.end(series_picker(
+            id,
+            spark.picker_open,
+            choices,
+            &series,
+            theme,
+            cx,
+        ));
+    }
     let muted = |words: String| {
         SMALL
             .apply(div())
@@ -278,7 +310,7 @@ pub(super) fn spark_section(shell: &Shell, id: DatabaseId, theme: &Theme) -> Opt
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(SectionCaption::new("Over time"))
+            .child(heading)
             .child(
                 BODY.apply(div())
                     .text_color(theme.text)
@@ -287,6 +319,67 @@ pub(super) fn spark_section(shell: &Shell, id: DatabaseId, theme: &Theme) -> Opt
             .child(body)
             .into_any_element(),
     )
+}
+
+fn series_picker(
+    id: DatabaseId,
+    open: bool,
+    choices: Vec<SparkSeries>,
+    selected: &SparkSeries,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Popover {
+    let mut panel = popover_panel(theme)
+        .id("explore-time-series-list")
+        .w(px(360.))
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .gap(px(4.));
+    if open {
+        panel = panel.children(choices.into_iter().enumerate().map(|(at, series)| {
+            div()
+                .flex_none()
+                .debug_selector(move || format!("explore-time-series-{at}"))
+                .child(
+                    ListRow::new(("explore-time-series", at), spark_caption(&series))
+                        .selected(&series == selected)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(lens) = shell.time_lens_mut(id) {
+                                lens.spark.choice = Some(series.clone());
+                                lens.spark.picker_open = false;
+                                cx.notify();
+                            }
+                        })),
+                )
+        }));
+    }
+    let entity = cx.entity().downgrade();
+    Popover::new("explore-time-series", open)
+        .trigger(
+            div()
+                .debug_selector(|| "explore-time-series-picker".into())
+                .child(
+                    Pill::new("explore-time-series-pill", "Choose series")
+                        .icon(Icon::ChevronDown)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(lens) = shell.time_lens_mut(id) {
+                                lens.spark.picker_open = true;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+        .content(panel)
+        .on_dismiss(move |_, cx| {
+            entity
+                .update(cx, |shell, cx| {
+                    if let Some(lens) = shell.time_lens_mut(id) {
+                        lens.spark.picker_open = false;
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
 }
 
 /// Paints the rules at the lowest and highest value, the line through the

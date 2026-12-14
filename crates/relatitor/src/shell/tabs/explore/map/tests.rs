@@ -5,6 +5,9 @@
 //! a temporary folder. A missing fixture skips with a message unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod brush;
+mod query;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,8 +20,9 @@ use relatitor_core::shell::{
 
 use super::bar::{basemap_words, count_words};
 use super::side_panel::in_view_words;
-use super::{Loaded, PLACES_LAYER, dots};
+use super::{PLACES_LAYER, Presentation, dots};
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::tabs::query::views::table::TableSelection;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -146,7 +150,7 @@ fn open_map(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> D
         s.explore_profile_settled(id)
     });
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
-    settle(shell, cx, "the places", |s, cx| s.map_settled(id, cx));
+    settle(shell, cx, "the places", |s, _| s.map_settled(id));
     // One more frame draws the dots.
     settle(shell, cx, "the dots", |s, cx| {
         s.map_view(id)
@@ -195,8 +199,8 @@ fn the_words_of_the_bar_and_panel() {
         basemap_words(6., true),
         "Zoom 6.0 · Shading later · Lines on"
     );
-    assert_eq!(in_view_words(1), "1 place in view");
-    assert_eq!(in_view_words(1_200), "1,200 places in view");
+    assert_eq!(in_view_words(1, false), "1 place in view");
+    assert_eq!(in_view_words(1_200, false), "1,200 places in view");
     let place = |id: &str, weight: f64, in_filter: bool| Place {
         id: id.into(),
         caption: id.into(),
@@ -214,12 +218,21 @@ fn the_words_of_the_bar_and_panel() {
         )
         .unwrap(),
     };
-    assert_eq!(count_words(&points(11, 11)), "11 places");
-    assert_eq!(count_words(&points(1, 1)), "1 place");
+    assert_eq!(count_words(&points(11, 11), false), "11 places");
+    assert_eq!(count_words(&points(1, 1), false), "1 place");
     assert_eq!(
-        count_words(&points(5, 11)),
+        count_words(&points(5, 11), false),
         "5 of 11 places, the heaviest first"
     );
+    let mut capped = points(5, 11);
+    for place in &mut capped.places {
+        place.in_filter = false;
+    }
+    assert_eq!(
+        count_words(&capped, true),
+        "The map draws 5 of 11 places, the heaviest first · 0 in the area"
+    );
+    assert_eq!(in_view_words(0, true), "0 places in the area and in view");
     // Dots: sized by weight, faded outside the filter, the selected marked.
     let drawn = dots(
         &[
@@ -257,8 +270,8 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| s
             .explore_frame(id)
             .unwrap()
-            .filter
-            .clone()
+            .filter()
+            .cloned()
             .map(|f| f.label)),
         Some("Place".into())
     );
@@ -310,6 +323,29 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(drawn("explore-map-tooltip", cx));
+
+    // The map orders places by weight and the table by id (#416).
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle(&shell, cx, "the Place page", |s, cx| {
+        s.explore_lens_settled(id, cx)
+    });
+    let highlighted = shell.read_with(cx, |s, cx| {
+        let table = s
+            .explore
+            .get(id)
+            .and_then(|tab| tab.table.table())
+            .expect("the Place table")
+            .read(cx);
+        let TableSelection::Rows { rows, .. } = table.selection() else {
+            panic!("the clicked place should have a highlighted row");
+        };
+        assert_eq!(rows.len(), 1);
+        table
+            .node_id_at(*rows.first().unwrap())
+            .expect("a Place node")
+    });
+    assert_eq!(highlighted, found[2].id);
+    assert_eq!(selection(&shell, id, cx), Some(Selected::Node(highlighted)));
 }
 
 /// The `lens` fixture: Gridtown's Cartesian point is named as not on the map;
@@ -323,18 +359,18 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     let id = open_map(&shell, &path, cx);
     assert_eq!(places(&shell, id, cx).len(), 11);
     assert!(drawn("explore-map-not-mappable", cx));
-    match shell.read_with(cx, |s, _| s.map_loaded(id)) {
-        Some(Loaded::Points(points)) => {
-            assert_eq!(points.not_mappable, 1);
-            assert_eq!(points.mappable_total, 11);
+    match shell.read_with(cx, |s, _| s.map_presentation(id)) {
+        Some(Presentation::Ready(read)) => {
+            assert_eq!(read.points.not_mappable, 1);
+            assert_eq!(read.points.mappable_total, 11);
         }
         other => panic!("{other:?}"),
     }
     shell
         .update(cx, |s, cx| s.set_explore_text(id, "name", "lisbon", cx))
         .expect("a label is chosen");
-    settle(&shell, cx, "the filtered places", |s, cx| {
-        s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| !p.in_filter).count() == 10
+    settle(&shell, cx, "the filtered places", |s, _| {
+        s.map_settled(id) && s.map_places(id).iter().filter(|p| !p.in_filter).count() == 10
     });
     settle(&shell, cx, "the faded dots", |s, cx| {
         s.map_view(id).is_some_and(|map| {
@@ -391,7 +427,7 @@ fn frame_area(
 ) -> Option<relatitor_core::explore::filter::AreaFilter> {
     shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .and_then(|f| f.area.clone())
     })
 }
@@ -420,6 +456,37 @@ fn filter_param(
     )
     .ok()
     .and_then(|c| c.params.get(name).cloned())
+}
+
+/// Zoom in on one match. The bar still counts all eight dots and every
+/// match in the search area, while the panel counts just the visible match.
+fn check_area_counts(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    centre: relatitor_core::basemap::projection::LonLat,
+    matches: usize,
+    cx: &mut VisualTestContext,
+) {
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+    map.update(cx, |m, cx| m.set_view(centre, 5., cx));
+    cx.run_until_parked();
+    for selector in [
+        "explore-map-count",
+        "explore-map-in-area",
+        "explore-map-in-view",
+    ] {
+        assert!(drawn(selector, cx), "{selector}");
+    }
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.map_summary(id)).unwrap(),
+        format!("Place.location: The map draws 8 places · {matches} in the area")
+    );
+    let view = map.read_with(cx, |m, _| m.viewport().visible_box());
+    let visible = relatitor_core::explore::map::count_in(&places(shell, id, cx), &view);
+    assert_eq!(
+        in_view_words(visible, true),
+        "1 place in the area and in view"
+    );
 }
 
 /// Issue #50: a box dragged with the Box tool becomes the shared filter's
@@ -468,8 +535,8 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     for (got, want) in [(west, -30.), (south, 30.), (east, 40.), (north, 70.)] {
         assert!((got - want).abs() < 1., "{got} is not near {want}");
     }
-    settle(&shell, cx, "the places in the box", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the box", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon", "Reykjavik"]);
     settle(&shell, cx, "the faded dots", |s, cx| {
@@ -543,17 +610,19 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     for (got, want) in [(west, -30.), (south, -10.), (east, 80.), (north, 70.)] {
         assert!((got - want).abs() < 1., "{got} is not near {want}");
     }
-    settle(&shell, cx, "the places in the larger box", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the larger box", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(
         in_filter_names(&shell, id, cx),
         ["Lisbon", "Mumbai", "Nairobi", "Reykjavik"]
     );
 
+    check_area_counts(&shell, id, LonLat::new(-9.14, 38.72), 4, cx);
+
     // The area is the shared filter's: the Graph lens's query carries it.
     let filter = shell
-        .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone())
+        .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned())
         .unwrap();
     let graph = relatitor_core::explore::graph::graph_query(&filter).unwrap();
     assert!(graph.rows.statement.contains("point.withinBBox"));
@@ -563,36 +632,7 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     );
 
     // The statement shown runs unchanged in the Query tab, with the same count.
-    let statement = match shell.read_with(cx, |s, _| s.map_loaded(id)) {
-        Some(Loaded::Points(points)) => points.statement,
-        other => panic!("{other:?}"),
-    };
-    shell.update(cx, |s, cx| {
-        s.open_in_query(
-            id,
-            statement.statement.clone(),
-            statement.params.clone(),
-            cx,
-        );
-        s.run_query(id, relatitor_core::query::RunKind::Run, cx);
-    });
-    settle(&shell, cx, "the Query run", |s, _| {
-        !matches!(
-            s.workspace().get(id).unwrap().result(),
-            relatitor_core::shell::ResultSlot::Empty
-        )
-    });
-    let rows = shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
-        relatitor_core::shell::ResultSlot::Ready(ready) => {
-            assert_eq!(ready.request.statement, statement.statement);
-            match &ready.output {
-                relatitor_core::query::QueryOutput::Rows(rows) => rows.rows.len(),
-                other => panic!("{other:?}"),
-            }
-        }
-        other => panic!("{other:?}"),
-    });
-    assert_eq!(rows, 4);
+    query::check_places_query(&shell, id, 4, cx);
 
     // Clear area removes it from the filter, and the map stops drawing it.
     shell.update(cx, |s, cx| {
@@ -601,7 +641,7 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     });
     assert_eq!(frame_area(&shell, id, cx), None);
     settle(&shell, cx, "the map without an area", |s, cx| {
-        s.map_view(id).is_some_and(|m| m.read(cx).area().is_none()) && s.map_area_settled(id, cx)
+        s.map_view(id).is_some_and(|m| m.read(cx).area().is_none()) && s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx).len(), 8);
 }
@@ -635,8 +675,8 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
         (metres - want).abs() < want * 0.05,
         "{metres} is not near {want}"
     );
-    settle(&shell, cx, "the places in the circle", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the circle", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
 
@@ -646,8 +686,8 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
             s.map_area_changed(id, Shape::Box(GeoBox::new(130., -40., -70., 50.)), cx)
         })
         .expect("the box is set");
-    settle(&shell, cx, "the places across the antimeridian", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places across the antimeridian", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(
         in_filter_names(&shell, id, cx),
@@ -655,6 +695,7 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
     );
     let words = shell.read_with(cx, |s, _| s.map_area_summary(id)).unwrap();
     assert!(words.starts_with("3 places, "), "{words}");
+    check_area_counts(&shell, id, LonLat::new(139.65, 35.68), 3, cx);
 
     // The actions, as the palette sends them: Draw box sets the tool, Clear
     // area removes the area.
@@ -683,6 +724,7 @@ fn open_lines(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) ->
 fn pick_lines(shell: &Entity<Shell>, id: DatabaseId, words: &str, cx: &mut VisualTestContext) {
     let paths = shell
         .read_with(cx, |s, _| s.map_line_paths(id))
+        .expect("the schema read finished")
         .expect("the paths are read");
     let at = paths
         .iter()
@@ -735,6 +777,7 @@ fn lens_road_lines_join_the_cities_and_bend_one_way(cx: &mut TestAppContext) {
     // Record -ABOUT-> City, in either direction; never Member or Hub.
     let offered = shell
         .read_with(cx, |s, _| s.map_line_paths(id))
+        .expect("the schema read finished")
         .expect("the paths are read");
     assert_eq!(offered[0].words(), "City -ROAD-> City");
     assert!(offered.len() <= relatitor_core::explore::lines::MAX_CANDIDATES);

@@ -544,6 +544,16 @@ fn a_safe_mode_reopen_reloads_the_overview(cx: &mut TestAppContext) {
         "the runner restarted"
     );
     settle(&shell, cx, "the reload", checked);
+    assert!(
+        shell.read_with(cx, |s, _| !s
+            .workspace()
+            .get(id)
+            .unwrap()
+            .session()
+            .unwrap()
+            .safe_mode()),
+        "the Overview reads must preserve the session's new safe mode"
+    );
     assert_eq!(
         finding_kinds(&shell, id, cx),
         [
@@ -714,33 +724,6 @@ fn catalog_lines_name_what_they_cover() {
     assert_eq!(kind_heading(&IndexKind::Range), "Range");
     assert_eq!(kind_heading(&IndexKind::Fulltext), "Fulltext");
     assert_eq!(kind_heading(&IndexKind::Other("HNSW".into())), "HNSW");
-}
-
-#[test]
-fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
-    let session = relatitor_core::session::Session::open_snapshot(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-    )
-    .unwrap();
-    // What the Overview's loads run with (`overview::state`).
-    let options = RunOptions::background(session.safe_mode());
-    assert!(options.safe_mode, "a snapshot opens with safe mode on");
-    assert_eq!(options.row_limit, None);
-    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
-
-    // A session open with safe mode off (the Query tab's pill) is loaded with
-    // it off, so the Overview never reopens the store.
-    let off = relatitor_core::session::Session::open(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-        relatitor_core::session::OpenConfig::new(relatitor_core::session::SessionKind::Snapshot)
-            .with_safe_mode(false),
-    )
-    .unwrap();
-    let options = RunOptions::background(off.safe_mode());
-    assert!(!options.safe_mode, "the session's own safe mode");
-    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 }
 
 #[test]

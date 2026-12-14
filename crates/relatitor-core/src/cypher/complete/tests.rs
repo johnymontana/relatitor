@@ -2,11 +2,11 @@
 //! function and procedure lists.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use super::*;
 use crate::engine::RelateEngine;
-use crate::session::{DEFAULT_TIMEOUT, Location, Namespace};
+use crate::engine::recording::assert_background_reads;
+use crate::session::Location;
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
@@ -316,23 +316,9 @@ fn a_catalog_becomes_a_source() {
 
 #[test]
 fn routine_loads_keep_the_timeout_and_safe_mode() {
-    let options = RunOptions {
-        timeout: None,
-        row_limit: Some(10),
-        safe_mode: true,
-        namespace: Namespace::System,
-    }
-    .as_background();
-    assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
-    assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
-    assert_eq!(options.namespace, Namespace::Data);
-    let kept = RunOptions {
-        timeout: Some(Duration::from_secs(5)),
-        ..RunOptions::default()
-    }
-    .as_background();
-    assert_eq!(kept.timeout, Some(Duration::from_secs(5)));
+    assert_background_reads(&[SHOW_FUNCTIONS, SHOW_PROCEDURES], |session, options| {
+        load_routines(session, options).wait().unwrap();
+    });
 }
 
 /// Relate 1.6.0 lists its functions and procedures with these columns
@@ -341,7 +327,7 @@ fn routine_loads_keep_the_timeout_and_safe_mode() {
 fn the_engine_lists_its_functions_and_procedures() {
     let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
     let options = RunOptions {
-        safe_mode: true,
+        safe_mode: Some(true),
         ..RunOptions::default()
     };
     let routines = load_routines(&session, options).wait().unwrap();

@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::bridge::ToPage;
+use super::bridge::{Layout, ToPage};
 use crate::result::{self, Value};
 use crate::settings::LabelColours;
 
@@ -307,7 +307,15 @@ impl GraphModel {
     /// The whole graph and its selection, for a page that has just loaded or
     /// reloaded.
     pub fn snapshot(&self) -> ToPage {
+        self.snapshot_with_layout(Layout::default(), Vec::new())
+    }
+
+    /// A tab's graph with its layout choice and any settled coordinates. These
+    /// positions leave the graph's pins untouched.
+    pub fn snapshot_with_layout(&self, layout: Layout, positions: Vec<NodePosition>) -> ToPage {
         ToPage::SetGraph {
+            layout,
+            positions,
             nodes: self.nodes.clone(),
             relationships: self.relationships.clone(),
             selection: self.selection.clone(),
@@ -719,10 +727,13 @@ mod tests {
             nodes,
             relationships,
             selection,
+            positions,
+            ..
         } = model.snapshot()
         else {
             panic!("a snapshot is a setGraph command");
         };
+        assert!(positions.is_empty());
         assert_eq!(nodes, model.nodes());
         assert_eq!(relationships, model.relationships());
         assert_eq!(selection, Selection::of_nodes(["a"]));

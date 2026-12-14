@@ -37,7 +37,7 @@ use super::saved::{MAX_SAVED_NAME, SavedNameError, check_name, find};
 use crate::cypher::{TokenKind, tokenize};
 use crate::result::{Category, Notification, Value};
 use crate::session::{Params, Rejection, RunOptions, SessionError};
-use crate::settings::{SavedParameter, SavedQuery};
+use crate::settings::{LibraryConflict, LibraryMove, SavedParameter, SavedQuery};
 
 #[cfg(test)]
 mod tests;
@@ -107,24 +107,39 @@ impl fmt::Display for TransferError {
                  first.",
             ),
             Self::BadName(err) => err.fmt(f),
-            Self::LibraryFull => write!(
-                f,
-                "The library holds at most {MAX_LIBRARY_QUERIES} queries. Delete one first."
-            ),
+            Self::LibraryFull => LibraryConflict::Capacity.fmt(f),
         }
     }
 }
 
 impl std::error::Error for TransferError {}
 
-/// Copies the query named `name` (case ignored) from `from` to the end of
-/// `to`, and returns its position there.
-fn copy_between(
+/// The inserted name for the sidebar and the exact rows for the writer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferRows {
+    pub name: String,
+    pub movement: Option<LibraryMove>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    Copy,
+    Move,
+}
+
+struct Inserted {
+    source: usize,
+    added: usize,
+}
+
+/// Validate both lists and append the destination. The caller can now
+/// apply the source removal in memory or pair it with a settings write.
+fn transfer_between(
     from: &[SavedQuery],
     to: &mut Vec<SavedQuery>,
     name: &str,
     destination: Destination,
-) -> Result<usize, TransferError> {
+) -> Result<Inserted, TransferError> {
     let index = find(from, name).ok_or(TransferError::NotFound)?;
     if destination == Destination::Library && to.len() >= MAX_LIBRARY_QUERIES {
         return Err(TransferError::LibraryFull);
@@ -135,7 +150,10 @@ fn copy_between(
         other => TransferError::BadName(other),
     })?;
     to.push(query);
-    Ok(to.len() - 1)
+    Ok(Inserted {
+        source: index,
+        added: to.len() - 1,
+    })
 }
 
 /// Moves the query named `name` from `from` to the end of `to`: copied, then
@@ -146,11 +164,27 @@ fn move_between(
     name: &str,
     destination: Destination,
 ) -> Result<usize, TransferError> {
-    let at = copy_between(from, to, name, destination)?;
-    if let Some(index) = find(from, name) {
-        from.remove(index);
-    }
-    Ok(at)
+    let rows = transfer_between(from, to, name, destination)?;
+    from.remove(rows.source);
+    Ok(rows.added)
+}
+
+/// Stage a Library edit and resolve the optional source of an atomic move.
+pub fn transfer_to_library(
+    saved: &[SavedQuery],
+    library: &mut Vec<SavedQuery>,
+    name: &str,
+    action: Transfer,
+) -> Result<TransferRows, TransferError> {
+    let rows = transfer_between(saved, library, name, Destination::Library)?;
+    let added = &library[rows.added];
+    Ok(TransferRows {
+        name: added.name.clone(),
+        movement: (action == Transfer::Move).then(|| LibraryMove {
+            source: saved[rows.source].clone(),
+            destination: added.clone(),
+        }),
+    })
 }
 
 /// Copies the database's saved query `name` into the library. Its
@@ -160,7 +194,7 @@ pub fn copy_to_library(
     library: &mut Vec<SavedQuery>,
     name: &str,
 ) -> Result<usize, TransferError> {
-    copy_between(saved, library, name, Destination::Library)
+    transfer_between(saved, library, name, Destination::Library).map(|rows| rows.added)
 }
 
 /// Moves the database's saved query `name` into the library.
@@ -178,7 +212,7 @@ pub fn copy_to_database(
     saved: &mut Vec<SavedQuery>,
     name: &str,
 ) -> Result<usize, TransferError> {
-    copy_between(library, saved, name, Destination::Database)
+    transfer_between(library, saved, name, Destination::Database).map(|rows| rows.added)
 }
 
 /// Moves library query `name` into a database's saved queries.

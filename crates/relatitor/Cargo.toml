@@ -32,6 +32,16 @@ futures = "0.3"
 # The macOS host reads AppKit state for the self-test.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# NSLocale for the map scale. The same Foundation bindings as GPUI.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSString"] }
+
+# The user's week start (#412) and measurement system (#393). Both crates are
+# already used by relatitor-core.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Globalization"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Part of the gpui 0.3.0 release (ADR-0003). Its text system can be built with no

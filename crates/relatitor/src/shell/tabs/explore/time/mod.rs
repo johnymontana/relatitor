@@ -11,7 +11,7 @@
 //! - The counts come from the core ([`relatitor_core::explore::time`]): the
 //!   years with data, then the days of the year shown, then the months of
 //!   the whole range, each one statement from the filter compiler, run on
-//!   the lens's own [`QueryRunner`] with the session's safe mode and the
+//!   the shared [`CountReader`] with the session's safe mode and the
 //!   default guardrails' timeout. Weeks, the months of a year and the
 //!   weekdays are regrouped from the days in the core, by the week start the
 //!   system says ([`weekday`]). The gaps are found in the core from the
@@ -48,27 +48,22 @@ mod months;
 mod spark;
 mod weekday;
 
-use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::explore::ProfileState;
 use relatitor_core::explore::TypeProfile;
-use relatitor_core::explore::filter::CompiledFilter;
-use relatitor_core::explore::frame::filter_error_words;
+use relatitor_core::explore::calendar::span;
 use relatitor_core::explore::time::{
-    Ask, Basis, Gap, INFERRED_CUT, INFERRED_NO_PICKER, INFERRED_NO_SELECTION, INFERRED_NOTE,
-    MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, YEAR_ONLY, busiest_words,
-    count_words, day_range, gap_words, gaps, grain_offered, lens_filter, lens_properties,
-    selected_days, unparsed_words,
+    Gap, INFERRED_CUT, INFERRED_NO_PICKER, INFERRED_NO_SELECTION, INFERRED_NOTE, MonthCount,
+    TimeGrain, TimeLensState, TimeProperty, Weekday, YEAR_ONLY, busiest_words, count_words,
+    gap_words, gaps, grain_offered, lens_properties, selected_days, unparsed_words,
 };
-use relatitor_core::result::{Date, ResultSet};
-use relatitor_core::shell::{DatabaseId, OpenState};
+use relatitor_core::result::Date;
+use relatitor_core::shell::DatabaseId;
 
 pub use weekday::system_first_weekday;
 
-use super::state::profile_run_options;
+use super::date_counts::{self, CountReader, Demand};
 use crate::icons::{Icon, icon};
-use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, HEADING, MONO, SMALL};
@@ -87,50 +82,42 @@ pub const CHOOSE_PROPERTY: &str = "Choose a date property";
 /// The Time lens of one database's Explore tab.
 pub struct TimeLens {
     pub(crate) state: TimeLensState,
-    runner: Entity<QueryRunner<ResultSet>>,
-    /// What the runner is reading: the count, its statement and the basis it
-    /// was asked for.
-    running: Option<(Ask, CompiledFilter, Basis)>,
-    /// The week start, read from the system once.
-    first: Option<Weekday>,
+    pub(super) read: CountReader,
+    /// Shared by the charts and both date pickers. Refreshed on opening.
+    first: Weekday,
     /// A drag across days: where it started and where it is now.
     drag: Option<(Date, Date)>,
     picker_open: bool,
     /// A click or a drag on the days of an inferred property was refused:
     /// the note says why.
-    refused: bool,
+    pub(super) refused: bool,
     /// The sparkline of the selected node (issue #336).
     pub(crate) spark: spark::Spark,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl TimeLens {
     pub(super) fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
-        let runner = cx.new(|_| QueryRunner::<ResultSet>::new());
-        let subscriptions = vec![
-            cx.observe(&runner, |_, _, cx| cx.notify()),
-            cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
-                if *event == RunEvent::Done {
-                    count_done(shell, id, cx);
-                }
-            }),
-        ];
         Self {
             state: TimeLensState::new(),
-            runner,
-            running: None,
-            first: None,
+            read: CountReader::new(id, |tab| (&mut tab.time.read, &mut tab.time.state), cx),
+            first: Weekday::Monday,
             drag: None,
             picker_open: false,
             refused: false,
             spark: spark::Spark::new(id, cx),
-            _subscriptions: subscriptions,
         }
     }
 
-    /// The week start the lens uses: the system's, once read; Monday before.
     pub(crate) fn first_weekday(&self) -> Weekday {
-        self.first.unwrap_or(Weekday::Monday)
+        self.first
+    }
+
+    pub(super) fn refresh_weekday(&mut self, cx: &mut Context<Shell>) {
+        let first = system_first_weekday();
+        if self.first != first {
+            self.first = first;
+            cx.notify();
+        }
     }
 
     /// The days a drag covers so far, first and last.
@@ -141,7 +128,7 @@ impl TimeLens {
     /// Whether a count is being read.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_busy(&self, cx: &gpui::App) -> bool {
-        self.runner.read(cx).is_busy()
+        self.read.is_busy(cx)
     }
 }
 
@@ -153,154 +140,6 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
-/// Before the next frame while the Time lens shows: reads the week start
-/// once, settles the property for the filter's label, keeps or drops the
-/// counts for the basis, and starts the next count the lens needs. A count
-/// still running for something else is stopped first.
-fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    spark::ensure(shell, id, cx);
-    let defaults = shell.default_guardrails();
-    let profile = profile_of(shell, id);
-    let Some(db) = shell.route().workspace().get(id) else {
-        return;
-    };
-    if db.state() != &OpenState::Open {
-        return;
-    }
-    let Some(session) = db.session() else {
-        return;
-    };
-    let frame_filter = db.explore().frame.filter.clone();
-    let snapshot = session.snapshot_time();
-    let Some(tab) = shell.explore.get_mut(id) else {
-        return;
-    };
-    let lens = &mut tab.time;
-    if lens.first.is_none() {
-        lens.first = Some(system_first_weekday());
-    }
-    let Some(profile) = profile else {
-        return;
-    };
-    // The property follows the filter's label.
-    let label = frame_filter.as_ref().map(|f| f.label.clone());
-    let properties = lens_properties(&profile, label.as_deref());
-    let keep = lens
-        .state
-        .property
-        .as_ref()
-        .is_some_and(|p| Some(&p.label) == label.as_ref() && properties.contains(p));
-    if !keep {
-        match properties.iter().find(|p| Some(&p.label) == label.as_ref()) {
-            Some(p) => lens.state.set_property(p.clone()),
-            None => lens.state.property = None,
-        }
-    }
-    let Some(property) = lens.state.property.clone() else {
-        return;
-    };
-    // The engine cannot filter an inferred date: a range on it, which only a
-    // start word or a stray pick can set, is dropped.
-    if property.is_inferred()
-        && frame_filter
-            .as_ref()
-            .and_then(|f| f.dates.as_ref())
-            .is_some_and(|r| r.property == property.property)
-    {
-        lens.refused = true;
-        if let Some(f) = shell
-            .route
-            .workspace_mut()
-            .get_mut(id)
-            .and_then(|db| db.explore_mut().frame.filter.as_mut())
-        {
-            f.dates = None;
-        }
-        cx.notify();
-        return;
-    }
-    let basis = Basis {
-        snapshot,
-        filter: lens_filter(frame_filter.as_ref(), &property),
-    };
-    if lens.state.rebase(basis.clone()) {
-        cx.notify();
-    }
-    let wanted = lens
-        .state
-        .next_ask()
-        .and_then(|ask| match ask.statement(&basis.filter) {
-            Ok(compiled) => Some((ask, compiled, basis.clone())),
-            Err(err) => {
-                lens.state.fail(ask, filter_error_words(&err));
-                cx.notify();
-                None
-            }
-        });
-    let runner = lens.runner.clone();
-    if runner.read(cx).is_busy() {
-        if lens.running != wanted {
-            runner.update(cx, |r, cx| r.stop(cx));
-        }
-        return;
-    }
-    let Some((ask, compiled, basis)) = wanted else {
-        return;
-    };
-    let Some(session) = shell
-        .route()
-        .workspace()
-        .get(id)
-        .and_then(|db| db.session())
-    else {
-        return;
-    };
-    let options = profile_run_options(session, &defaults);
-    let statement = compiled.statement.clone();
-    let params = compiled.params.clone();
-    let started = runner.update(cx, |r, cx| {
-        run_statement(r, session, statement, params, options, cx)
-    });
-    if started.is_ok()
-        && let Some(tab) = shell.explore.get_mut(id)
-    {
-        tab.time.running = Some((ask, compiled, basis));
-        cx.notify();
-    }
-}
-
-/// A count ended: keep its rows, or why it failed, when it is still for the
-/// lens's basis. A stopped count is asked for again by the next frame.
-fn count_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(tab) = shell.explore.get_mut(id) else {
-        return;
-    };
-    let lens = &mut tab.time;
-    let (state, result) = lens
-        .runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
-    let Some((ask, _, basis)) = lens.running.take() else {
-        return;
-    };
-    if lens.state.basis() != Some(&basis) {
-        cx.notify();
-        return;
-    }
-    match (state, result) {
-        (RunState::Finished { .. }, Some(rows)) => lens.state.store(&ask, &rows.rows),
-        (RunState::Failed(err), _) => lens.state.fail(ask, err.to_string()),
-        (RunState::TimedOut { limit }, _) => lens.state.fail(
-            ask,
-            format!(
-                "The count ran past the statement timeout ({} s).",
-                limit.as_secs()
-            ),
-        ),
-        _ => {}
-    }
-    cx.notify();
-}
-
 /// The Time lens of database `id`.
 pub(super) fn render(
     shell: &Shell,
@@ -308,7 +147,9 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    cx.defer_in(window, move |shell, _, cx| ensure(shell, id, cx));
+    cx.defer_in(window, move |shell, _, cx| {
+        date_counts::ensure(shell, id, Demand::Charts, cx);
+    });
     let theme = cx.theme().clone();
     let (Some(db), Some(tab)) = (shell.route().workspace().get(id), shell.explore.get(id)) else {
         return progress("Checking the data…");
@@ -317,11 +158,11 @@ pub(super) fn render(
         return progress("Checking the data…");
     };
     let lens = &tab.time;
-    let filter = db.explore().frame.filter.as_ref();
+    let filter = db.explore().frame.filter();
     let label = filter.map(|f| f.label.clone());
     let properties = lens_properties(&profile, label.as_deref());
-    let selected = match (filter.and_then(|f| f.dates.as_ref()), &lens.state.property) {
-        (Some(range), Some(p)) if Some(&p.label) == label.as_ref() => {
+    let selected = match (filter.and_then(|f| f.dates.as_ref()), lens.state.property()) {
+        (Some(range), Some(p)) if db.explore().frame.uses_date(p) => {
             selected_days(range, &p.property)
         }
         _ => None,
@@ -329,7 +170,7 @@ pub(super) fn render(
     let selected = lens.dragging().or(selected);
 
     let bar = lens_bar(id, lens, &properties, &theme, cx);
-    let body = match (&label, &lens.state.property) {
+    let body = match (&label, lens.state.property()) {
         (None, _) => EmptyState::new(Icon::Calendar, "Choose a label")
             .message(
                 "The Time lens counts one label's nodes by a date. Choose a label in the \
@@ -377,7 +218,7 @@ pub(super) fn render(
                         .p(px(16.))
                         .child(body),
                 )
-                .child(right_panel(shell, id, &theme, cx)),
+                .child(right_panel(shell, id, &theme, window, cx)),
         )
         .into_any_element()
 }
@@ -388,53 +229,41 @@ fn right_panel(
     shell: &Shell,
     id: DatabaseId,
     theme: &Theme,
+    window: &Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let property = shell
         .time_lens(id)
-        .and_then(|lens| lens.state.property.clone());
-    let label = shell
-        .explore_frame(id)
-        .and_then(|f| f.filter.as_ref())
-        .map(|f| f.label.clone());
-    let showing = property
-        .as_ref()
-        .is_some_and(|p| Some(&p.label) == label.as_ref());
-    let spark = spark::spark_section(shell, id, theme);
-    let inferred = property.as_ref().is_some_and(|p| p.is_inferred());
-    if showing && !inferred && spark.is_none() {
-        return super::dates::time_panel(shell, id, cx);
-    }
-    if !showing && spark.is_none() {
-        return div().into_any_element();
-    }
-    let top: Option<AnyElement> = match (showing, inferred) {
-        (true, false) => Some(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(super::dates::time_panel(shell, id, cx))
-                .into_any_element(),
+        .and_then(|lens| lens.state.property())
+        .filter(|p| {
+            shell
+                .explore_frame(id)
+                .is_some_and(|frame| frame.uses_date(p))
+        });
+    let spark = spark::spark_section(shell, id, theme, window, cx);
+    let (top, picker_shown) = match property {
+        Some(p) if p.is_inferred() => (
+            Some(
+                div()
+                    .debug_selector(|| "explore-time-no-picker".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(SectionCaption::new("Date picker"))
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .child(INFERRED_NO_PICKER),
+                    )
+                    .into_any_element(),
+            ),
+            false,
         ),
-        (true, true) => Some(
-            div()
-                .debug_selector(|| "explore-time-no-picker".into())
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(SectionCaption::new("Date picker"))
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.muted)
-                        .child(INFERRED_NO_PICKER),
-                )
-                .into_any_element(),
-        ),
-        _ => None,
+        Some(_) => (Some(super::dates::time_panel(shell, id, cx)), true),
+        None if spark.is_none() => return div().into_any_element(),
+        None => (None, false),
     };
-    let picker_shown = showing && !inferred;
     div()
         .id("explore-time-right")
         .flex_none()
@@ -442,12 +271,10 @@ fn right_panel(
         .h_full()
         .flex()
         .flex_col()
+        .border_l_1()
+        .border_color(theme.line)
         .when(!picker_shown, |this| {
-            this.gap(px(16.))
-                .p(px(16.))
-                .border_l_1()
-                .border_color(theme.line)
-                .overflow_y_scroll()
+            this.gap(px(16.)).p(px(16.)).overflow_y_scroll()
         })
         .children(top)
         .children(spark.map(|spark| {
@@ -455,7 +282,6 @@ fn right_panel(
                 .when(picker_shown, |this| {
                     this.flex_none()
                         .p(px(16.))
-                        .border_l_1()
                         .border_t_1()
                         .border_color(theme.line)
                 })
@@ -468,7 +294,7 @@ fn right_panel(
 /// values not read (issue #336). The note carries the info icon and the
 /// warning colour, never colour alone.
 fn inferred_callout(lens: &TimeLens, theme: &Theme) -> Option<AnyElement> {
-    let property = lens.state.property.as_ref().filter(|p| p.is_inferred())?;
+    let property = lens.state.property().filter(|p| p.is_inferred())?;
     let counts = lens.state.inferred();
     let (ink, ground, border) = inferred_colours(theme);
     let line = |selector: &'static str, words: String| {
@@ -575,12 +401,27 @@ fn time_body(
         .months()
         .and_then(|months| gap::gap_callout(id, &gaps(months), theme, cx));
     let grain = grain_body(id, lens, selected, theme, cx);
-    let months = lens.state.months().filter(|m| !m.is_empty()).map(|months| {
-        section(
-            "All months",
-            months::months_chart(id, months, lens.state.year_shown(), theme, cx),
-        )
-    });
+    let months = match lens.state.months_failure() {
+        Some(why) => Some(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "explore-time-months-failure".into())
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_color(theme.warn)
+                        .child(icon(Icon::Warning).size(px(14.))),
+                )
+                .child(format!("Monthly counts and gaps are unavailable. {why}"))
+                .into_any_element(),
+        ),
+        None => lens
+            .state
+            .months()
+            .filter(|m| !m.is_empty())
+            .map(|months| months::months_chart(id, months, lens.state.year_shown(), theme, cx)),
+    };
     let weekdays = match (lens.state.grain, lens.state.days()) {
         (TimeGrain::Year, _) | (_, None) => None,
         (_, Some(days)) => Some(
@@ -598,7 +439,7 @@ fn time_body(
         .children(inferred_callout(lens, theme))
         .children(callout)
         .child(grain)
-        .children(months)
+        .children(months.map(|chart| section("All months", chart)))
         .children(weekdays)
         .into_any_element()
 }
@@ -716,7 +557,7 @@ fn lens_bar(
                     })),
             ),
         );
-    let kind = lens.state.property.as_ref().map(|p| p.kind.clone());
+    let kind = lens.state.property().map(|p| p.kind.clone());
     let offered = |grain: TimeGrain| kind.as_ref().is_none_or(|k| grain_offered(k, grain));
     let grain = TimeGrain::ALL
         .into_iter()
@@ -731,20 +572,15 @@ fn lens_bar(
         }));
     // An inferred property is marked in words with an icon, in the warning
     // colour, never by colour alone.
-    let inferred = lens
-        .state
-        .property
-        .as_ref()
-        .filter(|p| p.is_inferred())
-        .map(|_| {
-            div()
-                .debug_selector(|| "explore-time-inferred".into())
-                .child(
-                    Pill::new("explore-time-inferred", "Inferred")
-                        .icon(Icon::Info)
-                        .tone(PillTone::Warning),
-                )
-        });
+    let inferred = lens.state.property().filter(|p| p.is_inferred()).map(|_| {
+        div()
+            .debug_selector(|| "explore-time-inferred".into())
+            .child(
+                Pill::new("explore-time-inferred", "Inferred")
+                    .icon(Icon::Info)
+                    .tone(PillTone::Warning),
+            )
+    });
     div()
         .debug_selector(|| "explore-time-bar".into())
         .flex()
@@ -782,7 +618,7 @@ fn property_picker(
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let chosen = lens.state.property.as_ref();
+    let chosen = lens.state.property();
     let text = chosen.map_or_else(
         || CHOOSE_PROPERTY.to_owned(),
         |p| format!("{} · {}", p.name(), p.kind_words()),
@@ -879,21 +715,19 @@ impl Shell {
         self.explore.get_mut(id).map(|tab| &mut tab.time)
     }
 
-    /// Shows `property`. A property of another label filters that label, as
-    /// the label pill does, which drops the old label's conditions.
+    /// A real date on the brush's path keeps the place label. Otherwise
+    /// the label follows the property as it does with the label pill.
     pub(crate) fn set_time_property(
         &mut self,
         id: DatabaseId,
         property: TimeProperty,
         cx: &mut Context<Self>,
     ) {
-        let label = self
-            .explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
-            .map(|f| f.label.clone());
-        if label.as_deref() != Some(property.label.as_str()) {
-            self.set_explore_label(id, &property.label, cx);
-        }
+        let Some(frame) = self.explore_frame_mut(id) else {
+            return;
+        };
+        frame.set_time_property(&property);
+        self.sync_explore_label(id, cx);
         if let Some(lens) = self.time_lens_mut(id) {
             lens.state.set_property(property);
             lens.picker_open = false;
@@ -926,7 +760,7 @@ impl Shell {
             return Some(why.to_owned());
         }
         let days = lens.state.days()?;
-        let property = lens.state.property.as_ref()?;
+        let property = lens.state.property()?;
         Some(format!(
             "{} in {}: {}; {}",
             property.name(),
@@ -955,8 +789,7 @@ impl Shell {
             // Integer years have no day: only the Year grain.
             let offered = lens
                 .state
-                .property
-                .as_ref()
+                .property()
                 .is_none_or(|p| grain_offered(&p.kind, grain));
             if offered {
                 lens.state.grain = grain;
@@ -974,7 +807,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(lens) = self.time_lens_mut(id) {
-            lens.first = Some(first);
+            lens.first = first;
         }
         cx.notify();
     }
@@ -990,7 +823,7 @@ impl Shell {
     ) -> Result<(), &'static str> {
         let property = self
             .time_lens(id)
-            .and_then(|lens| lens.state.property.clone())
+            .and_then(|lens| lens.state.property().cloned())
             .ok_or("the Time lens shows no date property")?;
         if property.is_inferred() {
             // The engine cannot filter an inferred date: the note says so.
@@ -1000,29 +833,14 @@ impl Shell {
             cx.notify();
             return Err("inferred dates cannot be filtered in the engine");
         }
-        let range = day_range(&property.property, from, to, &property.kind);
-        let filter = self
-            .route
-            .workspace_mut()
-            .get_mut(id)
-            .and_then(|db| db.explore_mut().frame.filter.as_mut())
-            .filter(|f| f.label == property.label)
-            .ok_or("the filter is not on the property's label")?;
-        filter.dates = Some(range);
-        cx.notify();
-        Ok(())
+        self.select_date_range(id, &property, span(from, to), cx)
     }
 
     /// A press on a day starts a drag there.
     /// On an inferred property nothing is dragged: the note says why.
     pub(crate) fn time_begin_drag(&mut self, id: DatabaseId, day: Date, cx: &mut Context<Self>) {
         if let Some(lens) = self.time_lens_mut(id) {
-            if lens
-                .state
-                .property
-                .as_ref()
-                .is_some_and(|p| p.is_inferred())
-            {
+            if lens.state.property().is_some_and(|p| p.is_inferred()) {
                 lens.refused = true;
             } else {
                 lens.drag = Some((day, day));

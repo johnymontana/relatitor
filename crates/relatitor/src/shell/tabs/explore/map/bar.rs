@@ -14,6 +14,7 @@ use relatitor_core::result::group_thousands;
 use relatitor_core::shell::DatabaseId;
 
 use super::MapPopover;
+use super::side_panel::{in_area, place_count_words};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -62,12 +63,18 @@ pub fn tool_title(tool: MapTool) -> (&'static str, Icon) {
 
 /// What the bar says about how many places are shown: "1,000 of 3,965
 /// places, the heaviest first" when the cap left some out, else "11 places".
+/// With a search area, the drawn total includes faded dots (#439).
 /// The cap is a display limit, never protection (ADR-0048).
-pub fn count_words(points: &MapPoints) -> String {
-    match cap_words(points.places.len(), points.mappable_total) {
+pub fn count_words(points: &MapPoints, has_area: bool) -> String {
+    let drawn = match cap_words(points.places.len(), points.mappable_total) {
         Some(cap) => format!("{cap} places, the heaviest first"),
-        None if points.places.len() == 1 => "1 place".to_owned(),
-        None => format!("{} places", group_thousands(points.places.len())),
+        None => place_count_words(points.places.len()),
+    };
+    if has_area {
+        let matches = group_thousands(in_area(&points.places));
+        format!("The map draws {drawn} · {matches} in the area")
+    } else {
+        drawn
     }
 }
 
@@ -98,7 +105,7 @@ pub fn lens_bar(
             .apply(div())
             .debug_selector(|| "explore-map-count".into())
             .text_color(theme.text)
-            .child(count_words(points))
+            .child(count_words(points, model.has_area))
     });
     let off_map = model
         .loaded

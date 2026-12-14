@@ -5,8 +5,9 @@ use std::time::Duration;
 use super::load::{self, load_with};
 use super::*;
 use crate::engine::RelateEngine;
+use crate::engine::recording::assert_background_reads;
 use crate::result::{Column, ColumnType, QueryKind, ResultSet, Timings, Value};
-use crate::session::{CancelToken, Namespace, Params};
+use crate::session::{CancelToken, Params};
 
 fn s(text: &str) -> Value {
     Value::String(text.to_owned())
@@ -140,7 +141,7 @@ fn a_failed_statement_leaves_no_catalog() {
     // A writer cannot change safe mode, so every statement fails.
     let session = small_graph();
     let options = RunOptions {
-        safe_mode: false,
+        safe_mode: Some(false),
         ..RunOptions::default()
     };
     let err = Catalog::load(&session, options).wait().unwrap_err();
@@ -149,22 +150,19 @@ fn a_failed_statement_leaves_no_catalog() {
 
 #[test]
 fn catalog_statements_have_a_timeout_and_no_row_limit() {
-    let options = RunOptions::unguarded().as_background();
-    assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
-    assert_eq!(options.row_limit, None);
-    assert!(!options.safe_mode, "the caller's safe mode is kept");
-    assert_eq!(options.namespace, Namespace::Data);
-
-    let options = RunOptions {
-        timeout: Some(Duration::from_secs(5)),
-        namespace: Namespace::System,
-        ..RunOptions::default()
-    }
-    .as_background();
-    assert_eq!(options.timeout, Some(Duration::from_secs(5)));
-    assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
-    assert_eq!(options.namespace, Namespace::Data);
+    let statements = [
+        load::LABELS,
+        load::RELATIONSHIP_TYPES,
+        load::NODE_PROPERTIES,
+        load::RELATIONSHIP_PROPERTIES,
+        load::INDEXES,
+        load::CONSTRAINTS,
+        load::ALL_NODES,
+        load::ALL_RELATIONSHIPS,
+    ];
+    assert_background_reads(&statements, |session, options| {
+        Catalog::load(session, options).wait().unwrap();
+    });
 }
 
 #[test]

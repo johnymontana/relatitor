@@ -185,7 +185,7 @@ pub fn find_similar(
     options: RunOptions,
 ) -> Pending<Vec<SimilarHit>> {
     let options = RunOptions {
-        safe_mode: session.safe_mode(),
+        safe_mode: None,
         ..options.as_background()
     };
     let statement = request.statement;

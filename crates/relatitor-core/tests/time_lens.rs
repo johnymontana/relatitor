@@ -13,9 +13,9 @@ mod support;
 
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::explore::PropertyKind;
-use relatitor_core::explore::filter::{CompiledFilter, Filter};
+use relatitor_core::explore::filter::{CompiledFilter, Filter, Output, compile};
 use relatitor_core::explore::time::{
-    Weekday, busiest, day_counts, heatmap, months, weeks, year_counts, year_statement,
+    Weekday, busiest, day_counts, day_range, heatmap, months, weeks, year_counts, year_statement,
     years_statement,
 };
 use relatitor_core::result::{Date, QueryKind, ResultSet, Value};
@@ -44,7 +44,7 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
         .run(
             compiled.statement.clone(),
             compiled.params.clone(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .unwrap_or_else(|e| panic!("run failed: {e}\n{}", compiled.statement))
@@ -162,7 +162,7 @@ fn heatmap_counts_equal_a_direct_count() {
                 let mut params = Params::new();
                 params.insert("day".into(), Value::Date(cell.date));
                 let result = session
-                    .run(direct, params, RunOptions::background(true))
+                    .run(direct, params, RunOptions::background())
                     .wait()
                     .unwrap_or_else(|e| panic!("{direct}: {e}"));
                 assert_eq!(
@@ -176,6 +176,69 @@ fn heatmap_counts_equal_a_direct_count() {
             assert!(checked > 12, "{property} {year}: {checked} days checked");
         }
     }
+}
+
+/// Issue #411. In both stores Event.on gives the expected date independently
+/// of the heatmap and the selection. Compare IDs as well as counts because
+/// two events can swap days in UTC without changing either count.
+fn check_zoned_selections(session: &Session) {
+    let mut filter = Filter::label("Event");
+    let page = Output::Page {
+        skip: 0,
+        limit: 100,
+    };
+    let events = run(session, &compile(&filter, &page).unwrap());
+    for year in [2024, 2025] {
+        let by_day = year_statement(&filter, "startsAt", &ZONED, year).unwrap();
+        let days = day_counts(year, &run(session, &by_day).rows);
+        for cell in heatmap(&days, Weekday::Monday) {
+            let day = cell.date;
+            let expected: Vec<_> = events
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let Value::Node(node) = &row[0] else {
+                        panic!("expected an event")
+                    };
+                    (node.properties["on"] == Value::Date(day)).then_some(node.id)
+                })
+                .collect();
+            filter.dates = Some(day_range("startsAt", day, day, &ZONED));
+            let selected = run(session, &compile(&filter, &page).unwrap());
+            let ids: Vec<_> = selected
+                .rows
+                .iter()
+                .map(|row| match &row[0] {
+                    Value::Node(node) => node.id,
+                    other => panic!("expected an event, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(ids.len() as u64, cell.count, "{day}");
+            assert_eq!(ids, expected, "{day}");
+        }
+    }
+}
+
+#[test]
+fn every_typed_starts_at_day_selects_the_events_counted() {
+    let Some(session) = open("typed") else { return };
+    check_zoned_selections(&session);
+}
+
+#[test]
+fn new_year_selection_keeps_each_events_own_day_across_opposite_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-year");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(
+            "CREATE (:Event {on: date('2024-12-31'), startsAt: datetime('2024-12-31T23:55:00-10:00')}), \
+                    (:Event {on: date('2025-01-01'), startsAt: datetime('2025-01-01T00:05:00+14:00')})",
+        ).unwrap();
+        db.checkpoint().unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    check_zoned_selections(&session);
 }
 
 /// Issue #336: on the `lens` fixture, `Record.noted` holds 18 ISO dates as
@@ -217,7 +280,7 @@ fn lens_reads_text_dates_and_lists_the_unparsed() {
             "MATCH (r:Record) WHERE r.id % 4 <> 3 RETURN r.on AS on, count(*) AS count \
              ORDER BY on LIMIT 100",
             Params::new(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("the real dates are read");
@@ -262,10 +325,10 @@ fn lens_sparkline_reads_a_citys_roads() {
         SparkSeries, spark_points, spark_series, spark_statement, spark_words,
     };
     let Some(session) = open("lens") else { return };
-    let catalog = Catalog::load(&session, RunOptions::background(true))
+    let catalog = Catalog::load(&session, RunOptions::background())
         .wait()
         .expect("the catalog loads");
-    let profile = profile_types(&session, &catalog, RunOptions::background(true))
+    let profile = profile_types(&session, &catalog, RunOptions::background())
         .wait()
         .expect("the profile is read");
     let series = spark_series(&profile, &catalog);
@@ -283,7 +346,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             [("name".to_owned(), Value::String("Porto".into()))]
                 .into_iter()
                 .collect(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("Porto is found");
@@ -311,7 +374,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             [("name".to_owned(), Value::String("Gridtown".into()))]
                 .into_iter()
                 .collect(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("Gridtown is found");
@@ -331,4 +394,141 @@ fn lens_sparkline_reads_a_citys_roads() {
         .rows,
     );
     assert_eq!(points.iter().map(|(_, v)| *v).collect::<Vec<_>>(), [5.0]);
+}
+
+/// #415: a date on a place or on a neighbour. Parallel edges and an event
+/// held in two places must multiply neither the places nor the events.
+#[test]
+fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
+    use relatitor_core::explore::filter::{AreaFilter, PlaceWeight, TextMatch};
+    use relatitor_core::explore::frame::ExploreFrame;
+    use relatitor_core::explore::lines::PathStep;
+    use relatitor_core::explore::map::{DatePath, places_statement};
+    use relatitor_core::explore::time::{Ask, TimeProperty, month_counts};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("brush");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(
+            "CREATE (a:Place {name:'Alpha', opened:date('2024-12-31'), location:point({longitude:10.0,latitude:20.0})}),
+                    (b:Place {name:'Beta', opened:date('2025-01-01'), location:point({longitude:15.0,latitude:20.0})}),
+                    (c:Place {name:'No point', opened:date('2024-12-31')}),
+                    (e:Event {name:'one', at:datetime('2024-12-31T23:55:00-10:00')}),
+                    (f:Event {name:'two', at:datetime('2025-01-01T00:05:00+14:00')}),
+                    (g:Event {name:'three', at:datetime('2024-12-31T10:00:00Z')}),
+                    (e)-[:HELD_IN]->(a), (e)-[:HELD_IN]->(a), (e)-[:HELD_IN]->(b),
+                    (f)-[:HELD_IN]->(a), (g)-[:HELD_IN]->(c)",
+        ).unwrap();
+        db.checkpoint().unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    let dec = date(2024, 12, 31);
+    let mut frame = ExploreFrame::new();
+    frame.set_label("Place");
+    let places = |frame: &ExploreFrame| {
+        let f = frame.filter().unwrap();
+        run(
+            &session,
+            &places_statement(f, "location", &PlaceWeight::Degree, 10).unwrap(),
+        )
+        .rows
+    };
+    let source = |frame: &ExploreFrame| {
+        let date = frame.date_path().unwrap().date;
+        let basis = frame.time_basis(session.snapshot_time(), &date, Some("location"));
+        (date, basis)
+    };
+    let count = |frame: &ExploreFrame| {
+        let (property, basis) = source(frame);
+        month_counts(
+            &run(
+                &session,
+                &Ask::Months { property }.statement(&basis).unwrap(),
+            )
+            .rows,
+        )
+    };
+    let path = |label: &str, name: &str, kind, step| DatePath {
+        step,
+        date: TimeProperty {
+            label: label.into(),
+            property: name.into(),
+            kind,
+        },
+    };
+    frame.set_date_path(path("Place", "opened", PropertyKind::Date, None));
+    assert!(frame.select_dates(&frame.date_path().unwrap().date, (dec, date(2025, 1, 1))));
+    let direct = places(&frame);
+    assert_eq!(direct.len(), 1);
+    assert_eq!(
+        count(&frame).iter().map(|m| m.count).collect::<Vec<_>>(),
+        [1, 1]
+    );
+
+    frame.set_date_path(path(
+        "Event",
+        "at",
+        ZONED,
+        Some(PathStep {
+            rel_type: "HELD_IN".into(),
+            forward: false,
+            to: "Event".into(),
+        }),
+    ));
+    assert!(frame.select_dates(&frame.date_path().unwrap().date, (dec, date(2025, 1, 1))));
+    assert_eq!(places(&frame).len(), 2);
+    assert_eq!(
+        count(&frame).iter().map(|m| m.count).collect::<Vec<_>>(),
+        [1, 1]
+    );
+    let summary = source(&frame)
+        .1
+        .summary_statement(frame.filter().unwrap().dates.as_ref().unwrap(), "name", 5)
+        .unwrap();
+    assert_eq!(
+        run(&session, &summary).rows,
+        [vec![Value::String("one".into()), Value::Integer(1)]]
+    );
+    frame
+        .set_area(AreaFilter::Box {
+            property: "location".into(),
+            west: 9.,
+            east: 11.,
+            south: 19.,
+            north: 21.,
+        })
+        .unwrap();
+    frame
+        .add_text(TextMatch {
+            property: Some("name".into()),
+            text: "Al".into(),
+            index: None,
+        })
+        .unwrap();
+    assert_eq!(places(&frame), direct);
+    let (property, basis) = source(&frame);
+    let days = day_counts(
+        2024,
+        &run(
+            &session,
+            &Ask::Days {
+                property,
+                year: 2024,
+            }
+            .statement(&basis)
+            .unwrap(),
+        )
+        .rows,
+    );
+    assert_eq!(days.on(dec), 1);
+    assert_eq!(days.total(), 1);
+    frame
+        .add_text(TextMatch {
+            property: Some("name".into()),
+            text: "Beta".into(),
+            index: None,
+        })
+        .unwrap();
+    assert!(places(&frame).is_empty());
+    assert!(count(&frame).is_empty());
 }

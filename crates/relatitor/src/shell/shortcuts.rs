@@ -14,6 +14,7 @@ use gpui::{App, div, prelude::*, px};
 
 use super::palette;
 use super::registry::{ActionRegistry, registry};
+use super::tabs::query::sidebar::row_menu;
 use super::tabs::query::views::table;
 use crate::graph::keys as graph_keys;
 use crate::theme::ActiveTheme;
@@ -65,6 +66,7 @@ pub fn context_words(context: &str) -> Option<&'static str> {
         code_editor::FIND_CONTEXT => "In the editor's find row",
         code_editor::COMPLETING_CONTEXT => "While completion is open",
         table::KEY_CONTEXT => "In the result table",
+        row_menu::CONTEXT => "On a saved or library row",
         palette::CONTEXT => "In the command palette",
         popover::CONTEXT => "In a popover",
         context_menu::CONTEXT => "In a menu",
@@ -207,6 +209,18 @@ mod tests {
         assert_eq!(group_title(None), "Everywhere");
         assert_eq!(group_title(Some("CodeEditor")), "In the Cypher editor");
         assert_eq!(group_title(Some("ResultTable")), "In the result table");
+    }
+
+    #[test]
+    fn shift_f10_is_listed_for_saved_and_library_rows() {
+        let row = rows(registry())
+            .into_iter()
+            .find(|row| row.id == "sidebar.open_row_menu")
+            .expect("the row menu shortcut");
+        assert_eq!(row.keys, "shift-f10");
+        assert_eq!(row.label, "Shift+F10");
+        assert_eq!(row.title, "Open the More menu");
+        assert_eq!(group_title(row.context), "On a saved or library row");
     }
 
     /// Issue #265: every key context the registry binds a shortcut in has

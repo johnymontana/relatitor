@@ -66,6 +66,9 @@ pub enum StartWord {
     /// `select:node:<n>`, `select:rel:<n>`, `select:label:<Label>` or
     /// `select:type:<TYPE>`: what the inspector shows.
     Select(StartSelect),
+    /// `select-many:<n>`: selects the first n nodes of the graph of the
+    /// tab showing, as a box selection does (issue #434).
+    SelectMany(usize),
     /// `style`: opens the graph's style panel.
     Style,
     /// `colour-by:<Label>:<property>`: colours a label of the database showing
@@ -114,6 +117,8 @@ pub enum StartWord {
     /// `safe-mode:on` or `safe-mode:off`: safe mode for the Query tab of the
     /// database showing, as its Safe mode popover sets it.
     SafeMode(bool),
+    /// `about`: Settings, at the About section.
+    About,
     /// `shortcuts`: Settings, at the keyboard shortcuts.
     Shortcuts,
     /// `live`: follows the writer, for a directory store.
@@ -430,6 +435,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "pin" => Some(StartWord::Pin),
         "viewport" => Some(StartWord::Viewport),
         "save-field" => Some(StartWord::SaveField),
+        "about" => Some(StartWord::About),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
         "database-menu" => Some(StartWord::DatabaseMenu),
@@ -465,6 +471,10 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             _ => Err("the view is not graph, table, plan or raw".to_owned()),
         },
         "select" => parse_select(value).map(StartWord::Select),
+        "select-many" => value
+            .parse::<usize>()
+            .map(StartWord::SelectMany)
+            .map_err(|_| "select-many needs a node count: select-many:<n>".to_owned()),
         "colour-by" => parse_colour_by(value),
         "schema-profile" => parse_schema_profile(value),
         "hide" => non_empty(value, "the label is empty").map(|l| StartWord::Hide(l.to_owned())),
@@ -827,6 +837,7 @@ impl fmt::Display for StartWord {
             Self::Select(StartSelect::Relationship(n)) => write!(f, "select:rel:{n}"),
             Self::Select(StartSelect::Label(label)) => write!(f, "select:label:{label}"),
             Self::Select(StartSelect::Type(rel_type)) => write!(f, "select:type:{rel_type}"),
+            Self::SelectMany(n) => write!(f, "select-many:{n}"),
             Self::Style => f.write_str("style"),
             Self::ColourBy { label, property } => write!(f, "colour-by:{label}:{property}"),
             Self::SchemaProfile { label, property } => {
@@ -857,6 +868,7 @@ impl fmt::Display for StartWord {
                 StartPopover::RowLimit => "popover:rows",
             }),
             Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
+            Self::About => f.write_str("about"),
             Self::Shortcuts => f.write_str("shortcuts"),
             Self::Live => f.write_str("live"),
             Self::DatabaseMenu => f.write_str("database-menu"),

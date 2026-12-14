@@ -3,12 +3,13 @@
 //! the drop handler, the error guards and the background colour. Each host adds what
 //! its platform needs and builds the view (`host.rs`, `child_host.rs`).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
 
 use super::assets::{self, AssetLog};
+
+use super::{FileDrag, drag::file_drag};
 
 /// Installed with `with_initialization_script`, so it runs before any page markup is
 /// parsed: errors and policy violations caused by `index.html` itself are reported
@@ -44,7 +45,7 @@ pub fn builder(
     background: (u8, u8, u8, u8),
     assets: Arc<AssetLog>,
     tx: UnboundedSender<String>,
-    drops: UnboundedSender<Vec<PathBuf>>,
+    drops: UnboundedSender<FileDrag>,
 ) -> wry::WebViewBuilder<'static> {
     let protocol_log = assets.clone();
     let navigation_log = assets;
@@ -59,10 +60,11 @@ pub fn builder(
         .with_navigation_handler(move |url| navigation_log.allow_navigation(&url))
         // Runs on the main thread, for every stage of a drag over the view.
         .with_drag_drop_handler(move |event| {
-            if let wry::DragDropEvent::Drop { paths, .. } = &event {
-                drops.unbounded_send(paths.clone()).ok();
+            let handled = drop_handled(&event);
+            if let Some(drag) = file_drag(event, cfg!(target_os = "macos")) {
+                drops.unbounded_send(drag).ok();
             }
-            drop_handled(&event)
+            handled
         })
         .with_devtools(cfg!(debug_assertions))
         .with_background_color(background)
@@ -72,6 +74,7 @@ pub fn builder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn every_stage_of_a_drag_is_kept_from_the_web_view() {

@@ -56,13 +56,14 @@ fn every_tab_title_is_a_word_in_any_case() {
 fn every_simple_word_reads() {
     assert_eq!(
         words(
-            "Open-Palette, STYLE ,expand,pin,shortcuts,live,Database-Menu,sample,fleet,settings,ask-panel"
+            "Open-Palette, STYLE ,expand,pin,about,shortcuts,live,Database-Menu,sample,fleet,settings,ask-panel"
         ),
         vec![
             StartWord::OpenPalette,
             StartWord::Style,
             StartWord::Expand,
             StartWord::Pin,
+            StartWord::About,
             StartWord::Shortcuts,
             StartWord::Live,
             StartWord::DatabaseMenu,
@@ -1113,6 +1114,25 @@ fn explore_add_words_open_the_add_control_and_add_conditions() {
             errors(bad)[0].reason,
             "explore-add needs text or equals, a property and a value: \
              explore-add:<text|equals>:<property>:<value>",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn select_many_reads_and_prints_a_node_count() {
+    let read = words("SELECT-MANY: 3,select-many:0");
+    assert_eq!(
+        read,
+        vec![StartWord::SelectMany(3), StartWord::SelectMany(0)]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in ["select-many:", "select-many:-1", "select-many:three"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "select-many needs a node count: select-many:<n>",
             "{bad}"
         );
     }

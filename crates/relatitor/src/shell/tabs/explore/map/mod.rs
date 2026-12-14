@@ -32,36 +32,36 @@
 //! Re-run rule (shared by the lenses): the lens keeps the statements it last
 //! ran and the session's snapshot time, and runs again when either differs.
 //!
-//! The time brush the design puts under the map is not built here: until the
-//! Time lens (issue #43) is built, a date range set on the shared filter
-//! already fades the dots outside it.
+//! The brush (#415) uses the Time lens's month counts and shared date range.
 
 mod bar;
+mod brush;
 mod lines;
+mod load;
+mod schema;
 mod side_panel;
 
-use std::time::{Duration, SystemTime};
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
 };
 use relatitor_core::basemap::projection::GeoBox;
 use relatitor_core::catalog::CatalogState;
-use relatitor_core::explore::TypeProfile;
 use relatitor_core::explore::area::{Shape, area_filter, shape_of};
 use relatitor_core::explore::filter::{AreaFilter, CompiledFilter, Filter, PlaceWeight};
 use relatitor_core::explore::frame::ChipKind;
 use relatitor_core::explore::map::{
-    MAP_POINT_LIMIT, MapLensState, MapPoints, MapStatements, Place, dot_radius, fit_box,
-    load_points, max_weight, not_mappable_words, point_properties, resolve_property, weight_words,
+    MapChoice, MapLensState, MapPoints, Place, dot_radius, max_weight, not_mappable_words,
+    weight_words,
 };
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::style::label_slot;
-use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseId, Selected};
 
-use super::state::profile_run_options;
-use crate::query_runner::{QueryRunner, RunEvent, RunState};
+use super::state;
+use crate::query_runner::{QueryRunner, RunEvent};
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
@@ -130,11 +130,43 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     }))
 }
 
-/// What a load ended in, for the lens to show.
+/// The unfiltered statement identifies the dots independently of which
+/// ones pass the current filter (the statement shown by the side panel).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Loaded {
-    Points(MapPoints),
+struct PlacesRead {
+    source: Rc<CompiledFilter>,
+    points: MapPoints,
+    took: Duration,
+}
+
+/// What the map and its side panel show for the current target.
+/// A refresh keeps the dots visible but has no new counts or statement yet.
+#[derive(Debug, Clone, PartialEq)]
+enum Presentation {
+    Loading { previous: Option<Rc<PlacesRead>> },
+    Ready(Rc<PlacesRead>),
     Failed(String),
+}
+
+impl Presentation {
+    fn retained(&self) -> Option<&Rc<PlacesRead>> {
+        match self {
+            Self::Ready(read) => Some(read),
+            Self::Loading { previous } => previous.as_ref(),
+            Self::Failed(_) => None,
+        }
+    }
+
+    /// Timing and side-panel counts can change without moving or recolouring any dot.
+    fn same_dots(&self, other: &Self) -> bool {
+        match (self.retained(), other.retained()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Rc::ptr_eq(a, b) || (a.source == b.source && a.points.places == b.points.places)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Which popover of the lens bar is open.
@@ -143,6 +175,7 @@ pub enum MapPopover {
     Property,
     Weight,
     Lines,
+    Dates,
 }
 
 /// The Map lens of one database.
@@ -150,11 +183,8 @@ pub struct MapLens {
     pub(super) view: Entity<MapView>,
     pub(super) state: MapLensState,
     runner: Entity<QueryRunner<MapPoints>>,
-    /// The statements last sent and the snapshot they were sent for.
-    last_run: Option<(MapStatements, SystemTime)>,
-    /// What the last load gave.
-    pub(super) loaded: Option<Loaded>,
-    /// Bumped on every new load, so the overlays are built again.
+    load: load::PlacesLoad,
+    /// Bumped when the plotted places change, so the overlays are built again.
     generation: u64,
     /// What the overlays were last built from: the load, the selection and
     /// the lines.
@@ -162,11 +192,11 @@ pub struct MapLens {
     /// The index of the place under the pointer.
     pub(super) hovered: Option<usize>,
     pub(super) popover: Option<MapPopover>,
-    /// How long the last load took.
-    pub(super) took: Option<Duration>,
+    brush_drag: Option<brush::Drag>,
     /// The label's places statement the view was last fitted for: a new area
     /// reads again but keeps the view.
-    fitted: Option<CompiledFilter>,
+    fitted: Option<Rc<CompiledFilter>>,
+    schema: schema::Schema,
     /// Lines between places (issue #51).
     pub(super) lines: lines::LinesLens,
     _subscriptions: Vec<Subscription>,
@@ -180,7 +210,7 @@ impl MapLens {
             cx.observe(&runner, |_, _, cx| cx.notify()),
             cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
                 if *event == RunEvent::Done {
-                    load_done(shell, id, cx);
+                    load::done(shell, id, cx);
                 }
             }),
             cx.subscribe(&view, move |shell, _, event: &MapEvent, cx| {
@@ -191,61 +221,39 @@ impl MapLens {
             view,
             state: MapLensState::default(),
             runner,
-            last_run: None,
-            loaded: None,
+            load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
             drawn: None,
             hovered: None,
             popover: None,
-            took: None,
+            brush_drag: None,
             fitted: None,
+            schema: schema::Schema::new(id, cx),
             lines: lines::LinesLens::new(id, cx),
             _subscriptions: subscriptions,
         }
     }
 
-    /// The places of the last load.
-    pub(super) fn places(&self) -> &[Place] {
-        match &self.loaded {
-            Some(Loaded::Points(points)) => &points.places,
-            _ => &[],
-        }
+    /// While refreshing, only the dots use the previous result.
+    fn places(&self) -> &[Place] {
+        self.load.retained().map_or(&[], |read| &read.points.places)
     }
 
-    pub(super) fn points(&self) -> Option<&MapPoints> {
-        match &self.loaded {
-            Some(Loaded::Points(points)) => Some(points),
-            _ => None,
-        }
+    fn points(&self) -> Option<&MapPoints> {
+        self.load.ready().map(|read| &read.points)
     }
 
-    fn busy(&self, cx: &gpui::App) -> bool {
-        self.runner.read(cx).is_busy()
+    fn is_loading(&self) -> bool {
+        matches!(self.load.presentation(), Presentation::Loading { .. })
     }
-}
-
-/// The type profile of `id`, once it is read for the store as it is now.
-fn profile(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfile>> {
-    let key = shell.explore.get(id)?.key?;
-    shell
-        .route
-        .workspace()
-        .get(id)?
-        .explore()
-        .profile(&key)
-        .cloned()
 }
 
 /// What the lens shows for `id` now: the filter to read (its label is the
 /// label shown) and the point property, or `None` while there is nothing to
 /// read.
 fn target(shell: &Shell, id: DatabaseId) -> Option<(Filter, String)> {
-    let profile = profile(shell, id)?;
-    let points = point_properties(&profile);
-    let db = shell.route.workspace().get(id)?;
-    let filter = db.explore().frame.filter.as_ref();
-    let state = &shell.explore.get(id)?.map.state;
-    let (label, property) = resolve_property(&points, filter.map(|f| f.label.as_str()), state)?;
+    let (label, property) = state::point_choice(shell, id)?;
+    let filter = shell.explore_frame(id)?.filter();
     let filter = match filter {
         Some(filter) if filter.label == label => filter.clone(),
         _ => Filter::label(label),
@@ -265,131 +273,25 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     // shared filter takes it, so Show Cypher and the other lenses agree.
     let has_label = shell
         .explore_frame(id)
-        .is_some_and(|frame| frame.filter.is_some());
+        .is_some_and(|frame| frame.filter().is_some());
     if !has_label {
         shell.set_explore_label(id, &filter.label, cx);
     }
-    start_load(shell, id, &filter, &property, cx);
+    load::start(shell, id, &filter, &property, cx);
     draw(shell, id, cx);
     // The shared filter's area, wherever it was set.
     let shape = filter.area.as_ref().and_then(shape_of);
     if let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) {
         lens.view.update(cx, |map, cx| map.set_area(shape, cx));
     }
+    schema::prepare(shell, id, cx);
     lines::prepare(shell, id, cx);
-}
-
-/// Starts reading the places unless the same statements were last sent for
-/// the same snapshot. A load still running for older ones is stopped first;
-/// the next frame starts the new one.
-fn start_load(
-    shell: &mut Shell,
-    id: DatabaseId,
-    filter: &Filter,
-    property: &str,
-    cx: &mut Context<Shell>,
-) {
-    let defaults = shell.default_guardrails();
-    let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) else {
-        return;
-    };
-    let statements = match MapStatements::new(filter, property, &lens.state.weight, MAP_POINT_LIMIT)
+    if shell
+        .explore_frame(id)
+        .is_some_and(|frame| frame.date_path().is_some())
     {
-        Ok(statements) => statements,
-        Err(err) => {
-            let words = relatitor_core::explore::frame::filter_error_words(&err);
-            if let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map)
-                && lens.loaded != Some(Loaded::Failed(words.clone()))
-            {
-                lens.loaded = Some(Loaded::Failed(words));
-                lens.last_run = None;
-                cx.notify();
-            }
-            return;
-        }
-    };
-    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
-        return;
-    };
-    let snapshot = session.snapshot_time();
-    let wanted = (statements, snapshot);
-    if lens.last_run.as_ref() == Some(&wanted) {
-        return;
+        super::date_counts::ensure(shell, id, super::date_counts::Demand::Months, cx);
     }
-    let runner = lens.runner.clone();
-    if runner.read(cx).is_busy() {
-        runner.update(cx, |r, cx| r.stop(cx));
-        return;
-    }
-    let options = profile_run_options(session, &defaults);
-    let job = wanted.0.clone();
-    let started = runner.update(cx, |r, cx| {
-        r.start(cx, || load_points(session, job, options))
-    });
-    if started.is_err() {
-        return;
-    }
-    if let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) {
-        lens.last_run = Some(wanted);
-    }
-    cx.notify();
-}
-
-/// A load ended: keep the places, or why they were not read, and fit the
-/// view to them.
-fn load_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
-        return;
-    };
-    let (state, result) = lens
-        .runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
-    let mut took = None;
-    let loaded = match (state, result) {
-        (RunState::Finished { took: t }, Some(points)) => {
-            took = Some(t);
-            Loaded::Points(points)
-        }
-        (RunState::Failed(err), _) => Loaded::Failed(failure_words(&err)),
-        (RunState::TimedOut { limit }, _) => {
-            Loaded::Failed(failure_words(&SessionError::TimedOut { limit }))
-        }
-        // Stopped for newer statements: the next frame starts them.
-        (RunState::Cancelled, _) => {
-            lens.last_run = None;
-            cx.notify();
-            return;
-        }
-        _ => return,
-    };
-    // Fit when the label's places changed, not when only the filter did, so
-    // drawing an area keeps the view.
-    let base = lens.last_run.as_ref().map(|(s, _)| s.places.clone());
-    let refit = base.is_some() && base != lens.fitted;
-    let fit = match &loaded {
-        Loaded::Points(points) => fit_box(&points.places),
-        Loaded::Failed(_) => None,
-    };
-    if refit && matches!(loaded, Loaded::Points(_)) {
-        lens.fitted = base;
-    }
-    lens.took = took;
-    lens.loaded = Some(loaded);
-    lens.generation += 1;
-    lens.hovered = None;
-    let view = lens.view.clone();
-    view.update(cx, |map, cx| {
-        map.set_fit_box(fit);
-        if let Some(fit) = fit.filter(|_| refit) {
-            map.fit(fit, cx);
-        }
-    });
-    draw(shell, id, cx);
-    cx.notify();
-}
-
-fn failure_words(err: &SessionError) -> String {
-    format!("The places were not read: {err}")
 }
 
 /// The colour slot of the dots: the label's saved slot, or the first label
@@ -434,7 +336,7 @@ pub fn dots(places: &[Place], selected: Option<&str>) -> Vec<Dot> {
 /// Builds the dots again when the load or the selection changed.
 fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let selected = selected_node(shell, id);
-    let label = target(shell, id).map(|(filter, _)| filter.label);
+    let label = state::point_choice(shell, id).map(|(label, _)| label);
     let slot = label.as_deref().map_or(0, |l| dot_slot(shell, id, l));
     let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
         return;
@@ -444,18 +346,18 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         return;
     }
     lens.drawn = Some(now);
-    let (under, over) = lines::layers(&lens.lines);
-    let mut layers = under;
-    if let Some(Loaded::Points(points)) = &lens.loaded
-        && !points.places.is_empty()
-    {
+    let layers = if lens.places().is_empty() {
+        Vec::new()
+    } else {
+        let (mut layers, over) = lines::layers(&lens.lines);
         layers.push(OverlayLayer::new(
             PLACES_LAYER,
-            OverlayShape::Dots(dots(&points.places, selected.as_deref())),
+            OverlayShape::Dots(dots(lens.places(), selected.as_deref())),
             OverlayColour::LabelSlot(slot),
         ));
-    }
-    layers.extend(over);
+        layers.extend(over);
+        layers
+    };
     lens.view.update(cx, |map, cx| map.set_overlays(layers, cx));
 }
 
@@ -466,17 +368,15 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
             let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
                 return;
             };
-            let hovered = over
-                .as_ref()
-                .filter(|(layer, _)| layer.as_ref() == PLACES_LAYER)
-                .map(|(_, at)| *at);
-            if lens.hovered != hovered {
-                lens.hovered = hovered;
-                cx.notify();
-            }
-            if lines::hover(lens, over.as_ref()) {
-                cx.notify();
-            }
+            let index_in = |id: &str| {
+                over.as_ref()
+                    .filter(|(layer, _)| layer.as_ref() == id)
+                    .map(|(_, at)| *at)
+            };
+            lens.hovered = index_in(PLACES_LAYER);
+            lens.lines.hovered = index_in(lines::LINES_LAYER);
+            // A move to another copy can change the anchor but keep the index.
+            cx.notify();
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == PLACES_LAYER => {
             shell.select_map_place(id, *at, cx);
@@ -506,15 +406,14 @@ pub(super) fn render(
         );
     };
     let lens = &tab.map;
-    let Some(profile) = profile(shell, id) else {
+    let Some(points) = state::points(shell, id) else {
         return super::super::placeholder_element(
             InlineProgress::new("explore-map-progress", "Checking the data…").into_any_element(),
         );
     };
-    let points = point_properties(&profile);
     let frame_label = shell
         .explore_frame(id)
-        .and_then(|f| f.filter.as_ref())
+        .and_then(|f| f.filter())
         .map(|f| f.label.clone());
     let shown = target(shell, id);
     let catalog = shell
@@ -531,7 +430,7 @@ pub(super) fn render(
     let bar = bar::lens_bar(
         id,
         &bar::BarModel {
-            points: &points,
+            points,
             shown: shown.as_ref().map(|(f, p)| (f.label.as_str(), p.as_str())),
             catalog: catalog.as_deref(),
             weight: &lens.state.weight,
@@ -567,8 +466,7 @@ pub(super) fn render(
             ),
         );
     };
-    let busy = lens.busy(cx);
-    let map = map_area(lens, busy, &filter, &property, &theme, cx);
+    let map = map_area(lens, &filter, &property, &theme, cx);
     let selected = selected_node(shell, id);
     let side = side_panel::side_panel(
         id,
@@ -583,7 +481,16 @@ pub(super) fn render(
         div()
             .size_full()
             .flex()
-            .child(div().flex_1().min_w_0().h_full().child(map))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(map))
+                    .children(brush::render(shell, id, &filter, &property, &theme, cx)),
+            )
             .child(side)
             .into_any_element(),
     )
@@ -604,7 +511,6 @@ fn column(bar: AnyElement, body: AnyElement) -> AnyElement {
 /// not be read, a line over the map.
 fn map_area(
     lens: &MapLens,
-    busy: bool,
     filter: &Filter,
     property: &str,
     theme: &crate::theme::Theme,
@@ -645,31 +551,36 @@ fn map_area(
                 .child(SMALL.apply(div()).text_color(theme.muted).child(weight)),
         )
     });
-    let status: Option<AnyElement> = if busy {
-        Some(InlineProgress::new("explore-map-loading", "Reading the places…").into_any_element())
-    } else {
-        match &lens.loaded {
-            Some(Loaded::Failed(words)) => Some(
-                SMALL
-                    .apply(div())
-                    .debug_selector(|| "explore-map-failed".into())
-                    .text_color(theme.danger)
-                    .child(words.clone())
-                    .into_any_element(),
-            ),
-            Some(Loaded::Points(points)) if points.places.is_empty() => Some(
-                SMALL
-                    .apply(div())
-                    .debug_selector(|| "explore-map-empty".into())
-                    .text_color(theme.muted)
-                    .child(format!(
-                        "No node of {} has a WGS-84 point in {property}.",
-                        filter.label
-                    ))
-                    .into_any_element(),
-            ),
-            _ => None,
-        }
+    let status: Option<AnyElement> = match &lens.load.presentation() {
+        Presentation::Loading { .. } => Some(
+            div()
+                .debug_selector(|| "explore-map-loading".into())
+                .child(InlineProgress::new(
+                    "explore-map-loading",
+                    "Reading the places…",
+                ))
+                .into_any_element(),
+        ),
+        Presentation::Failed(words) => Some(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "explore-map-failed".into())
+                .text_color(theme.danger)
+                .child(words.clone())
+                .into_any_element(),
+        ),
+        Presentation::Ready(read) if read.points.places.is_empty() => Some(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "explore-map-empty".into())
+                .text_color(theme.muted)
+                .child(format!(
+                    "No node of {} has a WGS-84 point in {property}.",
+                    filter.label
+                ))
+                .into_any_element(),
+        ),
+        Presentation::Ready(_) => None,
     };
     div()
         .id("explore-map")
@@ -710,35 +621,34 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    /// What the Map lens of `id` read last, or why it failed.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn map_loaded(&self, id: DatabaseId) -> Option<Loaded> {
-        self.explore.get(id).and_then(|tab| tab.map.loaded.clone())
+    /// What the map and its side panel show.
+    #[cfg(test)]
+    fn map_presentation(&self, id: DatabaseId) -> Option<Presentation> {
+        self.explore.get(id).map(|tab| tab.map.load.presentation())
     }
 
-    /// Whether the Map lens of `id` has read its places, or failed to, and is
-    /// not reading again.
-    pub(crate) fn map_settled(&self, id: DatabaseId, cx: &gpui::App) -> bool {
-        self.explore
-            .get(id)
-            .is_some_and(|tab| tab.map.loaded.is_some() && !tab.map.busy(cx))
+    /// Whether the Map lens has a result or error for the current target.
+    pub(crate) fn map_settled(&self, id: DatabaseId) -> bool {
+        load::settled(self, id)
     }
 
     /// What the Map lens of `id` says about its places, for the start words:
     /// the property, the count, and the points not on the map.
     pub(crate) fn map_summary(&self, id: DatabaseId) -> Option<String> {
         let (filter, property) = target(self, id)?;
-        let words = match self.explore.get(id)?.map.loaded.as_ref()? {
-            Loaded::Points(points) => {
-                let mut words =
-                    format!("{}.{property}: {}", filter.label, bar::count_words(points));
+        let words = match &self.explore.get(id)?.map.load.presentation() {
+            Presentation::Loading { .. } => return None,
+            Presentation::Ready(read) => {
+                let points = &read.points;
+                let count = bar::count_words(points, filter.area.is_some());
+                let mut words = format!("{}.{property}: {count}", filter.label);
                 if let Some(off) = not_mappable_words(points.not_mappable) {
                     words.push_str("; ");
                     words.push_str(&off);
                 }
                 words
             }
-            Loaded::Failed(why) => why.clone(),
+            Presentation::Failed(why) => why.clone(),
         };
         Some(words)
     }
@@ -774,8 +684,8 @@ impl Shell {
         property: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let profile = profile(self, id).ok_or("the data has not been checked yet")?;
-        let known = point_properties(&profile)
+        let known = state::points(self, id)
+            .ok_or("the data has not been checked yet")?
             .iter()
             .any(|(l, p)| l == label && p == property);
         if !known {
@@ -792,6 +702,13 @@ impl Shell {
         }
         cx.notify();
         Ok(())
+    }
+
+    /// The same resolved point property and weight as the places read.
+    pub(super) fn map_choice(&self, id: DatabaseId) -> Option<MapChoice> {
+        let (_, property) = state::point_choice(self, id)?;
+        let weight = self.explore.get(id)?.map.state.weight.clone();
+        Some(MapChoice { property, weight })
     }
 
     /// Sizes the Map lens's dots by `weight`.
@@ -875,7 +792,8 @@ impl Shell {
         shape: Shape,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let (_, property) = target(self, id).ok_or("the Map lens shows no point property")?;
+        let (_, property) =
+            state::point_choice(self, id).ok_or("the Map lens shows no point property")?;
         self.set_map_area(id, Some(area_filter(&shape, &property)), cx)
     }
 
@@ -891,11 +809,10 @@ impl Shell {
             self.clear_map_area(id, cx);
             return Ok(());
         };
-        let filter = self
-            .explore_frame_mut(id)
-            .and_then(|frame| frame.filter.as_mut())
-            .ok_or("no label is chosen in the Explore filter")?;
-        filter.area = Some(area);
+        self.explore_frame_mut(id)
+            .ok_or("no label is chosen in the Explore filter")?
+            .set_area(area)
+            .map_err(|_| "no label is chosen in the Explore filter")?;
         cx.notify();
         Ok(())
     }
@@ -905,40 +822,18 @@ impl Shell {
         self.remove_explore_chip(id, ChipKind::Area, cx);
     }
 
-    /// Whether the Map lens of `id` has read the places for the filter as it
-    /// is now, its area included, and is not reading again.
-    pub(crate) fn map_area_settled(&self, id: DatabaseId, cx: &gpui::App) -> bool {
-        let Some((filter, property)) = target(self, id) else {
-            return false;
-        };
-        let Some(tab) = self.explore.get(id) else {
-            return false;
-        };
-        let lens = &tab.map;
-        if lens.busy(cx) {
-            return false;
-        }
-        match &lens.loaded {
-            Some(Loaded::Points(points)) => {
-                MapStatements::new(&filter, &property, &lens.state.weight, MAP_POINT_LIMIT)
-                    .is_ok_and(|s| *s.shown() == points.statement)
-            }
-            Some(Loaded::Failed(_)) => true,
-            None => false,
-        }
-    }
-
     /// What the Map lens of `id` says about its area, for the start words:
     /// "3 places, 12 ms", or why the places were not read.
     pub(crate) fn map_area_summary(&self, id: DatabaseId) -> Option<String> {
         let lens = &self.explore.get(id)?.map;
-        match lens.loaded.as_ref()? {
-            Loaded::Points(points) => {
-                let n = side_panel::in_area(&points.places);
-                let ms = lens.took.map_or(0, |t| t.as_millis());
+        match &lens.load.presentation() {
+            Presentation::Loading { .. } => None,
+            Presentation::Ready(read) => {
+                let n = side_panel::in_area(&read.points.places);
+                let ms = read.took.as_millis();
                 Some(format!("{}, {ms} ms", side_panel::place_count_words(n)))
             }
-            Loaded::Failed(why) => Some(why.clone()),
+            Presentation::Failed(why) => Some(why.clone()),
         }
     }
 }

@@ -64,7 +64,7 @@ fn hub_session() -> (tempfile::TempDir, Session) {
 
 fn safe() -> RunOptions {
     RunOptions {
-        safe_mode: true,
+        safe_mode: Some(true),
         ..RunOptions::default()
     }
 }

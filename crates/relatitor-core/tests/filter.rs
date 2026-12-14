@@ -1,7 +1,7 @@
 //! Issue #41: compiled filters return the expected rows on the `typed` and
 //! `vectors` fixtures, explain as reads and pass safe mode.
 //!
-//! Every statement runs under `RunOptions::background(true)`: a timeout and
+//! Every statement runs under `RunOptions::background()`: a timeout and
 //! safe mode on, on a snapshot opened with safe mode on. The tests skip with a
 //! message when the fixtures have not been built (`scripts/build-fixtures.sh`),
 //! unless `RELATITOR_REQUIRE_FIXTURES=1`.
@@ -16,8 +16,8 @@ mod support;
 use relatitor_core::catalog::Catalog;
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::explore::filter::{
-    AreaFilter, CompiledFilter, DateRange, Filter, Grain, Output, PropertyEquals, TextMatch,
-    compile, fulltext_index_for,
+    AreaFilter, CompiledFilter, DateBounds, DateRange, Filter, Grain, Output, PropertyEquals,
+    TextMatch, compile, fulltext_index_for,
 };
 use relatitor_core::result::{Date, DateTime, LocalTime, QueryKind, ResultSet, Value};
 use relatitor_core::session::{Location, RunOptions, Session};
@@ -46,7 +46,7 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
         .run(
             compiled.statement.clone(),
             compiled.params.clone(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .unwrap_or_else(|e| panic!("run failed: {e}\n{}", compiled.statement));
@@ -54,12 +54,16 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
     result
 }
 
-fn date(year: i64, month: u8, day: u8) -> Value {
-    Value::Date(Date { year, month, day })
+fn day(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
 }
 
-fn utc(year: i64) -> Value {
-    Value::DateTime(DateTime {
+fn date(year: i64, month: u8, number: u8) -> Value {
+    Value::Date(day(year, month, number))
+}
+
+fn utc(year: i64) -> DateTime {
+    DateTime {
         date: Date {
             year,
             month: 1,
@@ -73,7 +77,7 @@ fn utc(year: i64) -> Value {
         },
         offset_seconds: 0,
         zone: None,
-    })
+    }
 }
 
 fn nodes() -> Output {
@@ -97,11 +101,7 @@ fn names(result: &ResultSet) -> Vec<String> {
 }
 
 fn on_in_2024() -> DateRange {
-    DateRange {
-        property: "on".into(),
-        from: date(2024, 1, 1),
-        to: date(2025, 1, 1),
-    }
+    DateRange::direct("on", DateBounds::Dates(day(2024, 1, 1), day(2025, 1, 1)))
 }
 
 fn europe_and_africa() -> AreaFilter {
@@ -128,11 +128,10 @@ fn a_date_range_keeps_the_events_of_2024() {
 
     // The same on the zoned date-time property, with Datetime parameters.
     let filter = Filter {
-        dates: Some(DateRange {
-            property: "startsAt".into(),
-            from: utc(2024),
-            to: utc(2025),
-        }),
+        dates: Some(DateRange::direct(
+            "startsAt",
+            DateBounds::Zoned(utc(2024), utc(2025)),
+        )),
         ..Filter::label("Event")
     };
     let result = run(&session, &compile(&filter, &nodes()).unwrap());
@@ -383,7 +382,7 @@ fn the_fulltext_index_serves_a_text_match() {
     let Some(session) = open("vectors") else {
         return;
     };
-    let catalog = Catalog::load(&session, RunOptions::background(true))
+    let catalog = Catalog::load(&session, RunOptions::background())
         .wait()
         .expect("load the catalog");
     let index = fulltext_index_for(&catalog, "Item", Some("text"));
