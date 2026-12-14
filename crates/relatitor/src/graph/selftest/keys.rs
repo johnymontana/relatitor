@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::graph::host::{KEY_C, KEY_J, KEY_K, KEY_V, KEY_Z, SyntheticKey as Key};
+use gpui::Focusable as _;
 
 /// The key stages (ADR-0010). Every key and click is an NSEvent posted to the app's
 /// own event queue (in-process input, see `host::NativeHost::post_key`): it takes the
@@ -23,6 +24,7 @@ impl SelfTest {
             field_keys(&this, cx).await;
             context_menu(&this, cx).await;
             focus_transfer(&this, cx).await;
+            gpui_field(&this, cx).await;
             control_shortcut(&this, cx).await;
             st("keys ok");
             this.update(cx, |this, _| this.finish()).ok();
@@ -157,9 +159,8 @@ async fn page_keys(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindow
 }
 
 async fn field_keys(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindowContext) {
-    // 4. Open items: typing, Backspace, Cmd-Z, Cmd-C and Cmd-V in an in-page
-    // text field. The caret is collapsed for Cmd-C, so nothing is copied, and
-    // the page cancels the paste, so the clipboard is neither read nor changed.
+    // 4. Typing, deletion, and the six field shortcuts. Both fields use
+    // the run's private clipboard, leaving the system clipboard untouched.
     call(
         this,
         cx,
@@ -191,39 +192,18 @@ async fn field_keys(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindo
             "keys: Backspace in an in-page text field fired a GPUI action",
         );
     }
-    for (key, letter) in [
-        (cmd(KEY_Z, "z"), "z"),
-        (cmd(KEY_C, "c"), "c"),
-        (cmd(KEY_V, "v"), "v"),
-    ] {
-        call(
-            this,
-            cx,
-            ToPage::KeyProbe {
-                field: true,
-                prevent_default: false,
-            },
-        )
-        .await;
-        // The field starts empty again: type into it, so undo has something.
-        press(this, cx, Key::A);
-        pause(cx, 300).await;
-        let typed = call(this, cx, ToPage::KeyReport).await;
-        let skip = typed["events"].as_array().map_or(0, Vec::len);
-        let before = counts(this, cx);
-        press(this, cx, key);
-        pause(cx, 700).await;
-        let report = call(this, cx, ToPage::KeyReport).await;
-        let after = counts(this, cx);
-        st(format!(
-            "keys finding field cmd-{letter}: valueBefore={} valueAfter={} pageSaw={} newEvents={} gpuiSaw={}",
-            typed["field"],
-            report["field"],
-            page_saw(&report, letter),
-            events_after(&report, skip),
-            after.gpui[before.gpui.len()..].join(","),
-        ));
+    if typed["field"] != "a"
+        || typed["fieldSettings"]
+            != serde_json::json!({
+                "autocorrect": "off", "autocapitalize": "off", "spellcheck": false
+            })
+    {
+        fail(
+            exit::KEYS,
+            "keys: unexpected typed value or autocorrection enabled",
+        );
     }
+    edit_sequence(this, cx, true).await;
 
     // A bound command shortcut typed in the field.
     let before = counts(this, cx);
@@ -243,6 +223,76 @@ async fn field_keys(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindo
             format!("keys: Cmd-J in an in-page text field fired {fired} GPUI actions, not 1"),
         );
     }
+}
+
+/// Start with "a". The same native key events exercise the GPUI input
+/// and the graph page. Check each result so a pair of no-ops cannot pass.
+async fn edit_sequence(
+    this: &gpui::WeakEntity<SelfTest>,
+    cx: &mut gpui::AsyncWindowContext,
+    page: bool,
+) {
+    let target = if page { "page" } else { "gpui" };
+    for (step, key, expected, clip) in [
+        ("select-all", Key::A.with_command(), "a", None),
+        ("copy", cmd(KEY_C, "c"), "a", Some("a")),
+        ("replace", Key::B, "b", Some("a")),
+        ("select-again", Key::A.with_command(), "b", Some("a")),
+        ("cut", Key::X.with_command(), "", Some("b")),
+        ("paste", cmd(KEY_V, "v"), "b", Some("b")),
+        ("undo", cmd(KEY_Z, "z"), "", Some("b")),
+        ("redo", cmd(KEY_Z, "Z").with_shift(), "b", Some("b")),
+    ] {
+        press(this, cx, key);
+        pause(cx, 300).await;
+        let read = if page {
+            let report = call(this, cx, ToPage::KeyReport).await;
+            if step.starts_with("select") && report["selected"] != expected {
+                fail(
+                    exit::KEYS,
+                    format!("keys: {target} {step} did not select the text"),
+                );
+            }
+            report["field"].as_str().unwrap_or_default().to_owned()
+        } else {
+            this.read_with(cx, |s, cx| s.input.read(cx).text().to_owned())
+                .unwrap()
+        };
+        let copied = this
+            .read_with(cx, |_, cx| crate::ui::text_clipboard::read(cx))
+            .unwrap();
+        if read != expected || clip.is_some() && copied.as_deref() != clip {
+            fail(
+                exit::KEYS,
+                format!(
+                    "keys: {target} {step} did not yield the expected field and private clipboard"
+                ),
+            );
+        }
+    }
+    st(format!(
+        "keys {target} edit ok select-all copy cut paste undo redo clipboard=private"
+    ));
+}
+
+async fn gpui_field(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindowContext) {
+    this.update_in(cx, |s, window, cx| {
+        window.focus(&s.input.read(cx).focus_handle(cx), cx);
+    })
+    .ok();
+    pause(cx, 300).await;
+    press(this, cx, Key::A);
+    pause(cx, 300).await;
+    edit_sequence(this, cx, false).await;
+    let before = counts(this, cx);
+    press(this, cx, cmd(KEY_J, "j"));
+    pause(cx, 300).await;
+    if counts(this, cx).shortcut - before.shortcut != 1 {
+        fail(exit::KEYS, "keys: Cmd-J from a GPUI field must fire once");
+    }
+    this.update_in(cx, |s, window, cx| window.focus(&s.probe_focus, cx))
+        .ok();
+    pause(cx, 300).await;
 }
 
 async fn context_menu(this: &gpui::WeakEntity<SelfTest>, cx: &mut gpui::AsyncWindowContext) {
@@ -441,29 +491,4 @@ fn page_key<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
             .as_str()
             .is_some_and(|k| k.eq_ignore_ascii_case(key))
     })
-}
-
-/// The page's editing events after the first `skip`, as `type:detail` words.
-fn events_after(report: &Value, skip: usize) -> String {
-    let words: Vec<String> = report["events"]
-        .as_array()
-        .map(|events| {
-            events
-                .iter()
-                .skip(skip)
-                .map(|e| {
-                    let kind = e["type"].as_str().unwrap_or_default();
-                    match e["detail"].as_str().unwrap_or_default() {
-                        "" => kind.to_string(),
-                        detail => format!("{kind}:{detail}"),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if words.is_empty() {
-        "none".into()
-    } else {
-        words.join(",")
-    }
 }

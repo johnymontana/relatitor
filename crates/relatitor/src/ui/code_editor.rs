@@ -66,8 +66,9 @@ use crate::theme::ActiveTheme;
 use crate::typography::{MONO, SMALL};
 
 use super::text_input::{InputEvent, TextInput};
+pub(super) use buffer::Change;
 use buffer::EditorBuffer;
-use history::{Edit, UndoStack};
+pub(super) use history::{Edit, UndoStack};
 use indent::LineEdit;
 
 actions!(

@@ -1,6 +1,6 @@
 // One graph popup at a time (#69). Only Rust can choose the target, the
 // available actions and the field order. Graph text is always plain text.
-export function graphPopups(container, theme, send) {
+export function graphPopups(container, theme, send, attachField = null) {
   let current = null
 
   function close(action = null, notify = true) {
@@ -8,6 +8,7 @@ export function graphPopups(container, theme, send) {
     const { description, panel, values, previous } = current
     current = null
     const restore = panel.contains(document.activeElement)
+    if (restore && attachField) document.activeElement.blur()
     panel.remove()
     if (restore && previous?.isConnected) previous.focus({ preventScroll: true })
     if (notify && description.kind !== 'tooltip') {
@@ -72,6 +73,7 @@ export function graphPopups(container, theme, send) {
       input.autocapitalize = 'none'
       input.autocomplete = 'off'
       input.spellcheck = false
+      attachField?.(input)
       Object.assign(input.style, {
         display: 'block', color: colors.text, background: colors.canvas,
         border: '1px solid ' + colors.muted, borderRadius: '4px', padding: '6px',

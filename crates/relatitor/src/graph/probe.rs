@@ -16,8 +16,8 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, IntoElement, Render, Subscription, TaskExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable as _, IntoElement, Render, Subscription,
+    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 use super::bridge::{FromPage, ToPage};
@@ -25,6 +25,7 @@ use super::{BlockedKey, GraphSurface, SurfaceOptions, keys, page};
 use crate::theme::ActiveTheme;
 use crate::typography::{MONO, SMALL};
 use crate::ui::button::Button;
+use crate::ui::text_input::TextInput;
 
 /// The key context of the probe window's root.
 const ROOT_CONTEXT: &str = "KeyProbe";
@@ -36,6 +37,7 @@ gpui::actions!(key_probe, [ProbeErase, ProbeShortcut]);
 
 /// Opens the key probe window.
 pub fn open_window(cx: &mut App) {
+    crate::ui::text_clipboard::isolate(cx);
     cx.bind_keys([
         gpui::KeyBinding::new("backspace", ProbeErase, Some(ROOT_CONTEXT)),
         gpui::KeyBinding::new("cmd-j", ProbeShortcut, None),
@@ -56,6 +58,7 @@ pub fn open_window(cx: &mut App) {
 struct KeyProbe {
     surface: Entity<GraphSurface>,
     element: FocusHandle,
+    input: Entity<TextInput>,
     prevent_default: bool,
     log: VecDeque<String>,
     _subscriptions: Vec<Subscription>,
@@ -98,6 +101,7 @@ impl KeyProbe {
         Self {
             surface,
             element: cx.focus_handle(),
+            input: cx.new(|cx| TextInput::new(cx).placeholder("GPUI text field")),
             prevent_default: false,
             log: VecDeque::new(),
             _subscriptions: subscriptions,
@@ -151,6 +155,8 @@ impl Render for KeyProbe {
         let element_focused = self.element.is_focused(window);
         let holder = if page {
             "the page"
+        } else if self.input.read(cx).focus_handle(cx).is_focused(window) {
+            "the GPUI text field"
         } else if element_focused {
             "the GPUI focus target"
         } else {
@@ -174,6 +180,12 @@ impl Render for KeyProbe {
                  Click the graph or the target to move the keyboard.",
             ))
             .child(SMALL.apply(div()).child(format!("Keyboard: {holder}")))
+            .child(self.input.clone())
+            .child(
+                SMALL
+                    .apply(div())
+                    .child("GPUI and macOS page fields use a private test clipboard."),
+            )
             .child(
                 div()
                     .id("gpui-focus-target")

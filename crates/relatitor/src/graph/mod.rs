@@ -10,7 +10,7 @@
 //! page as a typed command over the [`bridge`]. Commands sent before the page reports
 //! ready wait in a queue. When the page reloads and reports ready again, the surface
 //! sends the theme, the style and a full snapshot of the graph and its selection, so
-//! nothing is lost. Every page message is re-emitted as a GPUI event, so the owner can
+//! nothing is lost. Page events other than private field replies are emitted as GPUI events so the owner can
 //! react to clicks, drags and errors; a page error never takes the app down.
 //!
 //! Keyboard (ADR-0010, [`keys`]): a click on the graph gives the page the keyboard.
@@ -50,6 +50,8 @@ pub mod probe;
 mod assets;
 #[cfg(target_os = "windows")]
 mod child_host;
+#[cfg(target_os = "macos")]
+mod field;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
@@ -169,6 +171,7 @@ fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
         "selftest": options.selftest,
         "sabotage": options.sabotage,
         "keyProbe": options.key_probe,
+        "hostFieldEdits": cfg!(target_os = "macos"),
         "version": BRIDGE_VERSION,
         "theme": theme,
     });
@@ -190,6 +193,8 @@ fn allowed(options: SurfaceOptions, cmd: &ToPage) -> bool {
 pub struct GraphSurface {
     #[cfg(target_os = "macos")]
     host: Option<host::NativeHost>,
+    #[cfg(target_os = "macos")]
+    field: field::Field,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     file_hover: bool,
     /// Shared with the slot's canvas, which places the child window after each paint.
@@ -251,6 +256,8 @@ impl GraphSurface {
         let mut surface = Self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             host: None,
+            #[cfg(target_os = "macos")]
+            field: field::Field::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             file_hover: false,
             error: None,
@@ -657,6 +664,10 @@ impl GraphSurface {
 
     fn on_message(&mut self, raw: &str, cx: &mut Context<Self>) {
         let mut msg = bridge::parse(raw);
+        #[cfg(target_os = "macos")]
+        if self.field_message(&msg, cx) {
+            return;
+        }
         match &msg {
             FromPage::Ready {
                 version,
@@ -701,6 +712,8 @@ impl GraphSurface {
 impl Render for GraphSurface {
     #[cfg(target_os = "macos")]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui::text_input;
+        use relatitor_core::graph::bridge::FieldEdit;
         let Some(host) = &self.host else {
             return placeholder(
                 self.error
@@ -714,6 +727,24 @@ impl Render for GraphSurface {
         div()
             .id("graph-surface")
             .key_context(keys::PAGE_CONTEXT)
+            .on_action(cx.listener(|s, _: &text_input::SelectAll, window, cx| {
+                s.edit_field(FieldEdit::SelectAll, window, cx)
+            }))
+            .on_action(cx.listener(|s, _: &text_input::Copy, window, cx| {
+                s.edit_field(FieldEdit::Copy, window, cx)
+            }))
+            .on_action(cx.listener(|s, _: &text_input::Cut, window, cx| {
+                s.edit_field(FieldEdit::Cut, window, cx)
+            }))
+            .on_action(cx.listener(|s, _: &text_input::Paste, window, cx| {
+                s.edit_field(FieldEdit::Paste, window, cx)
+            }))
+            .on_action(cx.listener(|s, _: &text_input::Undo, window, cx| {
+                s.edit_field(FieldEdit::Undo, window, cx)
+            }))
+            .on_action(cx.listener(|s, _: &text_input::Redo, window, cx| {
+                s.edit_field(FieldEdit::Redo, window, cx)
+            }))
             .size_full()
             .relative()
             .child(host.view())
@@ -849,6 +880,7 @@ mod tests {
         assert_eq!(config["selftest"], true);
         assert_eq!(config["sabotage"], false);
         assert_eq!(config["keyProbe"], true);
+        assert_eq!(config["hostFieldEdits"], cfg!(target_os = "macos"));
         assert_eq!(config["version"], BRIDGE_VERSION);
         assert_eq!(config["theme"]["canvas"], theme.canvas);
         assert_eq!(config["theme"]["appearance"], "dark");

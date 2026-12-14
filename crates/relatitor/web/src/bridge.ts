@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 10
+export const BRIDGE_VERSION = 11
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -50,6 +50,7 @@ export type GraphStyle = {
 }
 
 export type Layout = 'forceDirected' | 'hierarchical' | 'grid' | 'circular' | 'free'
+export type FieldEdit = 'selectAll' | 'copy' | 'cut' | 'paste' | 'undo' | 'redo'
 export type Mode = 'select' | 'pan' | 'draw'
 export type Appearance = 'dark' | 'light'
 
@@ -102,6 +103,7 @@ export type ToPage =
   | { cmd: 'offlineReport' }
   | { cmd: 'keyProbe'; field: boolean; preventDefault: boolean }
   | { cmd: 'keyReport' }
+  | { cmd: 'editField'; field: number; edit: FieldEdit; text: string | null }
 
 /** A command as sent: the body and the request id an acknowledgement carries back. */
 export type Command = ToPage & { reqId: number | null }
@@ -129,6 +131,7 @@ export type FromPage =
   | { t: 'viewport'; setGraph: number; zoom: number; panX: number; panY: number }
   | { t: 'ack'; cmd: string; reqId: number | null; ok: boolean; detail: unknown }
   | { t: 'resources'; origin: string; names: string[] }
+  | { t: 'fieldFocus'; field: number | null }
 
 // ---- the run-time schema ---------------------------------------------------------
 
@@ -145,6 +148,7 @@ export const ENUMS = {
   PopupKind: ['menu', 'tooltip', 'editor'],
   Layout: ['forceDirected', 'hierarchical', 'grid', 'circular', 'free'],
   Mode: ['select', 'pan', 'draw'],
+  FieldEdit: ['selectAll', 'copy', 'cut', 'paste', 'undo', 'redo'],
   Appearance: ['dark', 'light'],
   TargetKind: ['node', 'relationship'],
   SelectionSource: ['click', 'box', 'canvas'],
@@ -152,6 +156,7 @@ export const ENUMS = {
   PopupKind: PopupKind[]
   Layout: Layout[]
   Mode: Mode[]
+  FieldEdit: FieldEdit[]
   Appearance: Appearance[]
   TargetKind: Target['kind'][]
   SelectionSource: SelectionSource[]
@@ -212,6 +217,7 @@ export const TO_PAGE = {
   offlineReport: {} satisfies Fields<CommandBody<'offlineReport'>>,
   keyProbe: { field: 'boolean', preventDefault: 'boolean' } satisfies Fields<CommandBody<'keyProbe'>>,
   keyReport: {} satisfies Fields<CommandBody<'keyReport'>>,
+  editField: { field: 'number', edit: 'FieldEdit', text: '?string' } satisfies Fields<CommandBody<'editField'>>,
 } satisfies { [K in ToPage['cmd']]: object }
 
 /** The fields of each page message, besides `t`. */
@@ -238,6 +244,7 @@ export const FROM_PAGE = {
   viewport: { setGraph: 'number', zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<MessageBody<'viewport'>>,
   ack: { cmd: 'string', reqId: '?number', ok: 'boolean', detail: 'any' } satisfies Fields<MessageBody<'ack'>>,
   resources: { origin: 'string', names: 'string[]' } satisfies Fields<MessageBody<'resources'>>,
+  fieldFocus: { field: '?number' } satisfies Fields<MessageBody<'fieldFocus'>>,
 } satisfies { [K in FromPage['t']]: object }
 
 // ---- checking --------------------------------------------------------------------

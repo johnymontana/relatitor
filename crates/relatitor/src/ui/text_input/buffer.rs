@@ -7,6 +7,7 @@
 
 use std::ops::Range;
 
+use super::Change;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// One line of text, a selection and the range an input method is composing.
@@ -129,46 +130,50 @@ impl TextBuffer {
     }
 
     /// Backspace: deletes the selection, or the grapheme before the cursor.
-    /// Returns false when there was nothing to delete.
-    pub fn backspace(&mut self) -> bool {
+    /// Returns None when there was nothing to delete.
+    pub fn backspace(&mut self) -> Option<Change> {
         if self.selected.is_empty() {
             let previous = self.previous_boundary(self.cursor());
             if previous == self.cursor() {
-                return false;
+                return None;
             }
             self.select_to(previous);
         }
-        self.replace(None, "");
-        true
+        Some(self.replace(None, ""))
     }
 
     /// Delete: deletes the selection, or the grapheme after the cursor. Returns
     /// false when there was nothing to delete.
-    pub fn delete(&mut self) -> bool {
+    pub fn delete(&mut self) -> Option<Change> {
         if self.selected.is_empty() {
             let next = self.next_boundary(self.cursor());
             if next == self.cursor() {
-                return false;
+                return None;
             }
             self.select_to(next);
         }
-        self.replace(None, "");
-        true
+        Some(self.replace(None, ""))
     }
 
     /// Replaces `range` (bytes), or else the composing text, or else the selection,
     /// with `new_text`, and puts the cursor after it. Line breaks become spaces.
-    pub fn replace(&mut self, range: Option<Range<usize>>, new_text: &str) {
+    pub fn replace(&mut self, range: Option<Range<usize>>, new_text: &str) -> Change {
         let new_text = single_line(new_text);
         let range = range
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let range = self.clamp(range);
+        let removed = self.text[range.clone()].to_owned();
         self.text.replace_range(range.clone(), &new_text);
         let cursor = range.start + new_text.len();
         self.selected = cursor..cursor;
         self.reversed = false;
         self.marked = None;
+        Change {
+            start: range.start,
+            removed,
+            inserted: new_text,
+        }
     }
 
     /// Replaces as [`Self::replace`] does but marks the new text as being
@@ -178,11 +183,12 @@ impl TextBuffer {
         range: Option<Range<usize>>,
         new_text: &str,
         selected: Option<Range<usize>>,
-    ) {
+    ) -> Change {
         let range = range
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let range = self.clamp(range);
+        let removed = self.text[range.clone()].to_owned();
         self.text.replace_range(range.clone(), new_text);
         self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         self.selected = match selected {
@@ -197,6 +203,11 @@ impl TextBuffer {
             }
         };
         self.reversed = false;
+        Change {
+            start: range.start,
+            removed,
+            inserted: new_text.to_owned(),
+        }
     }
 
     /// Ends composition, keeping the text.
@@ -211,8 +222,13 @@ impl TextBuffer {
     }
 
     /// Empties the buffer.
-    pub fn clear(&mut self) {
-        *self = Self::default();
+    pub fn clear(&mut self) -> Change {
+        let old = std::mem::take(self);
+        Change {
+            start: 0,
+            removed: old.text,
+            inserted: String::new(),
+        }
     }
 
     /// The grapheme boundary before `offset`, or 0.
@@ -348,16 +364,16 @@ mod tests {
     #[test]
     fn backspace_and_delete_remove_one_grapheme_or_the_selection() {
         let mut buffer = TextBuffer::new("node🙂");
-        assert!(buffer.backspace());
+        assert!(buffer.backspace().is_some());
         assert_eq!(buffer.text(), "node");
         buffer.home();
-        assert!(!buffer.backspace());
-        assert!(buffer.delete());
+        assert!(buffer.backspace().is_none());
+        assert!(buffer.delete().is_some());
         assert_eq!(buffer.text(), "ode");
         buffer.select_all();
-        assert!(buffer.delete());
+        assert!(buffer.delete().is_some());
         assert!(buffer.is_empty());
-        assert!(!buffer.delete());
+        assert!(buffer.delete().is_none());
     }
 
     #[test]

@@ -211,6 +211,7 @@ pub struct SyntheticKey {
     pub chars: &'static str,
     pub command: bool,
     pub control: bool,
+    pub shift: bool,
 }
 
 impl SyntheticKey {
@@ -221,6 +222,7 @@ impl SyntheticKey {
             chars,
             command: false,
             control: false,
+            shift: false,
         }
     }
 
@@ -233,6 +235,14 @@ impl SyntheticKey {
     pub const fn with_command(self) -> Self {
         Self {
             command: true,
+            ..self
+        }
+    }
+
+    /// The same key with Shift held.
+    pub const fn with_shift(self) -> Self {
+        Self {
+            shift: true,
             ..self
         }
     }
@@ -262,6 +272,8 @@ const RIGHT_MOUSE_UP: usize = 4;
 const COMMAND_FLAG: usize = 1 << 20;
 /// NSEventModifierFlagControl.
 const CONTROL_FLAG: usize = 1 << 18;
+/// NSEventModifierFlagShift.
+const SHIFT_FLAG: usize = 1 << 17;
 
 fn ns_string(text: &str) -> Result<*mut objc2::runtime::AnyObject, String> {
     use objc2::msg_send;
@@ -298,8 +310,9 @@ fn key_event(
     use objc2::runtime::{AnyObject, Bool};
 
     let chars = ns_string(key.chars)?;
-    let flags =
-        if key.command { COMMAND_FLAG } else { 0 } | if key.control { CONTROL_FLAG } else { 0 };
+    let flags = if key.command { COMMAND_FLAG } else { 0 }
+        | if key.control { CONTROL_FLAG } else { 0 }
+        | if key.shift { SHIFT_FLAG } else { 0 };
     let kind = if down { KEY_DOWN } else { KEY_UP };
     // SAFETY: the arguments have the types NSEvent's factory method declares.
     let event: *mut AnyObject = unsafe {
