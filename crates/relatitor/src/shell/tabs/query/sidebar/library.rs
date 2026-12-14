@@ -50,7 +50,7 @@ use relatitor_core::settings::SavedQuery;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use super::super::messages;
-use super::row_menu::{RowMenu, more_button};
+use super::row_menu::{RowMenu, row_with_menu};
 use super::saved::{description_line, name_field};
 use super::{LoadedFrom, SavedEdit, SidebarState, saved_list};
 use crate::icons::{Icon, icon};
@@ -1351,26 +1351,19 @@ fn library_row(
             theme,
         )
         .on_click(cx.listener(move |shell, _, _, cx| shell.load_library_query_at(id, at, cx)));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .mx(px(4.))
-        .child(text)
-        .child(
-            div()
-                .debug_selector(move || format!("library-run-{at}"))
-                .child(
-                    Button::icon_only(
-                        ("library-run", at),
-                        Icon::Play,
-                        "Run, checked with EXPLAIN first",
-                    )
-                    .on_click(
-                        cx.listener(move |shell, _, _, cx| shell.run_library_query_at(id, at, cx)),
-                    ),
+    let content = div().child(text).child(
+        div()
+            .debug_selector(move || format!("library-run-{at}"))
+            .child(
+                Button::icon_only(
+                    ("library-run", at),
+                    Icon::Play,
+                    "Run, checked with EXPLAIN first",
+                )
+                .on_click(
+                    cx.listener(move |shell, _, _, cx| shell.run_library_query_at(id, at, cx)),
                 ),
-        )
-        .child(more_button(id, RowMenu::Library(at), menu, cx))
-        .into_any_element()
+            ),
+    );
+    row_with_menu(content, id, RowMenu::Library(at), menu, cx)
 }

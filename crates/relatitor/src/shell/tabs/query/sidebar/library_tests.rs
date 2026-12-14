@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use relatitor_core::query::library::{CheckOutcome, export_json};
 use relatitor_core::query::{QueryOutput, RunKind};
 use relatitor_core::result::Value;
@@ -641,6 +641,62 @@ fn a_library_row_shows_its_statement_at_the_default_width_in_dark(cx: &mut TestA
 #[gpui::test]
 fn a_library_row_shows_its_statement_at_the_default_width_in_light(cx: &mut TestAppContext) {
     a_library_row_shows_its_statement_at_the_default_width(ThemeChoice::Light, cx);
+}
+
+/// Shift-F10 belongs to the focused row, even when another row is first
+/// in the list. The open menu and the editor keep their own keys (#406).
+fn check_shift_f10(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let settings_dir = TempFolder::new("row-menu");
+    let settings = SettingsStore::at(settings_dir.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    save_as(&shell, id, "RETURN 2", "Two", cx);
+
+    for (selector, row, item) in [
+        ("saved-row-1", RowMenu::Saved(1), "saved-copy-to-library-1"),
+        (
+            "library-row-0",
+            RowMenu::Library(0),
+            "library-copy-to-database-0",
+        ),
+    ] {
+        click(selector, Modifiers::none(), cx);
+        let before = cx.update(|window, cx| window.focused(cx).unwrap());
+        press("shift-f10", cx);
+        assert_eq!(open_menu(&shell, id, cx), Some(row));
+        assert!(bounds(item, cx).is_some());
+        let focus = shell.read_with(cx, |s, cx| {
+            let open = s.query.get(id).unwrap().sidebar.row_menu.as_ref().unwrap();
+            open.menu.focus_handle(cx)
+        });
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        press("shift-f10", cx);
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        press("escape", cx);
+        assert_eq!(open_menu(&shell, id, cx), None);
+        assert!(cx.update(|window, _| before.is_focused(window)));
+    }
+
+    let editor = shell.read_with(cx, |s, _| s.query.get(id).unwrap().editor.clone());
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    press("shift-f10", cx);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+    assert_eq!(result(&shell, id, cx), ResultSlot::Empty);
+}
+
+#[gpui::test]
+fn shift_f10_opens_the_focused_rows_menu_in_dark(cx: &mut TestAppContext) {
+    check_shift_f10(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn shift_f10_opens_the_focused_rows_menu_in_light(cx: &mut TestAppContext) {
+    check_shift_f10(ThemeChoice::Light, cx);
 }
 
 /// A change to the library closes a library row's menu, and a pick on a row
