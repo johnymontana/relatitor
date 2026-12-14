@@ -62,6 +62,34 @@ fn name(text: &str, what: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
+// serde_json turns an integer outside i64 and u64 into an approximate
+// float. After syntax validation inspect integer tokens in the original
+// text, skipping strings and leaving explicit floats and exponents alone.
+fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
+    let value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut quoted = false;
+    let mut escaped = false;
+    let tokens = text.split(|c| {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        }
+        !quoted && matches!(c, '{' | '}' | '[' | ']' | ':' | ',')
+    });
+    for token in tokens.map(str::trim) {
+        if matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+            && !token.contains(['.', 'e', 'E'])
+            && token.parse::<i64>().is_err()
+        {
+            return Err("Use a signed 64-bit integer.".into());
+        }
+    }
+    Ok(value)
+}
+
 fn property(json: &Json) -> Result<Value, String> {
     fn scalar(json: &Json) -> Result<(), String> {
         match json {
@@ -70,9 +98,6 @@ fn property(json: &Json) -> Result<Value, String> {
             ),
             Json::Object(_) | Json::Array(_) => {
                 Err("Use a scalar value or a flat list of scalar values.".into())
-            }
-            Json::Number(n) if n.is_u64() && !n.is_i64() => {
-                Err("Use a signed 64-bit integer.".into())
             }
             _ => Ok(()),
         }
@@ -106,7 +131,7 @@ impl<'de> Deserialize<'de> for Properties {
             fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<Properties, A::Error> {
                 let mut map = Map::new();
                 while let Some((key, json)) = pairs.next_entry::<String, Json>()? {
-                    name(&key, "property name").map_err(de::Error::custom)?;
+                    let key = name(&key, "property name").map_err(de::Error::custom)?;
                     let value = property(&json).map_err(de::Error::custom)?;
                     if map.insert(key, value).is_some() {
                         return Err(de::Error::custom("Give each property only once."));
@@ -123,7 +148,7 @@ fn properties(text: &str) -> Result<Map, String> {
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
-    serde_json::from_str::<Properties>(text)
+    parse_json::<Properties>(text)
         .map(|p| p.0)
         .map_err(|e| format!("Check Properties (JSON object). {e}"))
 }
@@ -318,8 +343,7 @@ pub fn propose(
                 bridge::Target::Relationship { id } => Target::Relationship(current.edge(id)?),
             };
             let key = name(key, "property name")?;
-            let json =
-                serde_json::from_str(text).map_err(|e| format!("Check Value (JSON). {e}"))?;
+            let json = parse_json(text).map_err(|e| format!("Check Value (JSON). {e}"))?;
             candidate.push(Change::SetProperty {
                 target,
                 key,
@@ -466,6 +490,7 @@ mod tests {
             (Gesture::CreateNode, vec!["A,A", "{}"]),
             (Gesture::CreateNode, vec!["A", "[]"]),
             (Gesture::CreateNode, vec!["A", r#"{"x":1,"x":2}"#]),
+            (Gesture::CreateNode, vec!["A", r#"{" x ":1,"x":2}"#]),
             (Gesture::CreateNode, vec!["A", r#"{"x":{"y":2}}"#]),
             (Gesture::CreateNode, vec!["A", r#"{"x":null}"#]),
             (Gesture::CreateNode, vec!["A", r#"{"x":[1,[2]]}"#]),
@@ -499,6 +524,43 @@ mod tests {
         assert_eq!(stage.revision(), revision);
         assert_eq!(stage.len(), 1);
         assert_eq!(graph.snapshot(), before);
+    }
+
+    #[test]
+    fn integer_bounds_and_trimmed_keys_match_for_creation_and_edits() {
+        let graph = graph(&["1"], &[]);
+        let edit = Gesture::Edit(bridge::Target::Node { id: "1".into() });
+        for number in [
+            "-9223372036854775809",
+            "9223372036854775808",
+            "18446744073709551616",
+        ] {
+            let raw = format!(r#"{{"key":[1,{number}]}}"#);
+            assert!(properties(&raw).unwrap_err().contains("64-bit"));
+            assert!(
+                propose_fields(&Stage::new(), &graph, edit.clone(), &["key", number])
+                    .unwrap_err()
+                    .contains("64-bit")
+            );
+        }
+
+        let map = properties(
+            r#"{
+            " low ": -9223372036854775808,
+            "high": 9223372036854775807,
+            "large": 1e30,
+            "escaped": "x\",18446744073709551616,\\",
+            "other": [1.0, 1.8446744073709552e19]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(map["low"], Value::Integer(i64::MIN));
+        assert_eq!(map["high"], Value::Integer(i64::MAX));
+        assert_eq!(map["large"], Value::Float(1e30));
+        assert_eq!(
+            map["escaped"],
+            Value::String("x\",18446744073709551616,\\".into())
+        );
     }
 
     #[test]
