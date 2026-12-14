@@ -227,7 +227,9 @@ fn first_save(choice: ThemeChoice, cx: &mut TestAppContext) {
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../fixtures/src/ontology.yaml"
             ));
-            let client = Arc::new(RecordedClient::new([RecordedReply::text(yaml)]));
+            // Provider replies may use CRLF even when running on Unix.
+            let windows = yaml.replace("\r\n", "\n").replace('\n', "\r\n");
+            let client = Arc::new(RecordedClient::new([RecordedReply::text(windows)]));
             shell.update(cx, |s, cx| {
                 let session = s.workspace().get(id).unwrap().session().unwrap();
                 let request = Request::from_data(
@@ -241,9 +243,13 @@ fn first_save(choice: ThemeChoice, cx: &mut TestAppContext) {
             });
         }
         wait(&shell, cx, id, "ontology-document");
-        let expected = shell.read_with(cx, |s, _| {
+        let expected = shell.read_with(cx, |s, cx| {
             let studio = s.ontology.get(id).unwrap();
             assert_eq!(studio.original, None);
+            assert!(
+                studio.editor.read(cx).text() == studio.draft.document().source(),
+                "draft bytes must match the editor for review"
+            );
             studio.draft.document().model().clone()
         });
         click(cx, "ontology-save");

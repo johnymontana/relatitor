@@ -71,7 +71,7 @@ fn assisted_drafting_obeys_the_sample_switch_and_reports_bad_documents() {
         )
     };
     let draft = request(false).wait().unwrap();
-    assert_eq!(draft.document().source(), YAML);
+    assert_eq!(draft.document().source(), YAML.replace("\r\n", "\n"));
     let problems = request(true).wait().unwrap_err();
     assert!(problems.iter().any(|p| p.position.is_some()));
     let requests = client.take_requests();
