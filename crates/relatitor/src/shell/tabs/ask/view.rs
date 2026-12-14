@@ -78,7 +78,9 @@ impl RenderOnce for Target {
         let option = self.option;
         let key = option.map_or(0, |id| id.get() + 1);
         let focus = window
-            .use_keyed_state(("ask-target-focus", key), cx, |_, cx| cx.focus_handle())
+            .use_keyed_state(("ask-target-focus", key), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
             .read(cx)
             .clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
@@ -145,6 +147,7 @@ impl RenderOnce for Target {
             el.child(
                 SMALL
                     .apply(div())
+                    .debug_selector(move || format!("ask-target-full-{key}"))
                     .text_color(theme.muted)
                     .min_w_0()
                     .whitespace_normal()
