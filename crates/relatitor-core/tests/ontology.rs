@@ -114,15 +114,21 @@ fn a_confirmed_edit_cannot_bootstrap_a_folder_or_vault() {
         if notes {
             std::fs::write(&note, text).unwrap();
         }
-        assert_eq!(
-            ontology::commit(
-                path,
-                None,
-                ConfirmedEdit::Save(&draft),
-                RunOptions::background()
-            ),
-            Err(SessionError::NotFound { path: path.into() })
-        );
+        let refusal = ontology::commit(
+            path,
+            None,
+            ConfirmedEdit::Save(&draft),
+            RunOptions::background(),
+        )
+        .unwrap_err();
+        if notes {
+            assert!(
+                matches!(refusal,SessionError::Unsupported { ref message } if message.contains("unbootstrapped") && message.contains("read-only")),
+                "{refusal}"
+            );
+        } else {
+            assert_eq!(refusal, SessionError::NotFound { path: path.into() });
+        }
         assert_eq!(std::fs::read_dir(path).unwrap().count(), usize::from(notes));
         if notes {
             assert_eq!(std::fs::read_to_string(note).unwrap(), text);
