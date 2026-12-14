@@ -1513,6 +1513,44 @@ fn a_text_condition_uses_a_fulltext_index_when_one_covers_the_property(cx: &mut 
     assert_eq!(explore_nodes(&shell, id, cx), 6);
 }
 
+/// Issue #456: switching properties in the open Equals step changes the
+/// example, including back to the plain prompt for a whole number.
+fn check_equals_example(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(choice, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_explore_label(id, "Event", cx));
+    cx.run_until_parked();
+    click("explore-add-condition", cx);
+    click("explore-add-equals", cx);
+    let input = shell.read_with(cx, |s, _| s.explore.get(id).unwrap().add.input.clone());
+    for (selector, expected) in [
+        ("explore-add-property-year", "Value"),
+        ("explore-add-property-on", "2024-05-01"),
+        ("explore-add-property-startsAt", "2024-05-01T09:30:00+02:00"),
+        ("explore-add-property-year", "Value"),
+    ] {
+        click(selector, cx);
+        assert!(drawn("explore-add-input", cx));
+        input.read_with(cx, |i, _| {
+            assert!(i.text().is_empty());
+            assert_eq!(i.placeholder_text().as_str(), expected, "{selector}");
+        });
+    }
+}
+
+#[gpui::test]
+fn equals_example_follows_the_property_in_dark(cx: &mut TestAppContext) {
+    check_equals_example(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn equals_example_follows_the_property_in_light(cx: &mut TestAppContext) {
+    check_equals_example(ThemeChoice::Light, cx);
+}
+
 /// Issue #396: an equals condition, read as the property's kind; a value
 /// that does not read shows why and adds nothing.
 #[gpui::test]

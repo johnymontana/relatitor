@@ -203,6 +203,13 @@ fn picked(shell: &Shell, id: DatabaseId, step: ExplorePopover) -> Option<Conditi
         .cloned()
 }
 
+/// Use the same property and kind as submission, including the default pick.
+fn equals_placeholder(shell: &Shell, id: DatabaseId) -> &'static str {
+    picked(shell, id, ExplorePopover::AddEquals)
+        .and_then(|property| property.kind.example())
+        .unwrap_or("Value")
+}
+
 /// The filter bar's Add control for `id`, with its popover while open.
 /// Starts what the popover needs after the frame.
 pub(super) fn add_control(
@@ -608,7 +615,7 @@ fn ensure(shell: &mut Shell, id: DatabaseId, window: &mut Window, cx: &mut Conte
             let input = tab.add.input.clone();
             let placeholder = match step {
                 Some(ExplorePopover::AddText) => "Text to find",
-                _ => "Value",
+                _ => equals_placeholder(shell, id),
             };
             input.update(cx, |i, cx| {
                 i.set_text("", cx);
@@ -772,6 +779,11 @@ impl Shell {
         if let Some(tab) = self.explore.get_mut(id) {
             tab.add.property = Some(name.to_owned());
             tab.add.error = None;
+            if tab.popover == Some(ExplorePopover::AddEquals) {
+                let input = tab.add.input.clone();
+                let placeholder = equals_placeholder(self, id);
+                input.update(cx, |i, cx| i.set_placeholder(placeholder, cx));
+            }
         }
         cx.notify();
     }
