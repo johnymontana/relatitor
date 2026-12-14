@@ -45,9 +45,10 @@ use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
-use crate::typography::SMALL;
+use crate::typography::{CAPTION, MONO, SMALL};
 use crate::ui::date_picker::{DatePicker, DatePickerEvent};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::tooltip::Tooltip;
 
 /// What the date control says when no range is set.
 pub const ANY_DATE: &str = "Any date";
@@ -272,11 +273,30 @@ fn popover_body(
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(SectionCaption::new(format!(
-            "{} · {}",
-            property.name(),
-            property.kind_words()
-        )))
+        .child(
+            div()
+                .flex_none()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    MONO.apply(div())
+                        .id("explore-dates-property")
+                        .debug_selector(|| "explore-dates-property".into())
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis_middle()
+                        .tooltip(Tooltip::text(property.name(), None))
+                        .child(property.name()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "explore-dates-kind".into())
+                        .text_color(theme.muted)
+                        .child(CAPTION.text(property.kind_words())),
+                ),
+        )
         .child(tab.dates.picker.clone())
         .children(failure)
         .child(summary::render(shell, id, Surface::Popover, &theme, cx))
