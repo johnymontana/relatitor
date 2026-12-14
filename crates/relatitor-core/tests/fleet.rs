@@ -67,11 +67,20 @@ fn every_fixture_matches_cli_metadata_and_stays_byte_identical() {
     let counts = support::readme_counts(
         &fs::read_to_string(support::fixtures_dir().join("README.md")).unwrap(),
     );
-    assert_eq!(fleet.rows.len(), 2 * counts.len());
+    // Each source has a directory and a Parquet bundle. #89 also builds a
+    // single JSON clone of basic for the read-only browser worker.
+    let browser = root.join("browser.rl");
+    assert_eq!(fleet.rows.len(), 2 * counts.len() + 1);
+    assert!(fleet.rows.iter().any(|row| row.path == browser));
     for row in fleet.rows {
-        let expected = counts.iter().find(|e| e.name == row.group).unwrap();
         assert_eq!(row.status, Status::Idle, "{}", row.path.display());
         let facts = row.metadata.as_ref().unwrap();
+        if row.path == browser {
+            assert_eq!(facts.store.snapshot_format, Some(SnapshotFormat::Json));
+            assert!(facts.catalog.is_none(), "JSON counts need an explicit open");
+            continue;
+        }
+        let expected = counts.iter().find(|e| e.name == row.group).unwrap();
         let catalog = facts.catalog.as_ref().unwrap();
         assert_eq!(catalog.nodes, expected.nodes);
         assert_eq!(catalog.relationships, expected.relationships);
