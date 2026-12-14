@@ -6,9 +6,10 @@
 use std::collections::BTreeSet;
 
 use gpui::Context;
+use relatitor_core::catalog::{Catalog, CatalogState};
 use relatitor_core::graph::style::assign_label_colours_except;
 use relatitor_core::settings::{DatabasePreferences, GraphStyle, LabelColours};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState};
+use relatitor_core::shell::{DatabaseTab, OpenState, PreferencesState};
 
 use super::{Shell, tabs, tabs::query::views};
 
@@ -18,8 +19,8 @@ pub(super) struct AppliedStyle {
 }
 
 impl AppliedStyle {
-    fn matches(&self, prefs: &DatabasePreferences) -> bool {
-        self.colours == prefs.label_colours && self.graph == prefs.graph_style
+    fn matches(&self, colours: &LabelColours, graph: &GraphStyle) -> bool {
+        self.colours == *colours && self.graph == *graph
     }
 }
 
@@ -27,52 +28,49 @@ pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().active() else {
         return;
     };
-    let id = db.id();
-    if !matches!(db.preferences(), PreferencesState::Loaded(_)) || db.state() != &OpenState::Open {
+    let (OpenState::Open, PreferencesState::Loaded(prefs)) = (db.state(), db.preferences()) else {
         return;
-    }
-    // The catalog is read when there is something to colour: the Query graph
-    // has nodes. The Overview, the Schema tab and completion read it too; a
-    // database that only opens does not start counting here.
-    let has_nodes = db
-        .graph(DatabaseTab::Query)
-        .is_some_and(|model| !model.nodes().is_empty());
-    if has_nodes && !db.catalog().is_loaded() {
-        tabs::ensure_catalog(shell, id, cx);
-    }
-    assign(shell, id, cx);
-    if let Some(tab) = shell.query.get_mut(id)
-        && let Some(db) = shell.route.workspace().get(id)
-        && let PreferencesState::Loaded(prefs) = db.preferences()
-        && !tab
+    };
+    let id = db.id();
+    // Cold catalogs cannot assign colours. Only request the full catalog
+    // here if there are already nodes to colour.
+    let (assigned, request_catalog) = match db.catalog() {
+        CatalogState::Loaded(catalog) => (assign(catalog, prefs), false),
+        _ => (
+            None,
+            db.graph(DatabaseTab::Query)
+                .is_some_and(|model| !model.nodes().is_empty()),
+        ),
+    };
+    let colours = assigned.as_ref().unwrap_or(&prefs.label_colours);
+    let refresh = shell.query.get_mut(id).is_some_and(|tab| {
+        if tab
             .applied_style
             .as_ref()
-            .is_some_and(|style| style.matches(prefs))
-    {
+            .is_some_and(|style| style.matches(colours, &prefs.graph_style))
+        {
+            return false;
+        }
         tab.applied_style = Some(AppliedStyle {
-            colours: prefs.label_colours.clone(),
+            colours: colours.clone(),
             graph: prefs.graph_style.clone(),
         });
+        true
+    });
+
+    if request_catalog {
+        tabs::ensure_catalog(shell, id, cx);
+    }
+    if let Some(colours) = assigned {
+        shell.change_preferences(id, |prefs| prefs.label_colours = colours, cx);
+    }
+    if refresh {
         views::graph::restyle(shell, id, cx);
         views::table::restyle(shell, id, cx);
     }
 }
 
-/// Gives labels of database `id`'s catalog without a slot the free ones, once
-/// the catalog has loaded, and saves any new assignments.
-fn assign(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(db) = shell.route.workspace().get(id) else {
-        return;
-    };
-    let (Some(catalog), PreferencesState::Loaded(prefs)) = (
-        db.catalog()
-            .is_loaded()
-            .then(|| db.catalog().catalog())
-            .flatten(),
-        db.preferences(),
-    ) else {
-        return;
-    };
+fn assign(catalog: &Catalog, prefs: &DatabasePreferences) -> Option<LabelColours> {
     let neutral: BTreeSet<String> = prefs
         .graph_style
         .labels
@@ -81,9 +79,7 @@ fn assign(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .map(|(label, _)| label.clone())
         .collect();
     let colours = assign_label_colours_except(&prefs.label_colours, catalog, &neutral);
-    if colours != prefs.label_colours {
-        shell.change_preferences(id, |prefs| prefs.label_colours = colours, cx);
-    }
+    (colours != prefs.label_colours).then_some(colours)
 }
 
 #[cfg(test)]

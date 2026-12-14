@@ -329,7 +329,7 @@ fn a_lens_edit_leaves_query_styling_current(cx: &mut TestAppContext) {
             .applied_style
             .as_ref()
             .unwrap()
-            .matches(prefs)
+            .matches(&prefs.label_colours, &prefs.graph_style)
     };
     shell.update(cx, |s, cx| {
         assert!(applied(s));
