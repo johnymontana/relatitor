@@ -196,6 +196,8 @@ fn allowed(options: SurfaceOptions, cmd: &ToPage) -> bool {
 pub struct GraphSurface {
     #[cfg(target_os = "macos")]
     host: Option<host::NativeHost>,
+    #[cfg(target_os = "macos")]
+    file_hover: bool,
     /// Shared with the slot's canvas, which places the child window after each paint.
     #[cfg(target_os = "windows")]
     host: Option<std::rc::Rc<child_host::ChildHost>>,
@@ -253,6 +255,8 @@ impl GraphSurface {
         let mut surface = Self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             host: None,
+            #[cfg(target_os = "macos")]
+            file_hover: false,
             error: None,
             model,
             style: GraphStyle::default(),
@@ -285,7 +289,7 @@ impl GraphSurface {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
-        let (drops_tx, drops) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
+        let (drops_tx, drops) = futures::channel::mpsc::unbounded();
         match host::NativeHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window, cx) {
             Ok(host) => {
                 use gpui::Focusable as _;
@@ -343,7 +347,7 @@ impl GraphSurface {
     fn start_pumps(
         &mut self,
         mut rx: futures::channel::mpsc::UnboundedReceiver<String>,
-        mut drops: futures::channel::mpsc::UnboundedReceiver<Vec<std::path::PathBuf>>,
+        mut drops: futures::channel::mpsc::UnboundedReceiver<web_view::Drag>,
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
@@ -359,15 +363,30 @@ impl GraphSurface {
             }
         }));
         self._drop_pump = Some(cx.spawn(async move |this, cx| {
-            while let Some(paths) = drops.next().await {
-                let Some(event) = dropped(paths) else {
-                    continue;
-                };
-                if this.update(cx, |_, cx| cx.emit(event)).is_err() {
+            while let Some(drag) = drops.next().await {
+                if this.update(cx, |this, cx| this.on_drag(drag, cx)).is_err() {
                     break;
                 }
             }
         }));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn on_drag(&mut self, drag: web_view::Drag, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let event = {
+            let before = self.file_hover;
+            let paths = host::file_drag(&mut self.file_hover, drag);
+            if self.file_hover != before {
+                cx.notify();
+            }
+            paths.and_then(dropped)
+        };
+        #[cfg(target_os = "windows")]
+        let event = dropped(drag);
+        if let Some(event) = event {
+            cx.emit(event);
+        }
     }
 
     /// The shell drew a frame without this surface, as when its tab or its database
@@ -704,6 +723,9 @@ impl Render for GraphSurface {
                     .absolute()
                     .top_0()
                     .left_0()
+                    .when(self.file_hover, |canvas| {
+                        canvas.bg(crate::theme::with_alpha(cx.theme().accent, 0.12))
+                    })
                     .size_full(),
             )
             .into_any_element()
