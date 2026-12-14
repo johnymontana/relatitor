@@ -338,7 +338,8 @@ struct RelateSession {
 
 impl RelateSession {
     /// The open handle, reopened first if safe mode has to change.
-    fn handle(&mut self, safe_mode: bool) -> Result<&mut Handle, SessionError> {
+    fn handle(&mut self, safe_mode: Option<bool>) -> Result<&mut Handle, SessionError> {
+        let safe_mode = safe_mode.unwrap_or(self.config.safe_mode);
         if safe_mode != self.config.safe_mode || self.handle.is_none() {
             if self.reading {
                 // Opening the store again would drop the read's state, and
@@ -463,8 +464,7 @@ impl EngineSession for RelateSession {
         let params = engine_params(params)?;
         let path = self.path();
         let read_only = self.config.kind.is_read_only();
-        let safe_mode = self.config.safe_mode;
-        let handle = self.handle(safe_mode)?;
+        let handle = self.handle(None)?;
         set_namespace(&mut handle.conn, namespace, path.as_deref())?;
         // Planning a write changes nothing, so the read access mode is lifted
         // while the statement is classified. A read-only store still cannot

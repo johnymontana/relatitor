@@ -489,7 +489,7 @@ fn safe_mode_changes_only_when_idle_and_says_the_snapshot_was_refreshed(cx: &mut
         result.request.options.timeout,
         Some(Duration::from_secs(30))
     );
-    assert!(!result.request.options.safe_mode);
+    assert_eq!(result.request.options.safe_mode, None);
     let rows = result.output.rows().unwrap();
     assert_eq!(rows.rows.len(), 10);
     assert!(rows.truncated);
@@ -762,7 +762,7 @@ pub(super) fn request(kind: RunKind) -> QueryRequest {
         statement: "MATCH (n) RETURN n".into(),
         params: Params::new(),
         kind,
-        options: QueryGuardrails::default().run_options(true),
+        options: QueryGuardrails::default().run_options(),
     }
 }
 

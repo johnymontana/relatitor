@@ -663,46 +663,25 @@ fn closing_the_database_drops_its_schema_tab(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.schema.get(id).is_none()));
 }
 
-#[gpui::test]
-fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode(cx: &mut TestAppContext) {
-    let Some((_dir, basic)) = copy_of("basic") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
-    let id = open_on(&shell, &basic, DatabaseTab::Query, cx);
-    let options = shell.read_with(cx, |s, _| {
-        let session = s.workspace().get(id).unwrap().session().unwrap();
-        (
-            profile_run_options(
-                session,
-                &Guardrails {
-                    timeout_secs: 0,
-                    safe_mode: false,
-                    row_limit: 10,
-                },
-            ),
-            session.safe_mode(),
-        )
+#[test]
+fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode() {
+    let options = profile_run_options(&Guardrails {
+        timeout_secs: 0,
+        safe_mode: false,
+        row_limit: 10,
     });
-    let (options, safe) = options;
     assert_eq!(
         options.timeout,
         Some(relatitor_core::session::DEFAULT_TIMEOUT)
     );
     assert_eq!(options.row_limit, None);
-    assert_eq!(options.safe_mode, safe, "the session's own setting");
+    assert_eq!(options.safe_mode, None, "the session's own setting");
     assert_eq!(options.namespace, relatitor_core::session::Namespace::Data);
 
     // A timeout set in Settings is kept.
-    let options = shell.read_with(cx, |s, _| {
-        let session = s.workspace().get(id).unwrap().session().unwrap();
-        profile_run_options(
-            session,
-            &Guardrails {
-                timeout_secs: 60,
-                ..Guardrails::default()
-            },
-        )
+    let options = profile_run_options(&Guardrails {
+        timeout_secs: 60,
+        ..Guardrails::default()
     });
     assert_eq!(options.timeout, Some(std::time::Duration::from_secs(60)));
     assert_eq!(options.row_limit, None);

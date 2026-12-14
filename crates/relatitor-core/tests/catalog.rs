@@ -390,7 +390,7 @@ fn the_catalog_loads_under_a_default_session() {
     drop(writer);
 
     let options = RunOptions::default();
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     let catalog = Catalog::load(&session, options).wait().unwrap();
     assert_eq!(
         catalog.nodes,

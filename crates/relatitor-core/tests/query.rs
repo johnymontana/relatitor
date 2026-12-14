@@ -31,12 +31,12 @@ fn basic_copy() -> Option<(tempfile::TempDir, PathBuf)> {
     Some((dir, path))
 }
 
-fn request(session: &Session, statement: &str, kind: RunKind, g: QueryGuardrails) -> QueryRequest {
+fn request(statement: &str, kind: RunKind, g: QueryGuardrails) -> QueryRequest {
     QueryRequest {
         statement: statement.into(),
         params: Params::new(),
         kind,
-        options: g.run_options(session.safe_mode()),
+        options: g.run_options(),
     }
 }
 
@@ -47,7 +47,6 @@ fn run(session: &Session, request: &QueryRequest) -> Result<QueryOutput, Session
 
 fn node_count(session: &Session) -> i64 {
     let r = request(
-        session,
         "MATCH (n) RETURN count(n) AS n",
         RunKind::Run,
         QueryGuardrails::default(),
@@ -84,10 +83,7 @@ fn an_unbounded_match_is_refused_in_safe_mode_and_trimmed_without_it() {
         .with_row_limit(RowLimit::First(10))
         .unwrap();
 
-    let refused = run(
-        &session,
-        &request(&session, "MATCH (n) RETURN n", RunKind::Run, g),
-    );
+    let refused = run(&session, &request("MATCH (n) RETURN n", RunKind::Run, g));
     assert!(
         matches!(
             refused,
@@ -109,8 +105,8 @@ fn an_unbounded_match_is_refused_in_safe_mode_and_trimmed_without_it() {
     assert!(reloaded > loaded, "the snapshot was refreshed");
     assert_eq!(session.snapshot_time(), reloaded);
 
-    let r = request(&session, "MATCH (n) RETURN n", RunKind::Run, g);
-    assert!(!r.options.safe_mode);
+    let r = request("MATCH (n) RETURN n", RunKind::Run, g);
+    assert_eq!(r.options.safe_mode, None);
     assert_eq!(r.options.timeout, Some(Duration::from_secs(30)));
     let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
         panic!("runs with safe mode off");
@@ -137,7 +133,7 @@ fn all_rows_keeps_every_row_and_the_result_is_not_cut() {
     let all = QueryGuardrails::default()
         .with_row_limit(RowLimit::All)
         .unwrap();
-    let r = request(&session, STATEMENT, RunKind::Run, all);
+    let r = request(STATEMENT, RunKind::Run, all);
     assert_eq!(r.options.row_limit, None);
     assert_eq!(r.options.timeout, Some(Duration::from_secs(30)));
     let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
@@ -152,7 +148,7 @@ fn all_rows_keeps_every_row_and_the_result_is_not_cut() {
     let first = QueryGuardrails::default()
         .with_row_limit(RowLimit::First(1_000))
         .unwrap();
-    let r = request(&session, STATEMENT, RunKind::Run, first);
+    let r = request(STATEMENT, RunKind::Run, first);
     assert_eq!(r.options.timeout, Some(Duration::from_secs(30)));
     let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
         panic!("runs with the first 1,000 rows");
@@ -174,8 +170,7 @@ fn a_statement_past_its_timeout_is_stopped() {
         .with_timeout(Duration::from_millis(50))
         .unwrap();
     let started = std::time::Instant::now();
-    let err = run(&session, &request(&session, ENDLESS, RunKind::Run, g))
-        .expect_err("the timeout stops it");
+    let err = run(&session, &request(ENDLESS, RunKind::Run, g)).expect_err("the timeout stops it");
     assert!(matches!(err, SessionError::TimedOut { .. }), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
@@ -203,12 +198,7 @@ fn write_is_refused(safe_mode: bool) {
     let before = node_count(&session);
     let err = run(
         &session,
-        &request(
-            &session,
-            "CREATE (n)",
-            RunKind::Run,
-            QueryGuardrails::default(),
-        ),
+        &request("CREATE (n)", RunKind::Run, QueryGuardrails::default()),
     )
     .expect_err("a read-only session refuses a write");
     assert!(
@@ -277,13 +267,8 @@ fn an_implicit_reopen_shows_in_safe_mode() {
     let loaded = session.snapshot_time();
     std::thread::sleep(Duration::from_millis(20));
     // Options that ask for the other setting reopen the store first.
-    let mut r = request(
-        &session,
-        "RETURN 1 AS one",
-        RunKind::Run,
-        QueryGuardrails::default(),
-    );
-    r.options.safe_mode = false;
+    let mut r = request("RETURN 1 AS one", RunKind::Run, QueryGuardrails::default());
+    r.options.safe_mode = Some(false);
     run(&session, &r).expect("runs");
     assert!(!session.safe_mode());
     assert!(session.snapshot_time() > loaded);
@@ -298,16 +283,14 @@ fn explain_plans_and_profile_runs_with_a_plan() {
     let statement = "MATCH (p:Person) RETURN p.name AS name LIMIT 5";
     let g = QueryGuardrails::default();
 
-    let Ok(QueryOutput::Plan(explained)) =
-        run(&session, &request(&session, statement, RunKind::Explain, g))
+    let Ok(QueryOutput::Plan(explained)) = run(&session, &request(statement, RunKind::Explain, g))
     else {
         panic!("explain gives a plan");
     };
     assert!(explained.plan.operators().count() > 0);
     assert!(!explained.plan.is_profiled());
 
-    let Ok(QueryOutput::Rows(rows)) =
-        run(&session, &request(&session, statement, RunKind::Profile, g))
+    let Ok(QueryOutput::Rows(rows)) = run(&session, &request(statement, RunKind::Profile, g))
     else {
         panic!("profile gives rows");
     };
@@ -319,12 +302,7 @@ fn explain_plans_and_profile_runs_with_a_plan() {
 #[test]
 fn a_missing_parameter_is_reported_before_anything_runs() {
     let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
-    let mut r = request(
-        &session,
-        "RETURN $x AS x",
-        RunKind::Run,
-        QueryGuardrails::default(),
-    );
+    let mut r = request("RETURN $x AS x", RunKind::Run, QueryGuardrails::default());
     assert_eq!(
         query::check(&r),
         Err(query::MissingParameters(vec!["x".into()]))
@@ -380,7 +358,6 @@ fn temporal_param_rows_bind_as_temporal_values() {
         let params = params_from_rows(&rows).expect("the row reads");
         let sent = params["p"].clone();
         let mut r = request(
-            &session,
             "RETURN $p AS p, toString($p) AS text, valueType($p) AS type",
             RunKind::Run,
             QueryGuardrails::default(),
@@ -439,7 +416,6 @@ fn time_param_rows_bind_as_zoned_and_local_time() {
         let params = params_from_rows(&rows).expect("the row reads");
         let sent = params["p"].clone();
         let mut r = request(
-            &session,
             "RETURN $p AS p, toString($p) AS text, valueType($p) AS type",
             RunKind::Run,
             QueryGuardrails::default(),

@@ -50,7 +50,7 @@ fn floats(entries: &[(&str, f64)]) -> Params {
 
 fn run(session: &Session, statement: &str, params: Params) -> ResultSet {
     session
-        .run(statement.to_owned(), params, RunOptions::background(true))
+        .run(statement.to_owned(), params, RunOptions::background())
         .wait()
         .unwrap_or_else(|e| panic!("run failed: {e}\n{statement}"))
 }

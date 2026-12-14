@@ -26,7 +26,7 @@ fn no_timeout() -> RunOptions {
     RunOptions {
         timeout: None,
         row_limit: None,
-        safe_mode: false,
+        safe_mode: Some(false),
         namespace: Namespace::Data,
     }
 }
@@ -154,7 +154,8 @@ fn vectors_profile_their_dimension_and_sparsity() {
 #[test]
 fn every_profile_statement_passes_safe_mode() {
     let options = RunOptions::default();
-    assert!(options.safe_mode && options.timeout.is_some());
+    assert_eq!(options.safe_mode, Some(true));
+    assert!(options.timeout.is_some());
     for name in ["basic", "typed", "vectors", "document", "findings"] {
         let Some(store) = fixture(name) else {
             continue;

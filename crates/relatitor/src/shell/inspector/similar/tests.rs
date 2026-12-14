@@ -423,7 +423,7 @@ fn stop_ends_a_search_cancelled_with_no_hits(cx: &mut TestAppContext) {
                 RunOptions {
                     timeout: Some(Duration::from_secs(120)),
                     row_limit: None,
-                    safe_mode: true,
+                    safe_mode: Some(true),
                     namespace: Namespace::Data,
                 },
             )

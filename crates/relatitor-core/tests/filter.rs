@@ -1,7 +1,7 @@
 //! Issue #41: compiled filters return the expected rows on the `typed` and
 //! `vectors` fixtures, explain as reads and pass safe mode.
 //!
-//! Every statement runs under `RunOptions::background(true)`: a timeout and
+//! Every statement runs under `RunOptions::background()`: a timeout and
 //! safe mode on, on a snapshot opened with safe mode on. The tests skip with a
 //! message when the fixtures have not been built (`scripts/build-fixtures.sh`),
 //! unless `RELATITOR_REQUIRE_FIXTURES=1`.
@@ -46,7 +46,7 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
         .run(
             compiled.statement.clone(),
             compiled.params.clone(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .unwrap_or_else(|e| panic!("run failed: {e}\n{}", compiled.statement));
@@ -383,7 +383,7 @@ fn the_fulltext_index_serves_a_text_match() {
     let Some(session) = open("vectors") else {
         return;
     };
-    let catalog = Catalog::load(&session, RunOptions::background(true))
+    let catalog = Catalog::load(&session, RunOptions::background())
         .wait()
         .expect("load the catalog");
     let index = fulltext_index_for(&catalog, "Item", Some("text"));

@@ -162,7 +162,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let (statement, params) = spark_statement(key.node, &key.series);
     let started = runner.update(cx, |r, cx| {
         run_statement(r, session, statement, params, options, cx)

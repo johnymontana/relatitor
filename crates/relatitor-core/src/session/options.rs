@@ -149,8 +149,9 @@ pub struct RunOptions {
     /// `None` keeps every row.
     pub row_limit: Option<usize>,
     /// Refuse statement shapes that are easy to get wrong, such as a `MATCH`
-    /// with no `LIMIT` (Relate's `--safe`).
-    pub safe_mode: bool,
+    /// with no `LIMIT` (Relate's `--safe`). `None` follows the session when the
+    /// statement runs. An explicit setting can reopen the store (ADR-0048).
+    pub safe_mode: Option<bool>,
     pub namespace: Namespace,
 }
 
@@ -173,26 +174,19 @@ impl RunOptions {
         Self {
             timeout: None,
             row_limit: None,
-            safe_mode: false,
+            safe_mode: Some(false),
             namespace: Namespace::Data,
         }
     }
 
-    /// The app's own background reads (the catalog, its counts, the schema
-    /// graph, the vector check, property profiles, the namespaces and engine
-    /// settings, the routine lists): [`DEFAULT_TIMEOUT`], the given safe mode,
-    /// no row limit, the data namespace (issue #233).
-    ///
-    /// Pass the session's own safe mode ([`Session::safe_mode`]): a read-only
-    /// session asked for another setting opens its store again, which would
-    /// refresh a snapshot.
-    ///
-    /// [`Session::safe_mode`]: crate::session::Session::safe_mode
-    pub fn background(safe_mode: bool) -> Self {
+    /// Background reads follow the session's safe mode when they run. A
+    /// change can finish between building the options and sending the read,
+    /// so copying the current mode here could undo that change (issue #433).
+    pub fn background() -> Self {
         Self {
             timeout: Some(DEFAULT_TIMEOUT),
             row_limit: None,
-            safe_mode,
+            safe_mode: None,
             namespace: Namespace::Data,
         }
     }
@@ -204,7 +198,8 @@ impl RunOptions {
     pub fn as_background(self) -> Self {
         Self {
             timeout: self.timeout.or(Some(DEFAULT_TIMEOUT)),
-            ..Self::background(self.safe_mode)
+            safe_mode: self.safe_mode,
+            ..Self::background()
         }
     }
 }
@@ -214,7 +209,7 @@ impl From<&Guardrails> for RunOptions {
         Self {
             timeout: Some(guardrails.timeout()),
             row_limit: (guardrails.row_limit > 0).then_some(guardrails.row_limit as usize),
-            safe_mode: guardrails.safe_mode,
+            safe_mode: Some(guardrails.safe_mode),
             namespace: Namespace::Data,
         }
     }
@@ -238,7 +233,7 @@ mod tests {
         let options = RunOptions::default();
         assert_eq!(options.timeout, Some(Duration::from_secs(30)));
         assert_eq!(options.row_limit, Some(1000));
-        assert!(options.safe_mode);
+        assert_eq!(options.safe_mode, Some(true));
         assert_eq!(options.namespace, Namespace::Data);
     }
 
@@ -251,7 +246,7 @@ mod tests {
         });
         assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
         assert_eq!(options.row_limit, None);
-        assert!(!options.safe_mode);
+        assert_eq!(options.safe_mode, Some(false));
         assert_eq!(options.namespace, Namespace::Data);
     }
 
@@ -272,13 +267,12 @@ mod tests {
 
     #[test]
     fn background_has_the_default_timeout_no_row_limit_and_the_data_namespace() {
-        for safe_mode in [true, false] {
-            let options = RunOptions::background(safe_mode);
-            assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
-            assert_eq!(options.row_limit, None);
-            assert_eq!(options.safe_mode, safe_mode);
-            assert_eq!(options.namespace, Namespace::Data);
-        }
+        let options = RunOptions::background();
+        assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
+        assert_eq!(options.row_limit, None);
+        assert_eq!(options.safe_mode, None);
+        assert_eq!(options.namespace, Namespace::Data);
+        assert_eq!(options.as_background(), options);
     }
 
     #[test]
@@ -286,25 +280,25 @@ mod tests {
         let options = RunOptions {
             timeout: Some(Duration::from_secs(5)),
             row_limit: None,
-            safe_mode: true,
+            safe_mode: Some(true),
             namespace: Namespace::Data,
         }
         .as_background();
         assert_eq!(options.timeout, Some(Duration::from_secs(5)));
-        assert!(options.safe_mode);
+        assert_eq!(options.safe_mode, Some(true));
         let options = RunOptions {
-            safe_mode: false,
+            safe_mode: Some(false),
             ..RunOptions::default()
         }
         .as_background();
-        assert!(!options.safe_mode);
+        assert_eq!(options.safe_mode, Some(false));
         assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
     }
 
     #[test]
     fn as_background_gives_unguarded_options_the_default_timeout() {
         let options = RunOptions::unguarded().as_background();
-        assert_eq!(options, RunOptions::background(false));
+        assert_eq!(options.safe_mode, Some(false));
         assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
     }
 
@@ -314,7 +308,7 @@ mod tests {
             let options = RunOptions {
                 timeout: Some(Duration::from_secs(9)),
                 row_limit: Some(10),
-                safe_mode: true,
+                safe_mode: Some(true),
                 namespace,
             }
             .as_background();
@@ -325,7 +319,10 @@ mod tests {
         // The default guardrails' 1,000-row display limit is dropped too.
         assert_eq!(
             RunOptions::default().as_background(),
-            RunOptions::background(true)
+            RunOptions {
+                safe_mode: Some(true),
+                ..RunOptions::background()
+            }
         );
     }
 

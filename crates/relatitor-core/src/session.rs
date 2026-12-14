@@ -13,19 +13,16 @@
 //! A statement's values always travel as [`Params`]. No function here takes
 //! a statement with values written into its text.
 //!
-//! Safe mode is fixed when a store is opened (ADR-0048). A statement whose
-//! [`RunOptions::safe_mode`] differs from the session's opens the store again
-//! first; [`Session::set_safe_mode`] does the same on purpose. The app always
-//! passes [`Session::safe_mode`] in its options, so only `set_safe_mode` opens
-//! a store again, and the user is told the snapshot was refreshed.
-//! [`Session::snapshot_time`] says when the store was last loaded.
+//! Safe mode is fixed when a store is opened (ADR-0048). The app leaves
+//! [`RunOptions::safe_mode`] unset so a statement follows the session when
+//! it runs, even if a change finished since the options were built (issue
+//! #433). Only [`Session::set_safe_mode`] reopens the store in the app, and
+//! the user is told the snapshot was refreshed. [`Session::snapshot_time`]
+//! says when the store was last loaded.
 //!
-//! A statement sent while a `set_safe_mode` is still queued or running runs
-//! with the safe mode the session has when its turn comes, whatever its
-//! options say (issue #419). Its caller read [`Session::safe_mode`] before
-//! the change was made, so the value in its options is out of date; honoured,
-//! it would open the store again with the old setting right after the change,
-//! undo it, and give every reader a new snapshot to read again.
+//! An explicit setting that differs from the session's reopens the store
+//! first, unless the statement was sent while a `set_safe_mode` was queued
+//! or running. Then it follows the session too (issue #419).
 //!
 //! ```
 //! use relatitor_core::engine::RelateEngine;
@@ -202,8 +199,8 @@ impl Session {
         self.kind
     }
 
-    /// Whether safe mode is on for the store as it is open now. Pass it in
-    /// [`RunOptions::safe_mode`] so a statement does not reopen the store.
+    /// Whether safe mode is on for the store as it is open now. Leave
+    /// [`RunOptions::safe_mode`] unset to follow the session at execution.
     pub fn safe_mode(&self) -> bool {
         self.info().safe_mode
     }
@@ -503,7 +500,7 @@ struct FollowSafeMode<'a>(&'a mut dyn EngineSession);
 impl FollowSafeMode<'_> {
     fn options(&self, options: &RunOptions) -> RunOptions {
         RunOptions {
-            safe_mode: self.0.safe_mode(),
+            safe_mode: Some(self.0.safe_mode()),
             ..*options
         }
     }
@@ -734,7 +731,10 @@ mod tests {
     }
 
     fn with_safe_mode(safe_mode: bool) -> RunOptions {
-        RunOptions::background(safe_mode)
+        RunOptions {
+            safe_mode: Some(safe_mode),
+            ..RunOptions::background()
+        }
     }
 
     /// A small snapshot on disk, which can be opened again.

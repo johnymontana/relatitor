@@ -459,7 +459,7 @@ pub fn run_clone(engine: &dyn Engine, plan: &ClonePlan) -> Result<CloneReport, C
 /// relationships. The session is closed before this returns.
 pub fn count_store(engine: &dyn Engine, path: &Path) -> Result<StoreCounts, SessionError> {
     let session = Session::open_snapshot(engine, &Location::Path(path.to_path_buf()))?;
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let count = |statement: &str| -> Result<u64, SessionError> {
         let result = session.run(statement, Params::new(), options).wait()?;
         match result.rows.first().and_then(|row| row.first()) {

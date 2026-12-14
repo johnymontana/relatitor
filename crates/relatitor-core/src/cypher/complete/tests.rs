@@ -319,13 +319,13 @@ fn routine_loads_keep_the_timeout_and_safe_mode() {
     let options = RunOptions {
         timeout: None,
         row_limit: Some(10),
-        safe_mode: true,
+        safe_mode: Some(true),
         namespace: Namespace::System,
     }
     .as_background();
     assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
     assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     assert_eq!(options.namespace, Namespace::Data);
     let kept = RunOptions {
         timeout: Some(Duration::from_secs(5)),
@@ -341,7 +341,7 @@ fn routine_loads_keep_the_timeout_and_safe_mode() {
 fn the_engine_lists_its_functions_and_procedures() {
     let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
     let options = RunOptions {
-        safe_mode: true,
+        safe_mode: Some(true),
         ..RunOptions::default()
     };
     let routines = load_routines(&session, options).wait().unwrap();

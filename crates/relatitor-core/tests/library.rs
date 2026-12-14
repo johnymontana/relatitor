@@ -39,7 +39,7 @@ fn open(path: &Path, safe_mode: bool) -> Session {
 /// guardrails, with the session's safe mode.
 fn check(session: &Session, statement: &str) -> CheckOutcome {
     let options = RunOptions {
-        safe_mode: session.safe_mode(),
+        safe_mode: None,
         ..RunOptions::default()
     };
     let request = check_request(statement.to_owned(), Params::new(), options);

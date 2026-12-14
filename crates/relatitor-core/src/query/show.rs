@@ -295,8 +295,8 @@ pub fn namespace_choices(
 
 /// The namespaces the store reports and the engine's settings, in one job on
 /// the session's thread: `SHOW DATABASES`, then `SHOW SETTINGS`. Returns at
-/// once. The caller passes the session's own safe mode
-/// ([`Session::safe_mode`]), so the store is not opened again. It runs as a
+/// once. The app uses [`RunOptions::background`] to follow the session's
+/// safe mode without opening the store again. It runs as a
 /// background read ([`RunOptions::as_background`]): the caller's timeout
 /// (always one, ADR-0048) and safe mode, no row limit, the data namespace.
 pub fn load(
@@ -628,16 +628,16 @@ mod tests {
         let options = RunOptions {
             timeout: Some(Duration::from_secs(5)),
             row_limit: Some(10),
-            safe_mode: true,
+            safe_mode: Some(true),
             namespace: Namespace::System,
         }
         .as_background();
         assert_eq!(options.timeout, Some(Duration::from_secs(5)));
         assert_eq!(options.row_limit, None);
-        assert!(options.safe_mode);
+        assert_eq!(options.safe_mode, Some(true));
         assert_eq!(options.namespace, Namespace::Data);
         let options = RunOptions::unguarded().as_background();
         assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
-        assert!(!options.safe_mode);
+        assert_eq!(options.safe_mode, Some(false));
     }
 }

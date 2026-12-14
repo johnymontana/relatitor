@@ -212,7 +212,7 @@ fn load_patterns(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if lens.patterns_sent == Some(snapshot) || lens.patterns_runner.read(cx).is_busy() {
         return;
     }
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let runner = lens.patterns_runner.clone();
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || load_schema_patterns(session, options))
@@ -306,7 +306,7 @@ fn start_lines(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         runner.update(cx, |r, cx| r.stop(cx));
         return;
     }
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let job = wanted.0.clone();
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || load_pairs(session, job, LINE_PAIR_LIMIT, options))
@@ -777,7 +777,7 @@ impl Shell {
         let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
-        let options = profile_run_options(session, &defaults);
+        let options = profile_run_options(&defaults);
         let runner = lines.paths_runner.clone();
         if runner.read(cx).is_busy() {
             runner.update(cx, |r, cx| r.stop(cx));

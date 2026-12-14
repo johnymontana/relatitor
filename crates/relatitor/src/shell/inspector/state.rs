@@ -31,7 +31,6 @@ use relatitor_core::result::{self, Value};
 #[cfg(test)]
 use relatitor_core::session::SessionError;
 use relatitor_core::session::{RunOptions, Session, SessionKind};
-use relatitor_core::settings::Guardrails;
 use relatitor_core::shell::{
     DatabaseId, DatabaseTab, OpenState, ResultSlot, RightPanel, Scope, Selected,
 };
@@ -444,16 +443,6 @@ fn session_key(shell: &Shell, id: DatabaseId) -> Option<(SystemTime, SessionKind
     Some((session.snapshot_time(), session.kind()))
 }
 
-/// The options the inspector's statements run with: the default guardrails'
-/// timeout, never the Query tab's, and the session's own safe mode, so
-/// reading never reopens the store (ADR-0048).
-fn options(session: &Session) -> RunOptions {
-    RunOptions {
-        safe_mode: session.safe_mode(),
-        ..RunOptions::from(&Guardrails::default())
-    }
-}
-
 /// What the inspector of the database showing must read: the one selected
 /// element, or nothing for several or none.
 fn target(shell: &Shell) -> Option<(DatabaseId, Option<Selected>)> {
@@ -554,7 +543,6 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
     if let Details::Loading { node: Some(n), .. } = &details {
         cells.sync(n);
     }
-    let session_options = db.session().map(options);
     let session_for = session_key(shell, id);
     let follows_live = session_for.is_some_and(|(_, kind)| kind == SessionKind::Live);
     // Only a node or relationship being read is read again.
@@ -602,13 +590,13 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             _subscriptions: subscriptions,
         },
     );
-    let (Some(session), Some(options), Some(Some(element))) = (
+    let (Some(session), Some(Some(element))) = (
         shell.route.workspace().get(id).and_then(|db| db.session()),
-        session_options,
         element_id,
     ) else {
         return;
     };
+    let options = RunOptions::background();
     let refused = match selected {
         Some(Selected::Node(_)) => node.update(cx, |runner, cx| {
             runner.start(cx, || inspect::load_node(session, element, options))
@@ -664,7 +652,7 @@ fn refresh_live(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }) else {
         return;
     };
-    let options = options(session);
+    let options = RunOptions::background();
     let started = match state.details {
         Details::Node(_) => state.node.update(cx, |runner, cx| {
             runner.start(cx, || inspect::load_node(session, element, options))
@@ -889,7 +877,7 @@ fn start_check(state: &mut InspectorState, session: &Session, g: usize, cx: &mut
         reload_count(view.loaded.len(), view.group.count),
         view.group.clone(),
     );
-    let options = options(session);
+    let options = RunOptions::background();
     let started = state.more.update(cx, |runner, cx| {
         runner.start(cx, || {
             inspect::reload_neighbours(session, node, &group, count, options)
@@ -934,7 +922,7 @@ fn start_reload(state: &mut InspectorState, session: &Session, g: usize, cx: &mu
         state.page_ended(&RunState::Failed(err), None);
         return;
     }
-    let options = options(session);
+    let options = RunOptions::background();
     let started = state.more.update(cx, |runner, cx| {
         runner.start(cx, || {
             inspect::reload_neighbours(session, node, &group, count, options)
@@ -1002,7 +990,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let options = options(session);
+        let options = RunOptions::background();
         let started = state.more.update(cx, |runner, cx| {
             runner.start(cx, || {
                 inspect::load_neighbours(session, node, &group, skip, options)

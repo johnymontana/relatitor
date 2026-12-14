@@ -185,7 +185,7 @@ fn the_ontology_preview_has_a_setting_only_when_it_is_on() {
 fn the_headline_settings_and_preview_features_come_from_a_real_store() {
     let (_dir, with) = open(true);
     let options = RunOptions {
-        safe_mode: with.safe_mode(),
+        safe_mode: None,
         row_limit: Some(1),
         ..RunOptions::default()
     };
@@ -245,7 +245,7 @@ fn show_databases_returns_rows_in_the_system_namespace() {
 fn the_load_reads_namespaces_and_settings_in_one_job() {
     let (_dir, session) = open(true);
     let options = RunOptions {
-        safe_mode: session.safe_mode(),
+        safe_mode: None,
         row_limit: Some(1),
         namespace: Namespace::System,
         ..RunOptions::default()

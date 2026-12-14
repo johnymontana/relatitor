@@ -646,7 +646,7 @@ fn ensure_choices(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let Some(tab) = shell.explore.get(id) else {
         return;
     };

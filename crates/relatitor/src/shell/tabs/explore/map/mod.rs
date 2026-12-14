@@ -321,7 +321,7 @@ fn start_load(
         runner.update(cx, |r, cx| r.stop(cx));
         return;
     }
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let job = wanted.0.clone();
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || load_points(session, job, options))

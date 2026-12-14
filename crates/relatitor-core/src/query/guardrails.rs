@@ -134,13 +134,13 @@ impl QueryGuardrails {
         }
     }
 
-    /// The options a statement runs with, with the session's `safe_mode` so
-    /// the store is not opened again. The timeout is always `Some`.
-    pub fn run_options(&self, safe_mode: bool) -> RunOptions {
+    /// A statement follows the session's safe mode when it runs. The timeout
+    /// is always `Some`.
+    pub fn run_options(&self) -> RunOptions {
         RunOptions {
             timeout: Some(self.timeout),
             row_limit: self.row_limit.kept(),
-            safe_mode,
+            safe_mode: None,
             namespace: self.namespace,
         }
     }
@@ -460,7 +460,7 @@ mod remembered_tests {
         let all = base.with_remembered(&saved(Duration::from_secs(5), RememberedRowLimit::All));
         assert_eq!(all.row_limit, RowLimit::All);
         assert_eq!(all.timeout, Duration::from_secs(5));
-        assert_eq!(all.run_options(true).timeout, Some(Duration::from_secs(5)));
+        assert_eq!(all.run_options().timeout, Some(Duration::from_secs(5)));
         assert_eq!(all.namespace, base.namespace, "the namespace is kept");
     }
 }
