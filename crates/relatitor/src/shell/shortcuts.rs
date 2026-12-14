@@ -74,6 +74,7 @@ pub fn context_words(context: &str) -> Option<&'static str> {
         virtual_list::CONTEXT => "In a list",
         split_panel::CONTEXT => "On a panel divider",
         graph_keys::PAGE_CONTEXT => "In the graph",
+        crate::ui::map::CONTEXT => "On the map",
         _ => return None,
     };
     Some(words)

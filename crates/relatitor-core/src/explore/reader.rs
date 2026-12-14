@@ -393,7 +393,7 @@ fn read(
         };
         shown = compile(filter, &Output::Scatter { ids, colour: None })
             .map_err(|e| fail(e.to_string()))?;
-        let rows = runner.run(&shown.statement, shown.params.clone())?.rows;
+        let rows = runner.filtered(&shown)?.rows;
         Some(
             rows.into_iter()
                 .filter_map(|r| match r.first() {
