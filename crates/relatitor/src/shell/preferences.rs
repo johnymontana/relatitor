@@ -6,7 +6,7 @@ use relatitor_core::query::history::store_identity;
 use relatitor_core::settings::{DatabasePreferences, StoreIdentity};
 use relatitor_core::shell::{DatabaseId, OpenDatabase, PreferencesState};
 
-use super::{Shell, style::restyle};
+use super::Shell;
 
 /// The settings key of `db`'s store, the one its history is kept under.
 pub(super) fn identity(db: &OpenDatabase) -> StoreIdentity {
@@ -47,7 +47,6 @@ fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             };
             if db.preferences() == &PreferencesState::Loading {
                 db.set_preferences(PreferencesState::Loaded(Box::new(prefs)));
-                restyle(shell, id, cx);
                 cx.notify();
             }
         })
@@ -63,7 +62,6 @@ impl Shell {
         &mut self,
         key: &StoreIdentity,
         snapshot: &DatabasePreferences,
-        cx: &mut Context<Self>,
     ) {
         let ids: Vec<_> = self
             .route
@@ -80,13 +78,11 @@ impl Shell {
                 prefs.saved_queries.clone_from(&snapshot.saved_queries);
             } else {
                 db.set_preferences(PreferencesState::Loaded(Box::new(snapshot.clone())));
-                restyle(self, id, cx);
             }
         }
     }
 
-    /// Changes database `id`'s preferences with `change`, saves them, and
-    /// restyles its graph. Does nothing until they are loaded.
+    /// Changes and saves database `id`'s preferences once they are loaded.
     pub(in crate::shell) fn change_preferences(
         &mut self,
         id: DatabaseId,
@@ -109,7 +105,11 @@ impl Shell {
         if let Some(store) = store {
             store.save_database_edit(&key, &before, prefs);
         }
-        restyle(self, id, cx);
+        if (prefs.label_colours != before.label_colours || prefs.graph_style != before.graph_style)
+            && let Some(tab) = self.query.get_mut(id)
+        {
+            tab.style_dirty = true;
+        }
         cx.notify();
     }
 }

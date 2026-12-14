@@ -144,24 +144,11 @@ impl Shell {
             )
         };
         let previous = std::mem::replace(&mut self.library.queries, queries);
-        let key = source.clone();
-        self.library_rows_changed(key.as_ref(), cx);
-        let (Some(save), Some(store)) = (save, store) else {
+        self.library_rows_changed(source.as_ref(), cx);
+        let Some(save) = save else {
             return;
         };
-        let waiting = cx.background_spawn(async move {
-            let result = save.wait();
-            let snapshot = match source {
-                Some(key) if result != Err(LibrarySaveError::Unavailable) => store
-                    .load_database(&key)
-                    .inspect_err(|_| {
-                        crate::log_file::notice("library: the move source could not be refreshed");
-                    })
-                    .ok(),
-                _ => None,
-            };
-            (result, snapshot)
-        });
+        let waiting = cx.background_spawn(async move { save.wait_with_source() });
         let task = cx.spawn(async move |this, cx| {
             let (result, snapshot) = waiting.await;
             this.update(cx, |shell, cx| {
@@ -171,7 +158,7 @@ impl Shell {
                     .take()
                     .and_then(|pending| pending.source);
                 if let (Some(key), Some(prefs)) = (&source, snapshot) {
-                    shell.reconcile_saved_rows(key, &prefs, cx);
+                    shell.reconcile_saved_rows(key, &prefs);
                 }
                 if result.is_err() || source.is_some() {
                     shell.library_rows_changed(source.as_ref(), cx);
@@ -185,7 +172,7 @@ impl Shell {
             .ok();
         });
         self.library.saving = Some(PendingSave {
-            source: key,
+            source,
             _task: task,
         });
     }

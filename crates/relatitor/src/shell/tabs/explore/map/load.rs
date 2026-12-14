@@ -139,11 +139,17 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 
 impl MapLens {
     fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
-        if self.presentation == presentation {
+        let same_read =
+            self.presentation.retained().map(Rc::as_ptr) == presentation.retained().map(Rc::as_ptr);
+        if same_read && self.presentation == presentation {
             return;
         }
         self.presentation = presentation;
         cx.notify();
+        // A refresh can change the status without changing the dots.
+        if same_read {
+            return;
+        }
 
         // Keep the view while drawing an area. Fit only a new set of places.
         let fit = fit_box(self.places());

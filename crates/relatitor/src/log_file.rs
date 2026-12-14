@@ -360,7 +360,7 @@ mod tests {
         "shell/inspector/state.rs",
         "shell/mod.rs",
         "shell/open.rs",
-        "shell/style.rs",
+        "shell/preferences.rs",
         "shell/tabs/query/history/mod.rs",
         "shell/tabs/query/sidebar/library/persistence.rs",
         "ui/map/tiers.rs",

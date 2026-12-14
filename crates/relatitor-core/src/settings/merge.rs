@@ -82,6 +82,16 @@ pub(super) struct DatabaseChange {
     pub new: DatabasePreferences,
 }
 
+impl DatabaseChange {
+    /// Preserve later field edits over the source snapshot the writer committed.
+    pub fn rebase(&mut self, committed: &DatabasePreferences) {
+        if let Some(base) = &self.base {
+            self.new = merge_database(committed, base, &self.new);
+        }
+        self.base = Some(committed.clone());
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LibraryChange {
     pub base: Arc<[SavedQuery]>,
@@ -97,14 +107,10 @@ pub(super) struct LibraryMove {
 }
 
 impl LibraryMove {
-    pub fn remove_source(&self, prefs: &mut DatabasePreferences) {
-        prefs.saved_queries.retain(|q| q != &self.query);
-    }
-
     pub fn apply(&mut self, library: Option<&[&SavedQuery]>, prefs: &mut DatabasePreferences) {
         self.delivered = library.is_some_and(|rows| rows.contains(&&self.query));
         if self.delivered {
-            self.remove_source(prefs);
+            prefs.saved_queries.retain(|q| q != &self.query);
         }
     }
 }

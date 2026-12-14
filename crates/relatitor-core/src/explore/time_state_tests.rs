@@ -77,6 +77,25 @@ fn a_failed_count_is_not_asked_again_until_the_basis_changes() {
 }
 
 #[test]
+fn empty_counts_complete_a_request_but_a_failure_stops_the_sequence() {
+    let mut state = TimeLensState::new();
+    state.set_property(prop("Event", "on", PropertyKind::Date));
+    let years = state.next_ask().unwrap();
+    state.store(&years, &[]);
+    assert_eq!(state.next_ask(), None);
+    assert_eq!(state.failure(), None);
+
+    state.store(&years, &[row(d(2024, 1, 1), 1)]);
+    let days = state.next_ask().unwrap();
+    state.fail(days.clone(), "unavailable");
+    assert_eq!(state.next_ask(), None);
+    assert_eq!(state.failure(), Some("unavailable"));
+    state.store(&days, &[]);
+    assert_eq!(state.failure(), None);
+    assert!(matches!(state.next_ask(), Some(Ask::Months { .. })));
+}
+
+#[test]
 fn failed_months_stay_with_the_property_until_the_basis_changes() {
     let on = prop("Event", "on", PropertyKind::Date);
     let mut state = TimeLensState::new();

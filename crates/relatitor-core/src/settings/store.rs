@@ -54,7 +54,9 @@ impl fmt::Debug for SettingsStore {
 
 /// Receipt for one queued Library edit. A capacity conflict affects only
 /// the Library and any paired moves. Store failures still use the notice.
-pub struct LibrarySave(mpsc::Receiver<Result<(), TransferError>>);
+pub struct LibrarySave(mpsc::Receiver<LibraryReceipt>);
+
+pub(super) type LibraryReceipt = (Result<(), TransferError>, Option<Arc<DatabasePreferences>>);
 
 /// Why one Library save did not commit.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,10 +70,21 @@ pub enum LibrarySaveError {
 impl LibrarySave {
     /// Wait off the UI thread for the transaction containing this edit.
     pub fn wait(self) -> Result<(), LibrarySaveError> {
-        self.0
-            .recv()
-            .map_err(|_| LibrarySaveError::Unavailable)?
-            .map_err(LibrarySaveError::Conflict)
+        self.wait_with_source().0
+    }
+
+    /// A move also returns the committed source preferences, even if
+    /// the Library edit was refused. No second read can race this receipt.
+    pub fn wait_with_source(
+        self,
+    ) -> (
+        Result<(), LibrarySaveError>,
+        Option<Arc<DatabasePreferences>>,
+    ) {
+        match self.0.recv() {
+            Ok((outcome, prefs)) => (outcome.map_err(LibrarySaveError::Conflict), prefs),
+            Err(_) => (Err(LibrarySaveError::Unavailable), None),
+        }
     }
 }
 
@@ -155,26 +168,28 @@ impl State {
             };
         }
         for (key, database) in batch.databases {
+            if database.moves.is_empty() {
+                continue;
+            }
+            let committed = Arc::new(database.change.new);
+            let latest = if let Some(pending) = self.pending.databases.get_mut(&key) {
+                pending.change.rebase(&committed);
+                &pending.change.new
+            } else {
+                committed.as_ref()
+            };
+            self.known.insert(key, latest.clone());
             for (intent, reply) in database.moves {
                 let outcome = if intent.delivered {
-                    if let Some(known) = self.known.get_mut(&key) {
-                        intent.remove_source(known);
-                    }
-                    if let Some(pending) = self.pending.databases.get_mut(&key) {
-                        if let Some(base) = &mut pending.change.base {
-                            intent.remove_source(base);
-                        }
-                        intent.remove_source(&mut pending.change.new);
-                    }
                     Ok(())
                 } else {
                     result.clone().and(Err(TransferError::NotFound))
                 };
-                let _ = reply.send(outcome);
+                let _ = reply.send((outcome, Some(Arc::clone(&committed))));
             }
         }
         for reply in batch.library_replies {
-            let _ = reply.send(result.clone());
+            let _ = reply.send((result.clone(), None));
         }
     }
 
@@ -650,7 +665,7 @@ impl SettingsStore {
             .is_none_or(|q| !queries.contains(q))
         {
             let (reply, result) = mpsc::channel();
-            let _ = reply.send(Err(TransferError::NotFound));
+            let _ = reply.send((Err(TransferError::NotFound), None));
             return LibrarySave(result);
         }
         self.queue_library(queries, Some((id, source, at)))

@@ -23,13 +23,11 @@ use std::sync::mpsc;
 
 use super::app::AppSettings;
 use super::database::{DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
-use super::merge::{
-    DatabaseChange, LibraryChange, LibraryMove, merge_app, merge_database, merge_library,
-};
+use super::merge::{DatabaseChange, LibraryChange, LibraryMove, merge_app, merge_library};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
-use super::store::{Shared, lock, write_failure};
+use super::store::{LibraryReceipt, Shared, lock, write_failure};
 use crate::query::library::TransferError;
 use crate::session::SessionError;
 
@@ -41,7 +39,7 @@ pub(super) struct AppChange {
     pub new: AppSettings,
 }
 
-pub(super) type Reply = mpsc::Sender<Result<(), TransferError>>;
+pub(super) type Reply = mpsc::Sender<LibraryReceipt>;
 
 /// Pair each receipt with its own move throughout the transaction.
 #[derive(Debug)]
@@ -168,16 +166,13 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
         Ok(Vec::new())
     };
     for QueuedDatabase { id, change, moves } in batch.databases.values_mut() {
-        let mut prefs = if current && let Some(base) = &change.base {
-            let stored = model::read_database(&session, id).map_err(failed)?;
-            merge_database(&stored, base, &change.new)
-        } else {
-            std::mem::take(&mut change.new)
-        };
-        for (intent, _) in moves {
-            intent.apply(library.as_deref().ok(), &mut prefs);
+        if current && change.base.is_some() {
+            change.rebase(&model::read_database(&session, id).map_err(failed)?);
         }
-        statements.extend(model::database_statements(id, &prefs));
+        for (intent, _) in moves {
+            intent.apply(library.as_deref().ok(), &mut change.new);
+        }
+        statements.extend(model::database_statements(id, &change.new));
     }
     for (id, guardrails) in batch.guardrails.values() {
         statements.extend(model::guardrails_statements(id, guardrails));

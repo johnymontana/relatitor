@@ -88,6 +88,8 @@ fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppCo
     shell.update(cx, |s, cx| {
         let lens = s.map_lens_mut(id).unwrap();
         lens.fitted = None;
+        lens.hovered = Some(0);
+        let generation = lens.generation;
         let original = lens.presentation.retained().unwrap().clone();
 
         // Keep the same result through two filter changes in one turn,
@@ -95,18 +97,19 @@ fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppCo
         for text in ["lisbon", "tokyo"] {
             s.set_explore_text(id, "name", text, cx).unwrap();
             super::super::prepare(s, id, cx);
-            let current = s.map_lens_mut(id).unwrap().presentation.retained().unwrap();
+            let lens = s.map_lens_mut(id).unwrap();
+            let current = lens.presentation.retained().unwrap();
             assert!(std::rc::Rc::ptr_eq(current, &original));
+            assert!(lens.is_loading());
+            assert_eq!(lens.generation, generation);
+            assert_eq!(lens.hovered, Some(0));
         }
         s.set_map_weight(id, PlaceWeight::Property("id".into()), cx);
         super::super::prepare(s, id, cx);
-        assert!(
-            s.map_lens_mut(id)
-                .unwrap()
-                .presentation
-                .retained()
-                .is_none()
-        );
+        let lens = s.map_lens_mut(id).unwrap();
+        assert!(lens.presentation.retained().is_none());
+        assert_eq!(lens.generation, generation + 1);
+        assert_eq!(lens.hovered, None);
     });
 }
 

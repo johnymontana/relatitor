@@ -29,10 +29,17 @@ pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         tabs::ensure_catalog(shell, id, cx);
     }
     assign(shell, id, cx);
+    if let Some(tab) = shell.query.get_mut(id)
+        && tab.style_dirty
+    {
+        tab.style_dirty = false;
+        views::graph::restyle(shell, id, cx);
+        views::table::restyle(shell, id, cx);
+    }
 }
 
 /// Gives labels of database `id`'s catalog without a slot the free ones, once
-/// the catalog has loaded, and saves and restyles when anything changed.
+/// the catalog has loaded, and saves any new assignments.
 fn assign(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route.workspace().get(id) else {
         return;
@@ -57,13 +64,6 @@ fn assign(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if colours != prefs.label_colours {
         shell.change_preferences(id, |prefs| prefs.label_colours = colours, cx);
     }
-}
-
-/// Restyles database `id`'s Query graph and its table's chips from its
-/// preferences.
-pub(super) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    views::graph::restyle(shell, id, cx);
-    views::table::restyle(shell, id, cx);
 }
 
 #[cfg(test)]

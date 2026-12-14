@@ -135,6 +135,30 @@ impl InferredRead {
 
 type Outcome<T> = Result<Arc<T>, String>;
 
+/// The scheduler needs only the progress of a read, independent of its rows.
+enum RequestStatus<'a> {
+    Unread(Ask),
+    Succeeded,
+    Failed(&'a str),
+}
+
+impl<'a> RequestStatus<'a> {
+    fn from_slot<T>(ask: Ask, outcome: Option<&'a Outcome<T>>) -> Self {
+        match outcome {
+            None => Self::Unread(ask),
+            Some(Ok(_)) => Self::Succeeded,
+            Some(Err(why)) => Self::Failed(why),
+        }
+    }
+
+    fn failure(self) -> Option<&'a str> {
+        match self {
+            Self::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
 /// Each completed request has one typed slot. The days of different
 /// years and the reads of different properties survive a change of view.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -298,66 +322,68 @@ impl TimeLensState {
         self.months().map(|months| Ok(months.as_slice()))
     }
 
-    fn failure_of(&self, ask: &Ask) -> Option<&str> {
-        let counts = self.outcomes.get(ask.property())?;
+    fn status(&self, ask: Ask) -> RequestStatus<'_> {
+        let Some(counts) = self.outcomes.get(ask.property()) else {
+            return RequestStatus::Unread(ask);
+        };
         match ask {
-            Ask::Years { .. } => counts.years.as_ref()?.as_ref().err(),
-            Ask::Days { year, .. } => counts.days.get(year)?.as_ref().err(),
-            Ask::Months { .. } => counts.months.as_ref()?.as_ref().err(),
-            Ask::Inferred { .. } => counts.inferred.as_ref()?.as_ref().err(),
+            Ask::Years { .. } => RequestStatus::from_slot(ask, counts.years.as_ref()),
+            Ask::Days { year, .. } => RequestStatus::from_slot(ask, counts.days.get(&year)),
+            Ask::Months { .. } => RequestStatus::from_slot(ask, counts.months.as_ref()),
+            Ask::Inferred { .. } => RequestStatus::from_slot(ask, counts.inferred.as_ref()),
         }
-        .map(String::as_str)
     }
 
-    fn monthly_request(&self) -> Option<Ask> {
-        let property = self.property.as_ref()?;
-        (!property.is_inferred() && self.months().is_none()).then(|| Ask::Months {
+    fn monthly_status(&self) -> Option<RequestStatus<'_>> {
+        let property = self.property.as_ref().filter(|p| !p.is_inferred())?;
+        Some(self.status(Ask::Months {
             property: property.clone(),
-        })
+        }))
     }
 
     pub fn months_failure(&self) -> Option<&str> {
-        self.failure_of(&self.monthly_request()?)
+        self.monthly_status()?.failure()
     }
 
     pub fn months_ask(&self) -> Option<Ask> {
-        self.monthly_request()
-            .filter(|ask| self.failure_of(ask).is_none())
+        match self.monthly_status()? {
+            RequestStatus::Unread(ask) => Some(ask),
+            _ => None,
+        }
     }
 
-    /// The main chart needs years, then the days of the year shown.
-    /// Inferred dates supply all counts from a single request.
-    fn chart_request(&self) -> Option<Ask> {
-        let property = self.property.as_ref()?;
+    /// Advance from years to days only after the years read succeeds.
+    /// Inferred dates supply all charts from one request.
+    fn chart_status(&self) -> Option<RequestStatus<'_>> {
+        let property = self.property.clone()?;
         if property.is_inferred() {
-            return self.inferred().is_none().then(|| Ask::Inferred {
-                property: property.clone(),
-            });
+            return Some(self.status(Ask::Inferred { property }));
         }
-        if self.years().is_none() {
-            return Some(Ask::Years {
-                property: property.clone(),
-            });
-        }
-        let year = self.year_shown()?;
-        (self.grain != TimeGrain::Year && self.days().is_none()).then(|| Ask::Days {
+        let years = self.status(Ask::Years {
             property: property.clone(),
-            year,
-        })
+        });
+        if matches!(years, RequestStatus::Succeeded) && self.grain != TimeGrain::Year {
+            let year = self.year_shown()?;
+            return Some(self.status(Ask::Days { property, year }));
+        }
+        Some(years)
     }
 
     /// Only the main chart's failed request can replace the main chart.
     pub fn failure(&self) -> Option<&str> {
-        self.failure_of(&self.chart_request()?)
+        self.chart_status()?.failure()
     }
 
     /// Ask for months after the main chart and only if there are years.
     pub fn next_ask(&self) -> Option<Ask> {
-        if let Some(ask) = self.chart_request() {
-            return self.failure_of(&ask).is_none().then_some(ask);
+        match self.chart_status()? {
+            RequestStatus::Unread(ask) => Some(ask),
+            RequestStatus::Failed(_) => None,
+            RequestStatus::Succeeded => {
+                self.year_shown()?;
+                self.months_ask()
+            }
         }
-        self.year_shown()?;
-        self.months_ask()
     }
 
     pub fn store(&mut self, ask: &Ask, rows: &[Vec<Value>]) {
