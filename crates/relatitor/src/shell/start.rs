@@ -280,12 +280,11 @@ async fn run_word(
         }),
         StartWord::About => update(this, cx, |shell, _, cx| {
             // In pages::settings, About immediately precedes the keyboard shortcuts.
-            const ABOUT_ITEM: usize = 4;
             shell.navigate(cx, Route::show_settings);
             shell
                 .palette
                 .settings_scroll()
-                .scroll_to_top_of_item(ABOUT_ITEM);
+                .scroll_to_top_of_item(super::pages::ABOUT_ITEM);
             Ok(())
         }),
         StartWord::Shortcuts => update(this, cx, |shell, _, cx| {

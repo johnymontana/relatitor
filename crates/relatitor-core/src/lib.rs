@@ -17,6 +17,7 @@ pub mod geo;
 pub mod graph;
 pub mod inspect;
 pub mod operate;
+pub mod provider;
 pub mod query;
 pub mod result;
 pub mod search;
