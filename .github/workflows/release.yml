@@ -5,8 +5,9 @@
 #   macos    on macOS, runs scripts/package-macos.sh, which builds the web bundle
 #            and the release binary, renders the app icon from assets/brand,
 #            assembles dist/Relatitor.app, signs it, notarises signed tags, and
-#            zips it. The zip is uploaded as the artifact relatitor-macos. It runs
-#            on every trigger, with read-only access to the repository.
+#            zips it. It checks the bundle and launches it before uploading the
+#            zip as the artifact relatitor-macos. It runs on every trigger,
+#            with read-only access to the repository.
 #   release  only on a tag v*, after macos. It downloads that artifact and makes a
 #            draft GitHub Release for the tag, with the zip attached and
 #            .github/release-notes-template.md as its text. A version below
@@ -177,6 +178,9 @@ jobs:
           APPLE_TEAM_ID: ${{ env.SIGN == 'true' && secrets.APPLE_TEAM_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ env.SIGN == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
         run: scripts/package-macos.sh
+
+      - name: Check and launch the macOS bundle
+        run: bash packaging/macos/check-bundle.sh dist/Relatitor.app --launch
 
       - name: Upload the zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
