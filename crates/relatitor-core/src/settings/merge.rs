@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::app::AppSettings;
-use super::database::{DatabasePreferences, SavedQuery};
+use super::database::{AiDataSwitches, DatabasePreferences, SavedQuery};
 use crate::query::library::MAX_LIBRARY_QUERIES;
 use crate::query::saved::find;
 
@@ -198,7 +198,20 @@ pub(super) fn merge_database(
             .cloned()
             .collect(),
         lenses: pick(&stored.lenses, &base.lenses, lenses),
-        ai_data: pick(&stored.ai_data, &base.ai_data, ai_data),
+        // Each disclosure has its own switch. Saving one from a stale
+        // view must never restore a permission revoked in another.
+        ai_data: AiDataSwitches {
+            sample_values: pick(
+                &stored.ai_data.sample_values,
+                &base.ai_data.sample_values,
+                &ai_data.sample_values,
+            ),
+            result_rows: pick(
+                &stored.ai_data.result_rows,
+                &base.ai_data.result_rows,
+                &ai_data.result_rows,
+            ),
+        },
         embedding_model: pick(
             &stored.embedding_model,
             &base.embedding_model,
@@ -411,7 +424,7 @@ mod tests {
     type DatabaseEdit = fn(&mut DatabasePreferences);
 
     /// One edit per field, each to a value other than the default.
-    const DATABASE_EDITS: [(&str, DatabaseEdit); 10] = [
+    const DATABASE_EDITS: [(&str, DatabaseEdit); 11] = [
         ("label_colours", |p| {
             p.label_colours
                 .assign("Person", ColourSlot::new(1).unwrap())
@@ -444,7 +457,8 @@ mod tests {
                 property: "at".into(),
             });
         }),
-        ("ai_data", |p| p.ai_data.result_rows = true),
+        ("sample_values", |p| p.ai_data.sample_values = true),
+        ("result_rows", |p| p.ai_data.result_rows = true),
         ("embedding_model", |p| p.embedding_model = Some("e".into())),
         ("place_dots", |p| {
             p.place_dots.insert("8".into());

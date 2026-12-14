@@ -117,6 +117,40 @@ impl Shell {
         if let Some(store) = store {
             store.save_database_edit(&key, &before, prefs);
         }
+        let samples = before.ai_data.sample_values && !prefs.ai_data.sample_values;
+        let rows = before.ai_data.result_rows && !prefs.ai_data.result_rows;
+        if samples || rows {
+            // A path from Fleet and an alias from Open may have separate
+            // tabs but the same settings key. Revoke in both immediately.
+            // Opting in on one tab never widens another live tab's access.
+            let snapshot = prefs.clone();
+            let aliases: Vec<_> = self
+                .route
+                .workspace()
+                .iter()
+                .filter(|other| other.id() != id && identity(other) == key)
+                .map(OpenDatabase::id)
+                .collect();
+            for alias in aliases {
+                let Some(other) = self.route.workspace_mut().get_mut(alias) else {
+                    continue;
+                };
+                if let Some(local) = other.preferences_mut() {
+                    if samples {
+                        local.ai_data.sample_values = false;
+                    }
+                    if rows {
+                        local.ai_data.result_rows = false;
+                    }
+                } else if matches!(other.preferences(), PreferencesState::Loading) {
+                    // Supersede a read started before revocation. Never
+                    // grant sharing to a tab with no loaded preferences.
+                    let mut local = snapshot.clone();
+                    local.ai_data = Default::default();
+                    other.set_preferences(PreferencesState::Loaded(Box::new(local)));
+                }
+            }
+        }
         cx.notify();
     }
 }
