@@ -1934,5 +1934,6 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
         cx.notify();
     });
     redraw(&shell, cx);
+    assert!(selected_elements(&shell, id, cx).is_empty());
     assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
 }

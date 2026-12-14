@@ -375,6 +375,18 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
       const dx = 120 * zoom / deviceScaleFactor;
       const x = cx - dx;
       const positions = [{ id: "1", x: -100, y: 10 }, { id: "2", x: 140, y: 10 }];
+      await page.addStyleTag({ content: "body { background: var(--canvas) }" });
+      // Convert CSS system colours to concrete values as on the desktop.
+      const theme = await page.evaluate(() => {
+        const colour = name => {
+          document.body.style.color = name;
+          return getComputedStyle(document.body).color;
+        };
+        return { appearance: "light", canvas: colour("Canvas"), text: colour("CanvasText"),
+          muted: colour("GrayText"), select: colour("Highlight"), selectHalo: colour("HighlightText"),
+          labelFills: [colour("LinkText")], amountFills: [] };
+      });
+      await send({ cmd: "setTheme", theme });
       await send({
         cmd: "setGraph", layout, nodes: [node("1"), node("2")],
         relationships: [], selection: { nodes: [], relationships: [] }, positions,
@@ -408,6 +420,19 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
       assert.equal(toEmpty.to, null);
       assert.deepEqual(toEmpty.at, empty.position);
       await send({ cmd: "setMode", mode: "pan" });
+      await send({
+        cmd: "setPopup", popup: {
+          id: 701, at: empty.at, kind: "editor", title: "Connect nodes",
+          items: [{ action: "graph.stage", label: "Stage", enabled: true }],
+          fields: [{ label: "Relationship type", value: "" }],
+        },
+      });
+      const field = page.getByRole("dialog").locator("input");
+      await field.fill("KNOWS");
+      await field.press("Enter");
+      const answer = await latest("popupResult");
+      assert.equal(answer.action, "graph.stage");
+      assert.deepEqual(answer.values, ["KNOWS"]);
       await send({ cmd: "setStyle", style: { nodeCaptions: false, relationshipCaptions: false, relationshipWidth: 1 } });
       const created = { ...node("pending:3", empty.position), caption: "Pending · Three" };
       const edge = { id: "pending:4", from: "1", to: created.id, type: "A", caption: "Pending · A", width: 1 };

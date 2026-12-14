@@ -308,9 +308,9 @@ impl Shell {
             FromPage::DrawEnded { from, to, at }
                 if self.edits.canvas(id).is_some_and(|c| c.drawing) =>
             {
-                if let Some(c) = self.edits.canvas_mut(id) {
-                    c.drawing = false;
-                }
+                // SetMode dismisses an in-page editor. Finish drawing before
+                // opening the form, so a later render cannot cancel it.
+                self.set_graph_select_mode(id, QUERY, false, cx);
                 self.start_gesture(
                     id,
                     Gesture::Connect {

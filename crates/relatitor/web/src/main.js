@@ -189,14 +189,17 @@ click.updateCallback('onCanvasClick', (e) => {
   toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'canvas' })
 })
 click.updateCallback('onNodeDoubleClick', (n, _hits, e) => {
+  flushViewport()
   const at = Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY) ? pagePoint(e) : null
   toHost({ t: 'nodeDoubleClick', id: n.id, modifiers: modifiers(e), at })
 })
 click.updateCallback('onCanvasDoubleClick', (e) => {
+  flushViewport()
   const at = pagePoint(e)
   toHost({ t: 'canvasDoubleClick', at, position: graphPoint(at) })
 })
 const contextMenu = (element, e) => {
+  flushViewport()
   const at = pagePoint(e)
   toHost({ t: 'contextMenu', at, target: targetOf(element), position: graphPoint(at) })
 }
@@ -315,6 +318,7 @@ const setMode = (mode) => {
       const at = node ? graphPoint(pagePoint(e)) : null
       nvl.removeRelationshipsWithIds([rel.id])
       if (node) nvl.removeNodesWithIds([node.id])
+      flushViewport()
       toHost({
         t: 'drawEnded',
         from: rel.from,
@@ -390,7 +394,8 @@ function reportViewport(delay = VIEWPORT_REST_MS) {
   clearTimeout(viewportTimer)
   viewportTimer = setTimeout(sendViewport, delay)
 }
-// A report still waiting goes out now: before a new graph replaces the one it is about.
+// Send the last viewport before replacing a graph or asking Rust to open
+// an editor. A late report would dismiss a popup that just opened.
 function flushViewport() {
   if (viewportTimer !== null) sendViewport()
 }
