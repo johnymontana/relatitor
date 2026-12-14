@@ -12,12 +12,12 @@
 //! - [`chips`] gives the words of each part of the filter, and
 //!   [`show_cypher_for`] gives the statement the lens showing runs: the
 //!   frame's nodes statement for Graph and Table (and the lenses whose own
-//!   output is not built), and the count statement of the year or the years
-//!   on the Time lens (issue #410). The app never builds Cypher: it shows
-//!   what this gives.
+//!   output is not built), the count statement on Time (issue #410), and
+//!   the places statement on Map (issue #417).
 
 use super::TypeProfile;
 use super::filter::{AreaFilter, CompiledFilter, Filter, FilterError, Output, compile};
+use super::map::{MAP_POINT_LIMIT, MapChoice, MapStatements};
 use super::state::{ProfileKey, ProfileState};
 use super::time::{self, TimeGrain, TimeProperty};
 use crate::query::param_row;
@@ -442,9 +442,8 @@ fn value_words(value: &Value) -> String {
 /// Graph lens runs exactly this, then the relationships among the nodes; the
 /// Table lens runs the same filter a page at a time
 /// ([`super::graph::table_query`]). Show Cypher compiles it for
-/// [`LensChoice::Nodes`]; the Time lens shows its own statements instead
-/// ([`show_cypher_for`]), and the other lenses ask for nodes until their own
-/// issues define their output.
+/// [`LensChoice::Nodes`]. Time and Map show their own statements
+/// ([`show_cypher_for`]).
 pub fn lens_output(lens: Lens) -> Output {
     let nodes = Output::Nodes {
         limit: EXPLORE_NODE_LIMIT,
@@ -464,8 +463,10 @@ pub fn lens_output(lens: Lens) -> Output {
 /// statement ([`show_cypher_for`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LensChoice {
-    /// Graph, Table, Map, Vectors, Reader, or a lens that has not settled.
+    /// Graph, Table, Vectors, Reader, or a lens that has not settled.
     Nodes,
+    /// The Map lens's point property and what sizes the dots.
+    Map(MapChoice),
     /// The Time lens: its property, its grain and the year shown, `None`
     /// until the years are read.
     Time {
@@ -481,6 +482,8 @@ pub enum LensChoice {
 ///
 /// - [`LensChoice::Nodes`]: the frame's filter compiled for
 ///   [`lens_output`].
+/// - [`LensChoice::Map`]: the places statement in the side panel
+///   ([`MapStatements::shown`]), including the filter's conditions.
 /// - [`LensChoice::Time`]: [`time::lens_statement`], over
 ///   [`time::lens_filter`]: the count per year with the Year grain or while no
 ///   year is known, else the count per day of the year shown (Day, Week and
@@ -493,6 +496,10 @@ pub fn show_cypher_for(
     let filter = frame.filter.as_ref()?;
     Some(match choice {
         LensChoice::Nodes => compile(filter, &lens_output(frame.lens)),
+        LensChoice::Map(map) => {
+            MapStatements::new(filter, &map.property, &map.weight, MAP_POINT_LIMIT)
+                .map(|statements| statements.shown().clone())
+        }
         LensChoice::Time {
             property,
             grain,

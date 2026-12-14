@@ -51,7 +51,7 @@ use relatitor_core::explore::area::{Shape, area_filter, shape_of};
 use relatitor_core::explore::filter::{AreaFilter, CompiledFilter, Filter, PlaceWeight};
 use relatitor_core::explore::frame::ChipKind;
 use relatitor_core::explore::map::{
-    MAP_POINT_LIMIT, MapLensState, MapPoints, MapStatements, Place, dot_radius, fit_box,
+    MAP_POINT_LIMIT, MapChoice, MapLensState, MapPoints, MapStatements, Place, dot_radius, fit_box,
     load_points, max_weight, not_mappable_words, point_properties, resolve_property, weight_words,
 };
 use relatitor_core::graph::LABEL_SLOTS;
@@ -804,6 +804,13 @@ impl Shell {
         }
         cx.notify();
         Ok(())
+    }
+
+    /// The same resolved point property and weight as the places read.
+    pub(super) fn map_choice(&self, id: DatabaseId) -> Option<MapChoice> {
+        let (_, property) = target(self, id)?;
+        let weight = self.explore.get(id)?.map.state.weight.clone();
+        Some(MapChoice { property, weight })
     }
 
     /// Sizes the Map lens's dots by `weight`.

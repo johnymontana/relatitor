@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use relatitor_core::explore::filter::PlaceWeight;
 use relatitor_core::explore::map::Place;
 use relatitor_core::settings::{Lens, ThemeChoice};
 use relatitor_core::shell::{
@@ -355,6 +356,84 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     );
 }
 
+/// #417. Compare the whole compiled statement, then click Open in Query
+/// and check what the Query tab actually ran.
+fn check_places_query(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    count: usize,
+    cx: &mut VisualTestContext,
+) {
+    use relatitor_core::shell::ResultSlot;
+
+    settle(shell, cx, "the current places", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    let Some(Loaded::Points(points)) = shell.read_with(cx, |s, _| s.map_loaded(id)) else {
+        panic!("no places");
+    };
+    let shown = shell
+        .update(cx, |s, cx| s.open_show_cypher(id, cx))
+        .expect("a label is chosen")
+        .expect("the places statement compiles");
+    assert_eq!(shown, points.statement);
+    cx.run_until_parked();
+    assert!(drawn("explore-cypher-statement", cx));
+    assert!(drawn("explore-cypher-params", cx));
+    // A box's coordinates can push the buttons below the fold.
+    let panel = cx.debug_bounds("explore-cypher-popover").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: panel.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -panel.size.height)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("explore-cypher-open-in-query").unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query
+    );
+    settle(shell, cx, "the Query run", |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
+    });
+    shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
+        ResultSlot::Ready(result) => {
+            assert_eq!(result.request.statement, shown.statement);
+            assert_eq!(result.request.params, shown.params);
+            assert_eq!(result.output.rows().expect("rows").rows.len(), count);
+        }
+        other => panic!("the run did not complete: {other:?}"),
+    });
+}
+
+/// Show all eleven WGS-84 cities, then only Lisbon, for each size choice.
+fn check_city_queries(theme: ThemeChoice, weight: PlaceWeight, cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(theme, cx);
+    let id = open_map(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_map_weight(id, weight, cx));
+    check_places_query(&shell, id, 11, cx);
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Explore, cx);
+        s.set_explore_text(id, "name", "lisbon", cx).unwrap();
+    });
+    check_places_query(&shell, id, 1, cx);
+}
+
+#[gpui::test]
+fn show_cypher_runs_the_places_by_degree(cx: &mut TestAppContext) {
+    check_city_queries(ThemeChoice::Dark, PlaceWeight::Degree, cx);
+}
+
+#[gpui::test]
+fn show_cypher_runs_the_places_by_property(cx: &mut TestAppContext) {
+    check_city_queries(ThemeChoice::Light, PlaceWeight::Property("id".into()), cx);
+}
+
 /// The window position of `at` on the map of `id`.
 fn map_point(
     shell: &Entity<Shell>,
@@ -563,36 +642,7 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     );
 
     // The statement shown runs unchanged in the Query tab, with the same count.
-    let statement = match shell.read_with(cx, |s, _| s.map_loaded(id)) {
-        Some(Loaded::Points(points)) => points.statement,
-        other => panic!("{other:?}"),
-    };
-    shell.update(cx, |s, cx| {
-        s.open_in_query(
-            id,
-            statement.statement.clone(),
-            statement.params.clone(),
-            cx,
-        );
-        s.run_query(id, relatitor_core::query::RunKind::Run, cx);
-    });
-    settle(&shell, cx, "the Query run", |s, _| {
-        !matches!(
-            s.workspace().get(id).unwrap().result(),
-            relatitor_core::shell::ResultSlot::Empty
-        )
-    });
-    let rows = shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
-        relatitor_core::shell::ResultSlot::Ready(ready) => {
-            assert_eq!(ready.request.statement, statement.statement);
-            match &ready.output {
-                relatitor_core::query::QueryOutput::Rows(rows) => rows.rows.len(),
-                other => panic!("{other:?}"),
-            }
-        }
-        other => panic!("{other:?}"),
-    });
-    assert_eq!(rows, 4);
+    check_places_query(&shell, id, 4, cx);
 
     // Clear area removes it from the filter, and the map stops drawing it.
     shell.update(cx, |s, cx| {
