@@ -31,6 +31,9 @@ chrono-tz = "0.10"
 directories = "6"
 keyring = "4.2"
 log.workspace = true
+# Provider HTTPS requests run on a background thread with a bounded lifetime.
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt", "time"] }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a float written to JSON reads back as the same float.
 serde_json = { version = "1", features = ["float_roundtrip"] }

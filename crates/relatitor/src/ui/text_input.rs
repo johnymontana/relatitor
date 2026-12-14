@@ -140,6 +140,8 @@ pub struct TextInput {
     hint: Option<SharedString>,
     /// Shows a clear button when there is text, and Escape empties the input.
     clearable: bool,
+    /// ASCII credential input. Never shape, copy or return the key to the platform.
+    masked: bool,
     mono: bool,
     disabled: bool,
     preview: Option<Interaction>,
@@ -165,6 +167,7 @@ impl TextInput {
             leading_icon: None,
             hint: None,
             clearable: false,
+            masked: false,
             mono: false,
             disabled: false,
             preview: None,
@@ -218,6 +221,21 @@ impl TextInput {
     pub fn clearable(mut self, clearable: bool) -> Self {
         self.clearable = clearable;
         self
+    }
+
+    /// For ASCII API keys. One mask byte per input byte keeps hit testing,
+    /// selection, and the platform's UTF-16 offsets in sync.
+    pub fn api_key(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    fn display_text(&self) -> String {
+        if self.masked {
+            "*".repeat(self.buffer.text().len())
+        } else {
+            self.buffer.text().to_owned()
+        }
     }
 
     /// Text in the mono face, for code, keys and values.
@@ -331,12 +349,18 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.masked && !text.is_ascii() {
+                return;
+            }
             self.buffer.replace(None, &text);
             self.changed(window, cx);
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.buffer.selected_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
@@ -344,6 +368,9 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.buffer.selected_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
@@ -422,7 +449,11 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.buffer.range_from_utf16(&range_utf16);
         actual_range.replace(self.buffer.range_to_utf16(&range));
-        Some(self.buffer.text()[range].to_owned())
+        Some(if self.masked {
+            "*".repeat(range.len())
+        } else {
+            self.buffer.text()[range].to_owned()
+        })
     }
 
     fn selected_text_range(
@@ -475,7 +506,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_live() {
+        if !self.is_live() || (self.masked && !new_text.is_ascii()) {
             return;
         }
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
@@ -491,7 +522,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_live() {
+        if !self.is_live() || (self.masked && !new_text.is_ascii()) {
             return;
         }
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
@@ -512,7 +543,12 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        if layout.text.as_ref() != self.buffer.text() {
+        let matches = if self.masked {
+            layout.text.len() == self.buffer.text().len()
+        } else {
+            layout.text.as_ref() == self.buffer.text()
+        };
+        if !matches {
             return None;
         }
         let range = self.buffer.range_from_utf16(&range_utf16);
@@ -548,7 +584,12 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
-        if layout.text.as_ref() != self.buffer.text() {
+        let matches = if self.masked {
+            layout.text.len() == self.buffer.text().len()
+        } else {
+            layout.text.as_ref() == self.buffer.text()
+        };
+        if !matches {
             return None;
         }
         let index = layout.closest_index_for_x(local.x);
@@ -728,7 +769,7 @@ impl Element for TextElement {
         let (display, colour) = if buffer.is_empty() {
             (input.placeholder.clone(), theme.muted.into())
         } else {
-            (SharedString::from(buffer.text().to_owned()), style.color)
+            (SharedString::from(input.display_text()), style.color)
         };
         let run = TextRun {
             len: display.len(),
@@ -891,6 +932,32 @@ mod tests {
         assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
         cx.run_until_parked();
         assert_eq!(events.get(), 0, "a program change emits no Changed");
+    }
+
+    #[gpui::test]
+    fn an_api_key_is_masked_for_the_platform_and_cannot_be_copied(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::init_for_tests(relatitor_core::settings::ThemeChoice::Light, cx);
+            crate::ui::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| TextInput::new(cx).api_key().text_value("sk-fake"));
+        view.update_in(cx, |field, window, cx| {
+            assert_eq!(field.display_text(), "*******");
+            assert_eq!(
+                field.text_for_range(1..5, &mut None, window, cx).as_deref(),
+                Some("****")
+            );
+            cx.write_to_clipboard(ClipboardItem::new_string("previous".into()));
+            field.select_all(&SelectAll, window, cx);
+            field.copy(&Copy, window, cx);
+            field.cut(&Cut, window, cx);
+            assert_eq!(field.text(), "sk-fake");
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("previous")
+            );
+        });
     }
 
     #[test]

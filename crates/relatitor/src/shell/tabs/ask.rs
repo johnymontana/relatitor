@@ -1,11 +1,350 @@
-//! The Ask tab: a question in words, answered as Cypher to check and run. M3
-//! builds it; until then it is an empty state.
+//! A thread belongs to an open database. Its tab and the global panel share
+//! that thread, never the Query editor or its results (#61, ADR-0032).
+#[cfg(test)]
+mod tests;
+mod view;
+pub(in crate::shell) use view::{panel, render};
 
-use gpui::{AnyElement, Context, Window};
-use relatitor_core::shell::DatabaseTab;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
 
+use gpui::{AppContext as _, Context, Entity, Task, actions};
+use relatitor_core::ask::{Answer, Conversation, Outcome, Question, Turn};
+use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
+use relatitor_core::model::{ModelClient, ProviderClient};
+use relatitor_core::settings::{AiDataSwitches, ModelChoice};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState};
+
+use super::query::views::table::ResultTable;
+use crate::services::AppSecrets;
 use crate::shell::Shell;
+use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::ui::text_input::{InputEvent, TextInput};
 
-pub fn render(_shell: &Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> AnyElement {
-    super::not_built(DatabaseTab::Ask)
+actions!(ask, [NewQuestion, SendQuestion, StopAsk]);
+
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<NewQuestion>(
+        "ask.new",
+        "Ask a new question",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<StopAsk>(
+        "ask.stop",
+        "Stop Ask",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<SendQuestion>(
+        "ask.send",
+        "Send the question in Ask",
+        ActionScope::Database,
+        MapsTo::Relate("EXPLAIN"),
+    ))
+}
+
+#[derive(Default)]
+pub(in crate::shell) struct AskTabs {
+    threads: HashMap<DatabaseId, Thread>,
+    picking: bool,
+}
+
+impl AskTabs {
+    pub fn showing_graph(&self, id: DatabaseId) -> bool {
+        self.threads.get(&id).is_some_and(|thread| thread.graph)
+    }
+
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.threads.remove(&id);
+    }
+}
+
+struct Running {
+    turn: Turn,
+    switches: AiDataSwitches,
+    saved_choice: Option<ModelChoice>,
+    _timer: Task<()>,
+}
+
+struct Thread {
+    field: Entity<TextInput>,
+    conversation: Conversation,
+    choice: Option<ModelChoice>,
+    questions: Vec<String>,
+    running: Option<Running>,
+    answer: Option<Answer>,
+    table: Option<Entity<ResultTable>>,
+    graph: bool,
+    expanded: Option<usize>,
+    notice: Option<String>,
+}
+
+impl Thread {
+    fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
+        let field = cx.new(|cx| TextInput::new(cx).placeholder("Ask about this database…"));
+        cx.subscribe(&field, move |shell, _, event: &InputEvent, cx| {
+            if shell.route.workspace().active_id() == Some(id) {
+                if matches!(event, InputEvent::Submitted) {
+                    shell.send_question(cx);
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            field,
+            conversation: Conversation::default(),
+            choice: None,
+            questions: Vec::new(),
+            running: None,
+            answer: None,
+            table: None,
+            graph: false,
+            expanded: None,
+            notice: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.turn.cancel();
+            self.notice = Some("Stopped.".into());
+        }
+    }
+}
+
+fn choice(shell: &Shell) -> Option<ModelChoice> {
+    shell.persist.store.as_ref()?.load_app().model
+}
+
+fn sharing(shell: &Shell, id: DatabaseId) -> Option<AiDataSwitches> {
+    let db = shell.route.workspace().get(id)?;
+    let PreferencesState::Loaded(prefs) = db.preferences() else {
+        return None;
+    };
+    Some(prefs.ai_data)
+}
+
+fn visible(shell: &Shell) -> bool {
+    shell.route.is_showing(DatabaseTab::Ask) || shell.route.ask_open()
+}
+
+pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let id = shell.route.workspace().active_id();
+    for (key, thread) in &mut shell.ask.threads {
+        if id != Some(*key) {
+            thread.stop();
+        }
+    }
+    if !visible(shell) {
+        return;
+    }
+    let Some(db) = shell
+        .route
+        .workspace()
+        .active()
+        .filter(|d| d.state() == &OpenState::Open)
+    else {
+        return;
+    };
+    let id = db.id();
+    let replaced = db.session().is_some_and(|session| {
+        shell
+            .ask
+            .threads
+            .get(&id)
+            .is_some_and(|t| !t.conversation.belongs_to(session))
+    });
+    if replaced {
+        shell.ask.drop_for(id);
+        shell.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+    }
+    let thread = shell
+        .ask
+        .threads
+        .entry(id)
+        .or_insert_with(|| Thread::new(id, cx));
+    if replaced {
+        thread.notice = Some("The database session changed. Start a new question.".to_owned());
+    }
+}
+
+impl Shell {
+    pub(in crate::shell) fn new_question(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.route.workspace().active_id() else {
+            return;
+        };
+        if !visible(self) {
+            self.select_tab(DatabaseTab::Ask, cx);
+        }
+        self.ask.threads.insert(id, Thread::new(id, cx));
+        self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn stop_ask(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.route.workspace().active_id()
+            && let Some(thread) = self.ask.threads.get_mut(&id)
+        {
+            thread.stop();
+            cx.notify();
+        }
+    }
+
+    pub(in crate::shell) fn send_question(&mut self, cx: &mut Context<Self>) {
+        if !visible(self) {
+            self.select_tab(DatabaseTab::Ask, cx);
+            return;
+        }
+        let Some(model) = choice(self) else {
+            self.show_model_settings(cx);
+            return;
+        };
+        let Some(secrets) = cx.try_global::<AppSecrets>() else {
+            return;
+        };
+        let client = Arc::new(ProviderClient::new(model.provider, secrets.secrets.clone()));
+        self.start_question(model, client, cx);
+    }
+
+    fn start_question(
+        &mut self,
+        model: ModelChoice,
+        client: Arc<dyn ModelClient>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(db) = self.route.workspace().active() else {
+            return;
+        };
+        let id = db.id();
+        let Some(session) = db.session() else { return };
+        let Some(switches) = sharing(self, id) else {
+            return;
+        };
+        let options = self.ask_guardrails(id).run_options();
+        let saved_choice = choice(self);
+        let Some(thread) = self.ask.threads.get_mut(&id) else {
+            return;
+        };
+        let text = thread.field.read(cx).text().trim().to_string();
+        if thread.running.is_some() || text.is_empty() {
+            return;
+        }
+        if thread.choice.as_ref() != Some(&model) {
+            // Never forward a conversation to a different model or provider.
+            thread.conversation = Conversation::default();
+            thread.questions.clear();
+        }
+        thread.choice = Some(model.clone());
+        let turn = thread.conversation.start(
+            session,
+            client,
+            Question {
+                text: text.clone(),
+                model: model.model,
+                switches,
+                options,
+            },
+        );
+        thread.field.update(cx, |input, cx| input.set_text("", cx));
+        thread.questions.push(text);
+        thread.expanded = None;
+        thread.answer = None;
+        thread.table = None;
+        thread.graph = false;
+        thread.notice = None;
+        let timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+                if !this
+                    .update(cx, |shell, cx| shell.poll_ask(id, cx))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        });
+        thread.running = Some(Running {
+            turn,
+            switches,
+            saved_choice,
+            _timer: timer,
+        });
+        self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+        cx.notify();
+    }
+
+    fn open_ask_in_query(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        let Some(answer) = self.ask.threads.get(&id).and_then(|t| t.answer.as_ref()) else {
+            return;
+        };
+        let Some(draft) = answer.trace.final_draft().cloned() else {
+            return;
+        };
+        let namespace = answer.trace.options.namespace;
+        self.open_in_query(id, draft.statement, draft.params, cx);
+        self.set_query_namespace(id, namespace, cx);
+    }
+
+    fn poll_ask(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+        let switches = sharing(self, id);
+        let current = choice(self);
+        let session = self
+            .route
+            .workspace()
+            .active()
+            .filter(|db| db.id() == id)
+            .and_then(|db| db.session());
+        let Some(thread) = self.ask.threads.get_mut(&id) else {
+            return false;
+        };
+        let Some(running) = thread.running.as_mut() else {
+            return false;
+        };
+        let Some(session) = session
+            .filter(|_| Some(running.switches) == switches && running.saved_choice == current)
+        else {
+            thread.stop();
+            cx.notify();
+            return false;
+        };
+        let before = running.turn.progress();
+        let Some(answer) = running.turn.try_take(session) else {
+            if running.turn.progress() != before {
+                cx.notify();
+            }
+            return true;
+        };
+        thread.running = None;
+        thread.conversation = answer.conversation.clone();
+        let mut graph = None;
+        if let Ok(Outcome::Rows(rows)) = &answer.outcome {
+            let db = self.route.workspace().get(id).expect("active session");
+            let prefs = match db.preferences() {
+                PreferencesState::Loaded(p) => Some(p.as_ref()),
+                _ => None,
+            };
+            graph = Some(result_graph(rows, prefs).model);
+            let weak = cx.entity().downgrade();
+            let table = cx.new(|cx| ResultTable::new(rows.clone(), id, weak, cx));
+            if let Some(colours) = db.label_colours() {
+                table.update(cx, |table, cx| {
+                    table.set_slots(std::rc::Rc::new(slot_map(colours)), cx)
+                });
+            }
+            thread.table = Some(table);
+        } else if answer.outcome.is_err() {
+            thread.expanded = Some(answer.trace.attempts.len());
+        }
+        thread.answer = Some(answer);
+        if let Some(graph) = graph {
+            self.set_graph(id, DatabaseTab::Ask, graph, cx);
+        }
+        cx.notify();
+        false
+    }
 }

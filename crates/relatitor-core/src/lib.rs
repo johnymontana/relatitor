@@ -6,6 +6,7 @@
 //! "Layers" section of `docs/architecture.md`.
 
 pub mod about;
+pub mod ask;
 pub mod basemap;
 pub mod catalog;
 pub mod cli;
@@ -15,8 +16,10 @@ pub mod explore;
 pub mod geo;
 pub mod graph;
 pub mod inspect;
+pub mod model;
 pub mod ontology;
 pub mod operate;
+pub mod provider;
 pub mod query;
 pub mod result;
 pub mod search;

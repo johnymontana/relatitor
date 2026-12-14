@@ -127,7 +127,7 @@ impl DatabaseTab {
     }
 
     /// Whether the tab draws a graph on its database's graph surface: the Query
-    /// result, Overview schema, Ontology and Explore Graph lens (ADR-0047).
+    /// and Ask results, Overview schema, Ontology and Explore Graph lens (ADR-0047).
     /// The Explore tab draws it only while its Graph lens shows
     /// (`OpenDatabase::draws_graph`).
     pub fn shows_graph(self) -> bool {
@@ -135,6 +135,7 @@ impl DatabaseTab {
             self,
             DatabaseTab::Overview
                 | DatabaseTab::Query
+                | DatabaseTab::Ask
                 | DatabaseTab::Explore
                 | DatabaseTab::Ontology
         )
@@ -645,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tabs_that_draw_a_graph() {
+    fn the_graph_tabs_share_a_database_surface() {
         let graph: Vec<DatabaseTab> = DatabaseTab::ALL
             .into_iter()
             .filter(|tab| tab.shows_graph())
@@ -655,6 +656,7 @@ mod tests {
             [
                 DatabaseTab::Overview,
                 DatabaseTab::Query,
+                DatabaseTab::Ask,
                 DatabaseTab::Explore,
                 DatabaseTab::Ontology
             ]

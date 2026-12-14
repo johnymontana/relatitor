@@ -8,7 +8,7 @@
 //! graph surface when their model has nodes (ADR-0047); every tab not built yet
 //! is an empty state naming the milestone that builds it.
 
-mod ask;
+pub(super) mod ask;
 mod explore;
 pub(super) mod ontology;
 mod operate;

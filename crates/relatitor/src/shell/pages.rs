@@ -351,16 +351,17 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
                         .child("Auto follows the system's light or dark appearance."),
                 )
                 .child(history)
+                .child(super::provider_settings::section(shell, cx))
                 .child(super::about::section())
                 // Child SHORTCUTS_ITEM of the body, for Show the keyboard shortcuts.
                 .child(super::shortcuts::section(cx)),
         )
 }
 
-/// The place of the keyboard shortcuts among the children of the Settings body:
-/// after the Appearance heading, the theme row, its note, the history section
-/// and About. The palette's Show the keyboard shortcuts scrolls to it.
-pub const SHORTCUTS_ITEM: usize = 5;
+/// Child indices in the settings scroll handle, after Appearance and history.
+pub const MODEL_ITEM: usize = 4;
+pub const ABOUT_ITEM: usize = MODEL_ITEM + 1;
+pub const SHORTCUTS_ITEM: usize = ABOUT_ITEM + 1;
 
 /// The sidebar inside Query: the labels, relationship types and saved
 /// statements of the database showing (issue #34), then its history (issue
@@ -373,8 +374,8 @@ pub fn sidebar(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use
         .child(super::tabs::query::history::sidebar_section(shell, cx))
 }
 
-/// The global Ask panel, until M3 builds it.
-pub fn ask_panel(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// The global Ask panel shares its conversation with the database tab.
+pub fn ask_panel(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()
@@ -384,12 +385,9 @@ pub fn ask_panel(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(cx, Route::toggle_ask))),
             ),
         )
-        .child(
-            div().pt(px(24.)).child(
-                EmptyState::new(Icon::Ask, arrives("The Ask panel", Milestone::M3))
-                    .message("Ask a question about your databases in words, from any screen."),
-            ),
-        )
+        .min_h_0()
+        .size_full()
+        .child(super::tabs::ask::panel(shell, cx))
 }
 
 #[cfg(test)]

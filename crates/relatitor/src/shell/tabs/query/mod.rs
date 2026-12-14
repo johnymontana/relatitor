@@ -723,7 +723,7 @@ impl Shell {
         }
     }
 
-    fn set_query_namespace(
+    pub(in crate::shell) fn set_query_namespace(
         &mut self,
         id: DatabaseId,
         namespace: Namespace,
@@ -735,6 +735,15 @@ impl Shell {
         });
     }
 
+    /// Ask shares the database's current timeout and display limit, including
+    /// the remembered choices before Query has been opened.
+    pub(in crate::shell) fn ask_guardrails(&self, id: DatabaseId) -> query::QueryGuardrails {
+        self.query
+            .get(id)
+            .map(|tab| tab.guardrails)
+            .unwrap_or_else(|| remembered::initial(self, id, &self.default_guardrails()))
+    }
+
     /// Database `id`'s Query tab guardrails, for the tests.
     #[cfg(test)]
     fn query_guardrails(&self, id: DatabaseId) -> Option<query::QueryGuardrails> {
@@ -743,4 +752,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

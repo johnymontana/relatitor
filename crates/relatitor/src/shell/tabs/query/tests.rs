@@ -61,7 +61,7 @@ pub(super) fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut Visual
 
 /// A temporary folder, removed when dropped. (The app crate has no
 /// `tempfile`.)
-pub(super) struct TempFolder(PathBuf);
+pub(in crate::shell::tabs) struct TempFolder(PathBuf);
 
 impl TempFolder {
     pub(super) fn new() -> Self {
@@ -86,7 +86,7 @@ impl Drop for TempFolder {
 
 /// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
 /// message, when the fixtures are not built.
-pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+pub(in crate::shell::tabs) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -109,7 +109,7 @@ pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
 }
 
 /// Opens `path` and shows its Query tab, so its QueryTab is made.
-pub(super) fn open_query(
+pub(in crate::shell::tabs) fn open_query(
     shell: &Entity<Shell>,
     path: &Path,
     cx: &mut VisualTestContext,
