@@ -162,7 +162,7 @@ fn a_cancelled_search_stops() {
         Default::default(),
         RunOptions {
             timeout: None,
-            ..RunOptions::background(session.safe_mode())
+            ..RunOptions::background()
         },
     );
     let pending = search_nodes(
