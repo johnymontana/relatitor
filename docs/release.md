@@ -34,7 +34,7 @@ An alpha is a draft pre-release (a version below 1.0.0, now `0.1.0`), built for 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
 - **Serve.** The Serve panel on the Operate tab runs the installed `relate` CLI, version 1.6.0. Install it first; the app finds it on `PATH` or in the usual install folders, such as `~/.local/bin` (issue #460). Everything else needs no CLI.
-- **The log.** The app keeps its notices and any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Send that file with a report.
+- **The log.** The app keeps its notices and the thread and source location of any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Check the file for private paths and messages from older builds before sending it with a report.
 - **The build.** Settings, About shows the version and, in its Build row, the commit the build came from (issue #461), so two alpha builds of the same version can be told apart. Give both in a report.
 
 ## The release workflow
@@ -81,7 +81,7 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 
 ## The log file
 
-What the app would print to standard error, and any panic, is also kept in `relatitor.log` in the settings folder, so a tester who opened the app from Finder can send it. On macOS that is `~/Library/Application Support/Relatitor/relatitor.log` (with `--settings-dir`, the folder named). Settings, About, under Log, shows the path with a Copy button. Each run starts with a line naming the time, the version, the build commit, the OS and the architecture. When the file is over 1 MiB at start it is renamed to `relatitor.log.1`, replacing an older one, and a new file starts. It never holds a secret, statement text or parameter values; it does hold the paths of the settings folder and of databases, and a panic's message, which is whatever the panicking code wrote. The names, the size and the first line are provisional.
+The app saves its notices in `relatitor.log` in the settings folder, so a tester who opened the app from Finder can send it. On macOS that is `~/Library/Application Support/Relatitor/relatitor.log` (with `--settings-dir`, the folder named). Settings, About, under Log, shows the path with a Copy button. Each run starts with a line naming the time, the version, the build commit, the OS and the architecture. When the file is over 1 MiB at start it is renamed to `relatitor.log.1`, replacing an older one, and a new file starts. Notices can include paths to the settings folder and databases. For a panic, the log records only the thread name and source location (#471). The panic message can contain statement text, parameter values or secrets, so it stays on standard error. Older entries may still contain panic messages. The names, the size and the first line are provisional.
 
 ## Not covered
 
