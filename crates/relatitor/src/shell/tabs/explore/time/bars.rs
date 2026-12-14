@@ -6,13 +6,13 @@
 //!
 //! Hovering a bar shows its period and count; clicking it sets the shared
 //! date filter to the period. Bars in the selected days take the selection
-//! ring.
+//! ring and, in the light theme, its yellow halo.
 //!
 //! The counts by weekday (issue #45) use the same chart: seven bars over the
 //! year in view, in the order of the system's week start. A weekday is not a
 //! period, so its bars are not clickable.
 
-use gpui::{AnyElement, Context, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, Rgba, div, prelude::*, px};
 use relatitor_core::explore::time::{
     self as core, DayCounts, Weekday, add_days, count_words, day_words, month_name, months,
     weekday_counts, weeks,
@@ -35,7 +35,7 @@ const WEEKDAY_HEIGHT: f32 = 72.;
 /// The width of one weekday bar and its gap, in pixels.
 const WEEKDAY_WIDTH: f32 = 44.;
 
-/// The fill of every bar of the grain charts and the weekday chart: `h3` of
+/// The fill of a nonempty bar in the grain and weekday charts: `h3` of
 /// the amounts scale.
 pub fn bar_fill(theme: &Theme) -> Rgba {
     theme.h3
@@ -214,6 +214,28 @@ pub fn bar_selector(kind: &str, at: usize) -> String {
     format!("time-bar-{kind}-{at}")
 }
 
+/// Leave room for the two sides of the ring and a strip of the fill, even
+/// at zero. The empty step distinguishes a selected zero from a small count.
+fn bar_mark(height: f32, selected: bool, theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .h(px(height))
+        .rounded_t(px(2.))
+        .bg(if height == 0. {
+            theme.h0
+        } else {
+            bar_fill(theme)
+        })
+        .when(selected, |this| {
+            this.min_h(px(8.))
+                .border_2()
+                .border_color(theme.select)
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), theme.select_halo.into()).spread_radius(px(2.)),
+                ])
+        })
+}
+
 /// A bar chart `size` wide and with bars up to its height tall. A bar with a
 /// period selects it when clicked.
 fn bar_chart(
@@ -227,7 +249,6 @@ fn bar_chart(
 ) -> AnyElement {
     let (width, tallest) = size;
     let max = bars.iter().map(|b| b.count).max().unwrap_or(0).max(1);
-    let fill = bar_fill(theme);
     MONO.apply(div())
         .debug_selector(move || format!("explore-time-bars-{kind}"))
         .flex()
@@ -276,16 +297,29 @@ fn bar_chart(
                         .justify_end()
                         .border_b_1()
                         .border_color(theme.line)
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(height))
-                                .rounded_t(px(2.))
-                                .bg(fill)
-                                .when(selected, |this| this.border_2().border_color(theme.select)),
-                        ),
+                        .child(bar_mark(height, selected, theme)),
                 )
                 .child(div().h(px(16.)).overflow_hidden().child(bar.label))
         }))
         .into_any_element()
+}
+
+#[test]
+fn selection_marks_empty_and_filled_bars_in_both_themes() {
+    for theme in [Theme::dark(), Theme::light()] {
+        for (height, fill) in [(0., theme.h0), (2., theme.h3), (BAR_HEIGHT, theme.h3)] {
+            let mut mark = bar_mark(height, true, &theme);
+            let style = mark.style();
+            assert_eq!(style.min_size.height, Some(px(8.).into()));
+            assert_eq!(style.background, Some(fill.into()));
+            assert_eq!(style.border_color, Some(theme.select.into()));
+            let halo = &style.box_shadow.as_ref().unwrap()[0];
+            assert_eq!(halo.color, theme.select_halo.into());
+            assert_eq!(halo.spread_radius, px(2.));
+        }
+        let mut empty = bar_mark(0., false, &theme);
+        assert_eq!(empty.style().size.height, Some(px(0.).into()));
+        assert!(empty.style().min_size.height.is_none());
+        assert!(empty.style().box_shadow.is_none());
+    }
 }
