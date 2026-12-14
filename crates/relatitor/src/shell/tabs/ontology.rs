@@ -384,7 +384,7 @@ impl Shell {
         {
             studio
                 .editor
-                .update(cx, |editor, cx| editor.reveal(range, cx));
+                .update(cx, |editor, cx| editor.reveal_definition(range, cx));
         }
         if studio.selected != entry {
             if let Some(form) = &mut studio.form

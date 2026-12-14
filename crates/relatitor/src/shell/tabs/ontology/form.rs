@@ -225,7 +225,7 @@ impl Shell {
                 studio.draft = draft;
                 studio.editor.update(cx, |editor, cx| {
                     editor.set_text(studio.draft.document().source(), cx);
-                    editor.reveal(range, cx);
+                    editor.reveal_definition(range, cx);
                 });
                 self.refresh_ontology_graph(id, cx);
             }
