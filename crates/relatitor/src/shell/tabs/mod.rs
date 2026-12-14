@@ -29,8 +29,9 @@ pub(super) use operate::{
 };
 pub(super) use overview::ensure_catalog;
 pub(super) use overview::{
-    OverviewTabs, Reload as OverviewReload, prepare as prepare_overview,
-    register_actions as register_overview_actions, reload as reload_overview,
+    OverviewTabs, Reload as OverviewReload, RestoreFindings, prepare as prepare_overview,
+    register_actions as register_overview_actions, register_findings_actions,
+    reload as reload_overview,
 };
 pub(super) use schema::{SchemaTabs, prepare as prepare_schema};
 

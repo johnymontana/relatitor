@@ -353,9 +353,12 @@ fn the_findings_fixture_shows_its_findings(cx: &mut TestAppContext) {
     };
     let (shell, cx) = open_shell(ThemeChoice::Light, cx);
     let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
-    settle(&shell, cx, "the load and the vector check", move |s, cx| {
-        loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
-    });
+    settle(
+        &shell,
+        cx,
+        "the load and the findings scan",
+        move |s, cx| loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.checked),
+    );
     let found: Vec<(FindingKind, String)> = shell.read_with(cx, |s, _| {
         s.overview
             .get(id)
@@ -377,6 +380,7 @@ fn the_findings_fixture_shows_its_findings(cx: &mut TestAppContext) {
                 FindingKind::VectorDimensionMismatch,
                 "sensor_embedding".to_owned()
             ),
+            (FindingKind::Isolated, String::new()),
         ]
     );
     redraw(&shell, cx);
@@ -440,10 +444,15 @@ fn open_in_query_binds_the_evidence_parameters(cx: &mut TestAppContext) {
     };
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let (shell, cx) = open_shell(choice, cx);
+        // Keep the third card's evidence action in the visible part of the scroll area.
+        cx.simulate_resize(size(px(1280.), px(1250.)));
         let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
-        settle(&shell, cx, "the load and the vector check", move |s, cx| {
-            loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
-        });
+        settle(
+            &shell,
+            cx,
+            "the load and the findings scan",
+            move |s, cx| loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.checked),
+        );
         let vector = shell.read_with(cx, |s, _| s.overview.get(id).unwrap().findings()[2].clone());
         assert_eq!(vector.kind, FindingKind::VectorDimensionMismatch);
         assert!(vector.evidence.statement.contains("$dimensions"));
@@ -514,7 +523,7 @@ fn a_safe_mode_reopen_reloads_the_overview(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
     let id = open_on(&shell, &findings, DatabaseTab::Overview, cx);
     let checked = move |s: &Shell, cx: &gpui::App| {
-        loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.vectors_checked)
+        loaded(id)(s, cx) && s.overview.get(id).is_some_and(|tab| tab.checked)
     };
     settle(&shell, cx, "the first load", checked);
     let (runner, before) = (
@@ -560,6 +569,7 @@ fn a_safe_mode_reopen_reloads_the_overview(cx: &mut TestAppContext) {
             FindingKind::IndexOnEmptyLabel,
             FindingKind::ConstraintOnEmptyLabel,
             FindingKind::VectorDimensionMismatch,
+            FindingKind::Isolated,
         ],
         "the findings are computed again"
     );
@@ -1177,4 +1187,40 @@ fn the_schema_failure_reads_as_words() {
     }))
     .unwrap();
     assert!(failed.ends_with("Reload to read it again."), "{failed}");
+}
+
+#[gpui::test]
+fn findings_can_be_dismissed_and_restored_and_skips_are_visible(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("vectors.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        cx.simulate_resize(size(px(1280.), px(1300.)));
+        let id = open_on(&shell, &path, DatabaseTab::Overview, cx);
+        settle(&shell, cx, "the value checks", loaded(id));
+        redraw(&shell, cx);
+        assert!(drawn("overview-dismiss-0", cx));
+        click("overview-dismiss-0", cx);
+        assert!(!drawn("overview-dismiss-0", cx));
+        assert!(drawn("overview-dismiss-1", cx));
+        click("overview-restore", cx);
+        assert!(drawn("overview-dismiss-0", cx));
+        shell.update(cx, |s, cx| {
+            s.overview
+                .get_mut(id)
+                .unwrap()
+                .skipped
+                .push("Other label (time limit)".into());
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        assert!(drawn("overview-skipped", cx));
+        click("overview-open-evidence-0", cx);
+        let shown = query_tab(&shell, id, cx);
+        assert_eq!(shown.tab, DatabaseTab::Query);
+        assert_eq!(shown.params[0].0, "ids");
+        assert_eq!(shown.params[0].1, ParamKind::Json);
+        assert!(shown.idle && shown.empty);
+    }
 }

@@ -1,9 +1,10 @@
-//! The findings panel: each catalog-level finding in words, with how many and
+//! The findings panel: each finding in words, with how many and
 //! a button that opens its evidence statement in Query (ADR-0041).
 
+use super::state::OverviewTab;
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::catalog::{EntityKind, Finding, FindingKind};
-use relatitor_core::shell::DatabaseId;
+use relatitor_core::catalog::{EntityKind, FINDINGS_SAMPLE, Finding, FindingGroup, FindingKind};
+use relatitor_core::shell::{DatabaseId, OpenDatabase, PreferencesState};
 
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -32,6 +33,7 @@ fn data(entity: EntityKind) -> &'static str {
 /// A finding in words.
 pub fn describe(finding: &Finding) -> String {
     let on = owner(finding.entity, &finding.label);
+    let p = &finding.subject;
     match finding.kind {
         FindingKind::IndexOnEmptyLabel => format!(
             "Index {} is on {on}, which has no {}",
@@ -48,6 +50,22 @@ pub fn describe(finding: &Finding) -> String {
             finding.subject
         ),
         FindingKind::UnindexedLargeLabel => format!("{on} has no index at all"),
+        FindingKind::IndexWithoutValues => format!("Index {p} has no matching values on {on}"),
+        FindingKind::DuplicateName => format!("{on}.{p} has duplicate names"),
+        FindingKind::NameVariant => format!("{on}.{p} has names differing only in case or spacing"),
+        FindingKind::OriginPoint => format!("{on}.{p} is at latitude 0, longitude 0"),
+        FindingKind::DistantPoint => {
+            format!("{on}.{p} is far from places sharing a name stem or parent")
+        }
+        FindingKind::OutlyingDate => format!("{on}.{p} is far outside the usual date range"),
+        FindingKind::TextDate => format!("{on}.{p} stores dates as text"),
+        FindingKind::MissingProperty => format!("{on}.{p} is missing on most sampled nodes"),
+        FindingKind::SingletonLabel => format!("{on} labels a single node"),
+        FindingKind::SingletonType => format!("{on} occurs once"),
+        FindingKind::Isolated => format!("{on} has nodes without relationships"),
+        FindingKind::ZeroVector => format!("{on}.{p} contains all-zero vectors"),
+        FindingKind::SparseVector => format!("{on}.{p} contains sparse vectors"),
+        FindingKind::IdenticalVectors => format!("{on} has identical vectors in {p}"),
     }
 }
 
@@ -56,6 +74,9 @@ pub fn how_many(finding: &Finding) -> Option<String> {
     let n = finding.count?;
     let what = match finding.kind {
         FindingKind::VectorDimensionMismatch => "in the sample",
+        _ if finding.examples().next().is_some() => "in the sample",
+        _ if n == 1 && finding.entity == EntityKind::Node => "node",
+        _ if n == 1 => "relationship",
         _ => data(finding.entity),
     };
     Some(format!("{} {what}", format_count(n)))
@@ -81,91 +102,186 @@ pub fn open_evidence(
     );
 }
 
-/// The findings panel.
-pub fn panel(
-    id: DatabaseId,
-    findings: &[Finding],
+fn caption(group: FindingGroup) -> &'static str {
+    match group {
+        FindingGroup::Duplicates => "Duplicates and near-duplicates",
+        FindingGroup::Data => "Misplaced or missing data",
+        FindingGroup::Health => "Query and index health",
+        FindingGroup::Structure => "Structure oddities",
+    }
+}
+
+/// The four groups keep a fixed order. The original index remains part
+/// of the button id when another finding is hidden.
+pub(super) fn panel(
+    db: &OpenDatabase,
+    tab: &OverviewTab,
     loaded: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let id = db.id();
     let theme = cx.theme().clone();
+    let dismissed = match db.preferences() {
+        PreferencesState::Loaded(p) => Some(&p.dismissed_findings),
+        _ => None,
+    };
+    let findings: Vec<_> = tab
+        .findings()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !dismissed.is_some_and(|hidden| hidden.contains(&f.dismissal_id())))
+        .collect();
+    let mut header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(SectionCaption::new("Findings").count(findings.len() as u64));
+    if let Some(hidden) = dismissed
+        && !hidden.is_empty()
+    {
+        header = header.child(
+            div().debug_selector(|| "overview-restore".into()).child(
+                Button::new(
+                    "overview-restore",
+                    format!("Restore dismissed ({})", hidden.len()),
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.change_preferences(id, |prefs| prefs.dismissed_findings.clear(), cx);
+                })),
+            ),
+        );
+    }
     let mut panel = div()
         .debug_selector(|| "overview-findings".into())
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(SectionCaption::new("Findings").count(findings.len() as u64));
-    if !loaded {
+        .child(header);
+    let note = || SMALL.apply(div()).px(px(12.)).text_color(theme.muted);
+    if !loaded || !tab.checked {
         return panel
-            .child(
-                SMALL
-                    .apply(div())
-                    .px(px(12.))
-                    .text_color(theme.muted)
-                    .child("Findings show once the store is counted."),
-            )
+            .child(note().child(if loaded {
+                "Checking the data…"
+            } else {
+                "Findings show once the store is counted."
+            }))
             .into_any_element();
+    }
+    if !tab.skipped.is_empty() {
+        panel = panel.child(
+            note()
+                .text_color(theme.warn)
+                .debug_selector(|| "overview-skipped".into())
+                .child(format!("Skipped · {}", tab.skipped.join(" · "))),
+        );
     }
     if findings.is_empty() {
+        let words = if !tab.skipped.is_empty() {
+            "No findings in the completed checks."
+        } else if tab.findings().is_empty() {
+            "No findings in the checked data."
+        } else {
+            "All findings dismissed."
+        };
         return panel
             .child(
-                SMALL
-                    .apply(div())
+                note()
                     .debug_selector(|| "overview-no-findings".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(12.))
-                    .text_color(theme.muted)
-                    .child(icon(Icon::Check).size(px(14.)))
-                    .child("No catalog-level findings."),
+                    .child(words),
             )
             .into_any_element();
     }
-    for (ix, finding) in findings.iter().enumerate() {
-        let shown = finding.clone();
-        let open = Button::new(("overview-open-evidence", ix), "Open in Query")
-            .icon(Icon::Code)
-            .on_click(cx.listener(move |shell, _, _, cx| open_evidence(shell, id, &shown, cx)));
-        let row = div()
-            .debug_selector(move || format!("overview-finding-{ix}"))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(theme.raised)
-            .border_1()
-            .border_color(theme.line)
-            // A warning: its icon and its words, not colour alone.
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme.warn)
-                    .child(icon(Icon::Warning).size(px(14.))),
-            )
-            .child(
-                BODY.apply(div())
-                    .flex_1()
-                    .min_w_0()
-                    .child(describe(finding)),
-            )
-            .when_some(how_many(finding), |this, n| {
-                this.child(
-                    MONO.apply(div())
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .child(n),
+    panel = panel.child(note().child(format!(
+        "Value checks sample up to {FINDINGS_SAMPLE} nodes per label."
+    )));
+    for group in [
+        FindingGroup::Duplicates,
+        FindingGroup::Data,
+        FindingGroup::Health,
+        FindingGroup::Structure,
+    ] {
+        let mut first = true;
+        for &(ix, finding) in &findings {
+            if finding.kind.rule().1 != group {
+                continue;
+            }
+            if first {
+                panel = panel.child(SectionCaption::new(caption(group)));
+                first = false;
+            }
+            let shown = finding.clone();
+            let open = Button::new(("overview-open-evidence", ix), "Open in Query")
+                .icon(Icon::Code)
+                .on_click(cx.listener(move |shell, _, _, cx| open_evidence(shell, id, &shown, cx)));
+            let key = finding.dismissal_id();
+            let dismiss = Button::new(("overview-dismiss", ix), "Dismiss")
+                .disabled(dismissed.is_none())
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.change_preferences(
+                        id,
+                        |prefs| {
+                            prefs.dismissed_findings.insert(key.clone());
+                        },
+                        cx,
+                    );
+                }));
+            let examples = finding
+                .examples()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>();
+            let mut details = how_many(finding).unwrap_or_default();
+            if !examples.is_empty() {
+                details.push_str(&format!(" · e.g. {}", examples.join(", ")));
+            }
+            let row = div()
+                .debug_selector(move || format!("overview-finding-{ix}"))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme.raised)
+                .border_1()
+                .border_color(theme.line)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.warn)
+                                .child(icon(Icon::Warning).size(px(14.))),
+                        )
+                        .child(
+                            BODY.apply(div())
+                                .min_w_0()
+                                .flex_1()
+                                .child(describe(finding)),
+                        ),
                 )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .debug_selector(move || format!("overview-open-evidence-{ix}"))
-                    .child(open),
-            );
-        panel = panel.child(row);
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(MONO.apply(div()).text_color(theme.muted).child(details))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("overview-open-evidence-{ix}"))
+                                .child(open),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("overview-dismiss-{ix}"))
+                                .child(dismiss),
+                        ),
+                );
+            panel = panel.child(row);
+        }
     }
     panel.into_any_element()
 }

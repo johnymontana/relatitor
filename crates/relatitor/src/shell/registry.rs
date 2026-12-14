@@ -416,6 +416,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::home::content::register_actions,
     super::tabs::query::namespace::register_actions,
     super::tabs::register_overview_actions,
+    super::tabs::register_findings_actions,
     super::tabs::ontology::register_actions,
     super::tabs::ontology::draft::register_actions,
     super::tabs::ontology::drift::register_actions,

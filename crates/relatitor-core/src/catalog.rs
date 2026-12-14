@@ -37,6 +37,7 @@ mod headline;
 mod load;
 mod model;
 mod profile;
+mod scan;
 mod schema_graph;
 mod state;
 
@@ -67,6 +68,7 @@ pub use profile::{
     profile_details, profile_statements, property_rows, range_text, reads_as_date, share_text,
     vector_profile,
 };
+pub use scan::{FINDINGS_BUDGET, FINDINGS_SAMPLE, FindingGroup, FindingsReport, scan_findings};
 pub use schema_graph::{
     SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,
 };

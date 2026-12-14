@@ -7,8 +7,8 @@
 //!    (ADR-0037), so the totals of a Parquet store show at once.
 //! 2. The load through the session: [`Catalog::load`] on a [`QueryRunner`],
 //!    so it shows as running and Stop cancels it. Counts are full scans; the
-//!    timeout is always on (ADR-0048). Then the vector check,
-//!    [`vector_dimensions`], on a second runner, and the schema's patterns,
+//!    timeout is always on (ADR-0048). Then the findings scan,
+//!    [`scan_findings`], on a second runner, and the schema's patterns,
 //!    [`load_schema_patterns`], for the schema graph (issue #19), on a third.
 //!
 //! The result goes into the workspace as a [`CatalogState`], where other tabs
@@ -20,9 +20,8 @@ use std::time::SystemTime;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
-    Catalog, CatalogState, Finding, FindingLimits, SchemaPattern, VectorDimensions,
-    catalog_findings, catalog_findings_with_vectors, load_schema_patterns, size_on_disk,
-    vector_dimensions,
+    Catalog, CatalogState, FINDINGS_BUDGET, Finding, FindingsReport, SchemaPattern,
+    load_schema_patterns, scan_findings, size_on_disk,
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{RunOptions, Session, SessionError};
@@ -69,8 +68,8 @@ impl OverviewTabs {
 pub struct OverviewTab {
     /// Loads the catalog through the session.
     pub(super) runner: Entity<QueryRunner<Catalog>>,
-    /// Reads the vector indexes' dimensions once the catalog is in.
-    pub(super) vectors: Entity<QueryRunner<Vec<VectorDimensions>>>,
+    /// Checks the data and catalog once the catalog is in.
+    pub(super) checks: Entity<QueryRunner<FindingsReport>>,
     /// Reads the schema's patterns once the catalog is in, for the schema
     /// graph.
     pub(super) schema: Entity<QueryRunner<Vec<SchemaPattern>>>,
@@ -86,8 +85,9 @@ pub struct OverviewTab {
     /// Bytes on disk, from the cold read.
     pub(super) size: Option<u64>,
     pub(super) findings: Vec<Finding>,
-    /// Whether the vector check has run to the end.
-    pub(super) vectors_checked: bool,
+    /// Whether the findings scan has run to the end.
+    pub(super) checked: bool,
+    pub(super) skipped: Vec<String>,
     /// The session's snapshot time ([`Session::snapshot_time`]) when the load
     /// started. A safe-mode reopen loads the store again, and a switch between
     /// a snapshot and live opens a new session: either gives a new time, so
@@ -99,11 +99,11 @@ pub struct OverviewTab {
 }
 
 impl OverviewTab {
-    /// Whether the catalog load, the vector check or the schema's patterns
+    /// Whether the catalog load, the findings scan or the schema's patterns
     /// are running.
     pub fn is_busy(&self, cx: &gpui::App) -> bool {
         self.runner.read(cx).is_busy()
-            || self.vectors.read(cx).is_busy()
+            || self.checks.read(cx).is_busy()
             || self.schema.read(cx).is_busy()
     }
 
@@ -146,20 +146,20 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     let options = RunOptions::background();
 
     let runner = cx.new(|_| QueryRunner::<Catalog>::new());
-    let vectors = cx.new(|_| QueryRunner::<Vec<VectorDimensions>>::new());
+    let checks = cx.new(|_| QueryRunner::<FindingsReport>::new());
     let schema = cx.new(|_| QueryRunner::<Vec<SchemaPattern>>::new());
     let subscriptions = vec![
         cx.observe(&runner, |_, _, cx| cx.notify()),
-        cx.observe(&vectors, |_, _, cx| cx.notify()),
+        cx.observe(&checks, |_, _, cx| cx.notify()),
         cx.observe(&schema, |_, _, cx| cx.notify()),
         cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
             if *event == RunEvent::Done {
                 catalog_done(shell, id, cx);
             }
         }),
-        cx.subscribe(&vectors, move |shell, _, event: &RunEvent, cx| {
+        cx.subscribe(&checks, move |shell, _, event: &RunEvent, cx| {
             if *event == RunEvent::Done {
-                vectors_done(shell, id, cx);
+                checks_done(shell, id, cx);
             }
         }),
         cx.subscribe(&schema, move |shell, _, event: &RunEvent, cx| {
@@ -173,14 +173,15 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
         id,
         OverviewTab {
             runner: runner.clone(),
-            vectors,
+            checks,
             schema,
             patterns: None,
             schema_built_for: None,
             schema_coloured_for: None,
             size: None,
             findings: Vec::new(),
-            vectors_checked: false,
+            checked: false,
+            skipped: Vec::new(),
             loaded_for,
             labels: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             types: VirtualListState::fixed(0, px(ROW_HEIGHT)),
@@ -265,16 +266,14 @@ fn catalog_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             let Some(catalog) = result else {
                 return;
             };
-            let findings = catalog_findings(&catalog, &FindingLimits::default());
             let (labels, types) = (catalog.labels.len(), catalog.relationship_types.len());
             db.set_catalog(CatalogState::Loaded(Box::new(catalog)));
             if let Some(tab) = shell.overview.get_mut(id) {
-                tab.findings = findings;
                 tab.labels.set_count(labels);
                 tab.types.set_count(types);
             }
             start_schema(shell, id, cx);
-            start_vectors(shell, id, cx);
+            start_checks(shell, id, cx);
             cx.notify();
             return;
         }
@@ -320,8 +319,8 @@ fn schema_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
 }
 
-/// Starts the vector check on the loaded catalog.
-fn start_vectors(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+/// Starts the findings scan on the loaded catalog.
+fn start_checks(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(db) = shell.route().workspace().get(id) else {
         return;
     };
@@ -332,35 +331,33 @@ fn start_vectors(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         return;
     };
     let options = RunOptions::background();
-    let refused = tab.vectors.update(cx, |runner, cx| {
-        runner.start(cx, || vector_dimensions(session, catalog, options))
+    let refused = tab.checks.update(cx, |runner, cx| {
+        runner.start(cx, || {
+            scan_findings(session, catalog, options, FINDINGS_BUDGET)
+        })
     });
     if refused.is_err() {
-        log::warn!("overview: the vector check was already running");
+        log::warn!("overview: the findings scan was already running");
     }
 }
 
-/// The vector check ended: add its findings. A check that failed or was
-/// stopped leaves the other findings as they are.
-fn vectors_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(tab) = shell.overview.get(id) else {
+/// Keep the partial report even when the overall deadline expired.
+fn checks_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(tab) = shell.overview.get_mut(id) else {
         return;
     };
-    let vectors = tab.vectors.update(cx, |runner, _| runner.take_result());
-    let Some(vectors) = vectors else {
-        return;
-    };
-    let Some(catalog) = shell
-        .route()
-        .workspace()
-        .get(id)
-        .and_then(|db| db.catalog().catalog().cloned())
-    else {
-        return;
-    };
-    if let Some(tab) = shell.overview.get_mut(id) {
-        tab.findings = catalog_findings_with_vectors(&catalog, &FindingLimits::default(), &vectors);
-        tab.vectors_checked = true;
+    let (state, result) = tab.checks.update(cx, |runner, _| {
+        (runner.state().clone(), runner.take_result())
+    });
+    if let Some(report) = result {
+        tab.findings = report.findings;
+        tab.skipped = report.skipped;
+    } else {
+        tab.skipped.push(match state {
+            RunState::Cancelled => "Checks stopped".into(),
+            _ => "Checks could not finish".into(),
+        });
     }
+    tab.checked = true;
     cx.notify();
 }

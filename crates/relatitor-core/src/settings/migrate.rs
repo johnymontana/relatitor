@@ -25,6 +25,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_6,
     to_version_7,
     to_version_8,
+    to_version_9,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -107,6 +108,11 @@ fn to_version_8() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 8 to 9 (issue #98). Absent dismissal lists mean show every finding.
+fn to_version_9() -> Vec<Statement> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,8 +122,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_eight() {
-        assert_eq!(SCHEMA_VERSION, 8);
+    fn the_schema_is_at_nine() {
+        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(statements(8, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(7, MIGRATIONS).len(), 1, "only the version");
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");

@@ -1,8 +1,7 @@
 //! Catalog-level findings for the Overview (issue #18, ADR-0041).
 //!
-//! These are the cheap checks of the first release: the catalog against the
-//! data it describes. Value-level findings, such as duplicates and misplaced
-//! points, come with the findings engine later (ADR-0042).
+//! The catalog checks also form the first part of the bounded value scan
+//! in `scan`.
 //!
 //! - An index on a label (or relationship type) that has no data.
 //! - A constraint on a label (or relationship type) that has no data.
@@ -35,6 +34,20 @@ pub enum FindingKind {
     VectorDimensionMismatch,
     /// A large label with no index at all.
     UnindexedLargeLabel,
+    IndexWithoutValues,
+    DuplicateName,
+    NameVariant,
+    OriginPoint,
+    DistantPoint,
+    OutlyingDate,
+    TextDate,
+    MissingProperty,
+    SingletonLabel,
+    SingletonType,
+    Isolated,
+    ZeroVector,
+    SparseVector,
+    IdenticalVectors,
 }
 
 /// A statement that shows a finding's evidence, with its parameters.
@@ -57,8 +70,7 @@ impl Evidence {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub kind: FindingKind,
-    /// What the finding is about: the index or constraint name, or the label
-    /// for an unindexed label.
+    /// The index, constraint, label, type, or affected property names.
     pub subject: String,
     /// The label or relationship type concerned.
     pub label: String,
@@ -136,7 +148,7 @@ pub fn count_statement(entity: EntityKind, label: &str) -> String {
 
 /// The pattern that binds `x` to the nodes with `label` or the relationships
 /// of type `label`.
-fn pattern(entity: EntityKind, label: &str) -> String {
+pub(super) fn pattern(entity: EntityKind, label: &str) -> String {
     match entity {
         EntityKind::Node => format!("(x:{})", quote_name(label)),
         EntityKind::Relationship => format!("()-[x:{}]->()", quote_name(label)),
@@ -180,7 +192,7 @@ pub const VECTOR_INDEX_OPTIONS: &str =
 /// The entries of `entity` named `label` in the catalog: its count, or
 /// `Known(0)` when the catalog does not list it, since a loaded catalog lists
 /// every label and type that has data.
-fn count_of(catalog: &Catalog, entity: EntityKind, label: &str) -> Count {
+pub(super) fn count_of(catalog: &Catalog, entity: EntityKind, label: &str) -> Count {
     let count = match entity {
         EntityKind::Node => catalog.label(label).map(|entry| entry.count),
         EntityKind::Relationship => catalog.relationship_type(label).map(|entry| entry.count),
@@ -223,8 +235,12 @@ pub fn catalog_findings_with_vectors(
         return Vec::new();
     }
     let mut findings = Vec::new();
+    let mut indexed_labels = std::collections::HashSet::new();
     for index in &catalog.indexes {
         for label in &index.labels_or_types {
+            if index.entity == EntityKind::Node {
+                indexed_labels.insert(label.as_str());
+            }
             if count_of(catalog, index.entity, label) == Count::Known(0) {
                 findings.push(empty_label_finding(
                     FindingKind::IndexOnEmptyLabel,
@@ -250,10 +266,7 @@ pub fn catalog_findings_with_vectors(
         let Count::Known(nodes) = label.count else {
             continue;
         };
-        let indexed = catalog.indexes.iter().any(|index| {
-            index.entity == EntityKind::Node && index.labels_or_types.contains(&label.name)
-        });
-        if nodes >= limits.unindexed_label_nodes && !indexed {
+        if nodes >= limits.unindexed_label_nodes && !indexed_labels.contains(label.name.as_str()) {
             findings.push(Finding {
                 kind: FindingKind::UnindexedLargeLabel,
                 subject: label.name.clone(),

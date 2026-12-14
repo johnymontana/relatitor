@@ -324,6 +324,16 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 }
             }),
         )
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::RestoreFindings, _, cx| {
+                if shell.route.scope() == Scope::Database
+                    && let Some(id) = shell.route.workspace().active_id()
+                {
+                    shell.change_preferences(id, |prefs| prefs.dismissed_findings.clear(), cx);
+                    shell.select_tab(DatabaseTab::Overview, cx);
+                }
+            }),
+        )
         // Shows the Operate tab's Back up and convert panel from anywhere (#56).
         .on_action(
             cx.listener(|shell, _: &super::tabs::OperateBackUp, window, cx| {

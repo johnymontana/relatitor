@@ -124,6 +124,8 @@ pub struct DatabasePreferences {
     pub graph_style: GraphStyle,
     /// Queries the user saved for this database.
     pub saved_queries: Vec<SavedQuery>,
+    /// Stable rule + subject ids hidden in Overview. Never sample values.
+    pub dismissed_findings: std::collections::BTreeSet<String>,
     /// The lens and lens settings last used (ADR-0020).
     pub lenses: LensChoices,
     /// What Ask may send beyond schema and ontology (ADR-0033). Off by default.
