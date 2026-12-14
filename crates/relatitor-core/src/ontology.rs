@@ -5,9 +5,9 @@
 //! [`commit`] enters edit mode, for one specific confirmed change. Saving a
 //! document and replacing the graph type are separate decisions.
 
+mod review;
 pub mod studio;
 pub mod yaml;
-mod review;
 pub use review::{Review, SaveError};
 
 use std::path::Path;

@@ -147,7 +147,7 @@ ADR-0035.
 - Left: the ontology as a graph. Right: the ontology document (YAML). Both are editable and stay in step. Selecting a type in one highlights it in the other.
 - The studio (#63) keeps a draft for each open database. Add a node type or a relationship above the graph. Select two endpoints on the graph or enter the IDs from the YAML. Select a type to rename it, add a property or change its type in the inspector. Graph edits are undoable in the editor.
 - Validate checks the draft against the engine's Ontology Graph Spec. Problems appear below the editor and are underlined where the engine gives a position. Select a problem to go to it. While a draft has problems, the graph shows the last valid version and graph edits are disabled.
-- Save shows a diff first. Earlier versions are kept on the device and can be restored.
+- Save shows the changes to types, properties and YAML first (#64). Confirm save updates only the ontology. Relate normalizes the YAML and drops comments. The previous stored document stays in History with the time of the save, up to 20 per database on this device. Select a version to view it, then Compare with current to review it against the stored document. Confirm restore writes it back and saves the version it replaces. Cancel returns to the unsaved draft.
 - "Draft from data" produces a first ontology from what the store holds.
 - Drift panel: types and properties in the ontology that the data lacks, and the reverse.
 
