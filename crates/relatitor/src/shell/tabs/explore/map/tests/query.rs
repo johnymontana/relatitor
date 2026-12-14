@@ -24,16 +24,34 @@ pub(super) fn check_places_query(
     cx.run_until_parked();
     assert!(drawn("explore-cypher-statement", cx));
     assert!(drawn("explore-cypher-params", cx));
-    // A box's coordinates can push the buttons below the fold.
+    // #556: both actions are immediately available, even with all
+    // eight parameters of a box. Only the statement and parameters move.
+    cx.simulate_resize(size(px(1172.), px(762.)));
+    cx.run_until_parked();
     let panel = cx.debug_bounds("explore-cypher-popover").unwrap();
+    let details = cx.debug_bounds("explore-cypher-details").unwrap();
+    let copy = cx.debug_bounds("explore-cypher-copy").unwrap();
+    let open = cx.debug_bounds("explore-cypher-open-in-query").unwrap();
+    for button in [copy, open] {
+        assert!(button.top() >= details.bottom());
+        assert!(button.bottom() < panel.bottom());
+        assert!(button.bottom() < px(762.));
+    }
+    let params = cx.debug_bounds("explore-cypher-params").unwrap();
     cx.simulate_event(gpui::ScrollEvent {
         position: panel.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), -panel.size.height)),
         ..Default::default()
     });
     cx.run_until_parked();
-    let button = cx.debug_bounds("explore-cypher-open-in-query").unwrap();
-    cx.simulate_click(button.center(), Modifiers::none());
+    assert_eq!(cx.debug_bounds("explore-cypher-open-in-query"), Some(open));
+    assert_eq!(cx.debug_bounds("explore-cypher-copy"), Some(copy));
+    if shown.params.len() >= 8 {
+        let scrolled = cx.debug_bounds("explore-cypher-params").unwrap();
+        assert!(scrolled.top() < params.top());
+        assert!(scrolled.bottom() <= details.bottom());
+    }
+    cx.simulate_click(open.center(), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
         shell.read_with(cx, |s, _| s.route().tab()),

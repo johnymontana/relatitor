@@ -10,8 +10,8 @@
 //! ([`relatitor_core::explore::frame::show_cypher_for`]).
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, HighlightStyle, SharedString, StyledText, div, prelude::*,
-    px,
+    AnyElement, App, Bounds, ClipboardItem, Context, HighlightStyle, ScrollHandle, SharedString,
+    StyledText, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use relatitor_core::catalog::Catalog;
 use relatitor_core::cypher::{TokenKind, tokenize};
@@ -398,7 +398,7 @@ fn compiled_view(
             )
     });
     let copy_text = compiled.statement.clone();
-    div()
+    let details = div()
         .flex()
         .flex_col()
         .gap(px(8.))
@@ -425,9 +425,18 @@ fn compiled_view(
                 .flex_col()
                 .gap(px(2.))
                 .children(rows),
-        )
+        );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(QueryDetails(details.into_any_element()))
         .child(
             div()
+                .flex_none()
+                .border_t_1()
+                .border_color(theme.line)
+                .pt(px(8.))
                 .flex()
                 .gap(px(8.))
                 .justify_end()
@@ -454,6 +463,61 @@ fn compiled_view(
                 ),
         )
         .into_any_element()
+}
+
+/// Only the statement and parameter list scroll. The marker follows the
+/// actual overflow, including wrapped lines, and disappears for short reads.
+#[derive(IntoElement)]
+struct QueryDetails(AnyElement);
+
+impl RenderOnce for QueryDetails {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_state(cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let colour = cx.theme().muted;
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("explore-cypher-details")
+                    .debug_selector(|| "explore-cypher-details".into())
+                    .track_scroll(&scroll)
+                    .overflow_y_scroll()
+                    .max_h(px(390.))
+                    .pr(px(8.))
+                    .child(self.0),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let overflow = f32::from(scroll.max_offset().y);
+                        if overflow > 0. {
+                            let height = f32::from(bounds.size.height);
+                            let thumb = (height * height / (height + overflow)).max(16.);
+                            let top = (height - thumb) * -f32::from(scroll.offset().y) / overflow;
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        bounds.origin + point(px(0.), px(top)),
+                                        size(bounds.size.width, px(thumb)),
+                                    ),
+                                    colour,
+                                )
+                                .corner_radii(px(2.)),
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .right_0()
+                .top_0()
+                .h_full()
+                .w(px(4.)),
+            )
+    }
 }
 
 /// Each line of `statement`, coloured by token as the Query editor colours it.
