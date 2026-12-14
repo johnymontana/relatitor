@@ -142,6 +142,31 @@ A `--settings-dir` override and the `RELATITOR_SETTINGS_DIR` environment variabl
 
 The settings folder of the run also holds the log file, `relatitor.log` (issue #462, `relatitor/src/log_file.rs`, std only). It is opened once, right after the folder is chosen, and renamed to `relatitor.log.1` first when it is over 1 MiB, replacing an older one. Each run starts with a line naming the UTC time, the app version, the build commit (`RELATITOR_BUILD_COMMIT`, or `unknown`), the OS and the architecture. Every `relatitor:` notice goes through `log_file::notice`, which prints it to standard error and appends it to the log; a test allows only reviewed callers, whose text holds paths, counts, timings and settings notices, never a secret, statement text or parameter values. A panic hook opens the file afresh without taking a lock and appends only the thread and source location (#471). It then runs the default hook, which prints the message to standard error. When the log cannot be opened or written the run goes on without it and says so once on standard error. The bad-argument usage, printed before the folder is chosen, and the debug-only `relatitor: start:` and `palette check` lines stay on standard error only. Nothing reads the log back; About shows its path.
 
+#### Warnings and timing notices (#470)
+
+The app installs no logger. Only reviewed calls to `log_file::notice` reach standard error and the file. New failure notices name the operation in fixed words. The UI can still show the underlying error. The log omits engine error text, including the reason for moving a settings file aside.
+
+| Source | What reaches the log |
+|---|---|
+| Settings folder, theme and window | If choosing or creating the settings folder fails, the app gives one notice on standard error. It has nowhere to write the log. The separate warnings about losing the theme and window size were removed. |
+| Settings store and shell | The app and shell both flush on quit. The first failure gives one notice, unless the initial read already reported that saving stopped. A file moved aside at startup still allows saves, so a later failure is reported. |
+| Database open, style, History and Library | The open dialog failed, or saved guardrails, preferences, history or the Library could not be read. Each has its own notice so a tester can tell why defaults or an empty list appeared. |
+| Device time zone | An unknown zone and a failure to read the zone have separate notices. Both explain why times show as stored. |
+| Live inspector | A failed refresh of the selected element or of a neighbour group's rows can leave old values on screen. Each reports once until a successful read. |
+| Layout and basemap | The two info calls repeated existing notices. The time until the layout was known and each tier's decode time still appear once. |
+
+These warnings stay on the `log` facade and are deliberately dropped in the app.
+
+| Source | Warnings dropped and why |
+|---|---|
+| Graph assets and bridge | Refused asset request, blocked navigation, debug command outside the self-test and key probe, failed command delivery, negative acknowledgement and page error. URLs and bridge details can contain user data. A single page failure can also produce both an error and a refusal. The probe and self-test check the bridge directly. |
+| Windows graph host and text painting | Setting the web view's background, placing, showing or hiding it, painting an editor line number or line, and painting input text. These can repeat while drawing, and paint errors can involve private text. |
+| Inspector and Query graph | Adding to the model or page from the inspector or from Query, and restyling in Query. These diagnostics can identify graph elements. |
+| Query runners | A refused start in the inspector, engine settings, Overview catalog, completion or namespaces, and an already running schema or vector read in Overview. These diagnose internal scheduling. |
+| Explore | The periodic checkpoint read can fail on every poll. A refused date choice in the picker, Map brush, Time bars, day drag or month selection can be an expected refusal, such as a date the engine cannot filter. |
+
+The core has no dependency on the app's log. Its own calls are dropped too. The settings store's warning is already handled by the app above. Schema migration progress, a preference key for a different store, unreadable saved parameters and history values, and a failed rollback of a consistent read stay internal. So do CLI process diagnostics for the spawner thread, Linux watchdog (app or child descriptor, fork), macOS watchdog (pipe, fork, readiness) and Windows Job Object (creation, setup, assignment). No CLI environment or output is copied to the file.
+
 ## Scopes
 
 | Scope | What | Where |

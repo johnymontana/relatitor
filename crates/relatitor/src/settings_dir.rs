@@ -14,9 +14,10 @@
 //! folder first ([`crate::log_file`]), so the folder line is its first notice.
 
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use gpui::{App, Global};
-use relatitor_core::settings::{RootSource, SettingsStore};
+use relatitor_core::settings::{RootSource, SettingsNotice, SettingsStore};
 
 /// The settings store for this run, or `None` when settings are unavailable.
 struct SettingsAccess(Option<SettingsStore>);
@@ -45,14 +46,53 @@ pub fn init(flag: Option<PathBuf>, cx: &mut App) {
         // Saves are written on the store's own thread. On quit, wait for them,
         // so a theme chosen in the gallery a moment before is not lost.
         cx.on_app_quit(move |_| {
-            if let Err(err) = store.flush() {
-                log::warn!("settings: not saved on quit: {err}");
-            }
+            flush_on_quit(&store);
             async {}
         })
         .detach();
     }
     cx.set_global(SettingsAccess(store));
+}
+
+// Saving stays disabled for the rest of the run. The initial read and both
+// quit handlers can discover the same failure. Report it only once (#470).
+static SAVING_DISABLED: Once = Once::new();
+
+/// Waits for queued saves. The shell queues its last layout on quit, so both
+/// it and the app must flush, whichever runs first. Returns whether it worked.
+pub fn flush_on_quit(store: &SettingsStore) -> bool {
+    if store.flush().is_err() {
+        SAVING_DISABLED.call_once(|| crate::log_file::notice("settings: not saved on quit"));
+        return false;
+    }
+    true
+}
+
+/// Reports the first read. Moving a file aside still allows a later save.
+pub fn report_store_notice(notice: &SettingsNotice) {
+    let report = || crate::log_file::notice(&store_notice_line(notice));
+    if notice.saves_disabled() {
+        SAVING_DISABLED.call_once(report);
+    } else {
+        report();
+    }
+}
+
+/// Keep paths and schema numbers, but leave free-form engine errors in the UI.
+fn store_notice_line(notice: &SettingsNotice) -> String {
+    match notice {
+        SettingsNotice::Locked { .. } | SettingsNotice::NewerApp { .. } => notice.message(),
+        SettingsNotice::MovedAside { moved_to, .. } => format!(
+            "Settings could not be read and were reset. The old file is {}.",
+            moved_to.display()
+        ),
+        SettingsNotice::NewerEngine { .. } => {
+            "Settings were saved by a newer Relate. Using defaults and not saving.".into()
+        }
+        SettingsNotice::Unavailable { .. } => {
+            "Settings are unavailable. Using defaults and not saving.".into()
+        }
+    }
 }
 
 /// The notice printed at start, after `relatitor: `.
@@ -72,6 +112,28 @@ pub fn store(cx: &App) -> Option<SettingsStore> {
 mod tests {
     use super::*;
     use relatitor_core::settings::STORE_FILE;
+
+    #[test]
+    fn settings_log_omits_engine_error_text() {
+        let detail =
+            "RETURN $name AS private_statement\nname=private_value\nRELATE_AUTH=private_key";
+        for notice in [
+            SettingsNotice::MovedAside {
+                moved_to: PathBuf::from("settings.rl.corrupt-1"),
+                reason: detail.into(),
+            },
+            SettingsNotice::NewerEngine {
+                message: detail.into(),
+            },
+            SettingsNotice::Unavailable {
+                message: detail.into(),
+            },
+        ] {
+            let line = store_notice_line(&notice);
+            assert!(line.starts_with("Settings "), "{line}");
+            assert!(!line.contains("private_"), "{line}");
+        }
+    }
 
     #[test]
     fn the_start_line_names_the_folder_and_its_source() {

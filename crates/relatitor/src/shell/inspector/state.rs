@@ -401,10 +401,10 @@ impl InspectorState {
                     }
                 }
             }
-            PageOutcome::Failed(why) => {
+            PageOutcome::Failed(_) => {
                 self.unverified(g);
                 if !self.check_warned {
-                    log::warn!("inspector: reading a group's rows again failed: {why}");
+                    crate::log_file::notice("inspector: reading a group's rows again failed");
                     self.check_warned = true;
                 }
             }
@@ -699,9 +699,9 @@ fn refresh_live(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 
 /// A read again that failed: the details shown stay, so a hiccup does not
 /// blank the panel, and it is logged once until one succeeds.
-fn refresh_failed(state: &mut InspectorState, why: &str) {
+fn refresh_failed(state: &mut InspectorState) {
     if !state.refresh_warned {
-        log::warn!("inspector: reading the element again failed: {why}");
+        crate::log_file::notice("inspector: reading the element again failed");
         state.refresh_warned = true;
     }
 }
@@ -794,7 +794,7 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             state.details = Details::Node(details);
         }
         (Some(None), _) => state.details = Details::NotFound,
-        (None, Some(why)) if refreshing => refresh_failed(state, &why),
+        (None, Some(_)) if refreshing => refresh_failed(state),
         (None, Some(why)) => state.details = Details::Failed(why),
         (None, None) => return,
     }
@@ -820,7 +820,7 @@ fn relationship_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             }
         }
         (Some(None), _) => state.details = Details::NotFound,
-        (None, Some(why)) if refreshing => refresh_failed(state, &why),
+        (None, Some(_)) if refreshing => refresh_failed(state),
         (None, Some(why)) => state.details = Details::Failed(why),
         (None, None) => return,
     }

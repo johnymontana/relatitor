@@ -85,8 +85,8 @@ fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let read = reading.await;
         this.update(cx, |shell, cx| {
-            let prefs = read.unwrap_or_else(|err| {
-                log::warn!("style: the saved preferences could not be read: {err}");
+            let prefs = read.unwrap_or_else(|_| {
+                crate::log_file::notice("style: the saved preferences could not be read");
                 DatabasePreferences::default()
             });
             let Some(db) = shell.route.workspace_mut().get_mut(id) else {

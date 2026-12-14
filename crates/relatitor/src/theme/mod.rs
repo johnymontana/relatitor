@@ -151,9 +151,6 @@ impl Global for ThemeSettings {}
 /// any window opens; a store that cannot be read gives Auto.
 pub fn init(session_choice: Option<ThemeChoice>, cx: &mut App) {
     let store = crate::settings_dir::store(cx);
-    if store.is_none() {
-        log::warn!("theme: settings unavailable, the choice will not be saved");
-    }
     let saved = store
         .as_ref()
         .map_or(ThemeChoice::Auto, |store| store.load_app().theme);
