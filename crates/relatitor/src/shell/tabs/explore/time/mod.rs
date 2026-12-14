@@ -53,13 +53,14 @@ use gpui::{
 };
 use relatitor_core::explore::ProfileState;
 use relatitor_core::explore::TypeProfile;
+use relatitor_core::explore::calendar::span;
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::frame::filter_error_words;
 use relatitor_core::explore::time::{
     Ask, Basis, Gap, INFERRED_CUT, INFERRED_NO_PICKER, INFERRED_NO_SELECTION, INFERRED_NOTE,
     MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, YEAR_ONLY, busiest_words,
-    count_words, day_range, gap_words, gaps, grain_offered, lens_filter, lens_properties,
-    selected_days, unparsed_words,
+    count_words, gap_words, gaps, grain_offered, lens_filter, lens_properties, selected_days,
+    unparsed_words,
 };
 use relatitor_core::result::{Date, ResultSet};
 use relatitor_core::shell::{DatabaseId, OpenState};
@@ -153,12 +154,11 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
-/// Before the next frame while the Time lens shows: reads the week start
+/// Before a Time or Map brush frame: reads the week start
 /// once, settles the property for the filter's label, keeps or drops the
 /// counts for the basis, and starts the next count the lens needs. A count
 /// still running for something else is stopped first.
-fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    spark::ensure(shell, id, cx);
+pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
     let profile = profile_of(shell, id);
     let Some(db) = shell.route().workspace().get(id) else {
@@ -170,7 +170,9 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(session) = db.session() else {
         return;
     };
-    let frame_filter = db.explore().frame.filter.clone();
+    let frame = &db.explore().frame;
+    let brush = frame.lens == relatitor_core::settings::Lens::Map;
+    let frame_filter = frame.filter.clone();
     let snapshot = session.snapshot_time();
     let Some(tab) = shell.explore.get_mut(id) else {
         return;
@@ -182,18 +184,26 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(profile) = profile else {
         return;
     };
-    // The property follows the filter's label.
-    let label = frame_filter.as_ref().map(|f| f.label.clone());
-    let properties = lens_properties(&profile, label.as_deref());
-    let keep = lens
-        .state
-        .property
-        .as_ref()
-        .is_some_and(|p| Some(&p.label) == label.as_ref() && properties.contains(p));
-    if !keep {
-        match properties.iter().find(|p| Some(&p.label) == label.as_ref()) {
-            Some(p) => lens.state.set_property(p.clone()),
-            None => lens.state.property = None,
+    // A brush path can lead to a different label. Keep the place label
+    // and use the date selected on that path for every count.
+    if let Some(path) = frame_filter.as_ref().and_then(|f| f.date_path.as_ref()) {
+        lens.state.set_property(path.date.clone());
+    } else {
+        let label = frame_filter.as_ref().map(|f| f.label.as_str());
+        let properties = lens_properties(&profile, label);
+        let keep = lens
+            .state
+            .property
+            .as_ref()
+            .is_some_and(|p| Some(p.label.as_str()) == label && properties.contains(p));
+        if !keep {
+            match properties
+                .into_iter()
+                .find(|p| Some(p.label.as_str()) == label)
+            {
+                Some(p) => lens.state.set_property(p),
+                None => lens.state.property = None,
+            }
         }
     }
     let Some(property) = lens.state.property.clone() else {
@@ -226,17 +236,21 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if lens.state.rebase(basis.clone()) {
         cx.notify();
     }
-    let wanted = lens
-        .state
-        .next_ask()
-        .and_then(|ask| match ask.statement(&basis.filter) {
-            Ok(compiled) => Some((ask, compiled, basis.clone())),
-            Err(err) => {
-                lens.state.fail(ask, filter_error_words(&err));
-                cx.notify();
-                None
-            }
-        });
+    // Map shares this runner and cache but only needs the monthly counts.
+    let next = if brush {
+        (lens.state.months().is_none() && lens.state.failure().is_none())
+            .then_some(Ask::Months { property })
+    } else {
+        lens.state.next_ask()
+    };
+    let wanted = next.and_then(|ask| match ask.statement(&basis.filter) {
+        Ok(compiled) => Some((ask, compiled, basis.clone())),
+        Err(err) => {
+            lens.state.fail(ask, filter_error_words(&err));
+            cx.notify();
+            None
+        }
+    });
     let runner = lens.runner.clone();
     if runner.read(cx).is_busy() {
         if lens.running != wanted {
@@ -308,7 +322,10 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    cx.defer_in(window, move |shell, _, cx| ensure(shell, id, cx));
+    cx.defer_in(window, move |shell, _, cx| {
+        spark::ensure(shell, id, cx);
+        ensure(shell, id, cx);
+    });
     let theme = cx.theme().clone();
     let (Some(db), Some(tab)) = (shell.route().workspace().get(id), shell.explore.get(id)) else {
         return progress("Checking the data…");
@@ -321,7 +338,7 @@ pub(super) fn render(
     let label = filter.map(|f| f.label.clone());
     let properties = lens_properties(&profile, label.as_deref());
     let selected = match (filter.and_then(|f| f.dates.as_ref()), &lens.state.property) {
-        (Some(range), Some(p)) if Some(&p.label) == label.as_ref() => {
+        (Some(range), Some(p)) if filter.is_some_and(|f| f.uses_date(p)) => {
             selected_days(range, &p.property)
         }
         _ => None,
@@ -393,13 +410,10 @@ fn right_panel(
     let property = shell
         .time_lens(id)
         .and_then(|lens| lens.state.property.clone());
-    let label = shell
-        .explore_frame(id)
-        .and_then(|f| f.filter.as_ref())
-        .map(|f| f.label.clone());
+    let filter = shell.explore_frame(id).and_then(|f| f.filter.as_ref());
     let showing = property
         .as_ref()
-        .is_some_and(|p| Some(&p.label) == label.as_ref());
+        .is_some_and(|p| filter.is_some_and(|f| f.uses_date(p)));
     let spark = spark::spark_section(shell, id, theme);
     let inferred = property.as_ref().is_some_and(|p| p.is_inferred());
     if showing && !inferred && spark.is_none() {
@@ -879,20 +893,33 @@ impl Shell {
         self.explore.get_mut(id).map(|tab| &mut tab.time)
     }
 
-    /// Shows `property`. A property of another label filters that label, as
-    /// the label pill does, which drops the old label's conditions.
+    /// A real date on the brush's path keeps the place label. Otherwise
+    /// the label follows the property as it does with the label pill.
     pub(crate) fn set_time_property(
         &mut self,
         id: DatabaseId,
         property: TimeProperty,
         cx: &mut Context<Self>,
     ) {
-        let label = self
-            .explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
-            .map(|f| f.label.clone());
-        if label.as_deref() != Some(property.label.as_str()) {
+        // Another real date on the same path keeps the place and all
+        // non-date conditions. An unrelated label starts a new filter.
+        let filter = self.explore_frame_mut(id).and_then(|f| f.filter.as_mut());
+        if let Some(f) = filter
+            && let Some(path) = &mut f.date_path
+            && !property.is_inferred()
+            && path.date.label == property.label
+        {
+            if path.date != property {
+                path.date = property.clone();
+                f.dates = None;
+            }
+        } else {
             self.set_explore_label(id, &property.label, cx);
+            if let Some(f) = self.explore_frame_mut(id).and_then(|f| f.filter.as_mut())
+                && f.date_path.take().is_some()
+            {
+                f.dates = None;
+            }
         }
         if let Some(lens) = self.time_lens_mut(id) {
             lens.state.set_property(property);
@@ -1000,17 +1027,7 @@ impl Shell {
             cx.notify();
             return Err("inferred dates cannot be filtered in the engine");
         }
-        let range = day_range(&property.property, from, to, &property.kind);
-        let filter = self
-            .route
-            .workspace_mut()
-            .get_mut(id)
-            .and_then(|db| db.explore_mut().frame.filter.as_mut())
-            .filter(|f| f.label == property.label)
-            .ok_or("the filter is not on the property's label")?;
-        filter.dates = Some(range);
-        cx.notify();
-        Ok(())
+        self.select_date_range(id, &property, span(from, to), cx)
     }
 
     /// A press on a day starts a drag there.

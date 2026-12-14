@@ -339,7 +339,7 @@ pub fn lens_properties(profile: &TypeProfile, label: Option<&str>) -> Vec<TimePr
 /// property's label, else the label alone, with its date range left out.
 pub fn lens_filter(frame: Option<&Filter>, property: &TimeProperty) -> Filter {
     let mut filter = match frame {
-        Some(f) if f.label == property.label => f.clone(),
+        Some(f) if f.uses_date(property) => f.clone(),
         _ => Filter::label(property.label.clone()),
     };
     filter.dates = None;

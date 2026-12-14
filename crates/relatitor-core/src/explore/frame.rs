@@ -300,15 +300,16 @@ impl ExploreFrame {
     /// Removes every condition. The label stays.
     pub fn clear(&mut self) {
         if let Some(filter) = &mut self.filter {
-            *filter = Filter::label(filter.label.clone());
+            filter.area = None;
+            filter.dates = None;
+            filter.text = None;
+            filter.equals = None;
         }
     }
 
     /// Whether the filter has a condition besides its label.
     pub fn has_conditions(&self) -> bool {
-        self.filter.as_ref().is_some_and(|f| {
-            f.area.is_some() || f.dates.is_some() || f.text.is_some() || f.equals.is_some()
-        })
+        self.filter.as_ref().is_some_and(Filter::has_conditions)
     }
 }
 
@@ -354,7 +355,10 @@ pub fn chips(filter: &Filter) -> Vec<Chip> {
             kind: ChipKind::Dates,
             text: format!(
                 "{} from {} to {}",
-                dates.property,
+                filter
+                    .date_path
+                    .as_ref()
+                    .map_or_else(|| dates.property.clone(), |path| path.date.name()),
                 value_words(&dates.from),
                 value_words(&dates.to)
             ),

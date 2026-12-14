@@ -60,6 +60,8 @@
 
 use std::fmt;
 
+use super::map::DatePath;
+use super::time::TimeProperty;
 use crate::catalog::{Catalog, EntityKind, IndexKind};
 use crate::cypher::quote_name;
 use crate::result::Value;
@@ -72,17 +74,32 @@ pub struct Filter {
     pub label: String,
     pub area: Option<AreaFilter>,
     pub dates: Option<DateRange>,
+    /// A Map date choice, independent of the selected bounds (#415).
+    pub date_path: Option<DatePath>,
     pub text: Option<TextMatch>,
     pub equals: Option<PropertyEquals>,
 }
 
 impl Filter {
+    /// A choice of date path alone does not narrow the places.
+    pub fn has_conditions(&self) -> bool {
+        self.area.is_some() || self.dates.is_some() || self.text.is_some() || self.equals.is_some()
+    }
+
+    /// The active path takes precedence over a same-named local property.
+    pub fn uses_date(&self, property: &TimeProperty) -> bool {
+        self.date_path
+            .as_ref()
+            .map_or(self.label == property.label, |path| path.date == *property)
+    }
+
     /// A filter on `label` with no conditions.
     pub fn label(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             area: None,
             dates: None,
+            date_path: None,
             text: None,
             equals: None,
         }
@@ -173,6 +190,9 @@ pub enum Output {
     /// `count`, most first, at most `limit` values. Nodes without the
     /// property count under a null value.
     CountsByProperty { property: String, limit: usize },
+    /// The picker summary groups the dated nodes. Other property counts
+    /// (notably Equals) still group the filter label's nodes.
+    DateSummary { property: String, limit: usize },
     /// The places of the Map lens (issue #49): the nodes whose point
     /// `property` is a WGS-84 point (SRID 4326 or 4979, passed as the
     /// parameter `$srids`), in columns `n`, `place` and `weight`, the
@@ -352,6 +372,24 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
         lines.push(format!("MATCH (n:{label})"));
     }
 
+    // Grain counts and picker summaries count distinct dated nodes, even
+    // for parallel edges or dates shared by several qualifying places.
+    let date_counts = matches!(
+        output,
+        Output::CountsByGrain { .. } | Output::DateSummary { .. }
+    );
+    let path = filter.date_path.as_ref();
+    let step = path.and_then(|p| p.step.as_ref());
+    let dated = if step.is_some() { "d" } else { "n" };
+    if date_counts && let Some(path) = path {
+        if let Some(step) = step {
+            lines.push(format!("MATCH (n){}", step.pattern_end("d")?));
+        }
+        place_params(&mut params, &path.point_property)?;
+        conditions
+            .push("n[$placeProperty] IS NOT NULL AND n[$placeProperty].srid IN $srids".into());
+    }
+
     // The area.
     let mut second_step = None;
     if let Some(area) = &filter.area {
@@ -421,18 +459,27 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
         let value = match (&dates.from, &dates.to, dates.truncate_to_day) {
             (Value::Date(_), Value::Date(_), true) => {
                 params.insert("dateGrain".into(), Value::String(Grain::Day.unit().into()));
-                "date.truncate($dateGrain, n[$dateProperty])"
+                format!("date.truncate($dateGrain, {dated}[$dateProperty])")
             }
             (Value::Date(_), Value::Date(_), false)
             | (Value::LocalDateTime(_), Value::LocalDateTime(_), false)
-            | (Value::DateTime(_), Value::DateTime(_), false) => "n[$dateProperty]",
+            | (Value::DateTime(_), Value::DateTime(_), false) => format!("{dated}[$dateProperty]"),
             _ => return Err(FilterError::NotDates),
         };
         params.insert("dateProperty".into(), property_value(&dates.property)?);
         params.insert("from".into(), dates.from.clone());
         params.insert("to".into(), dates.to.clone());
-        conditions.push(format!("{value} >= $from"));
-        conditions.push(format!("{value} < $to"));
+        let from = format!("{value} >= $from");
+        let to = format!("{value} < $to");
+        // A place passes once if any related date is in the half-open range.
+        if let Some(step) = step
+            && !date_counts
+        {
+            let end = step.pattern_end("d")?;
+            conditions.push(format!("EXISTS {{ MATCH (n){end} WHERE {from} AND {to} }}"));
+        } else {
+            conditions.extend([from, to]);
+        }
     }
 
     // The text, when no index serves it.
@@ -462,6 +509,10 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
         lines.push(format!("WHERE {}", conditions.join("\n  AND ")));
     }
 
+    if date_counts && step.is_some() {
+        lines.push("WITH DISTINCT d".into());
+    }
+
     // The output.
     match output {
         Output::Nodes { limit } => {
@@ -484,15 +535,18 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
             params.insert("grain".into(), Value::String(grain.unit().into()));
             params.insert("grainProperty".into(), property_value(property)?);
             params.insert("limit".into(), limit_value(*limit));
-            lines.push("WITH date.truncate($grain, n[$grainProperty]) AS bucket".into());
+            lines.push(format!(
+                "WITH date.truncate($grain, {dated}[$grainProperty]) AS bucket"
+            ));
             lines.push("WHERE bucket IS NOT NULL".into());
             lines.push("RETURN bucket, count(*) AS count".into());
             lines.push("ORDER BY bucket LIMIT $limit".into());
         }
-        Output::CountsByProperty { property, limit } => {
+        Output::CountsByProperty { property, limit } | Output::DateSummary { property, limit } => {
+            let node = if date_counts { dated } else { "n" };
             params.insert("groupProperty".into(), property_value(property)?);
             params.insert("limit".into(), limit_value(*limit));
-            lines.push("WITH n[$groupProperty] AS value".into());
+            lines.push(format!("WITH {node}[$groupProperty] AS value"));
             lines.push("RETURN value, count(*) AS count".into());
             lines.push("ORDER BY count DESC, value LIMIT $limit".into());
         }
@@ -501,16 +555,7 @@ pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, Filte
             weight,
             limit,
         } => {
-            params.insert("placeProperty".into(), property_value(property)?);
-            params.insert(
-                "srids".into(),
-                Value::List(
-                    MAP_SRIDS
-                        .iter()
-                        .map(|s| Value::Integer(i64::from(*s)))
-                        .collect(),
-                ),
-            );
+            place_params(&mut params, property)?;
             params.insert("limit".into(), limit_value(*limit));
             lines.push("WITH n, n[$placeProperty] AS place".into());
             lines.push("WHERE place IS NOT NULL AND place.srid IN $srids".into());
@@ -626,6 +671,20 @@ fn ring_bounds(ring: &[(f64, f64)]) -> Result<(f64, f64, f64, f64), FilterError>
         bounds.3 = bounds.3.max(latitude);
     }
     Ok(bounds)
+}
+
+fn place_params(params: &mut Params, property: &str) -> Result<(), FilterError> {
+    params.insert("placeProperty".into(), property_value(property)?);
+    params.insert(
+        "srids".into(),
+        Value::List(
+            MAP_SRIDS
+                .iter()
+                .map(|s| Value::Integer(i64::from(*s)))
+                .collect(),
+        ),
+    );
+    Ok(())
 }
 
 fn property_value(property: &str) -> Result<Value, FilterError> {

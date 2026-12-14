@@ -206,7 +206,7 @@ fn shown_of(day: Date) -> (i32, u8) {
 
 /// The days from `a` to `b`, in either order, both included, as a half-open
 /// range.
-fn span(a: Date, b: Date) -> (Date, Date) {
+pub fn span(a: Date, b: Date) -> (Date, Date) {
     let (first, last) = if a <= b { (a, b) } else { (b, a) };
     (first, add_days(last, 1))
 }
@@ -460,7 +460,7 @@ pub fn summary_statement(
     filter.dates = Some(range.clone());
     compile(
         &filter,
-        &Output::CountsByProperty {
+        &Output::DateSummary {
             property: by.to_owned(),
             limit,
         },

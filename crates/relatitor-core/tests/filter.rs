@@ -322,6 +322,7 @@ fn every_filter_together() {
     let Some(session) = open("typed") else { return };
     let filter = Filter {
         label: "Event".into(),
+        date_path: None,
         area: None,
         dates: Some(on_in_2024()),
         text: Some(TextMatch {
@@ -355,6 +356,7 @@ fn every_filter_together() {
     // A place filter with an area, text and an equality.
     let filter = Filter {
         label: "Place".into(),
+        date_path: None,
         area: Some(europe_and_africa()),
         dates: None,
         text: Some(TextMatch {

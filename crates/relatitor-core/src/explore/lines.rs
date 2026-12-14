@@ -64,6 +64,41 @@ pub struct PathStep {
     pub to: String,
 }
 
+impl PathStep {
+    /// The directions in which a schema pattern can be followed from a label.
+    pub(super) fn from_pattern(pattern: &SchemaPattern, from: &str) -> impl Iterator<Item = Self> {
+        [
+            (pattern.from == from).then(|| Self {
+                rel_type: pattern.rel_type.clone(),
+                forward: true,
+                to: pattern.to.clone(),
+            }),
+            (pattern.to == from).then(|| Self {
+                rel_type: pattern.rel_type.clone(),
+                forward: false,
+                to: pattern.from.clone(),
+            }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// A quoted relationship and its destination. The caller supplies a
+    /// variable name from the statement, never a value from the store.
+    pub(super) fn pattern_end(&self, name: &str) -> Result<String, FilterError> {
+        if self.to.is_empty() || self.rel_type.is_empty() {
+            return Err(FilterError::NoLabel);
+        }
+        let rel = quote_name(&self.rel_type);
+        let label = quote_name(&self.to);
+        Ok(if self.forward {
+            format!("-[:{rel}]->({name}:{label})")
+        } else {
+            format!("<-[:{rel}]-({name}:{label})")
+        })
+    }
+}
+
 /// A path between two point-bearing labels, as the schema has it: from a
 /// label, through 1 to [`MAX_STEPS`] relationships.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -134,22 +169,7 @@ pub fn candidate_paths(
                 continue;
             }
             for pattern in &patterns {
-                let mut steps = Vec::new();
-                if pattern.from == at {
-                    steps.push(PathStep {
-                        rel_type: pattern.rel_type.clone(),
-                        forward: true,
-                        to: pattern.to.clone(),
-                    });
-                }
-                if pattern.to == at {
-                    steps.push(PathStep {
-                        rel_type: pattern.rel_type.clone(),
-                        forward: false,
-                        to: pattern.from.clone(),
-                    });
-                }
-                for step in steps {
+                for step in PathStep::from_pattern(pattern, &at) {
                     let mut longer = path.clone();
                     longer.steps.push(step);
                     if point_labels.iter().any(|l| l == longer.to()) {
@@ -194,21 +214,12 @@ fn pattern_text(path: &CandidatePath) -> Result<String, FilterError> {
     let mut text = format!("(a:{})", quote_name(&path.from));
     let last = path.steps.len() - 1;
     for (i, step) in path.steps.iter().enumerate() {
-        if step.to.is_empty() || step.rel_type.is_empty() {
-            return Err(FilterError::NoLabel);
-        }
-        let rel = quote_name(&step.rel_type);
-        if step.forward {
-            text.push_str(&format!("-[:{rel}]->"));
-        } else {
-            text.push_str(&format!("<-[:{rel}]-"));
-        }
         let name = if i == last {
             "b".to_owned()
         } else {
             format!("x{}", i + 1)
         };
-        text.push_str(&format!("({name}:{})", quote_name(&step.to)));
+        text.push_str(&step.pattern_end(&name)?);
     }
     Ok(text)
 }

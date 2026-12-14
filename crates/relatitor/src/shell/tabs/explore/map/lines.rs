@@ -144,6 +144,12 @@ impl LinesLens {
         self.runner.read(cx).is_busy()
     }
 
+    /// The brush and Lines use the same schema read.
+    pub(super) fn patterns(&self) -> Option<&[SchemaPattern]> {
+        let (_, result) = self.patterns.as_ref()?;
+        Some(result.as_deref().unwrap_or_default())
+    }
+
     /// Forgets the lines drawn, so they are read again.
     fn reset(&mut self) {
         self.last_run = None;
@@ -178,11 +184,8 @@ pub(super) fn candidates(shell: &Shell, id: DatabaseId) -> Option<Vec<CandidateP
     let (filter, _) = target(shell, id)?;
     let profile = profile(shell, id)?;
     let labels = point_labels(&point_properties(&profile));
-    let (_, patterns) = shell.explore.get(id)?.map.lines.patterns.as_ref()?;
-    Some(match patterns {
-        Ok(patterns) => candidate_paths(patterns, &labels, &filter.label, MAX_STEPS),
-        Err(_) => Vec::new(),
-    })
+    let patterns = shell.explore.get(id)?.map.lines.patterns()?;
+    Some(candidate_paths(patterns, &labels, &filter.label, MAX_STEPS))
 }
 
 /// The path chosen, while it starts at the label shown.
