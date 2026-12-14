@@ -160,6 +160,14 @@ fn generate(
     if cancel.is_cancelled() {
         return Err(problem(ModelError::Cancelled));
     }
+    // Match the editor's line endings before computing source spans. A
+    // provider may send CRLF even on Unix. Review compares the parsed
+    // source with the current editor text to reject stale validations.
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text
+    };
     let draft = Draft::parse(text)?;
     let nodes = &draft.document().model().nodes;
     if !nodes.is_empty()
