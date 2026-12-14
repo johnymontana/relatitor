@@ -43,6 +43,7 @@ impl Row {
             StoreForm::Directory => "Directory",
             StoreForm::MarkdownVault => "Vault",
             StoreForm::Memory => "Memory",
+            StoreForm::Remote => "Remote",
         }
     }
 

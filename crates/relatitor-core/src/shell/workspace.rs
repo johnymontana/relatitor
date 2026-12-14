@@ -393,6 +393,7 @@ impl Workspace {
                 db.mode = match session.kind() {
                     SessionKind::Snapshot => Mode::ReadOnlySnapshot,
                     SessionKind::Live => Mode::ReadOnlyLive,
+                    SessionKind::Remote => Mode::Remote,
                     SessionKind::Writer => Mode::Editing,
                 };
                 db.session = Some(session);
@@ -587,11 +588,19 @@ pub fn open_session_with(
     mode: Mode,
     safe_mode: bool,
 ) -> Result<Session, SessionError> {
+    if database.served_port().is_some() {
+        return Err(SessionError::Unsupported {
+            message: "A served connection cannot fall back to opening local files.".into(),
+        });
+    }
     let location = Location::Path(database.path.clone());
     let config = |kind| OpenConfig::new(kind).with_safe_mode(safe_mode);
     match mode {
         Mode::ReadOnlySnapshot => Session::open(engine, &location, config(SessionKind::Snapshot)),
         Mode::ReadOnlyLive => Session::open(engine, &location, config(SessionKind::Live)),
+        Mode::Remote => Err(SessionError::Unsupported {
+            message: "Choose a served endpoint to open a remote database.".into(),
+        }),
         Mode::Editing => Err(SessionError::Unsupported {
             message: "Open read-only first, then enter edit mode (ADR-0006).".into(),
         }),

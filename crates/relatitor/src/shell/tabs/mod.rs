@@ -60,7 +60,7 @@ pub fn content(
         return super::home::home(shell, cx);
     }
     if let Some(db) = shell.route().workspace().active()
-        && let Some(state) = state_view(db, cx)
+        && let Some(state) = state_view(shell, db, cx)
     {
         return state;
     }
@@ -156,7 +156,7 @@ pub fn failure_view(name: &str, err: &SessionError) -> FailureView {
 }
 
 /// What `db` shows in place of its tabs while it is not open, if anything.
-fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> {
+fn state_view(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let icon = state_icon(db.state())?;
     let name = db.database().name.clone();
     let view = match db.state() {
@@ -176,10 +176,15 @@ fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> 
             let id = db.id();
             let view = failure_view(&name, err);
             let locked = matches!(err, SessionError::Locked { .. });
+            if locked && let Some(form) = shell.remote.as_ref().filter(|f| f.id == id) {
+                return Some(placeholder_element(form.render(cx)));
+            }
             let database = db.database().clone();
             let actions = div()
                 .flex()
                 .gap(px(8.))
+                .flex_wrap()
+                .when(locked, |d| d.child(super::remote::offer(cx)))
                 .when(view.retry, |this| {
                     this.child(div().debug_selector(|| "retry-open".into()).child(
                         Button::new("retry-open", "Retry").on_click(cx.listener(

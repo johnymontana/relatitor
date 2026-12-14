@@ -409,7 +409,7 @@ impl Shell {
         // existing session without attempting a second open.
         if row.status == Status::WriterActive && !self.fleet_is_open(&row.path) {
             self.fleet.notice = Some(format!(
-                "{} is locked by an active writer. Only checkpoint data is available. Close the writer to open the store.",
+                "{} is locked by an active writer. Use the served endpoint if available, or close the writer to open the store.",
                 row.name()
             ));
             cx.notify();

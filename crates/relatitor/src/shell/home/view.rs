@@ -484,6 +484,25 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
                         .on_click(cx.listener(|shell, _, _, cx| shell.reveal_preview(cx))),
                 ),
         )
+        .when(
+            row.status == Status::WriterActive && !shell.fleet_is_open(&row.path),
+            |d| {
+                let path = row.path.clone();
+                d.child(
+                    div()
+                        .debug_selector(|| "fleet-connect-served".into())
+                        .child(
+                            Button::new(
+                                "fleet-connect-served",
+                                "Connect through the served endpoint",
+                            )
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.remote_for_locked_path(&path, cx)),
+                            ),
+                        ),
+                )
+            },
+        )
         .child(KeyValueRow::new("Form", row.form_name()))
         .child(KeyValueRow::new(
             "Format",

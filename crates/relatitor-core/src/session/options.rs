@@ -23,6 +23,8 @@ pub enum SessionKind {
     /// Read-only, and follows a writer's commits as they land
     /// (`--read-only=live`). Directory stores only.
     Live,
+    /// A read-only connection to a loopback Relate HTTP server.
+    Remote,
     /// Holds the writer lease. Only edit mode opens one (ADR-0006, ADR-0036).
     Writer,
 }

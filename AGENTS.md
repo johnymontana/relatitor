@@ -35,7 +35,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Review shows every staged statement and its typed parameters. Remove one or a group, undo or redo, copy as a script, discard after confirmation, or commit in one transaction. A delete selects the checkpoint by default (#72).
 - In Edit mode, Bulk edit groups one change per selected graph or table element or per node matching the Explore filter. More than 25 changes, or deleting incident relationships, needs confirmation (#71).
 - A directory store can switch to following its writer live from the mode pill (`Read-only · snapshot`, `Read-only · live`).
-- A store locked by a writer names the lock and offers Retry; a store in a newer format names both versions; a path with no store, or a file that is not a store, says so (#282).
+- A store locked by a writer offers Retry and a read-only connection to a served Relate HTTP port on 127.0.0.1, with optional keychain credentials (#78). A store in a newer format names both versions; a path with no store, or a file that is not a store, says so (#282).
 
 **Overview**
 

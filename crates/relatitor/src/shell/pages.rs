@@ -40,6 +40,7 @@ pub fn mode_look(mode: Mode) -> (Icon, PillTone) {
     match mode {
         Mode::ReadOnlySnapshot => (Icon::Lock, PillTone::Neutral),
         Mode::ReadOnlyLive => (Icon::Eye, PillTone::Accent),
+        Mode::Remote => (Icon::Server, PillTone::Accent),
         Mode::Editing => (Icon::Edit, PillTone::Warning),
     }
 }

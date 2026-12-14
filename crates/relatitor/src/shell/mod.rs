@@ -42,6 +42,7 @@ mod panel;
 mod preferences;
 mod provider_settings;
 mod registry;
+mod remote;
 mod shortcuts;
 // Debug aid: the start words of `RELATITOR_SHELL_START` (issue #244).
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
@@ -193,6 +194,7 @@ pub struct Shell {
     /// The Serve panel of each open database, and the serve children (issue #332).
     serve: tabs::ServePanels,
     provider: provider_settings::ProviderSettings,
+    remote: Option<remote::Form>,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
     persist: Persist,
@@ -278,6 +280,7 @@ impl Shell {
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
             provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
+            remote: None,
             ask: Default::default(),
             edits: edit::EditModes::default(),
             persist: Persist {
@@ -669,6 +672,7 @@ impl Render for Shell {
         preferences::prepare(self, cx);
         tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);
+        self.prepare_remote();
         edit::validation::prepare(self, cx);
         edit::review::prepare(self);
         style::prepare(self, cx);
@@ -794,6 +798,7 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &PreviousDatabase, _, cx| this.step_database(false, cx)))
         .on_action(cx.listener(|this, _: &OpenDatabaseDialog, _, cx| this.open_dialog(cx)))
         .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
+        .on_action(cx.listener(|this, _: &remote::ConnectServed, _, cx| this.show_remote(cx)))
         .on_action(cx.listener(|this, _: &ShowAbout, _, cx| {
             this.navigate(cx, Route::show_settings);
             this.palette

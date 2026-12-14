@@ -23,6 +23,15 @@ impl Session {
     /// remain read-only and only the core can submit a staged transaction.
     /// This may wait for the old session to end. Call off the UI thread.
     pub fn enter_edit(self) -> Result<Self, Box<EditRefusal>> {
+        if self.store.form == StoreForm::Remote {
+            return Err(Box::new(EditRefusal {
+                reason: SessionError::Unsupported {
+                    message: "Editing requires a local database. Remote sessions are read-only."
+                        .into(),
+                },
+                reader: Ok(self),
+            }));
+        }
         if !self.kind.is_read_only() || self.store.form == StoreForm::Memory {
             return Err(Box::new(EditRefusal {
                 reason: SessionError::Unsupported {

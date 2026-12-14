@@ -142,6 +142,9 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(db) = shell.route().workspace().get(id) else {
         return;
     };
+    if db.mode() == relatitor_core::shell::Mode::Remote {
+        return;
+    }
     let source = db.database().path().to_path_buf();
     let form = TargetForm::of(&source);
     let target = default_target(&source, form);
@@ -242,6 +245,13 @@ fn use_next_free(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 /// is checked again first; when it is not free, its notice shows and nothing
 /// starts. Returns whether it started.
 pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
+    if shell
+        .workspace()
+        .get(id)
+        .is_some_and(|db| db.mode() == relatitor_core::shell::Mode::Remote)
+    {
+        return false;
+    }
     let Some(panel) = shell.operate.get_mut(id) else {
         return false;
     };

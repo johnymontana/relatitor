@@ -18,6 +18,8 @@ pub enum SecretKey {
     /// The one credential the app generates for `relate serve` (issue #332,
     /// ADR-0053), shared by every database it serves.
     ServeCredential,
+    /// An explicitly entered credential for a local HTTP port (#78).
+    ServedHttp(u16),
 }
 
 impl SecretKey {
@@ -26,6 +28,7 @@ impl SecretKey {
         match self {
             Self::ApiKey(provider) => format!("api-key/{}", provider.as_str()),
             Self::ServeCredential => "serve/credential".to_owned(),
+            Self::ServedHttp(port) => format!("remote/127.0.0.1/{port}"),
         }
     }
 }
