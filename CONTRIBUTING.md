@@ -6,8 +6,10 @@ Work is planned as GitHub issues grouped into milestones M0 to M6 and a Windows 
 2. Read [AGENTS.md](AGENTS.md), the ADRs the issue names and the design sections it names.
 3. Work on a branch. Open one pull request per issue. Put `Closes #N` in the description, list what you ran and what happened, and say which acceptance criteria are met and which are not, with the reason.
 4. Anything visible is checked in the dark and the light theme.
-5. CI builds, lints and tests the workspace on macOS, Windows and Linux. Every check must pass.
+5. Follow the [workspace checks](AGENTS.md#commands). CI builds, lints and tests the workspace on macOS, Windows and Linux. The [browser viewer](web/README.md#build-and-run) has a separate Wasm build and Chrome test on relevant pull requests. Every check must pass.
 6. Each pull request is reviewed before it is merged. Small points a review leaves for later go into an issue, not into the pull request.
+
+Use a temporary settings folder and copies of test databases. For screenshots, follow the [tour](docs/tour.md) and [debug start words](docs/start-words.md). Check captures for private paths, account details and credentials. Ordinary tests use recorded model responses. The [live OpenAI checks](docs/model-client.md#verification) are optional and can incur charges.
 
 ## Changing a decision
 

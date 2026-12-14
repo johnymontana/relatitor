@@ -1,6 +1,6 @@
 # Releasing Relatitor
 
-How the macOS app bundle is built, signed and released (issues #38, #272). Windows packaging is issue #135, in the Windows milestone. For the experimental Linux tarball, see [Linux](linux.md).
+How the macOS app bundle is built, signed and released (issues #38, #272). Windows packaging is issue #135 in the Windows milestone. The [experimental Linux tarball](linux.md) and [static browser viewer](../web/README.md) have separate build and verification steps.
 
 ## What a build is
 
@@ -15,7 +15,7 @@ The icon is rendered at build time from `assets/brand/relate-app-icon.svg` by `c
 
 The bundle identifier is `io.github.johnymontana.relatitor`, the owner's choice (issue #156). It is set once, at the top of the script, and the script reads it back from the built `Info.plist` and fails if it differs. It must not change after the first signed release: macOS keys the saved window state, the app's preferences domain, Gatekeeper and notarisation records, and keychain access prompts to it. The settings folder (`Relatitor` in the platform config folder) and the keychain service name (`Relatitor`) do not depend on it.
 
-The binary carries the commit it was built from (issue #461), so one alpha build can be told from the next: the first seven characters of the commit, with `-dirty` when tracked files had changes, or `unknown` when it was built without `git` or outside a repository, such as from a source archive. About, at the end of Settings, shows it in the Build row. `crates/relatitor/build.rs` reads it with `git` and passes it to the compiler as `RELATITOR_BUILD_COMMIT`; it re-runs when the checked-out commit or the index changes, not on every edit, so a `-dirty` mark can lag an edit made after the last build script run.
+The binary carries the commit it was built from (issue #461), so one alpha build can be told from the next: the first seven characters of the commit, with `-dirty` when tracked files had changes, or `unknown` when it was built without `git` or outside a repository, such as from a source archive. Settings → About shows it in the Build row. `crates/relatitor/build.rs` reads it with `git` and passes it to the compiler as `RELATITOR_BUILD_COMMIT`; it re-runs when the checked-out commit or the index changes, not on every edit, so a `-dirty` mark can lag an edit made after the last build script run.
 
 ## Building one locally
 
@@ -29,13 +29,14 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-Relatitor 0.2.0 is the second alpha for macOS on Apple silicon. The tag workflow prepares it as a draft pre-release.
+Download [Relatitor 0.2.0](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0), the second alpha for macOS on Apple silicon. The published archive is `Relatitor-0.2.0-macos-arm64.zip`. The [screenshot tour](tour.md) shows what to try.
 
 **Upgrading from 0.1.0.** Quit the app and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` before opening 0.2.0. The new app upgrades the settings format automatically. With that file, 0.1.0 uses defaults and cannot save settings. To go back, quit both versions, keep the upgraded file separately and restore the original copy. This file holds settings, query history and saved queries. Back up your databases separately before trying edits.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
-- **Installed CLI.** Serve, CSV and Parquet import, Neo4j sync and extensions use the installed `relate` CLI, version 1.6.0. The app checks `PATH` and the usual install folders, including `~/.local/bin` (#460). The status bar compares the CLI version with the embedded engine (#88).
+- **Installed CLI.** Use `relate` 1.6.0 for Serve, CSV and Parquet import, Neo4j sync and command extensions. The app checks `PATH` and the usual install folders, including `~/.local/bin` (#460). The status bar compares the CLI version with the embedded engine (#88). Serve warns on a mismatch and allows only read-only service.
+- **Optional AI.** Set a provider and model in Settings → AI provider. The app keeps API keys in the system keychain. Ask and Draft from data work with OpenAI or Anthropic. Search by meaning uses an OpenAI embedding model. These requests can incur charges. Review the [data sent to each provider](model-client.md#what-leaves-the-device) before testing.
 - **The log.** The app keeps its notices and the thread and source location of any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Check the file for private paths and messages from older builds before sending it with a report.
 - **The build.** Settings, About shows the version and, in its Build row, the commit the build came from (issue #461), so two alpha builds of the same version can be told apart. Give both in a report.
 

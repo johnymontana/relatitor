@@ -2,6 +2,15 @@
 
 The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It loads JSON `.rl` snapshots up to 32 MiB. Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
 
+![The browser Query view links 12 New York Times articles to the 18 places they mention. The inspector lists both labels.](../docs/screenshots/browser-query.png)
+
+The [tour](../docs/tour.md#browser-viewer) uses a 120-node JSON extract of the NYTimes database. The original Parquet file exceeds the browser limit. For a graph with the same labels, try this bounded query in **Query**.
+
+```cypher
+MATCH (a:Article)-[r:ABOUT_GEO]->(g:Geo)
+RETURN a, r, g LIMIT 50
+```
+
 ## Build and run
 
 Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The viewer reuses the desktop NVL bundle. Its own npm dependency, playwright-core, is only for the browser test.

@@ -2,6 +2,18 @@
 
 `relatitor_core::model::ModelClient` streams a reply to one prompt or embeds one string (#58). Call it on a background thread. Give the display a copy of the text as it arrives. Use a draft only when the operation returns successfully with token counts. Stop cancels the request, including any wait before a retry. It cannot undo work the provider has already done.
 
+## What leaves the device
+
+The desktop app uses the provider key configured in Settings → AI provider. The browser viewer has no model client. In the desktop app, sample values and previous result rows have separate switches per database. Both start off.
+
+| Feature | Sent to the provider | Kept local by default |
+|---|---|---|
+| [Ask](architecture.md#ask-turns-issue-60-adr-0032) | OpenAI or Anthropic receives the question, thread context, stored ontology or inferred schema, and index metadata. Repairs include the proposed statement and planning feedback. | Query execution and answers. The samples switch adds property values. The rows switch allows the previous answer’s rows on a follow-up. |
+| Ontology → Draft from data | OpenAI or Anthropic receives the schema, indexes and any explicitly enabled samples. | Validation, review and saving. Drafting excludes result rows. **Start from the schema** builds the draft locally. |
+| [Vectors → Search by meaning](architecture.md#search-by-meaning-issue-93) | OpenAI receives the selected embedding model ID and the search text. | The database’s vectors, index and ranked matches. **Find similar** uses the stored vector locally. |
+
+Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
+
 ## Provider contracts
 
 Checked on 13 December 2026. The client sends exactly the supplied system instructions, messages, model name and output limit, with streaming enabled. Each turn stands alone. The caller chooses which prior messages and database context to include under [ADR-0033](adr/ADR/0033-ai-data-sharing.md). API keys come from the [secret store](adr/ADR/0034-model-providers.md) on each call. The client keeps no prompt history and sends no telemetry.

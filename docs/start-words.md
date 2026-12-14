@@ -2,13 +2,21 @@
 
 `RELATITOR_SHELL_START` holds start words. Debug builds only. Words that put the main window into a state, for checking screens by eye without a pointer or keyboard (issues #17, #39, #244).
 
-They are separated by `,` and run in order, each after the last has finished; keywords are matched in any case, values are kept as written. Each step waits at most 30 s.
+Separate the words with commas. They run in order. Keywords ignore case and values keep their spelling. A wait for app state times out after 30 seconds and the next step proceeds. Work such as a large backup can still be running. An explicit `wait:` pauses for up to 60 seconds.
 
 Standard error gets `relatitor: start: window number <N>` first on macOS (for `screencapture -l`), `relatitor: start: not run: …` for each word that cannot be read, `relatitor: start: <n>/<total> <word>: done` (or `timed out`, or `skipped, <why>`) for each step, and `relatitor: start: all done`.
 
-For example `open:fixtures/out/basic,query,run:MATCH (p:Person) RETURN p, p.name LIMIT 5;view:table,select:node:0`.
+From the repository root, after [building the graph bundle and fixtures](../AGENTS.md#commands), try this in a POSIX shell.
 
-The core reads the words (`relatitor_core::shell::parse_start`); the app runs them (`crates/relatitor/src/shell/start.rs`). Nothing else is saved but what `save:` and `colour-by:` save, as the app's own controls do, and the layout as usual: use `--settings-dir`.
+```sh
+RELATITOR_SECRETS=memory \
+RELATITOR_SHELL_START='open:fixtures/out/basic.rl,query,run:MATCH (p:Person) RETURN p, p.name LIMIT 5;view:table,select:node:0' \
+cargo run --locked -p relatitor -- --theme dark --settings-dir "$(mktemp -d)"
+```
+
+The core parses the words (`relatitor_core::shell::parse_start`) and the desktop app runs them (`crates/relatitor/src/shell/start.rs`). Opening a store, running queries, changing preferences and saving queries can all update `settings.rl`. Use a temporary settings folder and disposable database copies. A backup creates a real store. Check the panel for its final result.
+
+Start words and their arguments, including queries, parameter values and file paths, appear on standard error. Keep credentials and private values out of them. `ask` and `ask-panel` only navigate. Start words do not supply provider credentials or submit a model request. See [the tour](tour.md) for screenshot examples.
 
 Each word has a line below, under its area; words the text describes together share one. A new start word adds its own line.
 
