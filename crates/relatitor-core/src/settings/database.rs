@@ -124,6 +124,8 @@ pub struct DatabasePreferences {
     pub graph_style: GraphStyle,
     /// Queries the user saved for this database.
     pub saved_queries: Vec<SavedQuery>,
+    /// The user allowed image requests from this database (#99).
+    pub remote_images: bool,
     /// Stable rule + subject ids hidden in Overview. Never sample values.
     pub dismissed_findings: std::collections::BTreeSet<String>,
     /// The lens and lens settings last used (ADR-0020).

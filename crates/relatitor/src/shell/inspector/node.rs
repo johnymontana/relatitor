@@ -428,20 +428,29 @@ pub(super) fn property_row(
                 .child(key.clone()),
         )
         .child(
-            div().flex_1().min_w_0().child(
-                ValueView::new(
-                    ElementId::named_usize("inspector-value", index),
-                    cell.value.clone(),
-                )
-                .variant(Variant::Expanded)
-                .expanded(expanded)
-                .on_toggle(move |_, cx| {
-                    let key = toggle_key.clone();
-                    shell
-                        .update(cx, |shell, cx| shell.inspector_toggle_value(id, &key, cx))
-                        .ok();
-                }),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(crate::shell::images::for_value(
+                    ElementId::named_usize("inspector-image", index),
+                    &cx.entity().downgrade(),
+                    id,
+                    &cell.value,
+                    true,
+                    ValueView::new(
+                        ElementId::named_usize("inspector-value", index),
+                        cell.value.clone(),
+                    )
+                    .variant(Variant::Expanded)
+                    .expanded(expanded)
+                    .on_toggle(move |_, cx| {
+                        let key = toggle_key.clone();
+                        shell
+                            .update(cx, |shell, cx| shell.inspector_toggle_value(id, &key, cx))
+                            .ok();
+                    })
+                    .into_any_element(),
+                )),
         )
         .child(
             div().debug_selector(move || copy_selector).child(

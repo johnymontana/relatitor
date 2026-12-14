@@ -13,6 +13,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 relatitor-core.workspace = true
 log.workspace = true
+# RenderImage takes a decoded image::Frame. GPUI already uses this release.
+image = { version = "0.25.10", default-features = false }
 # Cursor movement by grapheme in the text input. Already in the tree through gpui.
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }

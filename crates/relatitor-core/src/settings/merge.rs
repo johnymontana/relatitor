@@ -175,6 +175,7 @@ pub(super) fn merge_database(
         label_colours,
         graph_style,
         saved_queries,
+        remote_images,
         dismissed_findings,
         lenses,
         ai_data,
@@ -185,6 +186,7 @@ pub(super) fn merge_database(
         label_colours: pick(&stored.label_colours, &base.label_colours, label_colours),
         graph_style: pick(&stored.graph_style, &base.graph_style, graph_style),
         saved_queries: pick(&stored.saved_queries, &base.saved_queries, saved_queries),
+        remote_images: pick(&stored.remote_images, &base.remote_images, remote_images),
         dismissed_findings: stored
             .dismissed_findings
             .difference(&base.dismissed_findings)
@@ -395,7 +397,7 @@ mod tests {
     type DatabaseEdit = fn(&mut DatabasePreferences);
 
     /// One edit per field, each to a value other than the default.
-    const DATABASE_EDITS: [(&str, DatabaseEdit); 8] = [
+    const DATABASE_EDITS: [(&str, DatabaseEdit); 9] = [
         ("label_colours", |p| {
             p.label_colours
                 .assign("Person", ColourSlot::new(1).unwrap())
@@ -417,6 +419,7 @@ mod tests {
                 parameter_names: Vec::new(),
             })
         }),
+        ("remote_images", |p| p.remote_images = true),
         ("dismissed_findings", |p| {
             p.dismissed_findings.insert("rule".into());
         }),
