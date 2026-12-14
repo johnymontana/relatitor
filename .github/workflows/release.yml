@@ -51,6 +51,7 @@ on:
       - .github/workflows/release.yml
       - crates/relatitor/examples/app_icon.rs
       - crates/relatitor/build.rs
+      - crates/relatitor/build/**
 
 permissions:
   contents: read

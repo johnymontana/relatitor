@@ -48,7 +48,13 @@ The workflow runs:
 
 - on a pushed tag `v*`: the release build, then the draft release;
 - by hand, from the Actions tab (workflow_dispatch): the artifact only;
-- on a pull request that changes the packaging (the script, `packaging/`, the workflow, the icon example or `crates/relatitor/build.rs`): the artifact only. Pull requests always build unsigned.
+- on a pull request that changes any of the paths below. Pull requests build only the unsigned macOS artifact.
+  - `scripts/package-macos.sh`
+  - `packaging/**`
+  - `.github/workflows/release.yml`
+  - `crates/relatitor/examples/app_icon.rs`
+  - `crates/relatitor/build.rs`
+  - `crates/relatitor/build/**`
 
 The workflow never creates a tag, and never publishes a release.
 
