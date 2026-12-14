@@ -101,6 +101,7 @@ const computedColour = (css) => {
 }
 
 // ---- NVL -----------------------------------------------------------------------
+let graphRequest = null // request id of the setGraph these reports belong to
 let fitPending = false // a new graph waits for its fit (see fitIfPending)
 let layoutSettled = false // the current graph's first layout has settled
 let fitTimer = null // the fallback fit after a layout switch or Re-run layout
@@ -117,6 +118,7 @@ const nvl = new NVL(container, [], [], {
 }, {
   onLayoutDone: () => {
     layoutSettled = true
+    reportPositions()
     fitIfPending('layoutDone')
     checkRendered('layoutDone')
   },
@@ -339,13 +341,21 @@ function fitNodes(ids) {
 // shows it where it would have fitted the graph (./fit_plan.js, fitOrRestore).
 const VIEWPORT_REST_MS = 150
 const FIT_REPORT_MS = 1000
+// The settled layout is not a set of user moves. Report it once at rest,
+// never on each tick of the layout or each change of the viewport.
+function reportPositions() {
+  if (graphRequest === null || !nodes.size) return
+  const positions = nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y }))
+  if (positions.length !== nodes.size || positions.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return
+  toHost({ t: 'layoutPositions', setGraph: graphRequest, positions })
+}
 function sendViewport() {
   clearTimeout(viewportTimer)
   viewportTimer = null
   const zoom = nvl.getScale()
   const pan = nvl.getPan()
   if (![zoom, pan?.x, pan?.y].every(Number.isFinite)) return
-  toHost({ t: 'viewport', zoom, panX: pan.x, panY: pan.y })
+  if (graphRequest !== null) toHost({ t: 'viewport', setGraph: graphRequest, zoom, panX: pan.x, panY: pan.y })
 }
 function reportViewport(delay = VIEWPORT_REST_MS) {
   clearTimeout(viewportTimer)
@@ -378,6 +388,11 @@ function showFocus(id) {
 // declared above NVL, whose layoutDone callback reads them.)
 function fitIfPending(why) {
   const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
+  // Some layouts stop without onLayoutDone, including Hierarchy.
+  if (settled && !layoutSettled) {
+    layoutSettled = true
+    reportPositions()
+  }
   const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
   fitPending = plan.pending
   // A viewport Rust sent for this graph is shown in the fit's place (issue #165), and a
@@ -467,17 +482,28 @@ function setGraph(m) {
   // A viewport report still waiting is about the graph going away: it goes first, so
   // Rust files it under the tab being left (issue #165).
   flushViewport()
+  if (!layoutSettled && !nvl.isLayoutMoving()) reportPositions()
+  graphRequest = null
   nvl.removeRelationshipsWithIds(nvl.getRelationships().map((r) => r.id))
   nvl.removeNodesWithIds(nvl.getNodes().map((n) => n.id))
+  // Returning to a tab uses the exact coordinates Rust kept. Free layout
+  // leaves them in place without pinning anything. A new graph, a structural
+  // change or a layout command uses the tab's chosen algorithm again.
+  const restoring = m.positions.length > 0
+  layout = m.layout
+  nvl.setLayout(restoring ? 'free' : layout)
   nodes.clear()
   rels.clear()
   m.nodes.forEach((n) => nodes.set(n.id, n))
   m.relationships.forEach((r) => rels.set(r.id, r))
   const sn = new Set(m.selection.nodes), sr = new Set(m.selection.relationships)
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n, sn.has(n.id))), m.relationships.map((r) => nvlRel(r, sr.has(r.id))))
+  if (restoring) nvl.setNodePositions(m.positions, false)
+  graphRequest = m.reqId
   renderPending = m.nodes.length > 0
-  fitPending = m.nodes.length > 0
-  layoutSettled = false
+  const armed = armFit({ nodes: m.nodes.length, restored: restoring })
+  fitPending = armed.pending
+  layoutSettled = armed.settled
   // A viewport sent for the graph before is never shown on this one.
   pendingViewport = null
   // So is a node Rust asked to focus on the graph before (issue #436).
@@ -486,11 +512,16 @@ function setGraph(m) {
   clearTimeout(fitTimer)
   fitTimer = null
   clearTimeout(renderTimer)
-  if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
+  if (restoring) checkRendered('restored')
+  else if (renderPending) renderTimer = setTimeout(() => checkRendered('timer3s'), 3000)
   return { ...counts(), selection: selectionNow() }
 }
 
 function upsert(m) {
+  if (m.cmd === 'add') {
+    layoutSettled = false
+    nvl.setLayout(layout)
+  }
   m.nodes.forEach((n) => nodes.set(n.id, n))
   m.relationships.forEach((r) => rels.set(r.id, r))
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n)), m.relationships.map((r) => nvlRel(r)))
@@ -527,6 +558,7 @@ function relayout() {
   // The graph is fitted again once the new layout settles (issue #314).
   if (layout === 'forceDirected') {
     armLayoutFit()
+    nvl.setLayout(layout)
     nvl.setNodePositions(nvl.getNodePositions().map(({ id, x, y }) => ({ id, x, y })), true)
   } else {
     nvl.setLayout(layout === 'free' ? 'forceDirected' : 'free')
@@ -599,6 +631,8 @@ const handlers = {
   add: (m) => upsert(m),
   update: (m) => upsert(m),
   remove: (m) => {
+    layoutSettled = false
+    nvl.setLayout(layout)
     m.relationships.forEach((id) => rels.delete(id))
     m.nodes.forEach((id) => nodes.delete(id))
     nvl.removeRelationshipsWithIds(m.relationships)

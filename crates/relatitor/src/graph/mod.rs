@@ -55,7 +55,9 @@ mod web_view;
 
 use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
 use relatitor_core::graph::bridge::{GraphStyle, Layout, Mode, ThemeColours};
-use relatitor_core::graph::{GraphModel, GraphNode, GraphRelationship, ModelError, Selection};
+use relatitor_core::graph::{
+    GraphModel, GraphNode, GraphRelationship, ModelError, NodePosition, Selection,
+};
 use relatitor_core::shell::Viewport;
 use serde_json::json;
 
@@ -207,6 +209,8 @@ pub struct GraphSurface {
     mode: Mode,
     theme: ThemeColours,
     link: Link,
+    /// Request id of the latest graph delivered to the page.
+    graph_request: u64,
     /// What the run told the page; it also decides whether debug commands go out.
     options: SurfaceOptions,
     /// The last error the page reported, or that delivering a command met.
@@ -260,6 +264,7 @@ impl GraphSurface {
             mode: Mode::default(),
             theme: colours,
             link: Link::new(),
+            graph_request: 0,
             options,
             last_error: None,
             slot: Default::default(),
@@ -413,6 +418,9 @@ impl GraphSurface {
     /// Runs a command's script in the page. On Linux there is no page, so nothing is
     /// ever ready and nothing gets here.
     fn deliver(&mut self, cmd: &Command) {
+        if let ToPage::SetGraph { .. } = &cmd.body {
+            self.graph_request = cmd.req_id.expect("the link numbers every command");
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(host) = &self.host
             && let Err(err) = host.post(&bridge::script(cmd))
@@ -421,14 +429,23 @@ impl GraphSurface {
             log::warn!("graph surface: {message}");
             self.last_error = Some(message);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = cmd;
     }
 
-    /// Replaces the graph, keeping nothing of the old one.
-    pub fn set_graph(&mut self, model: GraphModel) -> u64 {
+    /// The last graph delivered, including the snapshot sent at page ready.
+    pub fn graph_request(&self) -> u64 {
+        self.graph_request
+    }
+
+    /// Replaces the graph with a tab's model and, on return, its settled layout.
+    pub fn set_graph(
+        &mut self,
+        model: GraphModel,
+        layout: Layout,
+        positions: Vec<NodePosition>,
+    ) -> u64 {
         self.model = model;
-        self.send(self.model.snapshot())
+        self.layout = layout;
+        self.send(self.model.snapshot_with_layout(layout, positions))
     }
 
     /// Adds nodes and relationships, replacing any with the same id.
@@ -628,11 +645,8 @@ impl GraphSurface {
             ToPage::SetStyle {
                 style: self.style.clone(),
             },
-            ToPage::SetLayout {
-                layout: self.layout,
-            },
             ToPage::SetMode { mode: self.mode },
-            self.model.snapshot(),
+            self.model.snapshot_with_layout(self.layout, Vec::new()),
         ]
     }
 

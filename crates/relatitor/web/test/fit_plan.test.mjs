@@ -23,7 +23,7 @@ function play(steps, { pending = true } = {}) {
   const fitted = []
   for (const s of steps) {
     if (s.cmd !== undefined) {
-      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10 }))
+      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10, restored: s.restored }))
       continue
     }
     if (s.why === 'layoutDone') settled = true
@@ -198,7 +198,7 @@ function playViewport(steps, { pending = true } = {}) {
     }
     if (s.cmd !== undefined) {
       if (s.cmd === 'setGraph') viewport = null
-      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10 }))
+      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10, restored: s.restored }))
       continue
     }
     if (s.why === 'layoutDone') settled = true
@@ -212,6 +212,15 @@ function playViewport(steps, { pending = true } = {}) {
 }
 
 const VIEW = { zoom: 2.5, panX: -40, panY: 12 }
+
+test('a settled tab shows its viewport immediately and the next result fits afresh', () => {
+  const run = playViewport([
+    { cmd: 'setGraph', restored: true }, { cmd: 'setViewport' },
+    { why: 'resize' }, { why: 'timer' }, { why: 'layoutDone' },
+    { cmd: 'setGraph' }, { why: 'layoutDone' },
+  ])
+  assert.deepEqual(run.did, ['shown', 'fit@layoutDone'])
+})
 
 test('a pending viewport replaces the fit of the graph it came with', () => {
   const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }, { why: 'resize', width: 500, height: 400 }])

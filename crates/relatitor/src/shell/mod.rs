@@ -484,7 +484,13 @@ impl Shell {
         if db.state() != &OpenState::Open || model.nodes().is_empty() {
             return;
         }
-        self.surfaces.get_or_create(db.id(), tab, model, window, cx);
+        let layout = if tab == DatabaseTab::Query {
+            self.graph_layout(db.id())
+        } else {
+            Default::default()
+        };
+        self.surfaces
+            .get_or_create(db.id(), tab, model, layout, window, cx);
     }
 
     pub fn layout(&self) -> &ShellLayout {
