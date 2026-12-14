@@ -100,8 +100,8 @@ impl QueryTabs {
     }
 }
 
-/// Makes the Query tab of the database showing, if it is open and showing
-/// its Query tab and has none yet. Called before the shell draws.
+/// Keep the active database's pending graph edits current even when
+/// another tab shows. Only build the editor and sidebar for Query.
 pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
     if shell.route.scope() != Scope::Database {
         return;
@@ -109,14 +109,20 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     let Some(db) = shell.route.workspace().active() else {
         return;
     };
-    if db.state() != &OpenState::Open || db.tab() != DatabaseTab::Query {
+    if db.state() != &OpenState::Open {
         return;
     }
     let id = db.id();
-    editor::sync(shell, id, cx);
-    shell.ensure_query_tab(id, cx);
-    views::graph::prepare(shell, id, cx);
-    sidebar::prepare(shell, id, cx);
+    let showing = db.tab() == DatabaseTab::Query;
+    if showing {
+        editor::sync(shell, id, cx);
+        shell.ensure_query_tab(id, cx);
+    }
+    views::graph::sync_preview(shell, id, cx);
+    if showing {
+        views::graph::prepare(shell, id, cx);
+        sidebar::prepare(shell, id, cx);
+    }
 }
 
 /// The Query tab of the database showing. Before its [`QueryTab`] exists it

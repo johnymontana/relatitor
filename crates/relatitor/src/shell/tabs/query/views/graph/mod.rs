@@ -358,10 +358,9 @@ pub(in crate::shell) fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
     explore::refresh(shell, id, cx);
 }
 
-/// Before the Query tab of database `id` is drawn: makes the search field
-/// once, brings the graph in step with what the inspector shows, and gives
-/// the surface the Query view's drag mode.
-pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+/// A discard or undo from another tab must retire temporary elements
+/// and their selections before another writer lease can reuse their ids.
+pub(in crate::shell) fn sync_preview(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let stamp = shell
         .edits
         .stage(id)
@@ -376,6 +375,12 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Cont
         }
         explore::refresh(shell, id, cx);
     }
+}
+
+/// Before the Query tab of database `id` is drawn: makes the search field
+/// once, brings the graph in step with what the inspector shows, and gives
+/// the surface the Query view's drag mode.
+pub(in crate::shell) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(tab) = shell.query.get_mut(id) else {
         return;
     };
