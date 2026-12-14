@@ -6,6 +6,7 @@
 //! document and replacing the graph type are separate decisions.
 
 pub mod draft;
+pub mod drift;
 mod review;
 pub mod studio;
 pub mod yaml;

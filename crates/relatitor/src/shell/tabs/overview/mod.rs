@@ -68,6 +68,7 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     let id = db.id();
     state::ensure(shell, id, cx);
     schema_graph::prepare(shell, id, cx);
+    super::ontology::drift::ensure_summary(shell, id, cx);
 }
 
 /// Starts loading database `id`'s catalog if it has not loaded for its
@@ -93,6 +94,7 @@ fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 /// Reads the catalog and counts again.
 pub(in crate::shell) fn reload(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if shell.route().workspace().get(id).map(|db| db.state()) == Some(&OpenState::Open) {
+        super::ontology::drift::invalidate(shell, id);
         state::start(shell, id, cx);
         cx.notify();
     }
@@ -174,6 +176,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                         ),
                 )
                 .children(strip)
+                .children(super::ontology::drift::summary(shell, id, cx))
                 .child(schema_graph)
                 .child(
                     div()

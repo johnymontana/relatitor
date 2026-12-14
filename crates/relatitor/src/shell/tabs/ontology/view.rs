@@ -112,6 +112,15 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.start_ontology_edit(id, Mode::Relationship, None, window, cx)
                         })),
+                )
+                .child(
+                    div().debug_selector(|| "ontology-drift".into()).child(
+                        Button::new("ontology-drift", "Drift")
+                            .disabled(!studio.valid())
+                            .on_click(
+                                cx.listener(move |shell, _, _, cx| shell.check_drift(id, cx)),
+                            ),
+                    ),
                 ),
         )
         .child(div().flex_1().min_h_0().child(graph))
@@ -178,7 +187,8 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                 .p_2()
                 .child(studio.editor.clone()),
         )
-        .child(problems(studio, cx));
+        .child(problems(studio, cx))
+        .children(super::drift::panel(shell, id, cx));
     div()
         .size_full()
         .flex()

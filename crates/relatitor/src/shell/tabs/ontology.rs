@@ -2,6 +2,7 @@
 //! off the UI thread. The last valid draft owns the diagram and its IDs.
 
 pub(in crate::shell) mod draft;
+pub(in crate::shell) mod drift;
 mod form;
 mod history;
 #[cfg(test)]
@@ -55,12 +56,13 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 #[derive(Default)]
-pub struct OntologyTabs(HashMap<DatabaseId, Slot>);
+pub struct OntologyTabs(HashMap<DatabaseId, Slot>, drift::Reports);
 
 /// Only the most recent palette action should run once the read finishes.
 #[derive(Clone, Copy)]
 enum AfterRead {
     History,
+    Drift,
     Draft(draft::Source),
 }
 
@@ -78,6 +80,7 @@ enum Slot {
 impl OntologyTabs {
     pub fn drop_for(&mut self, id: DatabaseId) {
         self.0.remove(&id);
+        self.1.clear(id);
     }
 
     fn get(&self, id: DatabaseId) -> Option<&Studio> {
@@ -202,6 +205,7 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
             shell.ontology.0.insert(id, slot);
             shell.refresh_ontology_graph(id, cx);
             match next {
+                Some(AfterRead::Drift) => shell.check_drift(id, cx),
                 Some(AfterRead::History) => shell.show_ontology_history(id, cx),
                 Some(AfterRead::Draft(source)) => shell.begin_ontology_draft(id, source, cx),
                 None => {}
