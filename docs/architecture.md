@@ -175,6 +175,10 @@ A pull binds starting labels and a row limit as parameters. The returned rows in
 
 A push clones committed data to a private temporary file. The JSON dry run lists the merge keys, proposed batches, skips and statements. The confirmation consumes the preview once, checks the same executable and snapshot, and runs that plan. Changes made to the original database after the preview stay local. If a push fails, some remote batches may already have committed. Neither operation retries automatically.
 
+### Extensions
+
+The Extensions panel (#87) runs the installed CLI through `CliRunner`. Relate 1.6.0 emits screen text for both listing and execution even with global `--json`. Discovery checks the list exit code and reads the installed `extension.json` manifests as machine data. It skips hidden, malformed and non-command packages. A missing description is labelled. No package is started by discovery. Run shows its arguments before launching, rechecks the manifest and executable digests and uses a private temporary destination. The supervisor reports JSON object events when emitted. For a host that prints only prose, progress shows elapsed time and file size. No terminal text is parsed. On success a verified new bundle is published by a hard link on the same volume.
+
 ### File import
 
 Operate imports local files into a new store (#85). The UI collects labels, relationship types and typed headers. The core streams each comma-separated CSV with its new header into a private temporary folder. It copies Parquet files alongside two-record mapping files. Only a successful `relate import --check --json` creates a preview. Confirmation consumes it, rechecks the CLI, prepared files and destination, and compares final counts and schema with the preview. All file work and CLI calls run off the UI thread. Save mappings exports only headers and source-column mappings.

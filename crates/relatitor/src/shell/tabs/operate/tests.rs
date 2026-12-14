@@ -747,11 +747,12 @@ fn the_scroll_word_names_the_panels_top_to_bottom() {
     assert_eq!(operate_panel_index("backup-panel"), Some(1));
     assert_eq!(operate_panel_index("sync-panel"), Some(2));
     assert_eq!(operate_panel_index("import-panel"), Some(3));
-    assert_eq!(operate_panel_index("limits-panel"), Some(4));
-    assert_eq!(operate_panel_index("Limits-Panel"), Some(4));
+    assert_eq!(operate_panel_index("extensions-panel"), Some(4));
+    assert_eq!(operate_panel_index("limits-panel"), Some(5));
+    assert_eq!(operate_panel_index("Limits-Panel"), Some(5));
     assert_eq!(operate_panel_index("nope"), None);
     assert_eq!(operate_panel_index(""), None);
-    assert_eq!(OPERATE_PANELS.len(), 5);
+    assert_eq!(OPERATE_PANELS.len(), 6);
 }
 
 /// Issue #392: the start word `scroll:` brings the Limits and durability
@@ -784,7 +785,7 @@ fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
         let why = refused.expect_err("an unknown panel is refused");
         assert!(why.contains("no panel named nope"), "{why}");
         assert!(
-            why.contains("serve-panel, backup-panel, sync-panel, import-panel, limits-panel"),
+            why.contains("serve-panel, backup-panel, sync-panel, import-panel, extensions-panel, limits-panel"),
             "{why}"
         );
 
@@ -883,6 +884,36 @@ fn sync_needs_a_review_before_confirmation(cx: &mut TestAppContext) {
             redraw(&shell, cx);
             assert!(drawn("sync-preview", cx));
             assert!(!drawn("sync-confirm", cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn extension_command_is_reviewed_in_both_themes(cx: &mut TestAppContext) {
+    use super::extensions;
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_tmp, path)) = copy_of("basic") else {
+            return;
+        };
+        let (shell, cx) = open_shell(theme, cx);
+        let id = open_operate(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.show_extensions(cx));
+        settle(&shell, cx, "extension list", |s, _| {
+            extensions::finished(s, id)
+        });
+        redraw(&shell, cx);
+        assert!(drawn("extensions-panel", cx));
+        assert!(!drawn("ext-confirm", cx));
+        let reviewing = shell.update(cx, |s, cx| extensions::choose_for_test(s, id, cx));
+        if reviewing {
+            settle(&shell, cx, "extension review", |s, _| {
+                extensions::finished(s, id)
+            });
+            redraw(&shell, cx);
+            assert!(drawn("ext-confirm", cx));
+            assert!(!path.with_file_name("extension.rl").exists());
+        } else {
+            eprintln!("No fs-to-graph installed for this run. Checked the initial view only.");
         }
     }
 }

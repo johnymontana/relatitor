@@ -24,8 +24,9 @@ pub(super) use explore::{
 pub(super) use explore::{ExploreTabs, register_actions as register_explore_actions};
 pub(super) use explore::{on_map_actions, register_map_actions};
 pub(super) use operate::{
-    BackUp as OperateBackUp, Import as OperateImport, Neo4jSync as OperateSync, OperateTabs,
-    Serve as OperateServe, ServePanels, register_actions as register_operate_actions,
+    BackUp as OperateBackUp, Extensions as OperateExtensions, Import as OperateImport,
+    Neo4jSync as OperateSync, OperateTabs, Serve as OperateServe, ServePanels,
+    register_actions as register_operate_actions,
 };
 pub(super) use overview::ensure_catalog;
 pub(super) use overview::{

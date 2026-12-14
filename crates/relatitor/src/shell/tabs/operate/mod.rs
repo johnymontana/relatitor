@@ -12,6 +12,7 @@
 
 mod backup;
 mod engine_settings;
+mod extensions;
 mod import;
 mod serve;
 mod sync;
@@ -38,6 +39,7 @@ actions!(
         BackUp,
         Import,
         Neo4jSync,
+        Extensions,
         /// Show the Serve panel of the database showing.
         Serve,
     ]
@@ -53,6 +55,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Back up or convert the database",
         ActionScope::Database,
         MapsTo::Relate("relate clone"),
+    ))?;
+    r.register(ActionEntry::new::<Extensions>(
+        "operate.extensions",
+        "Run an installed extension…",
+        ActionScope::Database,
+        MapsTo::Relate("relate run · relate extension"),
     ))?;
     r.register(ActionEntry::new::<Neo4jSync>(
         "operate.sync",
@@ -143,11 +151,12 @@ impl Shell {
 
 /// The root debug selectors of the Operate tab's panels, top to bottom: the
 /// names the start word `scroll:` takes on this tab (issue #392).
-pub(crate) const OPERATE_PANELS: [&str; 5] = [
+pub(crate) const OPERATE_PANELS: [&str; 6] = [
     "serve-panel",
     "backup-panel",
     "sync-panel",
     "import-panel",
+    "extensions-panel",
     "limits-panel",
 ];
 
@@ -251,6 +260,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         || shell.serve.get(id).is_none()
         || !shell.operate.imports.contains_key(&id)
         || !shell.operate.sync.panels.contains_key(&id)
+        || !shell.operate.extensions.contains_key(&id)
     {
         let entity = cx.entity();
         window.defer(cx, move |_, cx| {
@@ -259,6 +269,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 serve::ensure(shell, id, cx);
                 import::ensure(shell, id, cx);
                 sync::ensure(shell, id, cx);
+                extensions::ensure(shell, id, cx);
                 cx.notify();
             });
         });
@@ -299,6 +310,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .child(backup::panel(shell, id, cx))
                 .child(sync::panel(shell, id, cx))
                 .child(import::panel(shell, id, cx))
+                .child(extensions::panel(shell, id, cx))
                 .child(engine_settings::panel(shell, id, window, cx)),
         )
         .into_any_element()
