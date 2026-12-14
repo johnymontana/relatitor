@@ -113,9 +113,18 @@ jobs:
           rustup override set "$channel"
           rustc --version
           cargo --version
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+          # The old Windows archive was 6.52 GB and took 8m07s to save
+          # (36m31s job on 0a1da9e, #458). Keep it out of fallback restores too.
+          prefix="cargo-$RUNNER_OS-$channel"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+            prefix="$prefix-deps"
+          fi
+          echo "cache-prefix=$prefix-" >> "$GITHUB_OUTPUT"
 
       - name: Cache cargo registry and build output
+        id: cargo-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -123,9 +132,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ steps.toolchain.outputs.cache-prefix }}${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ steps.toolchain.outputs.channel }}-
+            ${{ steps.toolchain.outputs.cache-prefix }}
 
       # The graph surface web bundle (NVL, pinned by package-lock.json) is embedded in
       # the app on macOS and Windows and is not committed (ADR-0008). Windows hosts it
@@ -184,3 +193,17 @@ jobs:
           export LOCALAPPDATA="$HOME"
           mkdir -p "$HOME"
           cargo test --workspace --locked
+
+      # On a miss, save compiled dependencies without the app, fixtures builder
+      # or test binaries. Cargo reports the bytes removed. The post step logs
+      # the compressed archive size and GitHub records both step and job times.
+      - name: Trim and measure the Windows cargo cache
+        if: runner.os == 'Windows' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clean --workspace --locked
+          echo "Cache contents before compression (MiB)"
+          for path in ~/.cargo/registry/{index,cache} ~/.cargo/git/db target; do
+            if [[ -d "$path" ]]; then
+              du -sm "$path"
+            fi
+          done
