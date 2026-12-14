@@ -16,6 +16,7 @@ pub mod explore;
 pub mod geo;
 pub mod graph;
 pub mod inspect;
+pub mod model;
 pub mod operate;
 pub mod provider;
 pub mod query;
