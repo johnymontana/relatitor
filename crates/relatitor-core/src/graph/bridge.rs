@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 10;
+pub const BRIDGE_VERSION: u32 = 11;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ pub enum ToPage {
         popup: Option<Popup>,
     },
     // Debug commands. Only the self-test (`--selftest`) and the key probe
-    // (`--key-probe`) send the commands below; [`ToPage::is_debug_only`] names
+    // (`--key-probe`) send the commands through KeyReport; [`ToPage::is_debug_only`] names
     // them, and the app's graph surface drops them in any other run. They stay
     // in this enum so the wire, and its schema check, has one message set.
     /// Self-test only: click a node with DOM mouse events, so the page's own click
@@ -149,11 +149,31 @@ pub enum ToPage {
     /// Self-test and key probe only: acknowledged with the page's key log, the text
     /// field's value and where the page's keyboard focus is.
     KeyReport,
+
+    /// A local text edit initiated by the host, scoped to one focus interval.
+    /// Only a Paste sends text. Copy and Cut return the selection in the ack.
+    EditField {
+        field: u32,
+        edit: FieldEdit,
+        text: Option<String>,
+    },
+}
+
+/// Editing shortcuts scoped to a text field on the page (ADR-0010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldEdit {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
 }
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 23] = [
+    pub const KINDS: [&'static str; 24] = [
         "setGraph",
         "add",
         "update",
@@ -177,6 +197,7 @@ impl ToPage {
         "offlineReport",
         "keyProbe",
         "keyReport",
+        "editField",
     ];
 
     /// Whether only a debug run (the self-test or the key probe) may send this
@@ -205,7 +226,8 @@ impl ToPage {
             | Self::Focus { .. }
             | Self::SetMode { .. }
             | Self::SetTheme { .. }
-            | Self::SetPopup { .. } => false,
+            | Self::SetPopup { .. }
+            | Self::EditField { .. } => false,
         }
     }
 
@@ -235,6 +257,7 @@ impl ToPage {
             Self::OfflineReport => "offlineReport",
             Self::KeyProbe { .. } => "keyProbe",
             Self::KeyReport => "keyReport",
+            Self::EditField { .. } => "editField",
         }
     }
 }
@@ -541,11 +564,16 @@ pub enum FromPage {
         origin: String,
         names: Vec<String>,
     },
+    /// Each time a plain text field gains focus it has a new number. Blur
+    /// ends the interval. This message alone never authorizes clipboard access.
+    FieldFocus {
+        field: Option<u32>,
+    },
 }
 
 impl FromPage {
     /// Every message name, in declaration order.
-    pub const KINDS: [&'static str; 20] = [
+    pub const KINDS: [&'static str; 21] = [
         "ready",
         "rendered",
         "nodeClick",
@@ -566,6 +594,7 @@ impl FromPage {
         "layoutPositions",
         "ack",
         "resources",
+        "fieldFocus",
     ];
 
     /// The message's name, as its `t` field carries it.
@@ -591,6 +620,7 @@ impl FromPage {
             Self::LayoutPositions { .. } => "layoutPositions",
             Self::Ack { .. } => "ack",
             Self::Resources { .. } => "resources",
+            Self::FieldFocus { .. } => "fieldFocus",
         }
     }
 }
@@ -791,6 +821,11 @@ pub mod samples {
                 prevent_default: false,
             },
             ToPage::KeyReport,
+            ToPage::EditField {
+                field: 1,
+                edit: FieldEdit::Paste,
+                text: Some("Identifier".into()),
+            },
         ];
         let last = bodies.len();
         bodies
@@ -906,6 +941,7 @@ pub mod samples {
                 origin: "relatitor://localhost/index.html".into(),
                 names: vec![],
             },
+            FromPage::FieldFocus { field: Some(1) },
         ]
     }
 

@@ -154,6 +154,8 @@ fn main() {
         settings_dir::init(args.settings_dir.clone(), cx);
         theme::init(args.theme, cx);
         ui::init(cx);
+        #[cfg(target_os = "macos")]
+        cx.bind_keys(ui::text_input::editing_keys(graph::keys::PAGE_CONTEXT));
         // The gallery keeps showing values as stored, the same on every machine.
         if !args.gallery {
             device_zone::init(cx);

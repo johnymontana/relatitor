@@ -61,6 +61,7 @@ pub mod segmented;
 pub mod split_panel;
 pub mod switch;
 pub mod tab_bar;
+pub(crate) mod text_clipboard;
 pub mod text_input;
 pub mod tooltip;
 pub mod value_view;

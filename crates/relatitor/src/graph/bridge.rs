@@ -25,7 +25,14 @@ pub fn script(cmd: &Command) -> String {
 /// like any other page failure.
 pub fn parse(raw: &str) -> FromPage {
     serde_json::from_str(raw).unwrap_or_else(|err| FromPage::Error {
-        message: format!("unreadable page message ({err}): {raw}"),
+        // Both the raw message and the parser's error can include field
+        // selections. Only report the category and location to the log.
+        message: format!(
+            "unreadable page message ({:?} at line {}, column {})",
+            err.classify(),
+            err.line(),
+            err.column()
+        ),
     })
 }
 
@@ -171,8 +178,23 @@ mod tests {
         let FromPage::Error { message } = parse(r#"{"t":"teleport"}"#) else {
             panic!("an unknown message is an error");
         };
-        assert!(message.contains("teleport"), "{message}");
+        assert!(!message.contains("teleport"), "{message}");
+        assert!(message.contains("line 1, column"), "{message}");
         assert!(matches!(parse("not json"), FromPage::Error { .. }));
+    }
+
+    #[test]
+    fn malformed_edit_replies_keep_field_contents_out_of_diagnostics() {
+        for raw in [
+            r#"{"t":"ack","cmd":"editField","reqId":"private-id","ok":true,"detail":"private-value"}"#,
+            r#"{"t":"ack","cmd":"editField","reqId":3,"ok":true,"detail":"private-value\ud800"}"#,
+        ] {
+            let FromPage::Error { message } = parse(raw) else {
+                panic!("invalid reply")
+            };
+            assert!(message.starts_with("unreadable page message"));
+            assert!(!message.contains("private"), "{message}");
+        }
     }
 
     #[test]

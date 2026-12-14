@@ -262,6 +262,7 @@ struct SelfTest {
     recheck: Option<Task<()>>,
     /// A GPUI element that takes the keyboard in the key stages.
     probe_focus: gpui::FocusHandle,
+    input: Entity<crate::ui::text_input::TextInput>,
     keys: KeyCounts,
     /// Key stages waiting for the page's answer to `keyProbe` or `keyReport`.
     waiting: Vec<(&'static str, futures::channel::oneshot::Sender<Value>)>,
@@ -284,6 +285,7 @@ impl SelfTest {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::ui::text_clipboard::isolate(cx);
         let surface_options = SurfaceOptions {
             selftest: true,
             sabotage: options.sabotage,
@@ -338,6 +340,8 @@ impl SelfTest {
             moved_seen: false,
             recheck: None,
             probe_focus: cx.focus_handle(),
+            input: cx
+                .new(|cx| crate::ui::text_input::TextInput::new(cx).placeholder("GPUI text field")),
             keys: KeyCounts::default(),
             waiting: Vec::new(),
             key_gate: KeyGate::Waiting {
@@ -1134,6 +1138,7 @@ impl Render for SelfTest {
             .flex_col()
             .gap_2()
             .child(format!("Graph surface self-test: {:?}", self.stage))
+            .child(self.input.clone())
             .child(
                 // The GPUI element the key stages give the keyboard to.
                 div()

@@ -23,11 +23,11 @@ mod buffer;
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, size,
 };
 
 pub use buffer::TextBuffer;
@@ -36,7 +36,9 @@ use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, Theme, mix, with_alpha};
 use crate::typography::{BODY, MONO};
 
+use super::code_editor::{Change, Edit, UndoStack};
 use super::interaction::{Interaction, Look, focus_ring};
+use super::text_clipboard;
 
 actions!(
     text_input,
@@ -55,6 +57,8 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Undo,
+        Redo,
         ShowCharacterPalette,
     ]
 );
@@ -76,7 +80,7 @@ macro_rules! command {
 /// The input's keys, bound in its own context (ADR-0010).
 pub fn key_bindings() -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("left", Left, context),
@@ -87,11 +91,22 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", End, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Clear, context),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
+    ];
+    bindings.extend(editing_keys(CONTEXT));
+    bindings
+}
+
+/// On macOS GraphPage uses the same six actions in its own key context.
+pub(crate) fn editing_keys(context: &'static str) -> Vec<KeyBinding> {
+    let context = Some(context);
+    vec![
         KeyBinding::new(command!("a"), SelectAll, context),
         KeyBinding::new(command!("v"), Paste, context),
         KeyBinding::new(command!("c"), Copy, context),
         KeyBinding::new(command!("x"), Cut, context),
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
+        KeyBinding::new(command!("z"), Undo, context),
+        KeyBinding::new(command!("shift-z"), Redo, context),
     ]
 }
 
@@ -134,6 +149,7 @@ pub fn field_look(state: Interaction, theme: &Theme) -> Look {
 pub struct TextInput {
     focus_handle: FocusHandle,
     buffer: TextBuffer,
+    history: UndoStack,
     placeholder: SharedString,
     leading_icon: Option<Icon>,
     /// A shortcut shown at the end while the input is empty, such as `⌘K`.
@@ -163,6 +179,7 @@ impl TextInput {
         Self {
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
             buffer: TextBuffer::default(),
+            history: UndoStack::default(),
             placeholder: SharedString::default(),
             leading_icon: None,
             hint: None,
@@ -202,6 +219,7 @@ impl TextInput {
     /// Starting text.
     pub fn text_value(mut self, text: &str) -> Self {
         self.buffer = TextBuffer::new(text);
+        self.history = UndoStack::default();
         self
     }
 
@@ -227,6 +245,7 @@ impl TextInput {
     /// selection, and the platform's UTF-16 offsets in sync.
     pub fn api_key(mut self) -> Self {
         self.masked = true;
+        self.history = UndoStack::default();
         self
     }
 
@@ -268,6 +287,7 @@ impl TextInput {
     /// method that the text changed.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer = TextBuffer::new(text);
+        self.history = UndoStack::default();
         cx.notify();
     }
 
@@ -282,6 +302,7 @@ impl TextInput {
     }
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.seal();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -321,16 +342,55 @@ impl TextInput {
         self.moved(window, cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.backspace() {
+    /// Share the code editor’s bounded undo stack and typing coalescence.
+    /// Credentials never enter the stack, including through paste or clear.
+    fn edit(
+        &mut self,
+        typed: bool,
+        apply: impl FnOnce(&mut TextBuffer) -> Option<Change>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.buffer.selection();
+        let Some(change) = apply(&mut self.buffer) else {
+            return;
+        };
+        if !self.masked && change.removed != change.inserted {
+            self.history.push(Edit::new(
+                change,
+                before,
+                self.buffer.selection(),
+                typed,
+                std::time::Instant::now(),
+            ));
+        }
+        self.changed(window, cx);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.history.undo() {
+            self.buffer
+                .replace(Some(edit.inserted_range()), &edit.removed);
+            self.buffer.set_selection(edit.selection_before);
             self.changed(window, cx);
         }
     }
 
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.delete() {
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.history.redo() {
+            self.buffer
+                .replace(Some(edit.removed_range()), &edit.inserted);
+            self.buffer.set_selection(edit.selection_after);
             self.changed(window, cx);
         }
+    }
+
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(true, TextBuffer::backspace, window, cx);
+    }
+
+    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(true, TextBuffer::delete, window, cx);
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -339,8 +399,7 @@ impl TextInput {
 
     fn clear(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
         if self.clearable && !self.buffer.is_empty() {
-            self.buffer.clear();
-            self.changed(window, cx);
+            self.edit(false, |b| Some(b.clear()), window, cx);
         } else {
             // Let Escape reach an enclosing popover or dialog.
             cx.propagate();
@@ -348,12 +407,11 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(text) = text_clipboard::read(cx) {
             if self.masked && !text.is_ascii() {
                 return;
             }
-            self.buffer.replace(None, &text);
-            self.changed(window, cx);
+            self.edit(false, |b| Some(b.replace(None, &text)), window, cx);
         }
     }
 
@@ -363,7 +421,7 @@ impl TextInput {
         }
         let selected = self.buffer.selected_text();
         if !selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+            text_clipboard::write(selected.to_owned(), cx);
         }
     }
 
@@ -373,9 +431,8 @@ impl TextInput {
         }
         let selected = self.buffer.selected_text();
         if !selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
-            self.buffer.replace(None, "");
-            self.changed(window, cx);
+            text_clipboard::write(selected.to_owned(), cx);
+            self.edit(false, |b| Some(b.replace(None, "")), window, cx);
         }
     }
 
@@ -510,8 +567,7 @@ impl EntityInputHandler for TextInput {
             return;
         }
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
-        self.buffer.replace(range, new_text);
-        self.changed(window, cx);
+        self.edit(true, |b| Some(b.replace(range, new_text)), window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -531,8 +587,12 @@ impl EntityInputHandler for TextInput {
             let inserted = TextBuffer::new(new_text);
             inserted.range_from_utf16(&selected)
         });
-        self.buffer.replace_and_mark(range, new_text, selected);
-        self.changed(window, cx);
+        self.edit(
+            true,
+            |b| Some(b.replace_and_mark(range, new_text, selected)),
+            window,
+            cx,
+        );
     }
 
     fn bounds_for_range(
@@ -644,6 +704,8 @@ impl Render for TextInput {
                 .on_action(cx.listener(Self::select_left))
                 .on_action(cx.listener(Self::select_right))
                 .on_action(cx.listener(Self::select_all))
+                .on_action(cx.listener(Self::undo))
+                .on_action(cx.listener(Self::redo))
                 .on_action(cx.listener(Self::home))
                 .on_action(cx.listener(Self::end))
                 .on_action(cx.listener(Self::submit))
@@ -704,8 +766,7 @@ impl Render for TextInput {
                             this.cursor_pointer()
                                 .hover(move |s| s.bg(hover).text_color(text))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.buffer.clear();
-                                    this.changed(window, cx);
+                                    this.edit(false, |b| Some(b.clear()), window, cx);
                                     window.focus(&this.focus_handle, cx);
                                 }))
                         })
@@ -948,16 +1009,65 @@ mod tests {
                 field.text_for_range(1..5, &mut None, window, cx).as_deref(),
                 Some("****")
             );
-            cx.write_to_clipboard(ClipboardItem::new_string("previous".into()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("previous".into()));
             field.select_all(&SelectAll, window, cx);
             field.copy(&Copy, window, cx);
             field.cut(&Cut, window, cx);
             assert_eq!(field.text(), "sk-fake");
+            field.replace_text_in_range(None, "masked", window, cx);
+            field.undo(&Undo, window, cx);
+            assert_eq!(field.text(), "masked");
+            assert_eq!(field.history.len(), 0);
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().as_deref(),
                 Some("previous")
             );
         });
+    }
+
+    #[gpui::test]
+    fn editing_keys_restore_selection_and_reset_on_external_changes(cx: &mut gpui::TestAppContext) {
+        use relatitor_core::settings::ThemeChoice;
+
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+            cx.update(|cx| {
+                crate::theme::init_for_tests(choice, cx);
+                crate::ui::init(cx);
+            });
+            let (input, cx) = cx.add_window_view(|window, cx| {
+                let input = TextInput::new(cx).clearable(true);
+                window.focus(&input.focus_handle(cx), cx);
+                input
+            });
+            cx.run_until_parked();
+            cx.simulate_input("Åb");
+            cx.simulate_keystrokes(command!("a"));
+            cx.simulate_keystrokes(command!("c"));
+            assert_eq!(
+                cx.update(|_, cx| text_clipboard::read(cx)).as_deref(),
+                Some("Åb")
+            );
+            cx.simulate_keystrokes(command!("x"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), ""));
+            cx.simulate_keystrokes(command!("v"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "Åb"));
+            cx.simulate_keystrokes(command!("z"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), ""));
+            cx.simulate_keystrokes(command!("shift-z"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "Åb"));
+            cx.simulate_keystrokes(command!("z"));
+            cx.simulate_keystrokes(command!("z"));
+            input.read_with(cx, |i, _| assert_eq!(i.buffer.selected_text(), "Åb"));
+            cx.simulate_input("X");
+            cx.simulate_keystrokes(command!("shift-z"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "X"));
+            cx.simulate_keystrokes("escape");
+            cx.simulate_keystrokes(command!("z"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "X"));
+            input.update(cx, |i, cx| i.set_text("new", cx));
+            cx.simulate_keystrokes(command!("z"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "new"));
+        }
     }
 
     #[test]

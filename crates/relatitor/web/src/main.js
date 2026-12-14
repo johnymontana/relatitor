@@ -10,6 +10,7 @@
 // mirrors crates/relatitor-core/src/graph/bridge.rs. The page keeps only what it needs
 // to draw: Rust's nodes and relationships by id, the theme and the style. A gesture
 // that would change data, such as a drawn relationship, is reported and not kept.
+import { textFieldEdits } from './text_field.js'
 import { NVL } from '@neo4j-nvl/base'
 import {
   ZoomInteraction, PanInteraction, DragNodeInteraction, ClickInteraction,
@@ -110,7 +111,8 @@ let fit = armFit({ nodes: 0 })
 let fitTimer = null // the fallback fit after a layout switch or Re-run layout
 let viewportTimer = null // the viewport report waiting for the zoom or pan to rest
 const container = document.getElementById('viz')
-const popups = graphPopups(container, () => theme, toHost)
+const fieldEdits = textFieldEdits(document, toHost)
+const popups = graphPopups(container, () => theme, toHost, cfg.hostFieldEdits ? fieldEdits.attach : null)
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
   layout: 'forceDirected',
@@ -230,21 +232,20 @@ const probeLine = (s) => {
   probe.panel.textContent = [s, ...probe.panel.textContent.split('\n')].slice(0, 14).join('\n')
 }
 const showField = (show) => {
-  if (show && !probe.field) {
-    probe.field = document.createElement('input')
-    probe.field.id = 'probe-field'
-    probe.field.placeholder = 'In-page text field'
-    probe.field.autocomplete = 'off'
-    document.body.appendChild(probe.field)
-  }
-  if (!show && probe.field) {
+  // A fresh field owns a fresh history.
+  if (probe.field) {
+    probe.field.blur()
     probe.field.remove()
     probe.field = null
   }
-  if (probe.field) {
-    probe.field.value = ''
-    probe.field.focus()
+  if (show) {
+    probe.field = document.createElement('input')
+    probe.field.id = 'probe-field'
+    probe.field.placeholder = 'In-page text field'
+    fieldEdits.attach(probe.field)
+    document.body.appendChild(probe.field)
   }
+  if (probe.field) probe.field.focus()
 }
 // The `key` values of a modifier key pressed alone; such a key down is not reported.
 const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'OS', 'AltGraph'])
@@ -271,10 +272,10 @@ window.addEventListener('keydown', (e) => {
   }
   toHost({ t: 'unhandledKey', key: e.key, code: e.code, modifiers: modifiers(e), repeat: e.repeat })
 })
-for (const type of ['beforecopy', 'copy', 'paste', 'beforeinput', 'input', 'compositionstart', 'compositionend']) {
+for (const type of ['beforecopy', 'copy', 'cut', 'paste', 'beforeinput', 'input', 'compositionstart', 'compositionend']) {
   document.addEventListener(type, (e) => {
-    // The self-test never inserts what the clipboard holds, and never reads it.
-    if (type === 'paste' && cfg.selftest) e.preventDefault()
+    // The probes use only the private clipboard, even for native browser commands.
+    if ((cfg.selftest || cfg.keyProbe) && ['copy', 'cut', 'paste'].includes(type)) e.preventDefault()
     if (!probe.on && !cfg.keyProbe) return
     const detail = e.inputType ?? (typeof e.data === 'string' && type.startsWith('composition') ? e.data : '')
     if (probe.on) probe.events.push({ type, detail })
@@ -740,10 +741,17 @@ const handlers = {
     probeLine(`page probe field=${m.field} preventDefault=${m.preventDefault}`)
     return { field: !!probe.field, hasFocus: document.hasFocus() }
   },
+  editField: (m) => fieldEdits.apply(m),
   keyReport: () => ({
     keys: probe.keys,
     events: probe.events,
     field: probe.field ? probe.field.value : null,
+    fieldSettings: probe.field && {
+      autocorrect: probe.field.getAttribute('autocorrect'),
+      autocapitalize: probe.field.getAttribute('autocapitalize'),
+      spellcheck: probe.field.spellcheck,
+    },
+    selected: probe.field && probe.field.value.slice(probe.field.selectionStart, probe.field.selectionEnd),
     hasFocus: document.hasFocus(),
     active: document.activeElement ? document.activeElement.tagName.toLowerCase() : null,
   }),

@@ -356,7 +356,8 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
       t.after(() => page.close());
       page.setDefaultTimeout(4000);
       await page.setContent('<div id="viz" style="position:absolute;left:42px;top:60px;width:800px;height:500px"></div>');
-      await page.evaluate(() => {
+      await page.evaluate(hostFieldEdits => {
+        window.__RELATITOR = { hostFieldEdits };
         window.messages = [];
         // Observe actual canvas labels without adding a testing API to the bundle.
         window.captions = new Set();
@@ -366,7 +367,7 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
           return draw.call(this, text, ...args);
         };
         window.ipc = { postMessage: message => messages.push(JSON.parse(message)) };
-      });
+      }, deviceScaleFactor === 1);
       await page.addScriptTag({ path: "dist/site/dist/nvl-bundle.js" });
       let serial = 0;
       const send = async message => {
@@ -442,7 +443,22 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
       });
       const field = page.getByRole("dialog").locator("input");
       await field.fill("KNOWS");
+      if (deviceScaleFactor === 1) {
+        const focus = (await latest("fieldFocus")).field;
+        const act = (edit, text = null) => send({ cmd: "editField", field: focus, edit, text });
+        await act("selectAll");
+        assert.equal(await act("copy"), "KNOWS");
+        assert.equal(await act("cut"), "KNOWS");
+        assert.equal(await field.inputValue(), "");
+        await act("paste", "KNOWS");
+        await act("undo");
+        assert.equal(await field.inputValue(), "");
+        await act("redo");
+      } else {
+        assert.equal(await latest("fieldFocus"), undefined);
+      }
       await field.press("Enter");
+      if (deviceScaleFactor === 1) assert.equal((await latest("fieldFocus")).field, null);
       const answer = await latest("popupResult");
       assert.equal(answer.action, "graph.stage");
       assert.deepEqual(answer.values, ["KNOWS"]);

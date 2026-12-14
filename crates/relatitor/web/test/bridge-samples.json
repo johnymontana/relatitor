@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "toPage": [
     {
       "reqId": 1,
@@ -286,14 +286,21 @@
       "preventDefault": false
     },
     {
-      "reqId": null,
+      "reqId": 23,
       "cmd": "keyReport"
+    },
+    {
+      "reqId": null,
+      "cmd": "editField",
+      "field": 1,
+      "edit": "paste",
+      "text": "Identifier"
     }
   ],
   "fromPage": [
     {
       "t": "ready",
-      "version": 10,
+      "version": 11,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,
@@ -490,6 +497,10 @@
       "t": "resources",
       "origin": "relatitor://localhost/index.html",
       "names": []
+    },
+    {
+      "t": "fieldFocus",
+      "field": 1
     }
   ]
 }
