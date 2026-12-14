@@ -197,6 +197,7 @@ The core has no dependency on the app's log. Its own calls are dropped too. The 
 | Sessions | Read-only snapshot, live follow, writer lease, timeouts |
 | Edit staging | Pending changes to parameterized Cypher, one transaction |
 | Ontology service | Get, validate, save, drift against data |
+| [Model client](model-client.md) | Stream text and token counts from Anthropic Messages or OpenAI Responses over HTTPS, embed text with OpenAI, or play recorded replies in tests (#58) |
 | Ask service | Context builder, generate, EXPLAIN, repair loop |
 | Fan-out | One query to many stores, results stacked |
 | Type profiler | Finds points, dates, vectors, image links, text that reads as a date, and the document shape |

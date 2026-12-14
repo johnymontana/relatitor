@@ -1,0 +1,33 @@
+# Model client
+
+`relatitor_core::model::ModelClient` streams a reply to one prompt or embeds one string (#58). Call it on a background thread. Give the display a copy of the text as it arrives. Use a draft only when the operation returns successfully with token counts. Stop cancels the request, including any wait before a retry. It cannot undo work the provider has already done.
+
+## Provider contracts
+
+Checked on 13 December 2026. The client sends exactly the supplied system instructions, messages, model name and output limit, with streaming enabled. Each turn stands alone. The caller chooses which prior messages and database context to include under [ADR-0033](adr/ADR/0033-ai-data-sharing.md). API keys come from the [secret store](adr/ADR/0034-model-providers.md) on each call. The client keeps no prompt history and sends no telemetry.
+
+| Provider | Request and version | What the client reads |
+|---|---|---|
+| Anthropic | [Messages](https://platform.claude.com/docs/en/api/messages/create), `POST /v1/messages`, [`anthropic-version: 2023-06-01`](https://platform.claude.com/docs/en/api/versioning) | [Text deltas](https://platform.claude.com/docs/en/build-with-claude/streaming), input tokens at message start, cumulative output tokens and a final message stop |
+| OpenAI | [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create), `POST /v1/responses`, `store: false` | [Output text deltas](https://developers.openai.com/api/reference/resources/responses/streaming-events) and usage at completion |
+| OpenAI | [Embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create), `POST /v1/embeddings` | A single vector of floats and input tokens. The caller checks the index dimension. |
+
+One call has a 90 s deadline and an 8 MiB response budget. HTTP 429 before streaming allows two retries, after 1 s and 2 s or the provider's longer `Retry-After` in seconds. There is no retry after a partial reply. The client discards provider error bodies and only exposes typed failures.
+
+## Verification
+
+Ordinary tests use recorded responses, including split UTF-8, refusal, authentication, rate limiting and cancellation. They need no key or network.
+
+```sh
+cargo test --locked -p relatitor-core --lib model::
+```
+
+### Optional live OpenAI check
+
+This check can incur charges. It sends the same synthetic counting prompt twice to `gpt-4.1-mini` on the v1 Responses API, with a limit of 64 output tokens per call and no database data. One request must finish with text and usage. The second stops at the first text delta. The test reads only the `OPENAI_API_KEY` entry from the ignored `.env` in this checkout's root into `MemorySecrets`. Use one plain or quoted value on a single line.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_stream_and_stop -- --ignored --exact --nocapture
+```
+
+Record the model, API version and pass or failure only. Do not paste a key into a command, attach raw provider replies or copy this file between worktrees. Testing a real system keychain and testing Anthropic with a real key are separate manual checks.

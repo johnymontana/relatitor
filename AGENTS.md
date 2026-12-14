@@ -190,6 +190,7 @@ crates/
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages
+    src/model.rs, model/     streaming Anthropic and OpenAI clients, OpenAI embeddings and recorded replies (#58)
     src/vectors.rs           numbers for the vector pictures
     src/geo.rs               the land mask for point locators
     src/about.rs             names, versions and credits for About
