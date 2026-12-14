@@ -77,11 +77,15 @@ fn picker(
         });
     for (index, choice) in items.into_iter().enumerate() {
         let text = choice.name();
-        let selector = format!("{name}-{index}");
         let label = match &choice {
             Choice::Property(_, true) => format!("Indexed · {text}"),
             Choice::Property(_, false) => format!("PCA only · {text}"),
             Choice::Colour(_) => text.clone(),
+        };
+        let selector = if kind == Picker::Property {
+            format!("vectors-option-{label}")
+        } else {
+            format!("{name}-{index}")
         };
         list = list.child(
             div().debug_selector(move || selector).child(
