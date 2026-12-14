@@ -124,17 +124,12 @@ export function read(bytes) {
     const ringsByArc = new Map();
     let ring = 0;
     let prev = 0;
-    const refs = () => {
-      for (let k = c.count(); k > 0; k--) {
-        prev += c.i();
-        const a = prev >= 0 ? prev : -prev - 1;
-        if (a >= arcCount) throw new Error("arc reference out of range");
-        if (kind === KIND.Polygon) {
-          if (!ringsByArc.has(a)) ringsByArc.set(a, []);
-          ringsByArc.get(a).push(ring);
-        }
-      }
-      ring++;
+    // Every part shares the layer's delta stream, including reversed arcs.
+    const arc = () => {
+      prev += c.i();
+      const a = prev >= 0 ? prev : -prev - 1;
+      if (a >= arcCount) throw new Error("arc reference out of range");
+      return a;
     };
     for (let f = 0; f < features; f++) {
       const parts = c.count();
@@ -143,9 +138,16 @@ export function read(bytes) {
           c.u();
           c.u();
         } else if (kind === KIND.Line) {
-          refs();
+          for (let k = c.count(); k > 0; k--) arc();
         } else {
-          for (let r = c.count(); r > 0; r--) refs();
+          for (let r = c.count(); r > 0; r--) {
+            for (let k = c.count(); k > 0; k--) {
+              const a = arc();
+              if (!ringsByArc.has(a)) ringsByArc.set(a, []);
+              ringsByArc.get(a).push(ring);
+            }
+            ring++;
+          }
         }
       }
     }

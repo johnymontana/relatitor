@@ -210,6 +210,9 @@ test("the polygon check counts shared arcs once and leaves other layers out", ()
     },
   };
   const { bytes } = convert(topo, { grid: tier.grid });
+  const [polygons, , lines] = read(bytes).layers;
+  assert.deepEqual([...polygons.ringsByArc.values()], [[0, 1], [0, 1]]);
+  assert.equal(lines.ringsByArc.size, 0);
   const [countries, lakes, rivers] = tierEntry(tier, bytes).layers;
   assert.equal(countries.intersections, 1);
   assert.deepEqual(countries.intersection_locations, ["self-crossing 1.000000, 1.000000"]);
