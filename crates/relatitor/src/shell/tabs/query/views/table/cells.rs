@@ -246,6 +246,11 @@ fn select_on_click(
             let selected = selected.clone();
             shell
                 .update(cx, |shell, cx| {
+                    if (modifiers.shift || modifiers.secondary(cx))
+                        && shell.edits.stage(database).is_some()
+                    {
+                        return;
+                    }
                     shell.select_result_element(database, Some(selected), cx)
                 })
                 .ok();

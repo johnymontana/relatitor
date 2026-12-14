@@ -126,6 +126,7 @@ fn database_header(
             this.child(div().debug_selector(|| "mode-pill".into()).child(pill))
         })
         .children(super::edit::control(shell, cx))
+        .children(super::edit::bulk::control(shell, cx))
         // A database served read-write by a child the app started: that child
         // holds the writer lease while the app follows it live (ADR-0054).
         .when(
@@ -206,6 +207,7 @@ pub fn database(
         .child(header)
         .children(super::edit::idle_offer(shell, cx))
         .children(super::edit::validation::bar(shell, cx))
+        .children(super::edit::bulk::panel(shell, cx))
         .children(tabs)
         .child(div().flex_1().min_h_0().child(content))
 }

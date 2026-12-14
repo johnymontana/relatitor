@@ -1,6 +1,7 @@
 //! The database header's Edit control and per-store writer leases (#66).
 //! The session itself holds the lease. A timer only offers to release it.
 
+pub(super) mod bulk;
 pub(super) mod validation;
 
 use std::collections::HashMap;
@@ -48,6 +49,7 @@ struct Lease {
     /// The staged changes belong to this lease, never to the visible tab.
     stage: Stage,
     check: Option<validation::Check>,
+    bulk: Option<bulk::Panel>,
 }
 
 impl EditModes {
