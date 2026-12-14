@@ -362,6 +362,26 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Navigate to a definition without leaving only its heading visible.
+    /// Keep the viewport still if the first few lines already fit.
+    pub fn reveal_definition(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.reveal(range, cx);
+        let height = self.scroll.bounds().size.height;
+        if height <= px(0.) {
+            return;
+        }
+        let line_height = px(MONO.line_height_px());
+        let line = self.buffer.line_of(self.buffer.cursor());
+        let top = px(PADDING_Y) + line_height * line as f32;
+        let body = (line_height * (self.buffer.line_count() - line).min(5) as f32).min(height);
+        let offset = self.scroll.offset();
+        if top + body > height - offset.y {
+            let above = (height * 0.25).min(height - body);
+            self.scroll
+                .set_offset(point(offset.x, (above - top).min(px(0.))));
+        }
+    }
+
     /// Starting text, with nothing to undo.
     pub fn with_text(mut self, text: &str) -> Self {
         self.buffer = EditorBuffer::new(text);

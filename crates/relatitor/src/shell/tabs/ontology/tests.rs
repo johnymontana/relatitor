@@ -194,6 +194,31 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.activate_database(id, cx));
     cx.run_until_parked();
     assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), change);
+    // Select a definition well outside the initial viewport. The heading
+    // and its first properties should appear together without scrolling.
+    let padding = "# extra lines in a long document\n".repeat(80);
+    let long_yaml = format!("{padding}{change}\n{padding}");
+    editor.update(cx, |e, cx| e.set_text_at_start(&long_yaml, cx));
+    settle(&shell, cx, |s| !s.ontology.get(id).unwrap().pending);
+    let mut previous = None;
+    for _ in 0..2 {
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(id, TAB, person.selection(), cx)
+        });
+        cx.run_until_parked();
+        let heading = editor.read_with(cx, |e, _| {
+            assert_eq!(&e.text()[e.selection()], "person");
+            e.cursor_bounds().unwrap()
+        });
+        let document = cx.debug_bounds("ontology-document").unwrap();
+        assert!(heading.top() > document.top());
+        assert!(heading.top() < document.top() + document.size.height * 0.4);
+        assert!(heading.bottom() + heading.size.height * 4. <= document.bottom());
+        if let Some(top) = previous {
+            assert_eq!(heading.top(), top);
+        }
+        previous = Some(heading.top());
+    }
     shell.update(cx, |s, cx| s.close_database(id, cx));
     assert!(shell.read_with(cx, |s, _| s.ontology.get(id).is_none()));
 }
