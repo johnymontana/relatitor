@@ -251,6 +251,7 @@ fn entry(
         (SharedString::from(format!("sidebar-{which}-row")), ix),
         label,
     )
+    .wrap_count()
     .on_click({
         let name = name.clone();
         cx.listener(move |shell, event: &ClickEvent, window, cx| {

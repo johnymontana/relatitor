@@ -341,6 +341,36 @@ pub(super) fn type_name(
 }
 
 #[gpui::test]
+fn five_digit_counts_wrap_below_the_name_in_a_narrow_sidebar(cx: &mut TestAppContext) {
+    let (_db_dir, path) = small_store();
+    let (shell, cx) = open_shell(None, cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        let db = s.route.workspace_mut().get_mut(id).unwrap();
+        let mut catalog = db.catalog().catalog().unwrap().clone();
+        catalog.labels[0].name = "Message".into();
+        catalog.labels[0].count = Count::Known(75_952);
+        db.set_catalog(CatalogState::Loaded(Box::new(catalog)));
+        s.set_panel_width(crate::shell::Side::Left, 280., cx);
+    });
+    for width in [968., 1280.] {
+        cx.simulate_resize(size(px(width), px(584.)));
+        cx.run_until_parked();
+        let name = bounds("list-row-name-Message", cx).unwrap();
+        let count = bounds("list-row-count-Message", cx).unwrap();
+        let sidebar = bounds("sidebar", cx).unwrap();
+        assert!(name.size.width >= px(80.), "{name:?}");
+        assert!(count.right() <= sidebar.right(), "{count:?} in {sidebar:?}");
+        if width == 968. {
+            assert!(name.bottom() <= count.top(), "{name:?} then {count:?}");
+            assert_eq!(name.left(), count.left());
+        } else {
+            assert!(name.right() <= count.left(), "{name:?} beside {count:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn labels_and_types_are_listed_with_the_overviews_counts(cx: &mut TestAppContext) {
     let (_db_dir, path) = small_store();
     let (shell, cx) = open_shell(None, cx);

@@ -24,6 +24,7 @@ use crate::typography::{BODY, MONO};
 
 use super::button::{HOVER_MIX, PRESSED_MIX};
 use super::interaction::{Interaction, Interactive, Look};
+use super::tooltip::Tooltip;
 
 /// `count` with its thousands separated by commas, as `12,408`.
 pub fn format_count(count: u64) -> String {
@@ -80,6 +81,7 @@ pub struct ListRow {
     label: SharedString,
     lead: Lead,
     count: Option<u64>,
+    wrap_count: bool,
     selected: bool,
     disabled: bool,
     preview: Option<Interaction>,
@@ -93,6 +95,7 @@ impl ListRow {
             label: label.into(),
             lead: Lead::None,
             count: None,
+            wrap_count: false,
             selected: false,
             disabled: false,
             preview: None,
@@ -115,6 +118,13 @@ impl ListRow {
     /// The count at the end of the row.
     pub fn count(mut self, count: u64) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    /// For a resizable sidebar, let the count drop below the name before
+    /// the name is cut to a few letters. Hover gives the complete label.
+    pub fn wrap_count(mut self) -> Self {
+        self.wrap_count = true;
         self
     }
 
@@ -147,13 +157,22 @@ impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let selected = self.selected;
+        let label = self.label.clone();
         let element = BODY
             .apply(div().id(self.id))
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(26.))
-            .px(px(12.))
+            .map(|row| {
+                if self.wrap_count {
+                    row.min_h(px(26.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .tooltip(Tooltip::text(self.label.clone(), None))
+                } else {
+                    row.h(px(26.)).px(px(12.))
+                }
+            })
             .rounded(px(4.))
             .border_1()
             .map(|this| match self.lead {
@@ -170,21 +189,30 @@ impl RenderOnce for ListRow {
             })
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(self.label),
-            )
-            .when_some(self.count, |this, count| {
-                this.child(
-                    MONO.apply(div())
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .child(format_count(count)),
-                )
-            });
+                    .items_center()
+                    .gap_x(px(8.))
+                    .when(self.wrap_count, |text| text.flex_wrap())
+                    .child(
+                        div()
+                            .debug_selector(|| format!("list-row-name-{label}"))
+                            .flex_1()
+                            .min_w(px(if self.wrap_count { 80. } else { 0. }))
+                            .truncate()
+                            .child(self.label),
+                    )
+                    .when_some(self.count, |this, count| {
+                        this.child(
+                            MONO.apply(div())
+                                .debug_selector(|| format!("list-row-count-{label}"))
+                                .flex_none()
+                                .text_color(theme.muted)
+                                .child(format_count(count)),
+                        )
+                    }),
+            );
         let looks = |state| row_look(selected, state, &theme);
         if self.on_click.is_none() && self.preview.is_none() && !self.disabled {
             return looks(Interaction::Rest).paint(element, &theme);
