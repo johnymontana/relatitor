@@ -46,7 +46,7 @@ The features below describe this checkout. See the [release guide](docs/release.
 - **Operate.** Serve the database over Bolt, HTTP and MCP on 127.0.0.1 with the installed `relate` CLI. Back up and convert to a new path, directory or `.rl` file, in Parquet, JSON or Markdown. Inspect the engine settings and adjust local session limits.
 
   ![The Serve panel serving the database read-only over HTTP and MCP on 127.0.0.1, with the command, a masked credential, the status and the log](docs/screenshots/operate-serve.png)
-- **Settings and diagnostics.** About shows the app, engine and NVL versions and the commit a build came from. Notices and panics are kept in a log file in the settings folder.
+- **Settings and diagnostics.** About shows the app, engine and NVL versions and the commit a build came from. The log in the settings folder records notices and the thread name and source location of a panic.
 
   ![Settings in the light theme: theme, history, About with the app, engine and NVL versions and the build, credits and the log file](docs/screenshots/settings-about.png)
 

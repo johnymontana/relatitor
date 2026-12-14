@@ -132,7 +132,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - Durable preferences, layout, query and ontology history, and the library are in `settings.rl` (ADR-0051). Settings includes appearance, history, remote images, the AI provider, default limits, About and keyboard shortcuts from the action registry (#36).
 - About, in Settings and the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
-- The notices the app prints to standard error, and any panic, are also kept in `relatitor.log` in the settings folder of the run, rotated to `relatitor.log.1` past 1 MiB at start (#462).
+- The log records notices, plus a panic’s thread name and source location (#471). At startup the app rotates `relatitor.log` in the settings folder to `relatitor.log.1` past 1 MiB (#462).
 - The gallery (`--gallery`) shows every colour token and component, the typed values, the vector pictures (#32), the editor, the map and the date picker.
 - A debug build can open stores, run statements and put the window into other states from `RELATITOR_SHELL_START` (see the table below and `docs/start-words.md`). The Query tab shows a sample graph only when that variable asks for it.
 
@@ -211,7 +211,7 @@ crates/
     src/gallery.rs, gallery/   the theme and component gallery (--gallery) and its sections
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
-    src/log_file.rs       the log file in the settings folder: notices and panics
+    src/log_file.rs       the log file in the settings folder: notices and panic locations
     src/services.rs       the secret store and the relate CLI check, as globals of the main window (RELATITOR_SECRETS)
     examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
