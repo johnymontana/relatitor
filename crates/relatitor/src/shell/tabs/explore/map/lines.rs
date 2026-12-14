@@ -30,9 +30,9 @@ use gpui::{AnyElement, AppContext as _, Context, Entity, Subscription, div, prel
 use relatitor_core::catalog::{SchemaPattern, load_schema_patterns};
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::lines::{
-    ARC_SEGMENTS, CandidatePath, LINE_PAIR_LIMIT, LinePairs, MAX_STEPS, PATHS_SHOWN, Pair,
-    arc_points, candidate_paths, line_width, lines_statement, load_pairs, load_paths, pairs_words,
-    paths_statement, paths_words, point_labels,
+    CandidatePath, LINE_PAIR_LIMIT, LinePairs, MAX_STEPS, PATHS_SHOWN, Pair, candidate_paths,
+    line_width, lines_statement, load_pairs, load_paths, pairs_words, paths_statement, paths_words,
+    point_labels,
 };
 use relatitor_core::explore::map::point_properties;
 use relatitor_core::inspect::parse_element_id;
@@ -47,7 +47,6 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::typography::SMALL;
 use crate::ui::list_row::ListRow;
-use crate::ui::map::DotRef;
 use crate::ui::map::overlay::{ArcLine, OverlayColour, OverlayLayer, OverlayShape};
 use crate::ui::pill::Pill;
 use crate::ui::popover::{Popover, popover_panel};
@@ -423,16 +422,6 @@ pub(super) fn layers(lines: &LinesLens) -> (Vec<OverlayLayer>, Vec<OverlayLayer>
     )
 }
 
-/// The pointer moved onto a line, or off it. Returns whether that changed.
-pub(super) fn hover(lens: &mut MapLens, over: Option<&DotRef>) -> bool {
-    let line = over
-        .filter(|(layer, _)| layer.as_ref() == LINES_LAYER)
-        .map(|(_, at)| *at);
-    let changed = lens.lines.hovered != line;
-    lens.lines.hovered = line;
-    changed
-}
-
 /// The caption of the place `id` among the places drawn, or its id.
 fn caption(lens: &MapLens, id: &str) -> String {
     lens.places()
@@ -450,22 +439,22 @@ fn pair_words(lens: &MapLens, pair: &Pair) -> String {
     )
 }
 
-/// The tooltip of the line under the pointer: both places and the count, at
-/// the middle of its curve.
+/// Both places and the count beside the copy of the line the pointer hit.
 pub(super) fn tooltip(lens: &MapLens, theme: &Theme, cx: &gpui::App) -> Option<AnyElement> {
     let pair = lens.lines.pairs().get(lens.lines.hovered?)?;
     let map = lens.view.read(cx);
-    map.bounds()?;
-    let ends = map.viewport().path_to_screen(&[pair.from, pair.to]);
-    let (from, to) = (ends.first()?, ends.get(1)?);
-    let curve = arc_points((from.x, from.y), (to.x, to.y), ARC_SEGMENTS);
-    let (x, y) = curve[curve.len() / 2];
+    let anchor = map.hover_anchor()?;
+    let width = map.viewport().width();
     Some(
         div()
             .debug_selector(|| "explore-map-line-tooltip".into())
             .absolute()
-            .left(px((x + 10.) as f32))
-            .top(px((y - 12.) as f32))
+            .when_else(
+                anchor.x < width / 2.,
+                |tip| tip.left(px((anchor.x + 10.) as f32)),
+                |tip| tip.right(px((width - anchor.x + 10.) as f32)),
+            )
+            .top(px((anchor.y - 12.) as f32))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(5.))

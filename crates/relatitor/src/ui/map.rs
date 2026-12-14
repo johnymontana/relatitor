@@ -163,8 +163,8 @@ pub struct MapView {
     drag: Option<Point<Pixels>>,
     /// Where the left button went down on the map, until it comes up.
     press: Option<Point<Pixels>>,
-    /// The dot under the pointer.
-    hovered: Option<DotRef>,
+    /// The dot or line and its tooltip anchor on the copy under the pointer.
+    hovered: Option<(DotRef, ScreenPoint)>,
     /// Where the map was last painted, in window coordinates.
     bounds: Option<Bounds<Pixels>>,
     /// What a press-drag does.
@@ -474,15 +474,22 @@ impl MapView {
         }
     }
 
-    /// The dot under the pointer.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The dot or line under the pointer.
     pub fn hovered(&self) -> Option<&DotRef> {
-        self.hovered.as_ref()
+        self.hovered.as_ref().map(|(target, _)| target)
     }
 
-    /// The dot at `position`, in window coordinates: the one painted on top,
-    /// on any copy of the world. `None` outside the map or over no dot.
+    /// The tooltip anchor in view pixels, on the copy the pointer hit.
+    pub fn hover_anchor(&self) -> Option<ScreenPoint> {
+        self.hovered.as_ref().map(|(_, at)| *at)
+    }
+
+    /// The dot or line at `position` in window coordinates, on any copy.
     pub fn dot_at(&self, position: Point<Pixels>) -> Option<DotRef> {
+        self.hit_at(position).map(|(target, _)| target)
+    }
+
+    fn hit_at(&self, position: Point<Pixels>) -> Option<(DotRef, ScreenPoint)> {
         let bounds = self.bounds?;
         if !bounds.contains(&position) {
             return None;
@@ -491,28 +498,40 @@ impl MapView {
         let on_screen = dots_on_screen(&self.overlays, &self.viewport);
         let points: Vec<(f64, f64, f32)> = on_screen.iter().map(|(_, _, p)| *p).collect();
         if let Some(found) = hit(&points, (at.x, at.y)) {
-            let (layer, dot, _) = on_screen[found];
-            return Some((self.overlays[layer].id.clone(), dot));
+            let (layer, dot, (x, y, _)) = on_screen[found];
+            return Some((
+                (self.overlays[layer].id.clone(), dot),
+                ScreenPoint::new(x, y),
+            ));
         }
         // Under the dots, a line between places (issue #51).
         let arcs = arcs_on_screen(&self.overlays, &self.viewport);
         let curves: Vec<(Vec<(f64, f64)>, f32)> =
             arcs.iter().map(|(_, _, p, w)| (p.clone(), *w)).collect();
         let found = line_hit(&curves, (at.x, at.y))?;
-        let (layer, arc, _, _) = &arcs[found];
-        Some((self.overlays[*layer].id.clone(), *arc))
+        let (layer, arc, points, _) = &arcs[found];
+        let (x, y) = points[points.len() / 2];
+        // A clipped curve may have its midpoint outside the viewport.
+        let anchor = if (0. ..=self.viewport.width()).contains(&x)
+            && (0. ..=self.viewport.height()).contains(&y)
+        {
+            ScreenPoint::new(x, y)
+        } else {
+            at
+        };
+        Some(((self.overlays[*layer].id.clone(), *arc), anchor))
     }
 
     /// The pointer moved: unless the map is being dragged, tells the owner
-    /// when it moved onto another dot or off every dot.
+    /// when the dot, line or visible copy under it changes.
     fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if (self.drag.is_some() || self.drawing.is_some()) && event.dragging() {
             return;
         }
-        let over = self.dot_at(event.position);
+        let over = self.hit_at(event.position);
         if over != self.hovered {
-            self.hovered = over.clone();
-            cx.emit(MapEvent::Hover(over));
+            self.hovered = over;
+            cx.emit(MapEvent::Hover(self.hovered().cloned()));
             cx.notify();
         }
     }
