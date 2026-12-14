@@ -645,6 +645,11 @@ pub(super) fn category_coverage(texts: &[String]) -> f64 {
         return 0.;
     }
     counts.sort_unstable_by(|a, b| b.cmp(a));
+    // A nearly constant value can cover the whole sample while hiding
+    // almost all variation. Keep it in the picker but prefer another field.
+    if counts[0] * 10 > texts.len() * 9 {
+        return 0.;
+    }
     let covered: usize = counts
         .iter()
         .take(crate::graph::style::MAX_COLOUR_GROUPS)

@@ -394,3 +394,15 @@ fn vector_colour_prefers_compact_categories_and_falls_back_to_label() {
         ["abstract", "id", "source", "section"]
     );
 }
+
+#[test]
+fn a_nearly_constant_colour_does_not_outrank_balanced_sections() {
+    let mut source = vec![String::from("NYT"); 200];
+    source[0] = "Other".into();
+    source[1] = "Other".into();
+    let section: Vec<_> = (0..200).map(|i| format!("Section {}", i % 8)).collect();
+    assert_eq!(category_coverage(&source), 0.);
+    assert!(category_coverage(&section) > category_coverage(&source));
+    source[..20].fill("Other".into());
+    assert_eq!(category_coverage(&source), 1.);
+}
