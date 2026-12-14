@@ -180,6 +180,50 @@ fn sharing_words_name_only_enabled_options() {
 }
 
 #[gpui::test]
+fn revoking_sharing_also_reaches_an_open_alias_of_the_same_store(cx: &mut TestAppContext) {
+    let Some((_temp, path)) = basic_copy() else {
+        return;
+    };
+    let via = path.parent().unwrap().join("via");
+    std::fs::create_dir(&via).unwrap();
+    let alias = via.join("..").join("basic.rl");
+    let (shell, cx) = open(cx, ThemeChoice::Dark);
+    let first = open_query(&shell, &path, cx);
+    let second = open_query(&shell, &alias, cx);
+    assert_ne!(first, second);
+    shell.update(cx, |s, cx| {
+        let both = AiDataSwitches {
+            sample_values: true,
+            result_rows: true,
+        };
+        for id in [first, second] {
+            s.change_preferences(id, |p| p.ai_data = both, cx);
+            assert_eq!(sharing(s, id), Some(both));
+        }
+        s.change_preferences(second, |p| p.ai_data.sample_values = false, cx);
+        assert_eq!(
+            sharing(s, first),
+            Some(AiDataSwitches {
+                sample_values: false,
+                result_rows: true
+            })
+        );
+        s.change_preferences(first, |p| p.ai_data.result_rows = false, cx);
+        assert_eq!(sharing(s, second), Some(AiDataSwitches::default()));
+        // A later opt-in must not grant permission in another open tab.
+        s.change_preferences(second, |p| p.ai_data = both, cx);
+        assert_eq!(sharing(s, first), Some(AiDataSwitches::default()));
+        s.route
+            .workspace_mut()
+            .get_mut(first)
+            .unwrap()
+            .set_preferences(PreferencesState::Loading);
+        s.change_preferences(second, |p| p.ai_data.result_rows = false, cx);
+        assert_eq!(sharing(s, first), Some(AiDataSwitches::default()));
+    });
+}
+
+#[gpui::test]
 fn changing_the_provider_cancels_before_a_model_request(cx: &mut TestAppContext) {
     let Some((_temp, path)) = basic_copy() else {
         return;

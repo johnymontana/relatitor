@@ -1660,6 +1660,34 @@ fn lenses_and_label_colours_survive_a_saved_query_from_another_handle() {
 }
 
 #[test]
+fn a_queued_row_edit_cannot_restore_revoked_sample_sharing() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = StoreIdentity::new(dir.path().join("database.rl"), None);
+    let store = SettingsStore::at(dir.path());
+    let mut original = DatabasePreferences::default();
+    original.ai_data.sample_values = true;
+    store.save_database(&id, &original);
+    store.flush().unwrap();
+    let stale = store.load_database(&id).unwrap();
+    let mut revoked = stale.clone();
+    revoked.ai_data.sample_values = false;
+    store.save_database_edit(&id, &stale, &revoked);
+    let mut rows = stale.clone();
+    rows.ai_data.result_rows = true;
+    store.save_database_edit(&id, &stale, &rows);
+    let mut expected = revoked;
+    expected.ai_data.result_rows = true;
+    assert_eq!(store.load_database(&id).unwrap().ai_data, expected.ai_data);
+    store.flush().unwrap();
+    drop(store);
+    let reopened = SettingsStore::at(dir.path());
+    assert_eq!(
+        reopened.load_database(&id).unwrap().ai_data,
+        expected.ai_data
+    );
+}
+
+#[test]
 fn a_handle_merges_against_the_preferences_it_last_saved() {
     // `b` saves twice; `a` loads between the two saves, so its copy has the
     // first saved query only, and its lens save keeps both.

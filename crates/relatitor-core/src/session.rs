@@ -74,6 +74,10 @@ pub struct Session {
     /// Only an interactive editor has a reader to return to.
     #[cfg(not(target_arch = "wasm32"))]
     reader_kind: Option<SessionKind>,
+    /// An open handle keeps the original file id from being recycled while
+    /// switching a local reader to edit mode, including across symlinks.
+    #[cfg(not(target_arch = "wasm32"))]
+    reader_file: Option<Arc<same_file::Handle>>,
     ontology_preview: bool,
     jobs: Option<Sender<Job>>,
     state: Arc<Mutex<WorkerState>>,
@@ -207,6 +211,20 @@ impl Session {
     }
 
     fn start(engine: &dyn Engine, store: Store, config: OpenConfig) -> Result<Self, SessionError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let reader_file = store
+            .location
+            .as_path()
+            .filter(|_| {
+                config.kind.is_read_only()
+                    && !store.unbootstrapped_vault()
+                    && matches!(
+                        store.form,
+                        StoreForm::Directory | StoreForm::Bundle | StoreForm::MarkdownVault
+                    )
+            })
+            .and_then(|path| same_file::Handle::from_path(path).ok())
+            .map(Arc::new);
         let opened = engine.open(&store, config)?;
         let info = Arc::new(Mutex::new(SessionInfo::of(opened.as_ref())));
         #[cfg(not(target_arch = "wasm32"))]
@@ -226,6 +244,8 @@ impl Session {
             kind: config.kind,
             #[cfg(not(target_arch = "wasm32"))]
             reader_kind: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            reader_file,
             ontology_preview: config.ontology_preview,
             #[cfg(not(target_arch = "wasm32"))]
             jobs: Some(jobs),

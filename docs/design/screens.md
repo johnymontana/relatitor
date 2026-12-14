@@ -132,6 +132,7 @@ The Neo4j Browser job. ADR-0031.
 Editing is a mode. ADR-0036, ADR-0009, ADR-0011.
 
 - Entering edit mode takes the writer lease and changes the mode pill to `Editing`.
+  If a file or directory has been replaced since the snapshot opened, close and reopen the database to check its new contents before editing. The same check applies when a symlink points to a different store.
   Built (#66). Edit in the database header or “Enter or leave edit mode” in the command palette takes the lease for this database. The warning pill stays visible across tabs. Leave edit mode returns to the previous read mode. If another writer has the lease, the status bar explains and the database stays read-only. Stop read-write Serve before editing. After 15 minutes without input in this database, a row under the header offers Release and Keep editing. Release, Leave and Close ask for staged changes to be committed or discarded first. Each lease now owns a stage in core (#67).
 - Drag from a node to draw a relationship. Double-click a node to edit its properties in place. Create and delete on the canvas.
   Built (#70). In the Query graph double-click empty space or choose Create node… from its menu. Enter comma-separated labels and a JSON object of properties. Choose Draw edge and drag from the rim of a node to another node or to blank space to create the endpoint. Pan pauses for the drag. Choose an existing relationship type or type a new one. Double-click a node to set a property by name and JSON value. Vector properties stay read-only. Delete or Stage deletion proposes deleting the selection. Include incident relationships when deleting a node. Rust validates proposals before showing Pending captions or struck-through deletions. Discard restores the result and removes temporary selections.
@@ -154,6 +155,7 @@ ADR-0032, ADR-0033, ADR-0034.
 - A statement that writes stops with an approval prompt that shows the statement.
   Built (#72). Review in edit mode takes the lease and resolves targets on that database. The panel shows how many changes will run and the exact statements. Commit is a separate decision. Supported drafts create a node or a directed relationship between matched nodes, or set or remove one field or label, or delete one matched variable. Names must be static and values must be parameters. A draft that cannot be translated to these changes stays unexecuted with an explanation.
 - A line stating what is sent: schema and ontology only by default, with per-database switches for sample values and result rows.
+  Turning a switch off also revokes it in tabs with the same database settings key, including a different path to the same store. Turning it on leaves other open tabs at their existing permissions. The two switches are saved independently.
 - Follow-up questions keep the conversation. "New question" starts clean.
 - The same panel is available globally from the rail. It opens on the right, in the inspector's place, from any screen. The Ask tab stays the full-size view (ADR-0032).
 
