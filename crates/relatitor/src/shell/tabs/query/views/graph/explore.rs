@@ -13,8 +13,8 @@
 //! [`VIEW_NODE_LIMIT`] nodes, the view asks first.
 //!
 //! The tip over the graph is a GPUI element drawn in a deferred layer over
-//! the page on macOS (ADR-0011), where the page says the pointer is. Off
-//! macOS there is no page, so there is no tip.
+//! the page on macOS (ADR-0011). On a child surface, the page draws the
+//! same text from Rust at the reported pointer position (#69).
 //!
 //! Every control acts on the Query graph only, and reaches the surface only
 //! while it holds the Query graph (ADR-0047).
@@ -506,7 +506,7 @@ impl Shell {
         at: Option<Point>,
         cx: &mut Context<Self>,
     ) {
-        if tab != DatabaseTab::Query {
+        if tab != DatabaseTab::Query || self.graph_menu_open() {
             return;
         }
         let Some(view) = self.query.get_mut(id).map(|t| &mut t.views.graph) else {
@@ -518,6 +518,14 @@ impl Shell {
             .map(|(target, at)| HoverTip { target, at });
         if view.hover != tip {
             view.hover = tip;
+            if !cfg!(target_os = "macos") {
+                let text = view.hover.as_ref().and_then(|tip| {
+                    let graph = self.route.workspace().get(id)?.graph(tab)?;
+                    let (title, detail) = hover_tip(graph, &view.captions, &tip.target)?;
+                    Some((tip.at, format!("{title}\n{detail}")))
+                });
+                self.graph_tip(id, text, cx);
+            }
             cx.notify();
         }
     }
@@ -646,6 +654,9 @@ pub(super) fn hover_layer(
     id: DatabaseId,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
+    if !cfg!(target_os = "macos") || shell.graph_menu_open() {
+        return None;
+    }
     let view = &shell.query.get(id)?.views.graph;
     let tip = view.hover.as_ref()?;
     let surface = query_surface(shell, id)?;

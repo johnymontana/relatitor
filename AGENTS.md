@@ -55,6 +55,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Params panel takes String, Integer, Float, Boolean, Date, Datetime, Time, Duration, Null and JSON values (#23, #193). A Datetime with neither a zone nor an offset is local (#346, decided). With a zone name alone it uses the first occurrence of a repeated time and moves a skipped time forward by the gap, showing the adjusted value (#352, decided). Time takes a time of day, zoned with an offset or local without, in one kind (#351, decided).
 - The namespace pill lists the store's namespaces and holds a read-only viewer of the engine settings (#35). The `SHOW` actions load their statement and run it.
 - Results show in the Graph, Table, Plan and Raw views (#24, #25, #27, #28). A zoned date-time shows on the device's clock, with the stored value on hover (#278).
+- Right-click a node or relationship to inspect it, or in Query to expand a node, remove from view or edit a selected group in edit mode. The canvas menu fits or resets the view. One Rust description drives GPUI on macOS and the child page on Windows and Linux (#69).
 - The Graph view has a legend and tools: zoom, fit, pan or select, search by caption, Expand, Remove from view, Force or Hierarchy, Re-run layout and Reset view (#24, #33). Hidden labels stay hidden across results (#281).
 - Label colours come from eight slots saved per database, and the Style panel sets captions, sizes, widths and colour by a property (#30, ADR-0017).
 - The Table view sorts, resizes columns, copies, and exports CSV and JSON (#25).

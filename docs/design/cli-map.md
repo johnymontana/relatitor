@@ -151,6 +151,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 |---|---|---|
 | `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result and schema graph) | none |
 | `graph.zoom_out` | Zoom the graph out one step (Query result and schema graph) | none |
+| `graph.inspect` | Show the selected graph element in the Inspector (#69). | none |
 | `graph.fit` | Fit the whole graph into view (Query result and schema graph) | none |
 | `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result and schema graph) | none |
 | `graph.style` | Open the graph style panel: per label its colour slot, caption, size and colour by a property; per relationship type its caption and width. Saved in the app's settings store, not in Relate (Query result) | none |

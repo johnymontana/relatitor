@@ -16,6 +16,7 @@ import {
   HoverInteraction, BoxSelectInteraction, DrawInteraction,
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
+import { graphPopups } from './popup.js'
 import { installDropGuard } from './drop_guard.js'
 import { advanceFit, armFit, fitLayout, focusView, viewportOnArrival } from './fit_plan.js'
 
@@ -106,6 +107,7 @@ let fit = armFit({ nodes: 0 })
 let fitTimer = null // the fallback fit after a layout switch or Re-run layout
 let viewportTimer = null // the viewport report waiting for the zoom or pan to rest
 const container = document.getElementById('viz')
+const popups = graphPopups(container, () => theme, toHost)
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
   layout: 'forceDirected',
@@ -273,7 +275,7 @@ const setMode = (mode) => {
   modeHandlers = []
   if (mode === 'pan') {
     const pan = new PanInteraction(nvl)
-    pan.updateCallback('onPan', () => reportViewport())
+    pan.updateCallback('onPan', () => { popups.dismiss(); reportViewport() })
     modeHandlers.push(pan, dragHandler())
   } else if (mode === 'select') {
     const box = new BoxSelectInteraction(nvl, { selectOnRelease: true })
@@ -671,6 +673,7 @@ const handlers = {
   },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
   setTheme: (m) => setTheme(m.theme),
+  setPopup: (m) => { popups.show(m.popup); return {} },
   selftestClick: (m) => selftestClick(m.node),
   selftestDrag: () => selftestDrag(),
   selftestReload: () => { setTimeout(() => location.reload(), 50); return {} },
@@ -726,6 +729,7 @@ function receive(m) {
     return
   }
   try {
+    if (['setGraph', 'setLayout', 'setMode', 'fit', 'zoom', 'zoomBy', 'setViewport', 'focus', 'relayout', 'setTheme'].includes(m.cmd)) popups.dismiss()
     const result = handlers[m.cmd](m)
     if (result instanceof Promise) result.then((r) => settle(m, r), (e) => fail(m, e))
     else settle(m, result)
