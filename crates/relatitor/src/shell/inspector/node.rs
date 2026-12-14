@@ -533,7 +533,7 @@ fn relationships(
                 }
             }
             RelRow::More(g) => {
-                let loading = state.loading_group == Some(g);
+                let loading = state.loading_group() == Some(g);
                 RowData::More {
                     g,
                     text: more_text(&groups[g], loading),
@@ -551,7 +551,7 @@ fn relationships(
             },
             RelRow::Stale(g) => RowData::Stale {
                 g,
-                text: stale_text(state.loading_group == Some(g), failed == Some(g)).to_owned(),
+                text: stale_text(state.loading_group() == Some(g), failed == Some(g)).to_owned(),
             },
         })
         .collect();

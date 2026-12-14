@@ -19,6 +19,12 @@
 //! that do not fit stay out of date until a later round or the group is
 //! reopened (issue #369).
 
+mod refresh;
+
+use refresh::RefreshRound;
+pub(super) use refresh::reload_count;
+#[cfg(test)]
+pub(super) use refresh::{LIVE_RELOAD_ROWS, groups_to_check};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -55,10 +61,6 @@ pub const VISIBLE_ROWS: usize = 12;
 /// How often the inspector reads the element it shows again while the
 /// database showing follows its writer live (issue #248).
 pub const LIVE_REFRESH: Duration = Duration::from_secs(2);
-
-/// Up to ten pages across all groups per live round, in addition to the
-/// first pages read with the node. Explicit reads do not spend this limit.
-pub(super) const LIVE_RELOAD_ROWS: usize = 10 * inspect::NEIGHBOUR_PAGE;
 
 /// The inspector of every open database, by id.
 #[derive(Default)]
@@ -198,21 +200,38 @@ pub fn relationship_rows(groups: &[GroupView], failed: Option<usize>) -> Vec<Rel
     rows
 }
 
-/// The groups a live round reads again quietly, in order (issue #309): those
-/// with rows the node's read again does not cover, because they read more
-/// than one page or are not among the `first_pages` groups read with the
-/// node, and that are not out of date (those are read again anyway).
-pub fn groups_to_check(groups: &[GroupView], first_pages: usize) -> Vec<usize> {
-    groups
-        .iter()
-        .enumerate()
-        .filter(|(g, view)| {
-            !view.loaded.is_empty()
-                && !view.stale
-                && (view.loaded.len() > inspect::NEIGHBOUR_PAGE || *g >= first_pages)
-        })
-        .map(|(g, _)| g)
-        .collect()
+/// The neighbour runner has exactly one owner until it completes. A quiet
+/// check can yield to a single manual request while cancellation is pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NeighbourRead {
+    Append {
+        g: usize,
+        skip: usize,
+    },
+    Reload {
+        g: usize,
+        count: usize,
+    },
+    Check {
+        g: usize,
+        count: usize,
+        pending: Option<usize>,
+    },
+}
+
+impl NeighbourRead {
+    fn group(self) -> usize {
+        match self {
+            Self::Append { g, .. } | Self::Reload { g, .. } | Self::Check { g, .. } => g,
+        }
+    }
+
+    fn loading(self) -> Option<usize> {
+        match self {
+            Self::Check { pending, .. } => pending,
+            read => Some(read.group()),
+        }
+    }
 }
 
 /// How a read of a page of neighbours ended.
@@ -243,26 +262,8 @@ pub struct InspectorState {
     pub(super) showing: Option<Selected>,
     pub(super) details: Details,
     pub(super) groups: Vec<GroupView>,
-    /// The group whose next page is being read, or whose rows are being
-    /// read again when `reloading`.
-    pub(super) loading_group: Option<usize>,
-    /// The read of `loading_group` reads its rows again, not its next page
-    /// (issue #271).
-    pub(super) reloading: bool,
-    /// The out-of-date groups read again since the node was last read again:
-    /// each is tried once a round, so a failure does not loop (issue #271).
-    reload_tried: HashSet<usize>,
-    /// Rows still available for automatic reads this round (issue #369).
-    pub(super) reload_left: usize,
-    /// The groups to read again quietly this live round, in order
-    /// ([`groups_to_check`], issue #309).
-    check_queue: Vec<usize>,
-    /// The group being read again quietly: it sets neither `loading_group`
-    /// nor `stale`, so nothing in the panel changes while it reads.
-    checking: Option<usize>,
-    /// Show more was pressed for this group while a check read: the check
-    /// was stopped, and the page is read when it ends.
-    page_after_check: Option<usize>,
+    neighbour: Option<NeighbourRead>,
+    round: RefreshRound,
     /// A failed check has been logged; cleared when one succeeds.
     check_warned: bool,
     /// The group whose last page could not be read, and why (issue #248).
@@ -324,7 +325,16 @@ impl InspectorState {
     /// Whether a quiet check is reading (issue #309).
     #[cfg(test)]
     pub(super) fn is_checking(&self) -> bool {
-        self.checking.is_some()
+        matches!(self.neighbour, Some(NeighbourRead::Check { .. }))
+    }
+
+    pub(super) fn loading_group(&self) -> Option<usize> {
+        self.neighbour.and_then(NeighbourRead::loading)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reload_left(&self) -> usize {
+        self.round.remaining()
     }
 
     fn set_rows(&mut self) {
@@ -333,57 +343,36 @@ impl InspectorState {
             .set_count(relationship_rows(&self.groups, failed).len());
     }
 
-    /// Records how the page read for `loading_group` ended: a page is added
-    /// to its group, a failure is kept to show under Show more, and the rows
-    /// already read stay either way. A read again replaces the group's rows
-    /// and it is no longer out of date; when it fails, the group stays out of
-    /// date with its rows (issue #271).
-    fn page_ended(&mut self, run: &RunState, page: Option<Vec<Neighbour>>) {
-        let g = self.loading_group.take();
-        let reloading = std::mem::take(&mut self.reloading);
-        match (page_outcome(run, page), g) {
-            (PageOutcome::Loaded(page), Some(g)) => {
-                if let Some(group) = self.groups.get_mut(g) {
-                    if reloading {
-                        group.loaded = page;
-                        let count = usize::try_from(group.group.count).unwrap_or(usize::MAX);
-                        group.loaded.truncate(count);
-                        group.stale = false;
-                    } else {
-                        group.loaded.extend(page);
-                    }
+    /// The operation that started the read determines how its result is
+    /// applied. An invalidated runner can still deliver its final event.
+    fn neighbour_ended(&mut self, run: &RunState, page: Option<Vec<Neighbour>>) -> Option<usize> {
+        let read = self.neighbour.take()?;
+        if let NeighbourRead::Check { g, pending, .. } = read {
+            self.check_ended(g, run, page);
+            return pending;
+        }
+        let g = read.group();
+        match page_outcome(run, page) {
+            PageOutcome::Loaded(mut page) => {
+                let group = &mut self.groups[g];
+                if matches!(read, NeighbourRead::Reload { .. }) {
+                    page.truncate(usize::try_from(group.group.count).unwrap_or(usize::MAX));
+                    group.loaded = page;
+                    group.stale = false;
+                } else {
+                    group.loaded.extend(page);
                 }
-                if !reloading || self.page_error.as_ref().is_some_and(|(f, _)| *f == g) {
+                if matches!(read, NeighbourRead::Append { .. })
+                    || self.page_error.as_ref().is_some_and(|(f, _)| *f == g)
+                {
                     self.page_error = None;
                 }
             }
-            (PageOutcome::Failed(why), Some(g)) => self.page_error = Some((g, why)),
-            _ => {}
+            PageOutcome::Failed(why) => self.page_error = Some((g, why)),
+            PageOutcome::Stopped => {}
         }
         self.set_rows();
-    }
-
-    /// Reserve the whole read before sending it. A partial read would
-    /// discard the rest of the loaded pages. Skipped groups keep their rows
-    /// and cannot bypass the limit via the out-of-date queue (issue #369).
-    fn reserve_reload(&mut self, g: usize) -> Option<usize> {
-        let view = &self.groups[g];
-        let count = reload_count(view.loaded.len(), view.group.count);
-        if let Some(left) = self.reload_left.checked_sub(count) {
-            self.reload_left = left;
-            Some(count)
-        } else {
-            self.unverified(g);
-            None
-        }
-    }
-
-    fn unverified(&mut self, g: usize) {
-        self.reload_tried.insert(g);
-        if !self.groups[g].stale {
-            self.groups[g].stale = true;
-            self.set_rows();
-        }
+        None
     }
 
     /// Records how the quiet check of group `g` ended (issue #309): its rows
@@ -405,36 +394,14 @@ impl InspectorState {
                 }
             }
             PageOutcome::Failed(_) => {
-                self.unverified(g);
+                self.groups[g].stale = true;
+                self.set_rows();
                 if !self.check_warned {
                     crate::log_file::notice("inspector: reading a group's rows again failed");
                     self.check_warned = true;
                 }
             }
             PageOutcome::Stopped => {}
-        }
-    }
-
-    /// Queues this round's quiet checks (issue #309): every group
-    /// [`groups_to_check`] picks that is not being read.
-    fn queue_checks(&mut self) {
-        let Details::Node(details) = &self.details else {
-            self.check_queue.clear();
-            return;
-        };
-        let busy = [self.loading_group, self.checking];
-        self.check_queue = groups_to_check(&self.groups, details.first_pages.len())
-            .into_iter()
-            .filter(|g| !busy.contains(&Some(*g)))
-            .collect();
-    }
-
-    /// Drops the queued checks and stops the one reading, if any.
-    fn drop_checks(&mut self, cx: &mut Context<Shell>) {
-        self.check_queue.clear();
-        self.page_after_check = None;
-        if self.checking.take().is_some() {
-            self.more.update(cx, |runner, cx| runner.stop(cx));
         }
     }
 }
@@ -603,13 +570,8 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             showing: selected.clone(),
             details,
             groups: Vec::new(),
-            loading_group: None,
-            reloading: false,
-            reload_tried: HashSet::new(),
-            reload_left: 0,
-            check_queue: Vec::new(),
-            checking: None,
-            page_after_check: None,
+            neighbour: None,
+            round: RefreshRound::default(),
             check_warned: false,
             page_error: None,
             rows: VirtualListState::fixed(0, px(ROW_HEIGHT)),
@@ -734,7 +696,7 @@ fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Con
         return;
     }
     if same_groups(&state.groups, &details.groups) {
-        let reading = state.loading_group;
+        let reading = state.neighbour.map(NeighbourRead::group);
         let mut stop = false;
         for (g, view) in state.groups.iter_mut().enumerate() {
             view.group = details.groups[g].clone();
@@ -756,15 +718,12 @@ fn refreshed_node(state: &mut InspectorState, details: NodeDetails, cx: &mut Con
             }
         }
         if stop {
-            state.loading_group = None;
-            state.reloading = false;
+            state.neighbour = None;
             state.more.update(cx, |runner, cx| runner.stop(cx));
         }
     } else {
         // A page or a check being read belongs to the old groups.
-        state.drop_checks(cx);
-        if state.loading_group.take().is_some() {
-            state.reloading = false;
+        if state.neighbour.take().is_some() {
             state.more.update(cx, |runner, cx| runner.stop(cx));
         }
         state.groups = groups_from(&details);
@@ -787,12 +746,13 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     match (result, ended(&run)) {
         (Some(Some(details)), _) if refreshing => {
             state.refresh_warned = false;
+            let first_pages = details.first_pages.len();
             refreshed_node(state, details, cx);
-            // A new round: each out-of-date group is tried again, and the
-            // groups the node's read does not cover are checked (issue #309).
-            state.reload_tried.clear();
-            state.reload_left = LIVE_RELOAD_ROWS;
-            state.queue_checks();
+            state.round = RefreshRound::new(
+                &state.groups,
+                first_pages,
+                state.neighbour.map(NeighbourRead::group),
+            );
             reload = true;
         }
         (Some(Some(details)), _) => {
@@ -843,19 +803,7 @@ fn more_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let (run, page) = state.more.update(cx, |runner, _| {
         (runner.state().clone(), runner.take_result())
     });
-    let mut page_after = None;
-    match state.checking.take() {
-        Some(g) => {
-            state.check_ended(g, &run, page);
-            page_after = state.page_after_check.take();
-            if page_after.is_some() {
-                state.loading_group = None;
-            }
-        }
-        None => state.page_ended(&run, page),
-    }
-    // Show more was pressed while the check read: the page now.
-    if let Some(g) = page_after {
+    if let Some(g) = state.neighbour_ended(&run, page) {
         shell.inspector_show_more(id, g, cx);
     }
     reload_next_stale(shell, id, cx);
@@ -873,107 +821,58 @@ fn reload_next_stale(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(state) = shell.inspector.get_mut(id) else {
         return;
     };
-    // A read that fails at once (the tests' hook) moves on to the next group.
-    while state.loading_group.is_none() && !state.more.read(cx).is_busy() {
-        let Some(g) = state
-            .groups
-            .iter()
-            .enumerate()
-            .position(|(g, view)| view.stale && !state.reload_tried.contains(&g))
-        else {
+    while state.neighbour.is_none() && !state.more.read(cx).is_busy() {
+        let next = state.round.next(&mut state.groups);
+        let Some(read) = next else {
+            // Groups outside the budget now show their stale indicator.
+            state.set_rows();
             break;
         };
-        if let Some(count) = state.reserve_reload(g) {
-            state.reload_tried.insert(g);
-            start_reload(state, session, g, count, cx);
-        }
+        start_read(state, session, read, cx);
     }
-    while state.loading_group.is_none() && !state.more.read(cx).is_busy() {
-        if state.check_queue.is_empty() {
+}
+
+/// Launch a manual or automatic read on the same runner.
+fn start_read(
+    state: &mut InspectorState,
+    session: &Session,
+    read: NeighbourRead,
+    cx: &mut Context<Shell>,
+) {
+    let Details::Node(details) = &state.details else {
+        return;
+    };
+    let node = details.node.id;
+    let g = read.group();
+    let group = state.groups[g].group.clone();
+    if read.loading().is_some() {
+        if state
+            .page_error
+            .as_ref()
+            .is_some_and(|(failed, _)| *failed == g)
+        {
+            state.page_error = None;
+        }
+        #[cfg(test)]
+        if let Some(err) = state.fail_next_page.take() {
+            state.neighbour = Some(read);
+            state.neighbour_ended(&RunState::Failed(err), None);
             return;
         }
-        let g = state.check_queue.remove(0);
-        // A group marked out of date or emptied since it was queued is not
-        // checked.
-        if state
-            .groups
-            .get(g)
-            .is_some_and(|view| !view.stale && !view.loaded.is_empty())
-            && let Some(count) = state.reserve_reload(g)
-        {
-            start_check(state, session, g, count, cx);
-        }
-    }
-}
-
-/// Reads group `g`'s rows again quietly, as many as [`reload_count`] says, in
-/// one read (issue #309). Nothing seen changes while it reads.
-fn start_check(
-    state: &mut InspectorState,
-    session: &Session,
-    g: usize,
-    count: usize,
-    cx: &mut Context<Shell>,
-) {
-    let Details::Node(details) = &state.details else {
-        return;
-    };
-    let node = details.node.id;
-    let group = state.groups[g].group.clone();
-    let options = RunOptions::background();
-    let started = state.more.update(cx, |runner, cx| {
-        runner.start(cx, || {
-            inspect::reload_neighbours(session, node, &group, count, options)
-        })
-    });
-    if started.is_ok() {
-        state.checking = Some(g);
-    }
-}
-
-/// How many rows a group that has read `loaded` reads again when it has
-/// `count`: to the end of the last page it read, so a group that grows shows
-/// the new rows that page has room for, and never more than it has (issue
-/// #271).
-pub fn reload_count(loaded: usize, count: u64) -> usize {
-    let pages = loaded.div_ceil(inspect::NEIGHBOUR_PAGE).max(1);
-    let count = usize::try_from(count).unwrap_or(usize::MAX);
-    (pages * inspect::NEIGHBOUR_PAGE).min(count).max(1)
-}
-
-/// Reads group `g`'s rows again, as many as [`reload_count`] says, in one
-/// read.
-fn start_reload(
-    state: &mut InspectorState,
-    session: &Session,
-    g: usize,
-    count: usize,
-    cx: &mut Context<Shell>,
-) {
-    let Details::Node(details) = &state.details else {
-        return;
-    };
-    let node = details.node.id;
-    let group = state.groups[g].group.clone();
-    if state.page_error.as_ref().is_some_and(|(f, _)| *f == g) {
-        state.page_error = None;
-    }
-    #[cfg(test)]
-    if let Some(err) = state.fail_next_page.take() {
-        state.loading_group = Some(g);
-        state.reloading = true;
-        state.page_ended(&RunState::Failed(err), None);
-        return;
     }
     let options = RunOptions::background();
     let started = state.more.update(cx, |runner, cx| {
-        runner.start(cx, || {
-            inspect::reload_neighbours(session, node, &group, count, options)
+        runner.start(cx, || match read {
+            NeighbourRead::Append { skip, .. } => {
+                inspect::load_neighbours(session, node, &group, skip, options)
+            }
+            NeighbourRead::Reload { count, .. } | NeighbourRead::Check { count, .. } => {
+                inspect::reload_neighbours(session, node, &group, count, options)
+            }
         })
     });
     if started.is_ok() {
-        state.loading_group = Some(g);
-        state.reloading = true;
+        state.neighbour = Some(read);
     }
     state.set_rows();
 }
@@ -988,62 +887,35 @@ impl Shell {
         let Some(state) = self.inspector.get_mut(id) else {
             return;
         };
-        let Details::Node(details) = &state.details else {
-            return;
-        };
         let Some(group) = state.groups.get(g) else {
             return;
         };
-        if state.loading_group.is_some() {
+        if !group.stale && group.remaining() == 0 {
             return;
         }
-        // A quiet check gives way: it is stopped, and this group's page is
-        // read when it ends (issue #309). Loading… shows meanwhile.
-        if state.checking.is_some() && (group.stale || group.remaining() > 0) {
-            state.page_after_check = Some(g);
-            state.loading_group = Some(g);
-            state.more.update(cx, |runner, cx| runner.stop(cx));
-            state.set_rows();
-            cx.notify();
-            return;
+        match &mut state.neighbour {
+            Some(NeighbourRead::Check { pending, .. }) if pending.is_none() => {
+                // Re-evaluate the group when the check ends. The returned
+                // page can change the offset or require a full reload.
+                *pending = Some(g);
+                state.more.update(cx, |runner, cx| runner.stop(cx));
+            }
+            Some(_) => return,
+            None => {
+                let read = if group.stale {
+                    NeighbourRead::Reload {
+                        g,
+                        count: reload_count(group.loaded.len(), group.group.count),
+                    }
+                } else {
+                    NeighbourRead::Append {
+                        g,
+                        skip: group.loaded.len(),
+                    }
+                };
+                start_read(state, session, read, cx);
+            }
         }
-        // Out of date: the next page would count from rows that may have
-        // moved, so its rows are read again first (issue #271).
-        if group.stale {
-            let count = reload_count(group.loaded.len(), group.group.count);
-            start_reload(state, session, g, count, cx);
-            cx.notify();
-            return;
-        }
-        if group.remaining() == 0 {
-            return;
-        }
-        let (node, skip, group) = (details.node.id, group.loaded.len(), group.group.clone());
-        // Trying again: the last failure is no longer the news.
-        if state
-            .page_error
-            .as_ref()
-            .is_some_and(|(failed, _)| *failed == g)
-        {
-            state.page_error = None;
-        }
-        #[cfg(test)]
-        if let Some(err) = state.fail_next_page.take() {
-            state.loading_group = Some(g);
-            state.page_ended(&RunState::Failed(err), None);
-            cx.notify();
-            return;
-        }
-        let options = RunOptions::background();
-        let started = state.more.update(cx, |runner, cx| {
-            runner.start(cx, || {
-                inspect::load_neighbours(session, node, &group, skip, options)
-            })
-        });
-        if started.is_ok() {
-            state.loading_group = Some(g);
-        }
-        state.set_rows();
         cx.notify();
     }
 
