@@ -368,23 +368,73 @@ fn dragging_selects_a_range(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.time_lens(id).unwrap().dragging().is_none()));
 }
 
-/// Acceptance 3 in the app: another week start changes the row order.
-#[gpui::test]
-fn the_week_start_changes_the_row_order(cx: &mut TestAppContext) {
+/// The heatmap and picker change order together, and reopening the lens
+/// replaces a stale week start without reopening the database (#412).
+fn check_week_start(theme: ThemeChoice, cx: &mut TestAppContext) {
     let Some((_dir, path)) = typed_copy() else {
         return;
     };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_shell(theme, cx);
     let id = open_time(&shell, &path, 2024, cx);
     // 1 January 2024 is a Monday and 7 January a Sunday.
     let (monday, sunday) = (d(2024, 1, 1), d(2024, 1, 7));
-    for (first, monday_above) in [(Weekday::Monday, true), (Weekday::Sunday, false)] {
+    let panel = shell.read_with(cx, |s, _| s.explore_dates(id).unwrap().panel.clone());
+    panel.update(cx, |p, cx| p.move_to(monday, cx));
+    let system = super::system_first_weekday();
+    // Leave a different day cached before switching away.
+    let starts = if system == Weekday::Sunday {
+        [Weekday::Sunday, Weekday::Monday]
+    } else {
+        [Weekday::Monday, Weekday::Sunday]
+    };
+    for first in starts {
         shell.update(cx, |s, cx| s.set_time_first_weekday(id, first, cx));
         cx.run_until_parked();
         let m = bounds(cx, cell_selector(monday)).origin.y;
         let s = bounds(cx, cell_selector(sunday)).origin.y;
-        assert_eq!(m < s, monday_above, "{first:?}");
+        assert_eq!(m < s, first == Weekday::Monday, "{first:?}");
+        let grid = panel.read_with(cx, |p, _| p.grid());
+        let left = if first == Weekday::Monday {
+            monday
+        } else {
+            sunday
+        };
+        assert_eq!(
+            grid.cells.iter().find(|c| c.date == left).unwrap().column,
+            0
+        );
     }
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Table, cx)));
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.time_lens(id).unwrap().first_weekday()),
+        system
+    );
+    assert_eq!(panel.read_with(cx, |p, _| p.state().first), system);
+
+    // A date filter opened on a different lens also reads the setting.
+    shell.update(cx, |s, cx| {
+        assert!(s.select_lens(id, Lens::Table, cx));
+        s.set_time_first_weekday(id, starts[1], cx);
+        s.open_explore_dates(id, cx).unwrap();
+    });
+    cx.run_until_parked();
+    let first = shell.read_with(cx, |s, cx| {
+        s.explore_dates(id).unwrap().picker.read(cx).state().first
+    });
+    assert_eq!(first, system);
+}
+
+#[gpui::test]
+fn week_start_in_dark(cx: &mut TestAppContext) {
+    check_week_start(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn week_start_in_light(cx: &mut TestAppContext) {
+    check_week_start(ThemeChoice::Light, cx);
 }
 
 /// The Week, Month and Year grains draw bars, and clicking a month selects

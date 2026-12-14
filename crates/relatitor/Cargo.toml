@@ -33,6 +33,14 @@ futures = "0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 
+# The user's calendar week start (#412). Both crates are already used by
+# relatitor-core.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Globalization"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Part of the gpui 0.3.0 release (ADR-0003). Its text system can be built with no
 # system fonts, which the font tests use to prove the bundled fonts suffice.

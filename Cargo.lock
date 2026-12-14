@@ -5749,6 +5749,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "iana-time-zone",
+ "libc",
  "log",
  "objc2 0.6.5",
  "relate",
@@ -5757,6 +5758,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "windows 0.62.2",
  "wry",
 ]
 
