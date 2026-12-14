@@ -571,7 +571,7 @@ fn summary_wanted(
         .get(id)?
         .session()?
         .snapshot_time();
-    let point = super::time::point_property(shell, id);
+    let point = super::state::date_point(shell, id);
     let basis = frame.time_basis(snapshot, &property, point.as_deref());
     let compiled = basis.summary_statement(range, &by, SUMMARY_TOP).ok()?;
     Some((compiled, snapshot))
@@ -642,7 +642,7 @@ fn ensure_counts(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(session) = db.session() else {
         return;
     };
-    let point = super::time::point_property(shell, id);
+    let point = super::state::date_point(shell, id);
     let basis = db
         .explore()
         .frame

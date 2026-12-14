@@ -33,12 +33,12 @@ use relatitor_core::explore::lines::{
     line_width, lines_statement, load_pairs, load_paths, pairs_words, paths_statement, paths_words,
     point_labels,
 };
-use relatitor_core::explore::map::point_properties;
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
-use super::{MapLens, MapPopover, profile, schema, target};
+use super::super::state;
+use super::{MapLens, MapPopover, schema};
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -161,38 +161,36 @@ pub(super) fn candidates(
     shell: &Shell,
     id: DatabaseId,
 ) -> Option<Result<Vec<CandidatePath>, String>> {
-    let (filter, _) = target(shell, id)?;
-    let profile = profile(shell, id)?;
-    let labels = point_labels(&point_properties(&profile));
+    let (label, _) = state::point_choice(shell, id)?;
+    let labels = point_labels(state::points(shell, id)?);
     Some(
         schema::patterns(shell, id)?
-            .map(|patterns| candidate_paths(patterns, &labels, &filter.label, MAX_STEPS))
+            .map(|patterns| candidate_paths(patterns, &labels, &label, MAX_STEPS))
             .map_err(str::to_owned),
     )
 }
 
 /// The path chosen, while it starts at the label shown.
 fn chosen(shell: &Shell, id: DatabaseId) -> Option<CandidatePath> {
-    let (filter, _) = target(shell, id)?;
+    let (label, _) = state::point_choice(shell, id)?;
     let path = shell.explore.get(id)?.map.lines.chosen.clone()?;
-    (path.from == filter.label).then_some(path)
+    (path.from == label).then_some(path)
 }
 
 /// The statement the lines need now, or `None` while there is nothing to
 /// draw: no path chosen, or the places not read yet.
 fn wanted_statement(shell: &Shell, id: DatabaseId) -> Option<CompiledFilter> {
     let path = chosen(shell, id)?;
-    let (filter, property) = target(shell, id)?;
+    let (label, property) = state::point_choice(shell, id)?;
     let lens = &shell.explore.get(id)?.map;
     let points = lens.points()?;
-    let to_property = if path.to() == filter.label {
+    let to_property = if path.to() == label {
         property.clone()
     } else {
-        let profile = profile(shell, id)?;
-        point_properties(&profile)
-            .into_iter()
+        state::points(shell, id)?
+            .iter()
             .find(|(label, _)| label == path.to())
-            .map(|(_, p)| p)?
+            .map(|(_, p)| p.clone())?
     };
     let ids: Vec<i64> = points
         .places
@@ -205,7 +203,6 @@ fn wanted_statement(shell: &Shell, id: DatabaseId) -> Option<CompiledFilter> {
 
 pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
-    let map_busy = shell.explore.get(id).is_some_and(|tab| tab.map.busy(cx));
     let wanted = wanted_statement(shell, id);
     let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
         return;
@@ -224,10 +221,6 @@ pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         }
         return;
     };
-    // Wait for the places the lines start from.
-    if map_busy {
-        return;
-    }
     let wanted = (statement, snapshot);
     if lens.last_run.as_ref() == Some(&wanted) {
         return;
@@ -638,7 +631,7 @@ impl Shell {
         self.explore.get(id).is_some_and(|tab| {
             let lines = &tab.map.lines;
             lines.chosen.is_none()
-                || (lines.loaded.is_some() && !lines.busy(cx) && !tab.map.busy(cx))
+                || (lines.loaded.is_some() && !lines.busy(cx) && !tab.map.is_loading())
         })
     }
 

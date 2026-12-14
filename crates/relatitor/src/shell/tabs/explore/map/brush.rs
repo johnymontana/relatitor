@@ -15,7 +15,8 @@ use relatitor_core::explore::time::{MonthCount, all_months, count_words};
 use relatitor_core::result::Date;
 use relatitor_core::shell::DatabaseId;
 
-use super::{MapPopover, profile, schema};
+use super::super::state::profile;
+use super::{MapPopover, schema};
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -54,7 +55,7 @@ fn date_picker(
     // Direct dates come from the profile even before we know which
     // relationships exist, or if the schema could not be read.
     let patterns = schema.and_then(Result::ok).unwrap_or_default();
-    let mut paths = date_paths(&profile, patterns, label).peekable();
+    let mut paths = date_paths(profile, patterns, label).peekable();
     if chosen.is_none() && !matches!(schema, Some(Err(_))) && paths.peek().is_none() {
         return None;
     }

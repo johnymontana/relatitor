@@ -1,6 +1,6 @@
 //! Reconcile the Map lens's places read for a filter and snapshot.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use gpui::Context;
 use relatitor_core::explore::filter::{Filter, PlaceWeight};
@@ -9,7 +9,7 @@ use relatitor_core::explore::map::{MAP_POINT_LIMIT, MapStatements, fit_box, load
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
-use super::{Loaded, MapLens, draw, target};
+use super::{MapLens, Presentation, draw, target};
 use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::shell::tabs::profile_run_options;
@@ -55,17 +55,21 @@ pub(super) fn start(
     // Cancellation is cooperative. Remove ownership before asking the old
     // runner to stop, even if the new filter cannot be compiled.
     lens.load = None;
-    let busy = lens.busy(cx);
+    let busy = lens.runner.read(cx).is_busy();
     if busy {
         lens.runner.update(cx, |r, cx| r.stop(cx));
     }
     match &wanted {
         Err(why) => {
-            lens.publish(Loaded::Failed(why.clone()), None, cx);
+            lens.publish(Presentation::Failed(why.clone()), cx);
         }
-        // The next frame starts the replacement once the runner is free.
-        Ok(_) if busy => return,
         Ok((statements, _)) => {
+            // Publish the replacement even while the previous read stops.
+            // The next frame starts it once the runner is free.
+            lens.loading(statements, cx);
+            if busy {
+                return;
+            }
             let options = profile_run_options(&defaults);
             if lens
                 .runner
@@ -82,14 +86,24 @@ pub(super) fn start(
     cx.notify();
 }
 
+fn current(shell: &Shell, id: DatabaseId) -> Option<Result<Request, String>> {
+    let (filter, property) = target(shell, id)?;
+    let snapshot = shell.route.workspace().get(id)?.session()?.snapshot_time();
+    let weight = &shell.explore.get(id)?.map.state.weight;
+    Some(request(&filter, &property, weight, snapshot))
+}
+
+pub(super) fn settled(shell: &Shell, id: DatabaseId) -> bool {
+    shell.explore.get(id).is_some_and(|tab| {
+        let lens = &tab.map;
+        !lens.is_loading() && lens.load.is_some() && lens.load == current(shell, id)
+    })
+}
+
 /// Recheck the target here too. A filter or snapshot change can precede
 /// the deferred preparation of the next frame.
 pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let current = target(shell, id).and_then(|(filter, property)| {
-        let snapshot = shell.route.workspace().get(id)?.session()?.snapshot_time();
-        let weight = &shell.explore.get(id)?.map.state.weight;
-        request(&filter, &property, weight, snapshot).ok()
-    });
+    let current = current(shell, id);
     let Some(lens) = shell.map_lens_mut(id) else {
         return;
     };
@@ -97,46 +111,60 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .runner
         .update(cx, |r, _| (r.state().clone(), r.take_result()));
     cx.notify();
-    let Some(Ok(sent)) = &lens.load else {
+    if !matches!(lens.load, Some(Ok(_))) {
         return;
-    };
-    if current.as_ref() != Some(sent) {
+    }
+    if current != lens.load {
         lens.load = None;
         return;
     }
-    let (loaded, took) = match (state, result) {
-        (RunState::Finished { took }, Some(points)) => (Loaded::Points(points), Some(took)),
-        (RunState::Failed(err), _) => (Loaded::Failed(failure_words(&err)), None),
-        (RunState::TimedOut { limit }, _) => (
-            Loaded::Failed(failure_words(&SessionError::TimedOut { limit })),
-            None,
-        ),
+    let presentation = match (state, result) {
+        (RunState::Finished { took }, Some(points)) => Presentation::Ready { points, took },
+        (RunState::Failed(err), _) => Presentation::Failed(failure_words(&err)),
+        (RunState::TimedOut { limit }, _) => {
+            Presentation::Failed(failure_words(&SessionError::TimedOut { limit }))
+        }
         _ => {
             lens.load = None;
             return;
         }
     };
-    lens.publish(loaded, took, cx);
+    lens.publish(presentation, cx);
     draw(shell, id, cx);
 }
 
 impl MapLens {
-    fn publish(&mut self, loaded: Loaded, took: Option<Duration>, cx: &mut Context<Shell>) {
+    fn loading(&mut self, statements: &MapStatements, cx: &mut Context<Shell>) {
+        let same_places = self.fitted.as_ref() == Some(&statements.places);
+        if self.is_loading() && (same_places || self.places().is_empty()) {
+            return;
+        }
+        // A new filter only changes which dots fade. A different place
+        // property or weight must not display the previous set of dots.
+        let loading = Presentation::Loading { previous: None };
+        match std::mem::replace(&mut self.presentation, loading) {
+            Presentation::Ready { points, .. } if same_places => {
+                self.presentation = Presentation::Loading {
+                    previous: Some(points),
+                };
+            }
+            _ => self.publish(Presentation::Loading { previous: None }, cx),
+        }
+        cx.notify();
+    }
+
+    fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
         // Keep the view while drawing an area. Fit only a new set of places.
-        let fit = match &loaded {
-            Loaded::Points(points) => fit_box(&points.places),
-            Loaded::Failed(_) => None,
-        };
+        self.presentation = presentation;
+        let fit = self.points().and_then(|points| fit_box(&points.places));
         let mut refit = false;
         if let Some(Ok((statements, _))) = &self.load
-            && matches!(&loaded, Loaded::Points(_))
+            && self.points().is_some()
             && self.fitted.as_ref() != Some(&statements.places)
         {
             self.fitted = Some(statements.places.clone());
             refit = true;
         }
-        self.took = took;
-        self.loaded = Some(loaded);
         self.generation += 1;
         self.hovered = None;
         self.view.update(cx, |map, cx| {

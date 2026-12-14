@@ -20,7 +20,7 @@ use relatitor_core::shell::{
 
 use super::bar::{basemap_words, count_words};
 use super::side_panel::in_view_words;
-use super::{Loaded, PLACES_LAYER, dots};
+use super::{PLACES_LAYER, Presentation, dots};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::tabs::query::views::table::TableSelection;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
@@ -359,8 +359,8 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     let id = open_map(&shell, &path, cx);
     assert_eq!(places(&shell, id, cx).len(), 11);
     assert!(drawn("explore-map-not-mappable", cx));
-    match shell.read_with(cx, |s, _| s.map_loaded(id)) {
-        Some(Loaded::Points(points)) => {
+    match shell.read_with(cx, |s, _| s.map_presentation(id)) {
+        Some(Presentation::Ready { points, .. }) => {
             assert_eq!(points.not_mappable, 1);
             assert_eq!(points.mappable_total, 11);
         }

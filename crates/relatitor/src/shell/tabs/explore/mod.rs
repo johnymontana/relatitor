@@ -374,7 +374,7 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
                     property: state.property.clone()?,
                     grain: state.grain,
                     year: state.year_shown(),
-                    point: time::point_property(shell, id),
+                    point: state::date_point(shell, id),
                 })
             })
             .unwrap_or(LensChoice::Nodes),

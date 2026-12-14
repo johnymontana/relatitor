@@ -325,7 +325,7 @@ fn menu_body(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shel
         .map(str::to_owned)
         .or_else(|| {
             let filter = shell.explore_frame(id)?.filter.as_ref()?;
-            super::map::target(shell, id)
+            super::state::point_choice(shell, id)
                 .is_none()
                 .then(|| format!("No point property on {}", filter.label))
         });

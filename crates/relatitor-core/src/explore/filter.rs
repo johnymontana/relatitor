@@ -60,8 +60,8 @@
 
 use std::fmt;
 
-use super::dates::DateRead;
 pub use super::dates::{DateBounds, DateRange, DateTarget};
+use super::dates::{DateRead, PathStep};
 use crate::catalog::{Catalog, EntityKind, IndexKind};
 use crate::cypher::quote_name;
 use crate::result::Value;
@@ -311,15 +311,26 @@ pub fn fulltext_index_for(
 /// Compiles `filter` into one statement returning `output`. See the module
 /// documentation for the statement's shape.
 pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, FilterError> {
-    compile_read(filter, output, None)
+    let dates = DateQuery::resolve(output, filter.dates.as_ref(), None);
+    assemble(filter, output, dates)
 }
 
-/// A read for Time or the picker can follow a brush path even when
-/// there is no active date constraint.
-pub(super) fn compile_read(
+/// Time and the picker count over a different range from the active chip.
+/// They can follow a brush path even when no dates are selected.
+pub(super) fn compile_date_counts(
     filter: &Filter,
     output: &Output,
+    range: Option<&DateRange>,
     read: Option<&DateRead>,
+) -> Result<CompiledFilter, FilterError> {
+    let dates = DateQuery::resolve(output, range, read);
+    assemble(filter, output, dates)
+}
+
+fn assemble(
+    filter: &Filter,
+    output: &Output,
+    dates: DateQuery<'_>,
 ) -> Result<CompiledFilter, FilterError> {
     if filter.label.is_empty() {
         return Err(FilterError::NoLabel);
@@ -353,7 +364,7 @@ pub(super) fn compile_read(
         lines.push(format!("MATCH (n:{label})"));
     }
 
-    let dates = compile_dates(filter.dates.as_ref(), output, read, &mut params)?;
+    let dates = dates.clauses(&mut params)?;
     lines.extend(dates.join);
     conditions.extend(dates.places);
 
@@ -469,53 +480,78 @@ struct DateClauses {
     node: &'static str,
 }
 
-fn compile_dates(
-    range: Option<&DateRange>,
-    output: &Output,
-    read: Option<&DateRead>,
-    params: &mut Params,
-) -> Result<DateClauses, FilterError> {
-    let mut clauses = DateClauses {
-        join: None,
-        places: None,
-        predicates: Vec::new(),
-        projection: None,
-        node: "n",
-    };
-    let counts = matches!(
-        output,
-        Output::CountsByGrain { .. } | Output::DateSummary { .. }
-    );
-    if counts && let Some(point) = read.and_then(|r| r.point.as_deref()) {
-        place_params(params, point)?;
-        clauses.places =
-            Some("n[$placeProperty] IS NOT NULL AND n[$placeProperty].srid IN $srids".into());
-    }
-    let step = read
-        .and_then(|r| r.path.step.as_ref())
-        .or_else(|| range.and_then(DateRange::step));
-    if let Some(step) = step {
-        let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
-        if counts {
-            // Parallel edges and dates shared by several places count once.
-            clauses.join = Some(format!("MATCH (n){end}"));
-            clauses.projection = Some("WITH DISTINCT d".into());
-            clauses.node = "d";
-        } else if let Some(range) = range {
-            // Other outputs, including Equals, still count the places.
-            let [from, to] = range_predicates(range, "d", params)?;
-            clauses
-                .predicates
-                .push(format!("EXISTS {{ MATCH (n){end} WHERE {from} AND {to} }}"));
-            return Ok(clauses);
+/// Choose once which node a date refers to and which node is returned.
+/// A place qualifies on any matching related date, while date charts
+/// count each dated node once across all qualifying places.
+enum DateQuery<'a> {
+    Direct {
+        range: Option<&'a DateRange>,
+        point: Option<&'a str>,
+    },
+    Exists {
+        step: &'a PathStep,
+        range: &'a DateRange,
+    },
+    Distinct {
+        step: &'a PathStep,
+        range: Option<&'a DateRange>,
+        point: Option<&'a str>,
+    },
+}
+
+impl<'a> DateQuery<'a> {
+    fn resolve(output: &Output, range: Option<&'a DateRange>, read: Option<&'a DateRead>) -> Self {
+        let step = read
+            .and_then(|r| r.path.step.as_ref())
+            .or_else(|| range.and_then(DateRange::step));
+        let point = read.and_then(|r| r.point.as_deref());
+        match (output, step, range) {
+            (Output::CountsByGrain { .. } | Output::DateSummary { .. }, Some(step), _) => {
+                Self::Distinct { step, range, point }
+            }
+            (_, Some(step), Some(range)) => Self::Exists { step, range },
+            _ => Self::Direct { range, point },
         }
     }
-    if let Some(range) = range {
-        clauses
-            .predicates
-            .extend(range_predicates(range, clauses.node, params)?);
+
+    fn clauses(self, params: &mut Params) -> Result<DateClauses, FilterError> {
+        let mut clauses = DateClauses {
+            join: None,
+            places: None,
+            predicates: Vec::new(),
+            projection: None,
+            node: "n",
+        };
+        let (range, point) = match self {
+            Self::Direct { range, point } => (range, point),
+            Self::Exists { step, range } => {
+                let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
+                let [from, to] = range_predicates(range, "d", params)?;
+                clauses
+                    .predicates
+                    .push(format!("EXISTS {{ MATCH (n){end} WHERE {from} AND {to} }}"));
+                return Ok(clauses);
+            }
+            Self::Distinct { step, range, point } => {
+                let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
+                clauses.join = Some(format!("MATCH (n){end}"));
+                clauses.projection = Some("WITH DISTINCT d".into());
+                clauses.node = "d";
+                (range, point)
+            }
+        };
+        if let Some(point) = point {
+            place_params(params, point)?;
+            clauses.places =
+                Some("n[$placeProperty] IS NOT NULL AND n[$placeProperty].srid IN $srids".into());
+        }
+        if let Some(range) = range {
+            clauses
+                .predicates
+                .extend(range_predicates(range, clauses.node, params)?);
+        }
+        Ok(clauses)
     }
-    Ok(clauses)
 }
 
 fn range_predicates(
@@ -616,6 +652,24 @@ fn append_output(
     }
 
     Ok(())
+}
+
+pub(super) fn date_summary(
+    filter: &Filter,
+    range: &DateRange,
+    by: &str,
+    limit: usize,
+    read: Option<&DateRead>,
+) -> Result<CompiledFilter, FilterError> {
+    compile_date_counts(
+        filter,
+        &Output::DateSummary {
+            property: by.to_owned(),
+            limit,
+        },
+        Some(range),
+        read,
+    )
 }
 
 /// The longitudes a box across the antimeridian is split at, passed as the

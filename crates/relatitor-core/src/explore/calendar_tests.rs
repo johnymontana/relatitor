@@ -1,5 +1,5 @@
 use super::*;
-use crate::explore::filter::compile;
+use crate::explore::filter::{Output, compile};
 use crate::explore::profile::PropertyType;
 use crate::result::{LocalDateTime, LocalTime, Value};
 

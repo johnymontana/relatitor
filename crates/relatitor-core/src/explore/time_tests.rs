@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use super::*;
 use crate::explore::profile::PropertyType;
 use crate::result::{Date, Value};

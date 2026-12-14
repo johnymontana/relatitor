@@ -170,6 +170,11 @@ fn dated_places() -> Option<(Scratch, PathBuf)> {
             .unwrap()
             .query("MATCH (p:Place) SET p.opened = date({year:2024, month:p.id + 1, day:1})")
             .unwrap();
+        // Only Lisbon and Nairobi have a second point to map.
+        db.connect()
+            .unwrap()
+            .query("MATCH (p:Place) WHERE p.id < 2 SET p.second = p.location")
+            .unwrap();
         db.checkpoint().unwrap();
     }
     Some((dir, path))
@@ -217,6 +222,51 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
         in_filter_names(&shell, id, cx),
         ["Lisbon", "Nairobi", "Tokyo"]
     );
+
+    // Choosing a different point on the same label keeps the date range
+    // and changes the counts both on the brush and after switching to Time.
+    shell.update(cx, |s, cx| {
+        s.set_map_property(id, "Place", "second", cx).unwrap();
+        super::super::prepare(s, id, cx);
+        assert!(matches!(
+            s.explore.get(id).unwrap().map.presentation,
+            Presentation::Loading { previous: None }
+        ));
+    });
+    settle(&shell, cx, "two places with a second point", |s, cx| {
+        s.map_settled(id, cx)
+            && s.time_lens(id)
+                .unwrap()
+                .state
+                .months()
+                .is_some_and(|m| m.len() == 2)
+    });
+    assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon", "Nairobi"]);
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Time, cx)));
+    settle(&shell, cx, "Time on the second point", |s, cx| {
+        s.time_lens(id)
+            .unwrap()
+            .state
+            .days()
+            .is_some_and(|d| d.total() == 2)
+            && !s.explore_dates(id).unwrap().is_busy(cx)
+    });
+    shell.read_with(cx, |s, _| {
+        use crate::shell::tabs::explore::lens_choice;
+        use relatitor_core::explore::frame::LensChoice;
+        assert!(
+            matches!(lens_choice(s, id), LensChoice::Time { point: Some(p), .. } if p == "second")
+        );
+        assert!(
+            s.explore_frame(id)
+                .unwrap()
+                .filter
+                .as_ref()
+                .unwrap()
+                .dates
+                .is_some()
+        );
+    });
 }
 
 /// Direct dates need only the type profile. A failed schema read stays

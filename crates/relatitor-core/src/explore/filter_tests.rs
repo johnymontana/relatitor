@@ -272,6 +272,54 @@ fn a_related_date_filters_places_but_groups_each_dated_node_once() {
 }
 
 #[test]
+fn a_brush_count_resolves_its_source_even_without_an_active_range() {
+    use crate::explore::PropertyKind;
+    use crate::explore::dates::{DatePath, TimeProperty};
+
+    let filter = Filter {
+        dates: Some(a_range()),
+        ..Filter::label("Place")
+    };
+    let output = Output::CountsByGrain {
+        property: "on".into(),
+        grain: Grain::Month,
+        limit: 12,
+    };
+    let mut read = DateRead {
+        path: DatePath {
+            step: None,
+            date: TimeProperty {
+                label: "Place".into(),
+                property: "on".into(),
+                kind: PropertyKind::Date,
+            },
+        },
+        point: Some("location".into()),
+    };
+    let direct = compile_date_counts(&filter, &output, None, Some(&read)).unwrap();
+    assert!(direct.statement.contains("n[$grainProperty]"));
+    assert!(!direct.statement.contains("WITH DISTINCT"));
+    read.path.date.label = "Event".into();
+    read.path.step = Some(PathStep {
+        rel_type: "AT".into(),
+        forward: false,
+        to: "Event".into(),
+    });
+    let related = compile_date_counts(&filter, &output, None, Some(&read)).unwrap();
+    assert!(
+        related
+            .statement
+            .contains("WITH DISTINCT d\nWITH date.truncate($grain, d[$grainProperty])")
+    );
+    for query in [direct, related] {
+        assert_eq!(query.params["placeProperty"], s("location"));
+        assert!(query.statement.contains("n[$placeProperty].srid IN $srids"));
+        assert!(!query.params.contains_key("from"));
+        assert!(!query.statement.contains("EXISTS"));
+    }
+}
+
+#[test]
 fn text_without_an_index_uses_contains_ignoring_case() {
     let filter = Filter {
         text: Some(contains("Event 1.")),

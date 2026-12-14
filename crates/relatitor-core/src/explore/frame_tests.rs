@@ -710,3 +710,15 @@ fn a_related_date_keeps_the_place_and_requires_the_same_step_and_property() {
     assert_eq!(frame.filter, Some(Filter::label("Event")));
     assert_eq!(frame.date_path(), None);
 }
+
+#[test]
+fn an_inferred_property_rejects_a_stray_date_range() {
+    let mut frame = frame_on(Lens::Time, full_filter());
+    let inferred = TimeProperty {
+        kind: PropertyKind::YearInteger,
+        ..on_property()
+    };
+    assert!(frame.rejects_dates(&inferred));
+    frame.remove_dates();
+    assert!(!frame.rejects_dates(&inferred));
+}

@@ -15,6 +15,7 @@
 //! [`QueryRunner`], with the default guardrails' timeout and the session's
 //! own safe mode, so it never reopens a snapshot (ADR-0048).
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +26,7 @@ use relatitor_core::engine::{Engine, RelateEngine};
 use relatitor_core::explore::frame::{
     Availability, Restore, availability_for, fallback_lens, restore_lens,
 };
+use relatitor_core::explore::map::{point_properties, resolve_property};
 use relatitor_core::explore::{ProfileKey, TypeProfile, profile_types};
 use relatitor_core::session::{SessionError, SessionKind};
 use relatitor_core::settings::Lens;
@@ -95,6 +97,8 @@ pub struct ExploreTab {
     pub(super) time: super::time::TimeLens,
     /// The saved lens has been shown, or passed over as not offered.
     pub(super) restored: bool,
+    /// Point choices shared by Map, Time and the date picker, once per profile.
+    points: OnceCell<Vec<(String, String)>>,
     pub(super) map: map::MapLens,
     pub(super) popover: Option<ExplorePopover>,
     /// The Graph lens: its sample and the read that fills it (issue #337).
@@ -136,6 +140,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             checking: false,
             time: super::time::TimeLens::new(id, cx),
             restored: false,
+            points: OnceCell::new(),
             map: map::MapLens::new(id, cx),
             popover: None,
             graph: super::graph::GraphLens::new(id, cx),
@@ -277,9 +282,46 @@ fn profile_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         _ => return,
     };
     if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        tab.points.take();
         db.explore_mut().finish(key, outcome);
     }
     cx.notify();
+}
+
+/// The type profile for the store as it is now.
+pub(super) fn profile(shell: &Shell, id: DatabaseId) -> Option<&TypeProfile> {
+    let key = shell.explore.get(id)?.key?;
+    shell
+        .route
+        .workspace()
+        .get(id)?
+        .explore()
+        .profile(&key)
+        .map(AsRef::as_ref)
+}
+
+pub(super) fn points(shell: &Shell, id: DatabaseId) -> Option<&[(String, String)]> {
+    let profile = profile(shell, id)?;
+    Some(
+        shell
+            .explore
+            .get(id)?
+            .points
+            .get_or_init(|| point_properties(profile)),
+    )
+}
+
+/// Resolve the same point for the places read and the date reads, even
+/// while another lens is showing. Only Map needs to build a places filter.
+pub(super) fn point_choice(shell: &Shell, id: DatabaseId) -> Option<(String, String)> {
+    let filter = shell.explore_frame(id)?.filter.as_ref();
+    let state = &shell.explore.get(id)?.map.state;
+    resolve_property(points(shell, id)?, filter.map(|f| f.label.as_str()), state)
+}
+
+pub(super) fn date_point(shell: &Shell, id: DatabaseId) -> Option<String> {
+    shell.explore_frame(id)?.date_path()?;
+    point_choice(shell, id).map(|(_, property)| property)
 }
 
 /// Which lenses `id` offers now.

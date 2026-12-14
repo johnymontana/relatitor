@@ -23,9 +23,8 @@
 
 use chrono::{Datelike, NaiveDate};
 
-use super::filter::{CompiledFilter, DateRange, Filter, FilterError, Output, compile_read};
+use super::filter::{CompiledFilter, DateRange, Filter, FilterError, date_summary};
 use super::profile::{PropertyKind, TypeProfile};
-use super::time::Basis;
 use super::time::{DayCounts, Weekday, add_days, band, day_range, day_words, selected_days};
 use crate::catalog::Owner;
 use crate::result::{CAPTION_KEYS, Date, Value};
@@ -457,38 +456,7 @@ pub fn summary_statement(
     by: &str,
     limit: usize,
 ) -> Result<CompiledFilter, FilterError> {
-    summary(filter, range, by, limit, None)
-}
-
-impl Basis {
-    /// Top values on the same dated nodes as the day and month counts.
-    pub fn summary_statement(
-        &self,
-        range: &DateRange,
-        by: &str,
-        limit: usize,
-    ) -> Result<CompiledFilter, FilterError> {
-        summary(&self.filter, range, by, limit, self.read.as_ref())
-    }
-}
-
-fn summary(
-    filter: &Filter,
-    range: &DateRange,
-    by: &str,
-    limit: usize,
-    read: Option<&super::dates::DateRead>,
-) -> Result<CompiledFilter, FilterError> {
-    let mut filter = filter.clone();
-    filter.dates = Some(range.clone());
-    compile_read(
-        &filter,
-        &Output::DateSummary {
-            property: by.to_owned(),
-            limit,
-        },
-        read,
-    )
+    date_summary(filter, range, by, limit, None)
 }
 
 /// The rows of [`summary_statement`]: each value and its count, most first.

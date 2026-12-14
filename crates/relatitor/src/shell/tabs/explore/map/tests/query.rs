@@ -15,7 +15,9 @@ pub(super) fn check_places_query(
     settle(shell, cx, "the current places", |s, cx| {
         s.map_area_settled(id, cx)
     });
-    let Some(Loaded::Points(points)) = shell.read_with(cx, |s, _| s.map_loaded(id)) else {
+    let Some(Presentation::Ready { points, .. }) =
+        shell.read_with(cx, |s, _| s.map_presentation(id))
+    else {
         panic!("no places");
     };
     let shown = shell
@@ -80,44 +82,71 @@ fn show_cypher_runs_the_places_by_property(cx: &mut TestAppContext) {
     check_city_queries(ThemeChoice::Light, PlaceWeight::Property("id".into()), cx);
 }
 
-#[gpui::test]
-fn an_invalid_filter_supersedes_a_running_places_read(cx: &mut TestAppContext) {
+fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
     let Some((_dir, path)) = copy_of("typed") else {
         return;
     };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_shell(theme, cx);
     let id = open_map(&shell, &path, cx);
     // Reconcile twice in one turn so the first completion cannot be
     // delivered between the two requests, even on a very fast machine.
     shell.update(cx, |s, cx| {
         s.set_explore_text(id, "name", "lisbon", cx).unwrap();
         super::super::prepare(s, id, cx);
-        assert!(s.explore.get(id).unwrap().map.busy(cx));
+        assert!(matches!(
+            s.explore.get(id).unwrap().map.presentation,
+            Presentation::Loading { previous: Some(_) }
+        ));
         s.set_explore_text(id, "", "lisbon", cx).unwrap();
         super::super::prepare(s, id, cx);
         let lens = &s.explore.get(id).unwrap().map;
-        assert!(matches!(lens.load, Some(Err(_))));
+        assert!(matches!(lens.presentation, Presentation::Failed(_)));
         assert!(matches!(
             lens.runner.read(cx).state(),
             crate::query_runner::RunState::Stopping { .. }
         ));
     });
     settle(&shell, cx, "the old read to stop", |s, cx| {
-        s.map_settled(id, cx)
+        s.map_settled(id, cx) && !s.explore.get(id).unwrap().map.runner.read(cx).is_busy()
     });
     assert!(drawn("explore-map-failed", cx));
+    assert!(drawn("explore-map-side-failed", cx));
     assert!(matches!(
-        shell.read_with(cx, |s, _| s.map_loaded(id)),
-        Some(Loaded::Failed(_))
+        shell.read_with(cx, |s, _| s.map_presentation(id)),
+        Some(Presentation::Failed(_))
     ));
     assert!(places(&shell, id, cx).is_empty());
     shell.update(cx, |s, cx| {
-        s.set_explore_text(id, "name", "lisbon", cx).unwrap()
+        s.set_explore_text(id, "name", "lisbon", cx).unwrap();
+        super::super::prepare(s, id, cx);
+        assert!(matches!(
+            s.explore.get(id).unwrap().map.presentation,
+            Presentation::Loading { previous: None }
+        ));
     });
+    // Draw this frame before polling the replacement query, even when
+    // the session has already finished it.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(drawn("explore-map-loading", cx));
+    assert!(drawn("explore-map-side-loading", cx));
+    assert!(!drawn("explore-map-side-failed", cx));
     settle(&shell, cx, "the corrected filter", |s, cx| {
         s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
+    assert!(drawn("explore-map-statement", cx));
+    assert!(!drawn("explore-map-failed", cx));
+    assert!(!drawn("explore-map-side-failed", cx));
+}
+
+#[gpui::test]
+fn an_invalid_filter_supersedes_a_running_places_read(cx: &mut TestAppContext) {
+    check_invalid_filter(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn an_invalid_filter_and_retry_in_light(cx: &mut TestAppContext) {
+    check_invalid_filter(ThemeChoice::Light, cx);
 }
 
 #[gpui::test]

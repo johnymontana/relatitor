@@ -160,16 +160,15 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
-/// Resolve the current point property for the brush, calendar and Time
-/// queries without writing it into the shared filter.
-pub(super) fn point_property(shell: &Shell, id: DatabaseId) -> Option<String> {
-    super::map::target(shell, id).map(|(_, property)| property)
-}
-
 /// Before a Time or Map brush frame, settle the date property for the
 /// filter, keep or drop counts for the basis, and start the next count
 /// the lens needs. Stop any count still running for something else.
-pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(super) fn ensure(
+    shell: &mut Shell,
+    id: DatabaseId,
+    point: Option<&str>,
+    cx: &mut Context<Shell>,
+) {
     let defaults = shell.default_guardrails();
     let Some(profile) = profile_of(shell, id) else {
         return;
@@ -185,12 +184,15 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     };
     let frame = &db.explore().frame;
     let brush = frame.lens == relatitor_core::settings::Lens::Map;
-    let point = point_property(shell, id);
     let Some(tab) = shell.explore.get_mut(id) else {
         return;
     };
     let lens = &mut tab.time;
-    if lens.state.reconcile(frame, &profile) {
+    if lens.state.reconcile(
+        frame.date_path().map(|path| path.date),
+        frame.filter.as_ref().map(|f| f.label.as_str()),
+        &profile,
+    ) {
         cx.notify();
     }
     let Some(property) = lens.state.property.as_ref() else {
@@ -202,7 +204,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         shell.remove_explore_chip(id, relatitor_core::explore::frame::ChipKind::Dates, cx);
         return;
     }
-    let basis = frame.time_basis(session.snapshot_time(), property, point.as_deref());
+    let basis = frame.time_basis(session.snapshot_time(), property, point);
     if lens.state.rebase(basis.clone()) {
         cx.notify();
     }
@@ -286,7 +288,10 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    cx.defer_in(window, move |shell, _, cx| ensure(shell, id, cx));
+    cx.defer_in(window, move |shell, _, cx| {
+        let point = super::state::date_point(shell, id);
+        ensure(shell, id, point.as_deref(), cx);
+    });
     let theme = cx.theme().clone();
     let (Some(db), Some(tab)) = (shell.route().workspace().get(id), shell.explore.get(id)) else {
         return progress("Checking the data…");
