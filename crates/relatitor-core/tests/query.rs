@@ -395,19 +395,23 @@ fn time_param_rows_bind_as_zoned_and_local_time() {
     use relatitor_core::query::{ParamKind, ParamRow, params_from_rows};
 
     let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
-    let cases: [(&str, &str, &str); 6] = [
-        ("09:30:00+02:00", "09:30:00+02:00", "ZONED TIME"),
-        ("09:30Z", "09:30:00Z", "ZONED TIME"),
+    enum Expected {
+        Zoned,
+        Local,
+    }
+    let cases = [
+        ("09:30:00+02:00", "09:30:00+02:00", Expected::Zoned),
+        ("09:30Z", "09:30:00Z", Expected::Zoned),
         (
             "23:59:58.123456789-05:30",
             "23:59:58.123456789-05:30",
-            "ZONED TIME",
+            Expected::Zoned,
         ),
-        ("09:30", "09:30:00", "LOCAL TIME"),
-        ("09:30:15", "09:30:15", "LOCAL TIME"),
-        ("09:30:15.25", "09:30:15.25", "LOCAL TIME"),
+        ("09:30", "09:30:00", Expected::Local),
+        ("09:30:15", "09:30:15", Expected::Local),
+        ("09:30:15.25", "09:30:15.25", Expected::Local),
     ];
-    for (typed, text, type_name) in cases {
+    for (typed, text, expected) in cases {
         let rows = [ParamRow {
             name: "p".into(),
             kind: ParamKind::Time,
@@ -427,9 +431,9 @@ fn time_param_rows_bind_as_zoned_and_local_time() {
         let [row] = result.rows.as_slice() else {
             panic!("one row for {typed}");
         };
-        let matches_kind = match type_name {
-            "ZONED TIME" => matches!(row[0], Value::Time(_)),
-            _ => matches!(row[0], Value::LocalTime(_)),
+        let (type_name, matches_kind) = match expected {
+            Expected::Zoned => ("ZONED TIME", matches!(row[0], Value::Time(_))),
+            Expected::Local => ("LOCAL TIME", matches!(row[0], Value::LocalTime(_))),
         };
         assert!(matches_kind, "{typed} came back as {:?}", row[0]);
         assert_eq!(row[0], sent, "{typed}");

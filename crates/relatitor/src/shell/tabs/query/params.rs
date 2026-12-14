@@ -5,7 +5,7 @@
 //! ([`relatitor_core::query::params_from_rows`]); nothing here builds Cypher.
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, div, prelude::*, px};
-use relatitor_core::query::{ParamKind, ParamRow};
+use relatitor_core::query::{ParamDiagnostic, ParamKind, ParamRow};
 use relatitor_core::result::readable_datetime;
 use relatitor_core::shell::DatabaseId;
 
@@ -168,7 +168,7 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                         .ok();
                 }
             });
-            let moved = row.kind.moved_datetime(row.value.read(cx).text());
+            let diagnostic = row.kind.diagnostic(row.value.read(cx).text());
             div()
                 .flex()
                 .flex_col()
@@ -191,22 +191,25 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                             )),
                         ),
                 )
-                .when_some(moved, |this, dt| {
-                    this.child(
-                        SMALL
-                            .apply(div())
-                            .debug_selector(move || format!("param-moved-{at}"))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_color(theme.warn)
-                            .child(icon(Icon::Warning).size(px(12.)))
-                            .child(format!(
-                                "Clocks skipped this time. Moved forward to {}.",
-                                readable_datetime(&dt)
-                            )),
-                    )
-                })
+                .when_some(
+                    diagnostic,
+                    |this, ParamDiagnostic::ClockGap { moved_to }| {
+                        this.child(
+                            SMALL
+                                .apply(div())
+                                .debug_selector(move || format!("param-moved-{at}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_color(theme.warn)
+                                .child(icon(Icon::Warning).size(px(12.)))
+                                .child(format!(
+                                    "Clocks skipped this time. Moved forward to {}.",
+                                    readable_datetime(&moved_to)
+                                )),
+                        )
+                    },
+                )
                 // Keep the kinds left-aligned under the fields, wrapping only
                 // when they cannot fit on one line (#452).
                 .child(div().flex().child(kinds))

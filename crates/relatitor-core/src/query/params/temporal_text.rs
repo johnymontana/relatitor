@@ -10,7 +10,7 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone};
 use chrono_tz::GapInfo;
 
-use super::ParamError;
+use super::{ParamDiagnostic, ParamError, ParsedParam};
 use crate::result::{
     Date, DateTime, Duration, LocalDateTime, LocalTime, Time, Tz, Value, parse_zone, to_zone,
 };
@@ -55,12 +55,7 @@ pub(super) fn parse_date(text: &str) -> Option<Date> {
 ///
 /// Without a zone or an offset the value stays local. With both, the
 /// offset must be one the zone uses at the given date and time.
-pub(super) fn parse_datetime(text: &str) -> Result<Value, ParamError> {
-    resolve_datetime(text).map(|(value, _)| value)
-}
-
-/// The value and whether the clock skipped the time given (#352).
-pub(super) fn resolve_datetime(text: &str) -> Result<(Value, bool), ParamError> {
+pub(super) fn parse_datetime(text: &str) -> Result<ParsedParam, ParamError> {
     let (rest, zone) = match text.strip_suffix(']') {
         Some(inner) => {
             let (rest, zone) = inner.rsplit_once('[').ok_or(ParamError::NotADatetime)?;
@@ -72,16 +67,16 @@ pub(super) fn resolve_datetime(text: &str) -> Result<(Value, bool), ParamError> 
     let date = parse_date(date).ok_or(ParamError::NotADatetime)?;
     let (time, offset) = split_offset(rest);
     let time = parse_time(time).ok_or(ParamError::NotADatetime)?;
-    let offset = match offset {
-        None => None,
-        Some(OffsetText::Utc) => Some((0, Some("Z".to_owned()))),
-        Some(OffsetText::Seconds(text)) => Some((parse_offset(text)?, None)),
-    };
-    let Some((offset_seconds, utc_zone)) = offset else {
-        return match zone {
-            Some(name) => named_datetime(name, date, time),
-            None => Ok((Value::LocalDateTime(LocalDateTime { date, time }), false)),
-        };
+    let (offset_seconds, utc_zone) = match (offset, zone) {
+        (None, Some(name)) => return named_datetime(name, date, time),
+        (None, None) => {
+            return Ok(ParsedParam::Exact(Value::LocalDateTime(LocalDateTime {
+                date,
+                time,
+            })));
+        }
+        (Some(OffsetText::Utc), _) => (0, Some("Z".to_owned())),
+        (Some(OffsetText::Seconds(text)), _) => (parse_offset(text)?, None),
     };
     let zone = match zone {
         Some(name) => {
@@ -94,20 +89,17 @@ pub(super) fn resolve_datetime(text: &str) -> Result<(Value, bool), ParamError> 
         // `Z` keeps the zone `Z`, as the engine's `datetime()` reads it.
         None => utc_zone,
     };
-    Ok((
-        Value::DateTime(DateTime {
-            date,
-            time,
-            offset_seconds,
-            zone,
-        }),
-        false,
-    ))
+    Ok(ParsedParam::Exact(Value::DateTime(DateTime {
+        date,
+        time,
+        offset_seconds,
+        zone,
+    })))
 }
 
 /// Resolve a name without an explicit offset as the engine's `datetime()`
 /// does. The first occurrence wins when the same clock time occurs twice.
-fn named_datetime(name: &str, date: Date, time: LocalTime) -> Result<(Value, bool), ParamError> {
+fn named_datetime(name: &str, date: Date, time: LocalTime) -> Result<ParsedParam, ParamError> {
     let tz = parse_zone(name).ok_or_else(|| ParamError::UnknownZone(name.to_owned()))?;
     let wall = naive(&date, &time).ok_or(ParamError::ZoneWithoutOffset)?;
     if let Some(offset) = tz.offset_from_local_datetime(&wall).earliest() {
@@ -117,7 +109,7 @@ fn named_datetime(name: &str, date: Date, time: LocalTime) -> Result<(Value, boo
             offset_seconds: offset.fix().local_minus_utc(),
             zone: Some(name.to_owned()),
         };
-        return Ok((Value::DateTime(dt), false));
+        return Ok(ParsedParam::Exact(Value::DateTime(dt)));
     }
 
     // Read the skipped time on the old offset, then put that instant on
@@ -133,7 +125,9 @@ fn named_datetime(name: &str, date: Date, time: LocalTime) -> Result<(Value, boo
         zone: None,
     };
     let moved = to_zone(&old, tz).ok_or(ParamError::ZoneWithoutOffset)?;
-    Ok((Value::DateTime(moved), true))
+    Ok(ParsedParam::Adjusted(ParamDiagnostic::ClockGap {
+        moved_to: moved,
+    }))
 }
 
 /// A time of day such as `09:30:00+02:00` (issue #351): `HH:MM`, `HH:MM:SS`

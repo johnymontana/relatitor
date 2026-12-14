@@ -47,8 +47,8 @@ pub use guardrails::{
     row_limit_label, timeout_label,
 };
 pub use params::{
-    ParamError, ParamKind, ParamRow, missing_parameters, param_row, parameter_names,
-    params_from_rows, parse_param,
+    ParamDiagnostic, ParamError, ParamKind, ParamRow, missing_parameters, param_row,
+    parameter_names, params_from_rows, parse_param,
 };
 pub use request::{QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind};
 pub use run::{MissingParameters, check, start};

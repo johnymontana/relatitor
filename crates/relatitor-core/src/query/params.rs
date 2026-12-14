@@ -95,15 +95,15 @@ impl ParamKind {
         ParamKind::Json,
     ];
 
-    /// The adjusted time to show beside a Datetime row when the clocks
-    /// skipped the time the user typed. The field keeps its original text.
-    pub fn moved_datetime(self, text: &str) -> Option<DateTime> {
+    /// The notice to show while editing a valid value. Skip parsing large
+    /// strings and JSON on each redraw. Only datetimes can have a notice.
+    pub fn diagnostic(self, text: &str) -> Option<ParamDiagnostic> {
         if self != Self::Datetime {
             return None;
         }
-        match temporal_text::resolve_datetime(text.trim()) {
-            Ok((Value::DateTime(dt), true)) => Some(dt),
-            _ => None,
+        match parse(self, text).ok()? {
+            ParsedParam::Exact(_) => None,
+            ParsedParam::Adjusted(diagnostic) => Some(diagnostic),
         }
     }
 
@@ -197,9 +197,32 @@ fn example(f: &mut fmt::Formatter<'_>, what: &str, kind: ParamKind) -> fmt::Resu
 
 impl std::error::Error for ParamError {}
 
+/// An adjustment made while reading valid parameter text. The field keeps
+/// the text as typed, and execution uses the value shown in the notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamDiagnostic {
+    /// The named zone's clock skipped the requested local time.
+    ClockGap { moved_to: DateTime },
+}
+
+/// An adjustment carries the value itself so it cannot disagree with the
+/// value passed to the engine.
+#[derive(Debug, PartialEq)]
+enum ParsedParam {
+    Exact(Value),
+    Adjusted(ParamDiagnostic),
+}
+
 /// The value `text` gives as `kind`. Spaces around a number, a boolean, a
 /// date, a datetime, a time or a duration are ignored; a string is kept as typed.
 pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
+    Ok(match parse(kind, text)? {
+        ParsedParam::Exact(value) => value,
+        ParsedParam::Adjusted(ParamDiagnostic::ClockGap { moved_to }) => Value::DateTime(moved_to),
+    })
+}
+
+fn parse(kind: ParamKind, text: &str) -> Result<ParsedParam, ParamError> {
     let trimmed = text.trim();
     match kind {
         ParamKind::String => Ok(Value::String(text.to_owned())),
@@ -221,7 +244,7 @@ pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
         ParamKind::Date => temporal_text::parse_date(trimmed)
             .map(Value::Date)
             .ok_or(ParamError::NotADate),
-        ParamKind::Datetime => temporal_text::parse_datetime(trimmed),
+        ParamKind::Datetime => return temporal_text::parse_datetime(trimmed),
         ParamKind::Time => temporal_text::parse_time_of_day(trimmed),
         ParamKind::Duration => temporal_text::parse_duration(trimmed)
             .map(Value::Duration)
@@ -231,6 +254,7 @@ pub fn parse_param(kind: ParamKind, text: &str) -> Result<Value, ParamError> {
             .map(|json| from_json(&json))
             .map_err(|err| ParamError::BadJson(err.to_string())),
     }
+    .map(ParsedParam::Exact)
 }
 
 fn from_json(json: &serde_json::Value) -> Value {
