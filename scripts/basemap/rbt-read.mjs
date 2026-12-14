@@ -120,36 +120,10 @@ export function read(bytes) {
       columns.push({ name: cname, ty, values: [] });
     }
     const features = c.count();
-    // Either direction of a shared arc belongs to the same set of rings.
     const ringsByArc = new Map();
-    let ring = 0;
-    let prev = 0;
-    // Every part shares the layer's delta stream, including reversed arcs.
-    const arc = () => {
-      prev += c.i();
-      const a = prev >= 0 ? prev : -prev - 1;
-      if (a >= arcCount) throw new Error("arc reference out of range");
-      return a;
-    };
+    const readPart = partDecoder(c, kind, arcCount, ringsByArc);
     for (let f = 0; f < features; f++) {
-      const parts = c.count();
-      for (let p = 0; p < parts; p++) {
-        if (kind === KIND.Point) {
-          c.u();
-          c.u();
-        } else if (kind === KIND.Line) {
-          for (let k = c.count(); k > 0; k--) arc();
-        } else {
-          for (let r = c.count(); r > 0; r--) {
-            for (let k = c.count(); k > 0; k--) {
-              const a = arc();
-              if (!ringsByArc.has(a)) ringsByArc.set(a, []);
-              ringsByArc.get(a).push(ring);
-            }
-            ring++;
-          }
-        }
-      }
+      for (let parts = c.count(); parts > 0; parts--) readPart();
     }
     for (const col of columns) {
       for (let f = 0; f < features; f++) col.values.push(value(col.ty, c.u(), strings));
@@ -158,4 +132,30 @@ export function read(bytes) {
   }
   if (c.pos !== bytes.length) throw new Error("trailing bytes");
   return { version, grid, strings, arcCount, pointCount: xs.length, lengths, xs, ys, layers };
+}
+
+// Arc deltas continue across parts and features within one layer.
+function partDecoder(c, kind, arcCount, ringsByArc) {
+  if (kind === KIND.Point) return () => { c.u(); c.u(); };
+  let prev = 0;
+  function arc() {
+    prev += c.i();
+    const a = prev >= 0 ? prev : -prev - 1;
+    if (a >= arcCount) throw new Error("arc reference out of range");
+    return a;
+  }
+  if (kind === KIND.Line) return () => {
+    for (let k = c.count(); k > 0; k--) arc();
+  };
+  let ring = 0;
+  return () => {
+    for (let r = c.count(); r > 0; r--) {
+      for (let k = c.count(); k > 0; k--) {
+        const a = arc();
+        if (!ringsByArc.has(a)) ringsByArc.set(a, []);
+        ringsByArc.get(a).push(ring);
+      }
+      ring++;
+    }
+  };
 }
