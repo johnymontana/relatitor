@@ -193,18 +193,22 @@ pub fn year_bars(
         .into_any_element()
 }
 
-/// The year axis needs complete labels at both ends even when a bar fits
-/// only one digit. In 10px Fira Code each digit takes just over 6px.
-/// Leave space around the widest tick and remove only intermediate labels,
+/// In 10px Fira Code each digit takes just over 6px.
+const DIGIT: f32 = 7.;
+
+/// Shrink the gaps before narrowing a bar below two pixels. The chart
+/// must stay inside the pane even when there are more bars than labels.
+fn bar_gap(width: f32, bars: usize) -> f32 {
+    (width / bars.max(1) as f32 - 2.).floor().clamp(0., GAP)
+}
+
+/// Reserve two half-label insets and remove only intermediate labels,
 /// keeping every bar, tooltip and date target.
 fn year_ticks(bars: &mut [Bar], available: f32) -> (f32, f32) {
-    const DIGIT: f32 = 7.;
     let widest = bars.iter().map(|bar| bar.label.len()).max().unwrap_or(0);
     let tick = widest as f32 * DIGIT + 6.;
-    let width = (available - tick)
-        .max(bars.len() as f32 * (GAP + 4.))
-        .max(2. * tick);
-    let pitch = (width + GAP) / bars.len().max(1) as f32;
+    let width = (available - tick).max(1.);
+    let pitch = (width + bar_gap(width, bars.len())) / bars.len().max(1) as f32;
     let stride = (tick / pitch).ceil() as usize;
     let last = bars.len().saturating_sub(1);
     for (index, bar) in bars.iter_mut().enumerate() {
@@ -286,7 +290,7 @@ fn bar_chart(
         .debug_selector(move || format!("explore-time-bars-{kind}"))
         .flex()
         .items_end()
-        .gap(px(GAP))
+        .gap(px(bar_gap(width, bars.len())))
         .w(px(width))
         .text_size(px(10.))
         .text_color(theme.muted)
@@ -337,7 +341,18 @@ fn bar_chart(
                         })
                         .child(bar_mark(height, selected, theme)),
                 )
-                .child(div().h(px(16.)).whitespace_nowrap().child(bar.label))
+                .child(
+                    div()
+                        .h(px(16.))
+                        .whitespace_nowrap()
+                        .when(kind == "year" && !bar.label.is_empty(), |tick| {
+                            let label = bar.label.clone();
+                            tick.debug_selector(move || format!("time-tick-year-{label}"))
+                                .w(px(DIGIT * bar.label.len() as f32))
+                                .text_center()
+                        })
+                        .child(bar.label),
+                )
         }))
         .into_any_element()
 }
@@ -366,7 +381,7 @@ fn selection_marks_empty_and_filled_bars_in_both_themes() {
 fn dense_years_keep_complete_spaced_ticks_and_each_hover_value() {
     let mut bars = year_list(&[(1900, 100), (2025, 500)]);
     let (width, inset) = year_ticks(&mut bars, 850.);
-    let pitch = (width + GAP) / bars.len() as f32;
+    let pitch = (width + bar_gap(width, bars.len())) / bars.len() as f32;
     assert!(inset >= 14.);
     assert_eq!(bars.first().unwrap().label, "1900");
     assert_eq!(bars.last().unwrap().label, "2025");
