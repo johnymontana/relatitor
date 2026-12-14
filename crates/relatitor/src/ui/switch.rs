@@ -138,6 +138,16 @@ impl RenderOnce for Switch {
 
         let control = BODY
             .apply(div().id(self.id))
+            .role(gpui::Role::Switch)
+            .when_some(self.label.clone(), |el, label| el.aria_label(label))
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(self.disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .group(GROUP)
             .flex()
             .flex_none()

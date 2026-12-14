@@ -1111,6 +1111,15 @@ impl Render for CodeEditor {
         };
         let text_area = div()
             .id("code-editor-text")
+            .role(gpui::Role::MultilineTextInput)
+            .aria_label(if self.yaml {
+                "Ontology YAML"
+            } else {
+                "Cypher editor"
+            })
+            .when(window.is_a11y_active(), |el| {
+                el.aria_value(self.text().to_owned())
+            })
             .when(self.yaml, |area| area.flex_1().min_h_0())
             .key_context(key_context)
             .track_focus(&self.focus_handle)

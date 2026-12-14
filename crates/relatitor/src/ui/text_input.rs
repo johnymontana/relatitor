@@ -673,6 +673,20 @@ impl Render for TextInput {
 
         let field = style
             .apply(div().id(ElementId::Name("text-input".into())))
+            .role(if self.masked {
+                gpui::Role::PasswordInput
+            } else {
+                gpui::Role::TextInput
+            })
+            .aria_label(self.placeholder.clone())
+            .aria_placeholder(self.placeholder.clone())
+            // Never put the buffer of a credential field in the accessibility tree.
+            .when(window.is_a11y_active() && !self.masked, |el| {
+                el.aria_value(self.text().to_owned())
+            })
+            .when(self.disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .flex()
             .items_center()
             .gap(px(6.))
