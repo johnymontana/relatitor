@@ -99,7 +99,7 @@ pub fn render(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     match view {
-        ResultView::Graph => graph::render(shell, id, result, window, cx),
+        ResultView::Graph => graph::render(shell, id, window, cx),
         ResultView::Table => table::render(shell, id, result, window, cx),
         ResultView::Plan => plan::render(shell, id, result, window, cx),
         ResultView::Raw => raw::render(shell, id, result, window, cx),

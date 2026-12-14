@@ -1018,6 +1018,7 @@ fn a_double_click_on_a_node_expands_it(cx: &mut TestAppContext) {
     let before = query_graph(&shell, id, cx);
     let company = first_with_label(&before, "Company");
     let double_click = FromPage::NodeDoubleClick {
+        at: None,
         id: company.clone(),
         modifiers: Default::default(),
     };
@@ -1808,4 +1809,131 @@ fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(query_graph(&shell, id, cx).selection(), &group);
     assert!(cx.debug_bounds("bulk-panel").is_some());
+}
+
+#[gpui::test]
+fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &mut TestAppContext) {
+    use relatitor_core::edit::Change;
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    let settle = |n: usize, cx: &mut VisualTestContext| {
+        let started = Instant::now();
+        while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some_and(|st| st.len() == n)) {
+            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.run_until_parked();
+            assert!(
+                started.elapsed() < PATIENCE,
+                "waiting for {n} accepted edits"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        redraw(&shell, cx);
+    };
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    settle(0, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let original = query_graph(&shell, id, cx);
+    let (nodes, _) = element_ids(&original);
+    let send = |event: FromPage, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.canvas_event(id, &event, window, cx)));
+        cx.run_until_parked();
+    };
+    let submit = |values: &[&str], cx: &mut VisualTestContext| {
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.submit_graph_test(values, window, cx)));
+        cx.run_until_parked();
+    };
+    let draw = |to: Option<String>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.canvas_action("graph.draw", window, cx)));
+        cx.run_until_parked();
+        send(
+            FromPage::DrawEnded {
+                from: nodes[0].clone(),
+                to,
+                at: Some(Point { x: 100., y: 50. }),
+            },
+            cx,
+        );
+    };
+    draw(Some(nodes[1].clone()), cx);
+    submit(&["", "{}"], cx);
+    assert!(shell.read_with(cx, |s, _| s.graph_menu_open()
+        && s.edits.stage(id).unwrap().is_empty()));
+    assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
+    submit(&["NEW_EDGE", "{}"], cx);
+    settle(1, cx);
+    assert!(shell.read_with(cx, |s, _| matches!(
+        s.edits.stage(id).unwrap().changes().next(),
+        Some(Change::CreateRelationship { .. })
+    )));
+    assert_eq!(
+        query_graph(&shell, id, cx).relationships().len(),
+        original.relationships().len() + 1
+    );
+    draw(None, cx);
+    submit(&["FROM", "{}", "Place", r#"{"name":"Denver"}"#], cx);
+    settle(3, cx);
+    let after = query_graph(&shell, id, cx);
+    let new = after
+        .nodes()
+        .iter()
+        .find(|n| n.id.starts_with("pending:"))
+        .unwrap();
+    assert_eq!(new.pinned, Some(Point { x: 100., y: 50. }));
+    assert!(new.caption.contains("Denver"));
+    let at = Point { x: 130., y: 50. };
+    send(
+        FromPage::NodeDoubleClick {
+            id: nodes[0].clone(),
+            at: Some(at),
+            modifiers: Default::default(),
+        },
+        cx,
+    );
+    submit(&["title", r#""New title""#], cx);
+    settle(4, cx);
+    assert!(
+        query_graph(&shell, id, cx)
+            .node(&nodes[0])
+            .unwrap()
+            .caption
+            .contains("New title")
+    );
+    send(FromPage::CanvasDoubleClick { at, position: at }, cx);
+    submit(&["Place", "{}"], cx);
+    settle(5, cx);
+    let isolated = query_graph(&shell, id, cx)
+        .nodes()
+        .iter()
+        .find(|node| node.pinned == Some(at))
+        .unwrap()
+        .id
+        .clone();
+    select_on_page(&shell, id, Selection::of_nodes([isolated.clone()]), cx);
+    send(
+        FromPage::UnhandledKey {
+            key: "Delete".into(),
+            code: "Delete".into(),
+            modifiers: Default::default(),
+            repeat: false,
+        },
+        cx,
+    );
+    settle(6, cx);
+    assert!(
+        query_graph(&shell, id, cx)
+            .node(&isolated)
+            .unwrap()
+            .caption
+            .contains('\u{336}')
+    );
+    shell.update(cx, |s, cx| {
+        s.edits.stage_mut(id).unwrap().clear();
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    assert!(selected_elements(&shell, id, cx).is_empty());
+    assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
 }

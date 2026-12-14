@@ -32,7 +32,7 @@ use relatitor_core::inspect::expand::{ExpandRequest, Expansion, load_expansion};
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result;
 use relatitor_core::result::group_thousands;
-use relatitor_core::shell::{DatabaseId, DatabaseTab};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, Selected, SelectedElements};
 
 use super::{loaded, match_count, query_surface, restyle_in_place};
 use crate::icons::{Icon, icon};
@@ -99,10 +99,31 @@ pub(in crate::shell) fn refresh(
     let Some(tab) = shell.query.get(id) else {
         return false;
     };
-    let target = visible(&full.model, &tab.views.graph.exploration);
-    // The search text stays, so its count is worked out again against what
-    // is in view and the new captions (issue #250). The selection is left as
-    // it is.
+    let mut target = visible(&full.model, &tab.views.graph.exploration);
+    if let Some(stage) = shell.edits.stage(id)
+        && let Some(canvas) = shell.edits.canvas(id)
+    {
+        relatitor_core::edit::preview::project(stage, &canvas.positions, &mut target);
+    }
+    // An undone or discarded creation cannot stay in the inspector. A
+    // later lease may reuse that temporary id. Keep stored selections,
+    // including those hidden by the legend or Remove from view.
+    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+        let gone = |item: &Selected| match item {
+            Selected::Node(key) => key.starts_with("pending:") && target.node(key).is_none(),
+            Selected::Relationship(key) => {
+                key.starts_with("pending:") && target.relationship(key).is_none()
+            }
+            _ => false,
+        };
+        let items = db.selected_elements().items();
+        if items.iter().any(gone) {
+            db.select_many(SelectedElements::from_items(
+                items.iter().filter(|i| !gone(i)).cloned(),
+            ));
+        }
+    }
+    // Recalculate the search count against the current captions (issue #250).
     let text = tab
         .views
         .graph

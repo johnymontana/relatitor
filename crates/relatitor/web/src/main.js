@@ -64,11 +64,14 @@ const nodeFill = (n) => {
   const amounts = theme?.amountFills ?? []
   return n?.amount && amounts.length ? amounts[Math.min(n.amount, amounts.length) - 1] : fill(n?.slot)
 }
+// A pending change must remain legible when ordinary captions are hidden.
+const staged = (caption) => caption.startsWith('Pending · ') || caption.startsWith('Delete · ')
+
 // NVL's form of a node. A node that is not pinned keeps the position the layout gave it.
 const nvlNode = (n, selected) => ({
   id: n.id,
   color: nodeFill(n),
-  caption: style.nodeCaptions ? n.caption : '',
+  caption: style.nodeCaptions || staged(n.caption) ? n.caption : '',
   size: n.size,
   pinned: n.pinned !== null,
   ...(n.pinned ? { x: n.pinned.x, y: n.pinned.y } : {}),
@@ -78,7 +81,7 @@ const nvlRel = (r, selected) => ({
   id: r.id,
   from: r.from,
   to: r.to,
-  caption: style.relationshipCaptions ? r.caption : '',
+  caption: style.relationshipCaptions || staged(r.caption) ? r.caption : '',
   color: theme?.muted,
   width: r.width ?? style.relationshipWidth,
   ...(selected === undefined ? {} : { selected }),
@@ -141,6 +144,15 @@ const pagePoint = (e) => {
   return { x: e.clientX - r.left, y: e.clientY - r.top }
 }
 
+// NVL 2.1.2 exposes element positions in layout units, and pointer
+// events in CSS pixels. Invert its clientPosition transform at this zoom.
+const graphPoint = (at) => {
+  const rect = container.getBoundingClientRect()
+  const pan = nvl.getPan()
+  const units = (window.devicePixelRatio || 1) / nvl.getScale()
+  return { x: pan.x + (at.x - rect.width / 2) * units, y: pan.y + (at.y - rect.height / 2) * units }
+}
+
 let selftestDragDone = null // set while the self-test drags
 const reportMoved = (ids, trusted) => {
   const set = new Set(ids)
@@ -176,8 +188,21 @@ click.updateCallback('onCanvasClick', (e) => {
   toHost({ t: 'canvasClick', modifiers: modifiers(e) })
   toHost({ t: 'selectionChanged', selection: selectionNow(), source: 'canvas' })
 })
-click.updateCallback('onNodeDoubleClick', (n, _hits, e) => toHost({ t: 'nodeDoubleClick', id: n.id, modifiers: modifiers(e) }))
-const contextMenu = (element, e) => toHost({ t: 'contextMenu', at: pagePoint(e), target: targetOf(element) })
+click.updateCallback('onNodeDoubleClick', (n, _hits, e) => {
+  flushViewport()
+  const at = Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY) ? pagePoint(e) : null
+  toHost({ t: 'nodeDoubleClick', id: n.id, modifiers: modifiers(e), at })
+})
+click.updateCallback('onCanvasDoubleClick', (e) => {
+  flushViewport()
+  const at = pagePoint(e)
+  toHost({ t: 'canvasDoubleClick', at, position: graphPoint(at) })
+})
+const contextMenu = (element, e) => {
+  flushViewport()
+  const at = pagePoint(e)
+  toHost({ t: 'contextMenu', at, target: targetOf(element), position: graphPoint(at) })
+}
 click.updateCallback('onNodeRightClick', (n, _hits, e) => contextMenu(n, e))
 click.updateCallback('onRelationshipRightClick', (r, _hits, e) => contextMenu(r, e))
 click.updateCallback('onCanvasRightClick', (e) => contextMenu(null, e))
@@ -240,7 +265,8 @@ window.addEventListener('keydown', (e) => {
   if (MODIFIER_KEYS.has(e.key)) return
   if (e.key === 'ContextMenu') {
     const r = container.getBoundingClientRect()
-    toHost({ t: 'contextMenu', at: { x: r.width / 2, y: r.height / 2 }, target: null })
+    e.preventDefault()
+    toHost({ t: 'contextMenu', at: { x: r.width / 2, y: r.height / 2 }, target: null, position: null })
     return
   }
   toHost({ t: 'unhandledKey', key: e.key, code: e.code, modifiers: modifiers(e), repeat: e.repeat })
@@ -283,18 +309,21 @@ const setMode = (mode) => {
     modeHandlers.push(box, dragHandler())
   } else if (mode === 'draw') {
     const draw = new DrawInteraction(nvl)
-    draw.updateCallback('onDrawEnded', (rel, node) => {
+    draw.updateCallback('onDrawEnded', (rel, node, e) => {
       if (!rel) return
       // NVL has drawn the proposal into the graph; take it out again. Rust stages it
       // and sends it back with `add` if it accepts it.
-      const at = node ? nvl.getPositionById(node.id) : null
+      // NVL 2.1.2 inserts the provisional node at (0, 0). Use the actual
+      // release point, in the same coordinates as a canvas double click.
+      const at = node ? graphPoint(pagePoint(e)) : null
       nvl.removeRelationshipsWithIds([rel.id])
       if (node) nvl.removeNodesWithIds([node.id])
+      flushViewport()
       toHost({
         t: 'drawEnded',
         from: rel.from,
         to: node ? null : rel.to,
-        at: at && Number.isFinite(at.x) ? { x: at.x, y: at.y } : null,
+        at,
       })
     })
     modeHandlers.push(draw)
@@ -365,7 +394,8 @@ function reportViewport(delay = VIEWPORT_REST_MS) {
   clearTimeout(viewportTimer)
   viewportTimer = setTimeout(sendViewport, delay)
 }
-// A report still waiting goes out now: before a new graph replaces the one it is about.
+// Send the last viewport before replacing a graph or asking Rust to open
+// an editor. A late report would dismiss a popup that just opened.
 function flushViewport() {
   if (viewportTimer !== null) sendViewport()
 }
@@ -496,14 +526,28 @@ function setGraph(m) {
   return { ...counts(), selection: selectionNow() }
 }
 
-function upsert(m) {
-  if (m.cmd === 'add') {
+const pendingId = (id) => /^pending:[1-9][0-9]*$/.test(id)
+
+// A preview is a delta over the settled result, not a new layout. As on
+// viewport restoration, use free until a real change or layout request.
+// Keep 'layout' intact so Re-run and normal expansion still use the chosen one.
+function prepareDelta(nodeIds, relationshipIds) {
+  if (!(nodeIds.length || relationshipIds.length)) return
+  if (nodeIds.every(pendingId) && relationshipIds.every(pendingId)) {
+    nvl.setLayout('free')
+  } else {
     fit.settled = false
     nvl.setLayout(layout)
   }
+}
+
+function upsert(m) {
+  if (m.cmd === 'add') prepareDelta(m.nodes.map((n) => n.id), m.relationships.map((r) => r.id))
   m.nodes.forEach((n) => nodes.set(n.id, n))
   m.relationships.forEach((r) => rels.set(r.id, r))
   nvl.addAndUpdateElementsInGraph(m.nodes.map((n) => nvlNode(n)), m.relationships.map((r) => nvlRel(r)))
+  const placed = m.nodes.filter((n) => pendingId(n.id) && n.pinned).map((n) => ({ id: n.id, ...n.pinned }))
+  if (placed.length) nvl.setNodePositions(placed, false)
   return counts()
 }
 
@@ -610,8 +654,7 @@ const handlers = {
   add: (m) => upsert(m),
   update: (m) => upsert(m),
   remove: (m) => {
-    fit.settled = false
-    nvl.setLayout(layout)
+    prepareDelta(m.nodes, m.relationships)
     m.relationships.forEach((id) => rels.delete(id))
     m.nodes.forEach((id) => nodes.delete(id))
     nvl.removeRelationshipsWithIds(m.relationships)

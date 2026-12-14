@@ -2,6 +2,7 @@
 //! The session itself holds the lease. A timer only offers to release it.
 
 pub(super) mod bulk;
+pub(super) mod canvas;
 pub(super) mod convert;
 pub(super) mod review;
 pub(super) mod validation;
@@ -50,6 +51,7 @@ struct Lease {
     timer: Option<Task<()>>,
     /// The staged changes belong to this lease, never to the visible tab.
     stage: Stage,
+    canvas: canvas::Canvas,
     review: review::State,
     check: Option<validation::Check>,
     bulk: Option<bulk::Panel>,

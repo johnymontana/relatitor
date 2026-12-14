@@ -1,5 +1,5 @@
 {
-  "version": 9,
+  "version": 10,
   "toPage": [
     {
       "reqId": 1,
@@ -293,7 +293,7 @@
   "fromPage": [
     {
       "t": "ready",
-      "version": 9,
+      "version": 10,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,
@@ -320,6 +320,10 @@
     },
     {
       "t": "nodeDoubleClick",
+      "at": {
+        "x": 200.0,
+        "y": 160.0
+      },
       "id": "2",
       "modifiers": {
         "shift": false,
@@ -345,6 +349,17 @@
         "ctrl": false,
         "alt": false,
         "meta": false
+      }
+    },
+    {
+      "t": "canvasDoubleClick",
+      "at": {
+        "x": 123.0,
+        "y": 45.0
+      },
+      "position": {
+        "x": -23.0,
+        "y": 57.0
       }
     },
     {
@@ -392,6 +407,10 @@
     },
     {
       "t": "contextMenu",
+      "position": {
+        "x": 20.0,
+        "y": 10.0
+      },
       "at": {
         "x": 320.0,
         "y": 200.0

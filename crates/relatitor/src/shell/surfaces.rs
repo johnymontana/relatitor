@@ -311,7 +311,9 @@ impl Shell {
                 }
             }
             FromPage::NodeDoubleClick { id: node, .. } => {
-                self.on_node_double_click(id, tab, node, cx);
+                if self.edits.stage(id).is_none() {
+                    self.on_node_double_click(id, tab, node, cx);
+                }
             }
             FromPage::Hover { target, at } => {
                 self.on_graph_hover(id, tab, target.as_ref(), *at, cx);

@@ -121,8 +121,9 @@ impl Shell {
         if self.surfaces.tab_of(id) != Some(tab) {
             return;
         }
+        self.canvas_event(id, event, window, cx);
         match event {
-            FromPage::ContextMenu { at, target } => {
+            FromPage::ContextMenu { at, target, .. } => {
                 self.open_graph_menu(id, tab, *at, target.clone(), window, cx);
             }
             FromPage::PopupResult {
@@ -170,7 +171,11 @@ impl Shell {
             && target
                 .as_ref()
                 .is_some_and(|t| includes_in_group(graph.selection(), t));
-        let menu = Popup::graph_menu(0, at, target.as_ref(), tab == DatabaseTab::Query, editing);
+        let mut menu =
+            Popup::graph_menu(0, at, target.as_ref(), tab == DatabaseTab::Query, editing);
+        if tab == DatabaseTab::Query {
+            self.canvas_menu(id, &mut menu, target.as_ref());
+        }
         self.show_graph_popup(id, tab, target, menu, window, cx);
     }
 
@@ -330,6 +335,19 @@ impl Shell {
         let Some(action) = action.filter(|key| open.popup.accepts(token, key, values)) else {
             return;
         };
+        if matches!(
+            action,
+            "graph.create" | "graph.draw" | "graph.edit" | "graph.delete"
+        ) {
+            self.canvas_command(id, action, open.target, open.popup.at, window, cx);
+            return;
+        }
+        if matches!(action, "graph.stage" | "graph.choose_type" | "graph.cancel")
+            || action.starts_with("graph.type.")
+        {
+            self.answer_gesture(id, action, values, window, cx);
+            return;
+        }
         if action == "edit.bulk_selection" {
             if let Some(original) = &open.bulk
                 && let Some(graph) = self
@@ -469,5 +487,23 @@ impl Shell {
                 .with_priority(3)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    pub(in crate::shell) fn submit_graph_test(
+        &mut self,
+        values: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.graph_popups.open.as_ref().expect("open graph editor");
+        assert_eq!(open.popup.kind, PopupKind::Editor);
+        assert_eq!(open.fields.len(), values.len());
+        for (field, value) in open.fields.iter().zip(values) {
+            field.update(cx, |input, cx| input.set_text(value, cx));
+        }
+        self.submit_popup(open.popup.id, 0, window, cx);
     }
 }

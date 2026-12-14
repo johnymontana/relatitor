@@ -3,9 +3,11 @@
 //! statement, including changes to elements created in this same transaction.
 
 pub mod bulk;
+pub mod canvas;
 mod commit;
 mod compile;
 mod generated;
+pub mod preview;
 mod review;
 pub use review::Counts;
 mod validation;

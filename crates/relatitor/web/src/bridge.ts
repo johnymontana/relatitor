@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 9
+export const BRIDGE_VERSION = 10
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -112,14 +112,15 @@ export type FromPage =
   | { t: 'ready'; version: number; width: number; height: number; webgl2: boolean; href: string }
   | { t: 'rendered'; nodeCount: number; relationshipCount: number; nonBlank: boolean; colours: number; why: string }
   | { t: 'nodeClick'; id: string; modifiers: Modifiers; trusted: boolean }
-  | { t: 'nodeDoubleClick'; id: string; modifiers: Modifiers }
+  | { t: 'nodeDoubleClick'; id: string; modifiers: Modifiers; at: Point | null }
   | { t: 'relationshipClick'; id: string; modifiers: Modifiers }
   | { t: 'canvasClick'; modifiers: Modifiers }
+  | { t: 'canvasDoubleClick'; at: Point; position: Point }
   | { t: 'hover'; target: Target | null; at: Point | null }
   | { t: 'selectionChanged'; selection: Selection; source: SelectionSource }
   | { t: 'nodesMoved'; positions: NodePosition[]; trusted: boolean }
   | { t: 'drawEnded'; from: string; to: string | null; at: Point | null }
-  | { t: 'contextMenu'; at: Point; target: Target | null }
+  | { t: 'contextMenu'; at: Point; target: Target | null; position: Point | null }
   | { t: 'popupResult'; id: number; action: string | null; values: string[] }
   | { t: 'unhandledKey'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
   | { t: 'error'; message: string }
@@ -220,14 +221,15 @@ export const FROM_PAGE = {
     nodeCount: 'number', relationshipCount: 'number', nonBlank: 'boolean', colours: 'number', why: 'string',
   } satisfies Fields<MessageBody<'rendered'>>,
   nodeClick: { id: 'string', modifiers: 'Modifiers', trusted: 'boolean' } satisfies Fields<MessageBody<'nodeClick'>>,
-  nodeDoubleClick: { id: 'string', modifiers: 'Modifiers' } satisfies Fields<MessageBody<'nodeDoubleClick'>>,
+  nodeDoubleClick: { id: 'string', modifiers: 'Modifiers', at: '?Point' } satisfies Fields<MessageBody<'nodeDoubleClick'>>,
   relationshipClick: { id: 'string', modifiers: 'Modifiers' } satisfies Fields<MessageBody<'relationshipClick'>>,
   canvasClick: { modifiers: 'Modifiers' } satisfies Fields<MessageBody<'canvasClick'>>,
+  canvasDoubleClick: { at: 'Point', position: 'Point' } satisfies Fields<MessageBody<'canvasDoubleClick'>>,
   hover: { target: '?Target', at: '?Point' } satisfies Fields<MessageBody<'hover'>>,
   selectionChanged: { selection: 'Selection', source: 'SelectionSource' } satisfies Fields<MessageBody<'selectionChanged'>>,
   nodesMoved: { positions: 'NodePosition[]', trusted: 'boolean' } satisfies Fields<MessageBody<'nodesMoved'>>,
   drawEnded: { from: 'string', to: '?string', at: '?Point' } satisfies Fields<MessageBody<'drawEnded'>>,
-  contextMenu: { at: 'Point', target: '?Target' } satisfies Fields<MessageBody<'contextMenu'>>,
+  contextMenu: { at: 'Point', target: '?Target', position: '?Point' } satisfies Fields<MessageBody<'contextMenu'>>,
   popupResult: { id: 'number', action: '?string', values: 'string[]' } satisfies Fields<MessageBody<'popupResult'>>,
   unhandledKey: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'unhandledKey'>>,
   error: { message: 'string' } satisfies Fields<MessageBody<'error'>>,

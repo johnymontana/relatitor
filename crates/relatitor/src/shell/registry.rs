@@ -400,6 +400,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::tabs::query::views::graph::register_actions,
     super::surfaces::register_actions,
     super::graph_popup::register_actions,
+    super::edit::canvas::register_actions,
     crate::shell::inspector::register_actions,
     crate::shell::inspector::fields::register_actions,
     crate::shell::inspector::register_similar_actions,

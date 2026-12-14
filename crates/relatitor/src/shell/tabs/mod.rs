@@ -254,7 +254,8 @@ fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement)
     let surface = shell.route().workspace().active().and_then(|db| {
         let has_nodes = db.graph(tab).is_some_and(|model| !model.nodes().is_empty());
         let surface = shell.surfaces.get(db.id())?;
-        (has_nodes && shell.surfaces.tab_of(db.id()) == Some(tab))
+        let editing = tab == DatabaseTab::Query && shell.edits.stage(db.id()).is_some();
+        ((has_nodes || editing) && shell.surfaces.tab_of(db.id()) == Some(tab))
             .then(|| (db.id(), surface.clone()))
     });
     match surface {
