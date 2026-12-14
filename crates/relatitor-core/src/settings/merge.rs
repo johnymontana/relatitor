@@ -9,11 +9,12 @@
 //! handle started from (the base), and the stored value otherwise.
 //!
 //! The merge is by field. A field that both handles changed takes the value
-//! saved last, whole: the recents, the saved queries and the label colours
-//! are each one field.
+//! saved last, whole: the recents, each database's saved queries and the
+//! label colours are each one field. The Library merges by query (issue #386).
 
 use super::app::AppSettings;
-use super::database::DatabasePreferences;
+use super::database::{DatabasePreferences, SavedQuery};
+use crate::query::saved::find;
 
 /// `new` where it differs from `base`, else `stored`.
 fn pick<T: PartialEq + Clone>(stored: &T, base: &T, new: &T) -> T {
@@ -106,6 +107,38 @@ pub(super) fn merge_database(
     }
 }
 
+/// Apply only this handle's edits, matching names as Save and Rename do.
+/// A name missing from both copies belongs to another handle. A name
+/// unchanged in both stays deleted if another handle removed it.
+pub(super) fn merge_library<'a>(
+    stored: &'a [SavedQuery],
+    base: &[SavedQuery],
+    new: &'a [SavedQuery],
+) -> Vec<&'a SavedQuery> {
+    if stored == base {
+        // Preserve the exact order, including a rename in place.
+        return new.iter().collect();
+    }
+    let mut merged = Vec::new();
+    for query in stored {
+        let before = find(base, &query.name).map(|i| &base[i]);
+        let after = find(new, &query.name).map(|i| &new[i]);
+        if before == after {
+            merged.push(query);
+        } else if let Some(changed) = after {
+            merged.push(changed);
+        }
+    }
+    for query in new {
+        if find(stored, &query.name).is_none()
+            && find(base, &query.name).is_none_or(|i| base[i] != *query)
+        {
+            merged.push(query);
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +147,25 @@ mod tests {
         ThemeChoice,
     };
     use crate::shell::{Rect, WindowPlacement};
+
+    #[test]
+    fn library_names_ignore_case_and_the_last_edit_to_a_query_wins() {
+        let old = crate::query::saved::new_saved_query(
+            "People".into(),
+            "RETURN 1".into(),
+            &crate::session::Params::new(),
+            true,
+        );
+        let mut other = old.clone();
+        other.name = "PEOPLE".into();
+        let mut mine = old.clone();
+        mine.description = "New description".into();
+        let base = [old];
+        let stored = [other];
+        let new = [mine];
+        assert_eq!(merge_library(&stored, &base, &base), [&stored[0]]);
+        assert_eq!(merge_library(&stored, &base, &new), [&new[0]]);
+    }
 
     /// Changes one field of the app settings.
     type AppEdit = fn(&mut AppSettings);

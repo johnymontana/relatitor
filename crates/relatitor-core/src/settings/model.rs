@@ -522,7 +522,7 @@ pub(super) fn database_statements(
     ));
     statements.push(with_items(
         CREATE_SAVED_QUERIES,
-        saved_query_items(&prefs.saved_queries),
+        saved_query_items(prefs.saved_queries.iter().enumerate()),
     ));
     statements.push(statement(
         CREATE_LENSES,
@@ -647,10 +647,8 @@ fn saved_queries_from_rows(
 /// [`CREATE_LIBRARY_QUERIES`]: each with its order and its parameters. A
 /// query that keeps no values gives its parameter names alone: a null
 /// `value_json` writes no property (issue #273).
-fn saved_query_items(queries: &[SavedQuery]) -> Vec<Value> {
+fn saved_query_items<'a>(queries: impl Iterator<Item = (usize, &'a SavedQuery)>) -> Vec<Value> {
     queries
-        .iter()
-        .enumerate()
         .map(|(order, query)| {
             let parameter = |order: usize, name: &str, value_json: Value| {
                 map([
@@ -942,9 +940,11 @@ const READ_LIBRARY: &str = "MATCH (q:LibraryQuery) RETURN q.order, q.name, q.sta
 const READ_LIBRARY_PARAMETERS: &str = "MATCH (q:LibraryQuery)-[:HAS_PARAMETER]->\
      (p:SavedParameter) RETURN q.order, p.name, p.value_json ORDER BY q.order, p.order \
      LIMIT $limit";
-const DELETE_LIBRARY_PARAMETERS: &str =
-    "MATCH (:LibraryQuery)-[:HAS_PARAMETER]->(p:SavedParameter) DETACH DELETE p";
-const DELETE_LIBRARY: &str = "MATCH (q:LibraryQuery) DETACH DELETE q";
+const DELETE_LIBRARY_PARAMETERS: &str = "MATCH (q:LibraryQuery)-[:HAS_PARAMETER]->(p:SavedParameter) \
+     WHERE q.name IN $names DETACH DELETE p";
+const DELETE_LIBRARY: &str = "MATCH (q:LibraryQuery) WHERE q.name IN $names DETACH DELETE q";
+const MOVE_LIBRARY_QUERIES: &str = "UNWIND $items AS item MATCH (q:LibraryQuery {name: item.name}) \
+     SET q.order = item.order";
 const CREATE_LIBRARY_QUERIES: &str = "UNWIND $items AS item \
      CREATE (q:LibraryQuery {name: item.name, description: item.description, \
      statement: item.statement, order: item.order, keeps_values: item.keeps_values}) \
@@ -962,17 +962,50 @@ pub(super) fn read_library(session: &dyn Rows) -> Result<Vec<SavedQuery>, Sessio
     ))
 }
 
-/// The statements that replace the whole library with `queries`. The last
-/// save wins: the library is one field (issue #54).
-pub(super) fn replace_library(queries: &[SavedQuery]) -> Vec<Statement> {
-    vec![
-        statement(DELETE_LIBRARY_PARAMETERS, []),
-        statement(DELETE_LIBRARY, []),
-        statement(
+/// Replace just the changed queries and their parameters (issue #386).
+/// A deletion can shift later queries without changing their contents.
+pub(super) fn library_statements(stored: &[SavedQuery], merged: &[&SavedQuery]) -> Vec<Statement> {
+    let mut removed = Vec::new();
+    let mut moved = Vec::new();
+    for (old, query) in stored.iter().enumerate() {
+        match merged.iter().position(|&q| q == query) {
+            None => removed.push(Value::String(query.name.clone())),
+            Some(order) if order != old => moved.push(map([
+                ("name", Value::String(query.name.clone())),
+                ("order", Value::Integer(order as i64)),
+            ])),
+            Some(_) => {}
+        }
+    }
+    let added = saved_query_items(
+        merged
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, q)| !stored.contains(q)),
+    );
+    let mut statements = Vec::new();
+    if !removed.is_empty() {
+        let names = Value::List(removed);
+        statements.push(statement(
+            DELETE_LIBRARY_PARAMETERS,
+            [("names", names.clone())],
+        ));
+        statements.push(statement(DELETE_LIBRARY, [("names", names)]));
+    }
+    if !moved.is_empty() {
+        statements.push(statement(
+            MOVE_LIBRARY_QUERIES,
+            [("items", Value::List(moved))],
+        ));
+    }
+    if !added.is_empty() {
+        statements.push(statement(
             CREATE_LIBRARY_QUERIES,
-            [("items", Value::List(saved_query_items(queries)))],
-        ),
-    ]
+            [("items", Value::List(added))],
+        ));
+    }
+    statements
 }
 
 // --- Names and values ---------------------------------------------------------
@@ -1194,6 +1227,8 @@ mod tests {
             recents: vec![PathBuf::from("/data/it's.rl")],
             ..AppSettings::default()
         };
+        let mut edited = prefs.saved_queries[0].clone();
+        edited.description = "O'Brien's edited notes".into();
         let statements = app_statements(&app)
             .into_iter()
             .chain(database_statements(&id, &prefs))
@@ -1207,7 +1242,10 @@ mod tests {
                 },
             ))
             .chain([clear_history(&id)])
-            .chain(replace_library(&prefs.saved_queries));
+            .chain(library_statements(
+                &prefs.saved_queries,
+                &[&prefs.saved_queries[1], &edited],
+            ));
         for (text, _) in statements {
             assert!(!text.contains("O'Brien"), "{text}");
             assert!(!text.contains("it's"), "{text}");

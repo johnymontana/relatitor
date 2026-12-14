@@ -3,9 +3,9 @@
 //!
 //! The library is one list for the whole app, [`LibraryState`] in the shell.
 //! It is read off the UI thread when a Query tab first shows
-//! (`SettingsStore::load_library`), and saved whole after each change
-//! (`SettingsStore::save_library`): the last save wins. Its rules are the
-//! core's (`relatitor_core::query::library`).
+//! (`SettingsStore::load_library`). After each change the shell passes its
+//! list to `SettingsStore::save_library`, which merges edits by query name
+//! (issue #386). Its rules are the core's (`relatitor_core::query::library`).
 //!
 //! - A saved statement's row copies or moves it into the library; a library
 //!   row copies it into the database showing. A library row shows Run and a
@@ -421,7 +421,6 @@ impl Shell {
             self.close_row_menu(id, cx);
         }
         if let Some(store) = &self.persist.store {
-            // The whole library: the last save wins.
             store.save_library(&self.library.queries);
         }
         cx.notify();
