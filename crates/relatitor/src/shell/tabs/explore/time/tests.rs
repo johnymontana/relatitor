@@ -5,6 +5,7 @@
 //! folder. A missing fixture skips with a message unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod convert;
 mod inferred;
 mod spark;
 

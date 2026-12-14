@@ -209,6 +209,7 @@ pub fn database(
         .children(super::edit::validation::bar(shell, cx))
         .children(super::edit::review::panel(shell, cx))
         .children(super::edit::bulk::panel(shell, cx))
+        .children(super::edit::convert::panel(shell, cx))
         .children(tabs)
         .child(div().flex_1().min_h_0().child(content))
 }

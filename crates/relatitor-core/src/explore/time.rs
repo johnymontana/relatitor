@@ -1023,8 +1023,7 @@ pub const INFERRED_CUT: &str = "Read from the 10,000 commonest values; rarer val
 
 /// The note beside an inferred property.
 pub const INFERRED_NOTE: &str = "Inferred: these dates are read from the stored values for viewing. \
-     They cannot be filtered in the engine until they are converted to dates, which edit mode \
-     will offer (M4).";
+     They cannot be filtered in the engine until they are converted to dates, available in edit mode.";
 
 /// What a click or a drag on the days of an inferred property says.
 pub const INFERRED_NO_SELECTION: &str =
