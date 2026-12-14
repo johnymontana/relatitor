@@ -39,6 +39,7 @@ mod pages;
 mod palette;
 mod panel;
 mod preferences;
+mod provider_settings;
 mod registry;
 mod shortcuts;
 // Debug aid: the start words of `RELATITOR_SHELL_START` (issue #244).
@@ -189,6 +190,7 @@ pub struct Shell {
     operate: tabs::OperateTabs,
     /// The Serve panel of each open database, and the serve children (issue #332).
     serve: tabs::ServePanels,
+    provider: provider_settings::ProviderSettings,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -261,6 +263,7 @@ impl Shell {
             explore: tabs::ExploreTabs::new(),
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
+            provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
             persist: Persist {
                 store,
                 pending: None,
@@ -515,7 +518,11 @@ impl Shell {
     }
 
     fn navigate(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Route)) {
+        let was_settings = self.route.scope() == Scope::Settings;
         change(&mut self.route);
+        if was_settings && self.route.scope() != Scope::Settings {
+            self.prepare_provider(cx);
+        }
         cx.notify();
     }
 
@@ -631,6 +638,7 @@ impl Render for Shell {
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
         preferences::prepare(self, cx);
+        self.prepare_provider(cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
@@ -721,8 +729,16 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &PreviousDatabase, _, cx| this.step_database(false, cx)))
         .on_action(cx.listener(|this, _: &OpenDatabaseDialog, _, cx| this.open_dialog(cx)))
         .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
+        .on_action(cx.listener(|this, _: &ShowAbout, _, cx| {
+            this.navigate(cx, Route::show_settings);
+            this.palette
+                .settings_scroll()
+                .scroll_to_top_of_item(pages::ABOUT_ITEM);
+        }))
         .on_action(
-            cx.listener(|this, _: &ShowAbout, _, cx| this.navigate(cx, Route::show_settings)),
+            cx.listener(|this, _: &provider_settings::ShowModelSettings, _, cx| {
+                this.show_model_settings(cx)
+            }),
         )
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))

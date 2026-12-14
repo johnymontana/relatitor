@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn authentication_is_confined_to_provider_headers() {
         let client = client(Duration::from_secs(1)).unwrap();
-        let key = SecretValue::new("test-only".into());
+        let key = SecretValue::new("test-only");
         for (provider, host, auth) in [
             (ModelProvider::OpenAi, "api.openai.com", "authorization"),
             (ModelProvider::Anthropic, "api.anthropic.com", "x-api-key"),
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn malformed_and_reflected_values_never_enter_the_picker_or_errors() {
-        let key = SecretValue::new("private".into());
+        let key = SecretValue::new("private");
         let sample = br#"{"data":[{"id":"z"},{"id":"a"},{"id":"z"},{"id":"bad private"},{"id":"private"},{"id":"sk-other"}]}"#;
         assert_eq!(parse_models(sample, &key).unwrap(), ["a", "z"]);
         let error = parse_models(br#"{"error":"private"}"#, &key).unwrap_err();

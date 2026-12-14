@@ -97,6 +97,8 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Settings and diagnostics**
 
+- AI provider (#57) lets the user store, test or remove a key for OpenAI or Anthropic in the system keychain, pick a model or type its ID, and opt into samples or result rows separately for the current database.
+
 - Everything the app keeps about itself is in one Relate store, `settings.rl` (ADR-0051). The settings page has the theme and the history switch, then the keyboard shortcuts, drawn from the action registry (#36), then About.
 - About, at the end of Settings and from the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
 - The notices the app prints to standard error, and any panic, are also kept in `relatitor.log` in the settings folder of the run, rotated to `relatitor.log.1` past 1 MiB at start (#462).
