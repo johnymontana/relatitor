@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/relatitor", "crates/relatitor-core"]
+members = ["crates/relatitor", "crates/relatitor-core", "crates/relatitor-web"]
 # The graph surface prototype keeps its own manifest, lockfile and toolchain file.
 exclude = ["spikes/nvl-gpui-desktop"]
 

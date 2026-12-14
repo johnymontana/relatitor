@@ -1,0 +1,42 @@
+// One dedicated worker per browser session. Values in parameters and results
+// use the core's tagged Value format, including nodes and relationships.
+export class Session {
+  #worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  #next = 0;
+  #pending = new Map();
+
+  constructor() {
+    this.#worker.onmessage = ({ data }) => {
+      const job = this.#pending.get(data.id);
+      this.#pending.delete(data.id);
+      if (data.fatal) this.close(data.error);
+      if (data.error) job?.reject(new Error(data.error));
+      else job?.resolve(data.result);
+    };
+    this.#worker.onerror = () => this.close("The browser engine could not start. Reload the page.");
+    this.#worker.onmessageerror = () => this.close("The browser could not receive the query result.");
+  }
+
+  #send(action, fields = {}) {
+    return new Promise((resolve, reject) => {
+      if (!this.#worker) throw new Error("This session is closed.");
+      const id = ++this.#next;
+      this.#worker.postMessage({ id, action, ...fields });
+      this.#pending.set(id, { resolve, reject });
+    });
+  }
+
+  open(file) { return this.#send("drop", { file }); }
+  list() { return this.#send("list"); }
+  openStored(name) { return this.#send("stored", { name }); }
+  keep() { return this.#send("keep"); }
+  run(statement, params = {}) { return this.#send("run", { statement, params }); }
+  explain(statement, params = {}) { return this.#send("explain", { statement, params }); }
+
+  close(message = "This session is closed.") {
+    this.#worker?.terminate();
+    this.#worker = null;
+    for (const job of this.#pending.values()) job.reject(new Error(message));
+    this.#pending.clear();
+  }
+}

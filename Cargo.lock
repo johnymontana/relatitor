@@ -5946,9 +5946,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "crc32fast",
  "csv",
  "directories",
  "getrandom 0.3.4",
+ "js-sys",
  "keyring",
  "libc",
  "log",
@@ -5969,6 +5971,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "relatitor-web"
+version = "0.1.0"
+dependencies = [
+ "relatitor-core",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

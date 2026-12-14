@@ -3,7 +3,7 @@
 //! [`Engine`] is what a session needs from a database engine: describe a
 //! store without opening it, and open it. [`EngineSession`] runs and plans
 //! statements on one open store. The desktop build embeds Relate in process
-//! ([`RelateEngine`], ADR-0005); the web build will supply Relate compiled to
+//! ([`RelateEngine`], ADR-0005); the web build runs Relate compiled to
 //! WebAssembly behind the same traits (ADR-0013). Nothing above
 //! [`crate::session`] names an engine type.
 //!
@@ -16,15 +16,24 @@
 //! [`convert`] turns the engine's results into the app's result model,
 //! [`crate::result`], and the app's parameters into the engine's.
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod bundle;
 pub mod convert;
 mod embedded;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod generated;
+#[cfg(target_arch = "wasm32")]
+pub use embedded::BrowserEngine;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod literal;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use embedded::{RelateEngine, store_metadata};
 
 use std::path::Path;

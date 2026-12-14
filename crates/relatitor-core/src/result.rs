@@ -14,6 +14,7 @@ mod graph;
 mod notification;
 mod plan;
 mod set;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod table;
 mod temporal;
 mod value;

@@ -39,6 +39,7 @@
 //! ```
 
 mod cancel;
+#[cfg(not(target_arch = "wasm32"))]
 mod edit;
 mod error;
 mod options;
@@ -50,6 +51,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 pub use cancel::CancelToken;
+#[cfg(not(target_arch = "wasm32"))]
 pub use edit::EditRefusal;
 pub use error::{Rejection, SessionError};
 pub use options::{
@@ -70,6 +72,7 @@ pub struct Session {
     store: Store,
     kind: SessionKind,
     /// Only an interactive editor has a reader to return to.
+    #[cfg(not(target_arch = "wasm32"))]
     reader_kind: Option<SessionKind>,
     ontology_preview: bool,
     jobs: Option<Sender<Job>>,
@@ -81,6 +84,8 @@ pub struct Session {
     /// safe mode (issue #419).
     changes: Arc<Mutex<usize>>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    on_worker: Mutex<Box<dyn EngineSession>>,
 }
 
 /// What the session thread last saw of its store: refreshed after every
@@ -132,6 +137,7 @@ impl Session {
     /// Opens an existing store for an internal write (settings, ontology).
     /// The interactive editor instead takes a restricted grant via
     /// [`Self::enter_edit`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_writer(
         engine: &dyn Engine,
         location: &Location,
@@ -141,6 +147,7 @@ impl Session {
         Self::open_existing_writer(engine, location, config)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_existing_writer(
         engine: &dyn Engine,
         location: &Location,
@@ -169,6 +176,7 @@ impl Session {
     /// holding its writer lease. [`Session::open_writer`] describes the store
     /// first, which fails for a missing file; the engine creates the file
     /// when it opens it for writing. For the settings store only (ADR-0051).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_writer(
         engine: &dyn Engine,
         path: &std::path::Path,
@@ -201,9 +209,12 @@ impl Session {
     fn start(engine: &dyn Engine, store: Store, config: OpenConfig) -> Result<Self, SessionError> {
         let opened = engine.open(&store, config)?;
         let info = Arc::new(Mutex::new(SessionInfo::of(opened.as_ref())));
+        #[cfg(not(target_arch = "wasm32"))]
         let (jobs, inbox) = mpsc::channel();
         let state = Arc::new(Mutex::new(WorkerState::default()));
+        #[cfg(not(target_arch = "wasm32"))]
         let worker_state = Arc::clone(&state);
+        #[cfg(not(target_arch = "wasm32"))]
         let worker = std::thread::Builder::new()
             .name("relatitor-session".into())
             .spawn(move || work(opened, inbox, worker_state))
@@ -213,18 +224,28 @@ impl Session {
         Ok(Self {
             store,
             kind: config.kind,
+            #[cfg(not(target_arch = "wasm32"))]
             reader_kind: None,
             ontology_preview: config.ontology_preview,
+            #[cfg(not(target_arch = "wasm32"))]
             jobs: Some(jobs),
+            #[cfg(target_arch = "wasm32")]
+            jobs: None,
             state,
             info,
             changes: Arc::new(Mutex::new(0)),
+            #[cfg(not(target_arch = "wasm32"))]
             worker: Some(worker),
+            #[cfg(target_arch = "wasm32")]
+            worker: None,
+            #[cfg(target_arch = "wasm32")]
+            on_worker: Mutex::new(opened),
         })
     }
 
     /// Stable for this session only. A multi-step job such as Ask can tell
     /// if the workspace replaced its session between calls, even in memory.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn worker_id(&self) -> std::thread::ThreadId {
         self.worker
             .as_ref()
@@ -337,6 +358,7 @@ impl Session {
     /// returns at once: all are committed, or none is. A read-only session
     /// refuses it with [`SessionError::Unsupported`]. Crate-private: only the
     /// settings store writes outside edit mode (ADR-0051).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run_in_transaction(
         &self,
         statements: Vec<(String, Params)>,
@@ -397,10 +419,25 @@ impl Session {
                 let _ = reply.send(outcome);
             }),
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(jobs) = &self.jobs
             && let Err(mpsc::SendError(job)) = jobs.send(job)
         {
             (job.work)(Step::Skip(SessionError::Closed));
+        }
+        // The browser already queues requests on one dedicated worker.
+        // Run here so Pending has its reply before a caller can block.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut engine = self
+                .on_worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if job.cancel.is_cancelled() {
+                (job.work)(Step::Skip(SessionError::Cancelled));
+            } else {
+                (job.work)(Step::Run(engine.as_mut()));
+            }
         }
         Pending {
             result,
@@ -629,6 +666,7 @@ impl EngineSession for FollowSafeMode<'_> {
 
 /// The session thread: runs each statement in turn until the session closes,
 /// then drops the engine session, which releases the store.
+#[cfg(not(target_arch = "wasm32"))]
 fn work(mut engine: Box<dyn EngineSession>, inbox: Receiver<Job>, state: Arc<Mutex<WorkerState>>) {
     for job in inbox {
         {

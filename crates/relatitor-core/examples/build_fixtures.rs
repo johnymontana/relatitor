@@ -17,6 +17,9 @@ mod builder;
 
 use std::process::ExitCode;
 
+use relatitor_core::engine::{Engine, RelateEngine};
+use relatitor_core::session::{Location, SnapshotFormat};
+
 fn main() -> ExitCode {
     let root = builder::repository_root();
     let src = root.join("fixtures").join("src");
@@ -54,6 +57,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+    // The viewer supports JSON snapshots. Keep the normal basic.rl in
+    // Parquet so the two formats can be tested side by side.
+    if let Err(error) = RelateEngine.clone_store(
+        &Location::path(out.join("basic")),
+        &out.join("browser.rl"),
+        Some(SnapshotFormat::Json),
+    ) {
+        eprintln!("build-fixtures: browser.rl: {error}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

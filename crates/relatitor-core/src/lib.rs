@@ -5,29 +5,63 @@
 //! statements. Services are added here as modules, one per area: see the
 //! "Layers" section of `docs/architecture.md`.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod about;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ask;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod basemap;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cypher;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod edit;
 pub mod engine;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod explore;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fleet;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod geo;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod graph;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod inspect;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod model;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ontology;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod operate;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod provider;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod query;
 pub mod result;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod search;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod settings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod shell;
+#[cfg(not(target_arch = "wasm32"))]
 mod vault;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod vectors;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "cypher/tokenize.rs"]
+pub mod cypher;
+#[cfg(target_arch = "wasm32")]
+#[path = "settings/guardrails.rs"]
+pub mod settings;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "catalog/model.rs"]
+pub mod catalog;

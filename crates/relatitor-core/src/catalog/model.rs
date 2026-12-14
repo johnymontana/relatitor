@@ -49,6 +49,7 @@ pub enum EntityKind {
 impl EntityKind {
     /// From the `entityType` column of `SHOW INDEXES` and `SHOW CONSTRAINTS`:
     /// `RELATIONSHIP` is a relationship, anything else a node.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_show(entity_type: &str) -> Self {
         if entity_type.eq_ignore_ascii_case("RELATIONSHIP") {
             Self::Relationship
@@ -227,6 +228,7 @@ pub struct ColdCatalog {
 /// (`name`); any other records `property#KIND#index` (`id#RANGE#person_id_unique`
 /// for the index behind a constraint, `embedding#VECTOR#item_embedding`).
 /// `None` for the kind of a bare property.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn split_manifest_property(property: &str) -> (&str, Option<IndexKind>) {
     let mut parts = property.splitn(3, '#');
     let head = parts.next().unwrap_or(property);

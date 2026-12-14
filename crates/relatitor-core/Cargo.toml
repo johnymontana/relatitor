@@ -11,13 +11,32 @@ publish.workspace = true
 # ADR-0004: this crate must never depend on gpui, wry or any windowing crate.
 # tests/no_ui_dependencies.rs fails the test run if one appears in its dependency tree.
 [dependencies]
+log.workspace = true
+# The vector coordinate types inside `relate::Value`, which the facade does not
+# re-export. Same version as `relate`.
+relate-model = "=1.6.0"
+# The date and time types inside `relate::Value`. The engine already depends on it.
+# `clock` reads the local time zone, for the clock times of the query history.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The IANA time zone rules, to show a zoned date-time on the device's clock
+# (issue #278). The engine already depends on it, so it adds no crate.
+chrono-tz = "0.10"
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: a float written to JSON reads back as the same float.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Relate's single-threaded JSON build. Never link Parquet into the worker.
+relate = { version = "=1.6.0", default-features = false }
+relate-storage = { version = "=1.6.0", default-features = false }
+crc32fast = "=1.5.6"
+js-sys = "=0.3.107"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The Relate engine, embedded in process (ADR-0005). Default features: Parquet snapshots.
 relate = "=1.6.0"
 # Cold store metadata without opening, as `relate info` reads it. Same version as `relate`.
 relate-storage = "=1.6.0"
-# The vector coordinate types inside `relate::Value`, which the facade does not
-# re-export. Same version as `relate`.
-relate-model = "=1.6.0"
 # The document codec and typed spec model behind db.ontology.set (#62).
 relate-ontology = "=1.6.0"
 # Parse inspector literals without executing an expression (#68).
@@ -26,12 +45,6 @@ relate-parser = "=1.6.0"
 saphyr = { version = "0.4.1", default-features = false }
 # Unified line diffs for reviewed ontology saves (#64).
 similar = "=2.7.0"
-# The date and time types inside `relate::Value`. The engine already depends on it.
-# `clock` reads the local time zone, for the clock times of the query history.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-# The IANA time zone rules, to show a zoned date-time on the device's clock
-# (issue #278). The engine already depends on it, so it adds no crate.
-chrono-tz = "0.10"
 directories = "6"
 # Import wizard reads column names and stages CLI mappings in a private folder.
 csv = "1.4"
@@ -44,13 +57,9 @@ tempfile = "3"
 # Keep hard links to the settings bundle out of Fleet reads.
 same-file = "1"
 keyring = "4.2"
-log.workspace = true
 # Provider HTTPS requests run on a background thread with a bounded lifetime.
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "time"] }
-serde = { version = "1", features = ["derive"] }
-# float_roundtrip: a float written to JSON reads back as the same float.
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 # The guard that ends a `relate` child when the app dies, and the clean stop by a
 # system call (issue #358, ADR-0046). Unix: the parent-death signal on Linux, the
@@ -71,6 +80,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_System_Console",
 ] }
+
+[dev-dependencies]
+crc32fast = "=1.5.6"
 
 # A stand-in for the `relate` CLI, built by cargo for tests/cli.rs and
 # tests/serve.rs, so the runner, the supervisor and serving are tested in CI on
