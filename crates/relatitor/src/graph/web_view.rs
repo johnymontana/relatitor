@@ -9,17 +9,7 @@ use futures::channel::mpsc::UnboundedSender;
 
 use super::assets::{self, AssetLog};
 
-use super::FileDrag;
-
-fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<FileDrag> {
-    use wry::DragDropEvent::{Drop, Enter, Leave};
-    match event {
-        Drop { paths, .. } => Some(FileDrag::Drop(paths)),
-        Enter { paths, .. } if track_hover => Some(FileDrag::Hover(!paths.is_empty())),
-        Leave if track_hover => Some(FileDrag::Hover(false)),
-        _ => None,
-    }
-}
+use super::{FileDrag, drag::file_drag};
 
 /// Installed with `with_initialization_script`, so it runs before any page markup is
 /// parsed: errors and policy violations caused by `index.html` itself are reported
@@ -107,43 +97,6 @@ mod tests {
         ];
         for event in &events {
             assert!(drop_handled(event), "{event:?}");
-        }
-    }
-
-    #[test]
-    fn native_hover_and_drop_only_hosts_translate_the_same_file_drag() {
-        use wry::DragDropEvent::{Drop, Enter, Leave, Over};
-        let paths = vec![PathBuf::from("/data/basic")];
-        let position = (10, 20);
-        for hover in [true, false] {
-            let enter = Enter {
-                position,
-                paths: paths.clone(),
-            };
-            assert_eq!(
-                file_drag(enter, hover),
-                hover.then_some(FileDrag::Hover(true))
-            );
-            assert_eq!(file_drag(Over { position }, hover), None);
-            assert_eq!(
-                file_drag(Leave, hover),
-                hover.then_some(FileDrag::Hover(false))
-            );
-            let text = Enter {
-                position,
-                paths: Vec::new(),
-            };
-            assert_eq!(
-                file_drag(text, hover),
-                hover.then_some(FileDrag::Hover(false))
-            );
-            for paths in [paths.clone(), Vec::new()] {
-                let drop = Drop {
-                    position,
-                    paths: paths.clone(),
-                };
-                assert_eq!(file_drag(drop, hover), Some(FileDrag::Drop(paths)));
-            }
         }
     }
 }

@@ -200,10 +200,25 @@ export function armsFit(command) {
  * @param {object} graph
  * @param {number} graph.nodes - how many nodes the graph has
  * @param {boolean} [graph.restored] - the tab already has a settled layout
- * @returns {{ pending: boolean, settled: boolean }}
+ * @returns {{ pending: object | null, settled: boolean }}
  */
-export function armFit({ nodes, restored = false }) {
-  return { pending: nodes > 0 && !restored, settled: restored }
+export function armFit({ nodes, restored = false }, previous = null) {
+  const pending = nodes > 0 && !restored ? previous ?? { viewport: null, focus: null } : null
+  return { pending, settled: restored }
+}
+
+// Layout, timer and size events share one transition. The targets travel
+// with the pending fit through provisional fits and disappear together.
+export function advanceFit(state, { why, width, height, moving = true }, focusViewport) {
+  const settled = state.settled || why === 'layoutDone' || (why === 'timer' && !moving)
+  const plan = fitPlan({ pending: !!state.pending, width, height, why, settled })
+  const focus = plan.fit && state.pending.focus != null ? focusViewport(state.pending.focus) : null
+  const step = fitOrRestore({ plan, viewport: state.pending?.viewport, focus })
+  return {
+    state: { settled, pending: plan.pending ? state.pending : null },
+    report: why === 'layoutDone' || (settled && !state.settled) || step.fresh,
+    ...step,
+  }
 }
 
 /**

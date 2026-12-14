@@ -239,6 +239,14 @@ pub fn open_window(options: Options, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+enum KeyGate {
+    Ready,
+    Waiting {
+        waiter: Option<futures::channel::oneshot::Sender<()>>,
+        held: Vec<FromPage>,
+    },
+}
+
 struct SelfTest {
     options: Options,
     started: Instant,
@@ -257,10 +265,7 @@ struct SelfTest {
     keys: KeyCounts,
     /// Key stages waiting for the page's answer to `keyProbe` or `keyReport`.
     waiting: Vec<(&'static str, futures::channel::oneshot::Sender<Value>)>,
-    /// While waiting for the window to become key, page messages wait in `held`.
-    key_ready: bool,
-    key_waiter: Option<futures::channel::oneshot::Sender<()>>,
-    held: Vec<FromPage>,
+    key_gate: KeyGate,
     /// How often the run has had to take the key window back.
     taken_back: u32,
     /// When the "shown" stage made the surface visible again.
@@ -335,9 +340,10 @@ impl SelfTest {
             probe_focus: cx.focus_handle(),
             keys: KeyCounts::default(),
             waiting: Vec::new(),
-            key_ready: false,
-            key_waiter: None,
-            held: Vec::new(),
+            key_gate: KeyGate::Waiting {
+                waiter: None,
+                held: Vec::new(),
+            },
             taken_back: 0,
             shown_at: None,
             _events: events,
@@ -420,12 +426,13 @@ impl SelfTest {
             asked.elapsed().as_millis(),
             self.ms()
         ));
-        if !self.key_ready {
-            self.key_ready = true;
-            if let Some(waiter) = self.key_waiter.take() {
+        if let KeyGate::Waiting { waiter, held } =
+            std::mem::replace(&mut self.key_gate, KeyGate::Ready)
+        {
+            if let Some(waiter) = waiter {
                 let _ = waiter.send(());
             }
-            for msg in std::mem::take(&mut self.held) {
+            for msg in held {
                 self.on_message(&msg, window, cx);
             }
         }
@@ -435,10 +442,13 @@ impl SelfTest {
     /// names the self-test window (#454). Log both sides of the transition and
     /// check again at the next poll. Further notifications belong to the same loss.
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() || !self.key_ready || self.stage == Stage::Done {
+        if window.is_window_active()
+            || matches!(self.key_gate, KeyGate::Waiting { .. })
+            || self.stage == Stage::Done
+        {
             return;
         }
-        self.recover_key(window, cx);
+        self.recover_key(window, cx, None);
     }
 
     /// The keyboard probe joins any recovery already in flight. AppKit may
@@ -449,19 +459,26 @@ impl SelfTest {
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<()> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        if self.key_ready && self.host_check(cx, |host| host.window_is_key()) {
+        if let KeyGate::Waiting { waiter, .. } = &mut self.key_gate {
+            *waiter = Some(tx);
+        } else if self.host_check(cx, |host| host.window_is_key()) {
             let _ = tx.send(());
         } else {
-            self.key_waiter = Some(tx);
-            if self.key_ready {
-                self.recover_key(window, cx);
-            }
+            self.recover_key(window, cx, Some(tx));
         }
         rx
     }
 
-    fn recover_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.key_ready = false;
+    fn recover_key(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        waiter: Option<futures::channel::oneshot::Sender<()>>,
+    ) {
+        self.key_gate = KeyGate::Waiting {
+            waiter,
+            held: Vec::new(),
+        };
         let noticed = Instant::now();
         st(format!(
             "preflight deactivated at stage={:?} ({})",
@@ -503,8 +520,10 @@ impl SelfTest {
 
     fn on_message(&mut self, msg: &FromPage, window: &mut Window, cx: &mut Context<Self>) {
         // Until the window is the key window, page messages wait; errors do not.
-        if !self.key_ready && !matches!(msg, FromPage::Error { .. }) {
-            self.held.push(msg.clone());
+        if let KeyGate::Waiting { held, .. } = &mut self.key_gate
+            && !matches!(msg, FromPage::Error { .. })
+        {
+            held.push(msg.clone());
             return;
         }
         let stage = self.stage;

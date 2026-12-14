@@ -34,6 +34,10 @@
 // most of the surface does.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod drag;
+pub use drag::DroppedPaths;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use drag::FileDrag;
 pub mod bridge;
 mod child_frame;
 pub mod keys;
@@ -80,42 +84,6 @@ pub struct SurfaceOptions {
 /// [`FromPage::UnhandledKey`], which says what the page made of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedKey(pub String);
-
-/// The native slot can show a file hover. Both hosts deliver drops,
-/// including empty ones so a lost pasteboard still ends the hover.
-#[derive(Debug, PartialEq, Eq)]
-pub enum FileDrag {
-    Hover(bool),
-    Drop(Vec<std::path::PathBuf>),
-}
-
-impl FileDrag {
-    /// A drop always clears hover, even if the pasteboard lost its paths.
-    fn apply(self, hover: &mut bool) -> Option<DroppedPaths> {
-        match self {
-            Self::Hover(active) => {
-                *hover = active;
-                None
-            }
-            Self::Drop(paths) => {
-                *hover = false;
-                dropped(paths)
-            }
-        }
-    }
-}
-
-/// Files or folders dropped on the web view, in the order the system gave them. The
-/// native drop handler takes them before WebKit can navigate to one, so the owner can
-/// open them as it opens a drop on the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DroppedPaths(pub Vec<std::path::PathBuf>);
-
-/// What a drop on the web view becomes: nothing when it carried no paths, as a drag
-/// of text does.
-pub fn dropped(paths: Vec<std::path::PathBuf>) -> Option<DroppedPaths> {
-    (!paths.is_empty()).then_some(DroppedPaths(paths))
-}
 
 /// The options of the self-test, `relatitor --selftest` (see [`selftest`] on macOS).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,33 +805,6 @@ mod tests {
             options.parse_flag(&flag, &mut rest)?;
         }
         Ok(options)
-    }
-
-    #[test]
-    fn a_file_drop_finishes_the_hover_even_without_paths() {
-        let mut hover = false;
-        for paths in [vec!["basic.rl".into()], Vec::new()] {
-            assert_eq!(FileDrag::Hover(true).apply(&mut hover), None);
-            assert!(hover);
-            let expected = dropped(paths.clone());
-            assert_eq!(FileDrag::Drop(paths).apply(&mut hover), expected);
-            assert!(!hover);
-        }
-    }
-
-    #[test]
-    fn a_drop_with_no_paths_is_nothing() {
-        assert_eq!(dropped(Vec::new()), None);
-    }
-
-    #[test]
-    fn a_drop_keeps_its_paths_in_order() {
-        let paths = vec![
-            std::path::PathBuf::from("/data/b.rl"),
-            std::path::PathBuf::from("/data/a"),
-            std::path::PathBuf::from("/data/photo.png"),
-        ];
-        assert_eq!(dropped(paths.clone()), Some(DroppedPaths(paths)));
     }
 
     #[test]

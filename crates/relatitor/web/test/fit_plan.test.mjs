@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitLayout, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival,
+  FIT_MARGIN, FIT_MAX_ZOOM, advanceFit, armFit, armsFit, fitBounds, fitLayout, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival,
 } from '../src/fit_plan.js'
 
 const SIZE = { width: 800, height: 600 }
@@ -18,20 +18,26 @@ const SIZE = { width: 800, height: 600 }
 // A step `{ cmd, nodes }` is a bridge command: one that arms the fit starts it again
 // with `armFit`, as the page does; any other leaves the fit as it was.
 function play(steps, { pending = true } = {}) {
-  let p = pending
-  let settled = false
+  let state = armFit({ nodes: pending ? 10 : 0 })
   const fitted = []
+  const did = []
   for (const s of steps) {
-    if (s.cmd !== undefined) {
-      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10, restored: s.restored }))
+    if (s.cmd === 'setViewport') {
+      const arrival = viewportOnArrival({ pending: !!state.pending, viewport: VIEW })
+      if (state.pending) state.pending.viewport = arrival.viewport
+      if (arrival.show) did.push('shown')
       continue
     }
-    if (s.why === 'layoutDone') settled = true
-    const plan = fitPlan({ pending: p, why: s.why, width: s.width ?? SIZE.width, height: s.height ?? SIZE.height, settled: s.settled ?? settled })
-    if (plan.fit) fitted.push(s.why)
-    p = plan.pending
+    if (s.cmd !== undefined) {
+      if (armsFit(s.cmd)) state = armFit({ nodes: s.nodes ?? 10, restored: s.restored }, s.cmd === 'setGraph' ? null : state.pending)
+      continue
+    }
+    const step = advanceFit(state, { ...SIZE, ...s, moving: !s.settled })
+    if (step.action === 'fit') fitted.push(s.why)
+    if (step.action !== 'none') did.push(`${step.action}@${s.why}`)
+    state = step.state
   }
-  return { fitted, pending: p }
+  return { fitted, did, pending: !!state.pending, viewport: state.pending?.viewport ?? null }
 }
 
 test('the first layoutDone fits, and later ones do not', () => {
@@ -99,8 +105,8 @@ test('a new graph, a layout switch and Re-run layout arm the fit, and nothing el
 })
 
 test('arming waits for the new layout, and only when there is a node', () => {
-  assert.deepEqual(armFit({ nodes: 12 }), { pending: true, settled: false })
-  assert.deepEqual(armFit({ nodes: 0 }), { pending: false, settled: false })
+  assert.deepEqual(armFit({ nodes: 12 }), { pending: { viewport: null, focus: null }, settled: false })
+  assert.deepEqual(armFit({ nodes: 0 }), { pending: null, settled: false })
 })
 
 test('a fitted graph fits again once the layout chosen settles', () => {
@@ -184,37 +190,12 @@ test('a layout switch while hidden fits on the first nonzero size', () => {
 // Plays moments as `play` does, with a pending viewport: a step `{ cmd: 'setViewport' }`
 // sends one and `{ cmd: 'setGraph' }` drops it, as the page does. Lists what each moment
 // that acted did, and what `setViewport` showed at once.
-function playViewport(steps, { pending = true } = {}) {
-  let p = pending
-  let settled = false
-  let viewport = null
-  const did = []
-  for (const s of steps) {
-    if (s.cmd === 'setViewport') {
-      const arrival = viewportOnArrival({ pending: p, viewport: VIEW })
-      viewport = arrival.viewport
-      if (arrival.show) did.push('shown')
-      continue
-    }
-    if (s.cmd !== undefined) {
-      if (s.cmd === 'setGraph') viewport = null
-      if (armsFit(s.cmd)) ({ pending: p, settled } = armFit({ nodes: s.nodes ?? 10, restored: s.restored }))
-      continue
-    }
-    if (s.why === 'layoutDone') settled = true
-    const plan = fitPlan({ pending: p, why: s.why, width: s.width ?? SIZE.width, height: s.height ?? SIZE.height, settled: s.settled ?? settled })
-    const step = fitOrRestore({ plan, viewport })
-    if (step.action !== 'none') did.push(`${step.action}@${s.why}`)
-    if (!plan.pending) viewport = null
-    p = plan.pending
-  }
-  return { did, pending: p, viewport }
-}
+
 
 const VIEW = { zoom: 2.5, panX: -40, panY: 12 }
 
 test('a settled tab shows its viewport immediately and the next result fits afresh', () => {
-  const run = playViewport([
+  const run = play([
     { cmd: 'setGraph', restored: true }, { cmd: 'setViewport' },
     { why: 'resize' }, { why: 'timer' }, { why: 'layoutDone' },
     { cmd: 'setGraph' }, { why: 'layoutDone' },
@@ -223,25 +204,25 @@ test('a settled tab shows its viewport immediately and the next result fits afre
 })
 
 test('a pending viewport replaces the fit of the graph it came with', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }, { why: 'resize', width: 500, height: 400 }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }, { why: 'resize', width: 500, height: 400 }])
   assert.deepEqual(run.did, ['show@layoutDone'])
   assert.equal(run.viewport, null)
   assert.equal(run.pending, false)
 })
 
 test('a pending viewport is shown at the timer and again when the layout settles', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'timer', settled: false }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'timer', settled: false }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['show@timer', 'show@layoutDone'])
   assert.equal(run.viewport, null)
 })
 
 test('a pending viewport survives the layout reset that comes with a tab switch', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setLayout' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setLayout' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['show@layoutDone'])
 })
 
 test('a pending viewport waits while the graph view has no size', () => {
-  const run = playViewport([
+  const run = play([
     { cmd: 'setGraph' },
     { cmd: 'setViewport' },
     { why: 'layoutDone', width: 0, height: 0 },
@@ -254,23 +235,23 @@ test('a pending viewport waits while the graph view has no size', () => {
 test('a viewport with no fit waiting is shown at once', () => {
   assert.deepEqual(viewportOnArrival({ pending: false, viewport: VIEW }), { show: true, viewport: null })
   assert.deepEqual(viewportOnArrival({ pending: true, viewport: VIEW }), { show: false, viewport: VIEW })
-  const run = playViewport([{ cmd: 'setGraph', nodes: 0 }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph', nodes: 0 }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['shown'])
 })
 
 test('a new graph drops a viewport that was never shown, and is fitted', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { cmd: 'setGraph' }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { cmd: 'setGraph' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['fit@layoutDone'])
   assert.equal(run.viewport, null)
 })
 
 test('a new graph with no viewport is fitted exactly as before', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { why: 'timer', settled: false }, { why: 'layoutDone' }, { why: 'resize' }])
+  const run = play([{ cmd: 'setGraph' }, { why: 'timer', settled: false }, { why: 'layoutDone' }, { why: 'resize' }])
   assert.deepEqual(run.did, ['fit@timer', 'fit@layoutDone'])
 })
 
 test('a layout switch after the viewport was shown fits again', () => {
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }, { cmd: 'setLayout' }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }, { cmd: 'setLayout' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['show@layoutDone', 'fit@layoutDone'])
 })
 
@@ -430,7 +411,7 @@ test('a viewport Rust sent still wins over the fit, with no zoom-in', () => {
   assert.deepEqual(VIEW, { zoom: 2.5, panX: -40, panY: 12 })
   const small = { zoom: 0.2, panX: 0, panY: 0 }
   assert.equal(fitOrRestore({ plan: { fit: true, pending: true }, viewport: small }).action, 'show')
-  const run = playViewport([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
+  const run = play([{ cmd: 'setGraph' }, { cmd: 'setViewport' }, { why: 'layoutDone' }])
   assert.deepEqual(run.did, ['show@layoutDone'])
 })
 
@@ -468,4 +449,19 @@ test('a missing focus on the first visible resize gets a fresh fit or the saved 
   assert.deepEqual(fitOrRestore({ plan, viewport: VIEW, focus }), { action: 'show', view: VIEW, fresh: false })
   assert.equal(fitOrRestore({ plan, viewport: null, focus: VIEW }).view, VIEW)
   assert.equal(fitOrRestore({ plan: { fit: false, pending: false }, viewport: null, focus: VIEW }).action, 'none')
+})
+
+test('a hidden settled timer keeps both targets until resize and reports settlement once', () => {
+  const state = armFit({ nodes: 2 })
+  state.pending.viewport = VIEW
+  state.pending.focus = 'n'
+  const hidden = advanceFit(state, { why: 'timer', width: 0, height: 0, moving: false })
+  assert.equal(hidden.report, true)
+  assert.equal(hidden.action, 'none')
+  assert.equal(hidden.state.pending, state.pending)
+  const visible = advanceFit(hidden.state, { why: 'resize', ...SIZE }, node => node === 'n' ? VIEW : null)
+  assert.equal(visible.action, 'show')
+  assert.equal(visible.report, false)
+  assert.equal(visible.state.pending, null)
+  assert.equal(armFit({ nodes: 1 }).pending.focus, null)
 })
