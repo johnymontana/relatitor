@@ -3,6 +3,12 @@
 use super::{OpenConfig, Session, SessionError, StoreForm};
 use crate::engine::RelateEngine;
 
+fn changed_store() -> SessionError {
+    SessionError::Unsupported {
+        message: "The original database could not be verified at this path. Close it and reopen the database before editing.".into(),
+    }
+}
+
 /// A refused edit and the reader to put back. A bundle cannot be reopened
 /// if another process claimed it in between. In that case show Retry.
 #[derive(Debug)]
@@ -49,6 +55,25 @@ impl Session {
             }));
         }
         let location = self.store.location.clone();
+        // A path can be renamed, replaced by a sync client or point through
+        // a symlink. Never approve a change from the old graph on a new one.
+        // Preserve the original snapshot if verification fails before open.
+        let original = self.reader_file.clone();
+        let unchanged = || {
+            original.as_deref().is_some_and(|expected| {
+                location
+                    .as_path()
+                    .and_then(|p| same_file::Handle::from_path(p).ok())
+                    .as_ref()
+                    == Some(expected)
+            })
+        };
+        if !unchanged() {
+            return Err(Box::new(EditRefusal {
+                reason: changed_store(),
+                reader: Ok(self),
+            }));
+        }
         let reader_kind = self.kind;
         let safe = self.safe_mode();
         let preview = self.ontology_preview;
@@ -60,7 +85,17 @@ impl Session {
             .with_safe_mode(safe)
             .with_limits(limits)
             .with_ontology_preview(preview);
-        match Self::open_existing_writer(&RelateEngine, &location, config) {
+        let writer = Self::open_existing_writer(&RelateEngine, &location, config);
+        // A bundle must give up the reader while the lease is acquired.
+        // Before exposing any writer, check again. A failed handoff must
+        // not attach a different reader to the old workspace either.
+        if !unchanged() {
+            return Err(Box::new(EditRefusal {
+                reason: changed_store(),
+                reader: reader.ok_or_else(changed_store),
+            }));
+        }
+        match writer {
             Ok(mut editor) => {
                 editor.reader_kind = Some(reader_kind);
                 Ok(editor)
@@ -76,7 +111,14 @@ impl Session {
                             .with_safe_mode(safe)
                             .with_limits(limits)
                             .with_ontology_preview(preview),
-                    ),
+                    )
+                    .and_then(|reopened| {
+                        if reopened.reader_file == original {
+                            Ok(reopened)
+                        } else {
+                            Err(changed_store())
+                        }
+                    }),
                 },
             })),
         }

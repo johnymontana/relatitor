@@ -757,6 +757,11 @@ fn describes_and_opens_a_markdown_vault() {
         Some(SnapshotFormat::Markdown)
     );
     assert_eq!(count(&session, "MATCH (n:Note) RETURN count(n) AS n"), 1);
+    let editor = session
+        .enter_edit()
+        .expect("a bootstrapped vault is editable");
+    let reader = editor.leave_edit().unwrap();
+    assert_eq!(count(&reader, "MATCH (n:Note) RETURN count(n) AS n"), 1);
 }
 
 #[test]
@@ -997,6 +1002,56 @@ fn the_editor_keeps_its_directory_reader_when_another_process_holds_the_lease() 
     let editor = reader.enter_edit().unwrap();
     assert_eq!(editor.kind(), SessionKind::Writer);
     assert_eq!(editor.leave_edit().unwrap().kind(), SessionKind::Snapshot);
+}
+
+#[test]
+#[cfg(unix)]
+fn editor_refuses_a_replaced_bundle_or_directory_and_keeps_the_reader() {
+    for name in ["people.rl", "people"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        build_people(&path);
+        let reader = open(&Location::path(&path), SessionKind::Snapshot);
+        let old = dir.path().join(format!("original-{name}"));
+        std::fs::rename(&path, &old).unwrap();
+        // A different, valid database with no Person rows.
+        {
+            let replacement = relate::Database::open(path.to_str().unwrap()).unwrap();
+            replacement
+                .connect()
+                .unwrap()
+                .query("CREATE (:Other)")
+                .unwrap();
+            replacement.checkpoint().unwrap();
+        }
+        let refusal = reader.enter_edit().unwrap_err();
+        assert!(matches!(refusal.reason, SessionError::Unsupported { .. }));
+        let reader = refusal.reader.unwrap();
+        assert_eq!(reader.kind(), SessionKind::Snapshot);
+        assert_eq!(count(&reader, "MATCH (n:Person) RETURN count(n)"), 5);
+        drop(WriterProcess::hold(&path));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn editor_checks_the_store_behind_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.rl");
+    let second = dir.path().join("second.rl");
+    let link = dir.path().join("current.rl");
+    build_people(&first);
+    build_people(&second);
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let reader = open(&Location::path(&link), SessionKind::Snapshot);
+    let reader = reader.enter_edit().unwrap().leave_edit().unwrap();
+    let next = dir.path().join("next.rl");
+    std::os::unix::fs::symlink(&second, &next).unwrap();
+    std::fs::rename(next, &link).unwrap();
+    let refusal = reader.enter_edit().unwrap_err();
+    assert!(matches!(refusal.reason, SessionError::Unsupported { .. }));
+    assert_eq!(refusal.reader.unwrap().kind(), SessionKind::Snapshot);
+    drop(WriterProcess::hold(&second));
 }
 
 #[test]
