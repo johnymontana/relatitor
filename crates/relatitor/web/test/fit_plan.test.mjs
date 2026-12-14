@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival,
+  FIT_MARGIN, FIT_MAX_ZOOM, armFit, armsFit, fitBounds, fitLayout, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival,
 } from '../src/fit_plan.js'
 
 const SIZE = { width: 800, height: 600 }
@@ -333,6 +333,71 @@ test('every node, radius included, stays inside the margin', () => {
     assert.ok(s.left >= FIT_MARGIN - eps && s.top >= FIT_MARGIN - eps, JSON.stringify({ state, view, s }))
     assert.ok(s.right <= state.width - FIT_MARGIN + eps && s.bottom <= state.height - FIT_MARGIN + eps, JSON.stringify({ state, view, s }))
   }
+})
+
+// A fresh Force layout in the Query view of a 1280 by 800 window (#435).
+const TALL = {
+  positions: [{ id: '1', x: -320, y: -700 }, { id: '2', x: 400, y: 730 }],
+  layout: 'forceDirected', fresh: true, pinned: false,
+  width: 736, height: 369, radius: 25, pixelRatio: 2,
+}
+
+test('a quarter turn fits a tall Force layout whole with captions in a wide view', () => {
+  const before = fitZoom({ ...TALL, bounds: fitBounds(TALL.positions) })
+  const fit = fitLayout(TALL)
+  assert.deepEqual(fit.positions, [{ id: '1', x: 700, y: -320 }, { id: '2', x: -730, y: 400 }])
+  assert.ok(before.zoom * TALL.radius < 15.6 && fit.zoom * TALL.radius >= 15.6)
+  const state = { ...TALL, bounds: fitBounds(fit.positions) }
+  const view = fitZoom(state)
+  assert.equal(fit.zoom, view.zoom)
+  const screen = onScreen(state, view)
+  const eps = 1e-6
+  assert.ok(screen.left >= FIT_MARGIN - eps && screen.right <= state.width - FIT_MARGIN + eps)
+  assert.ok(screen.top >= FIT_MARGIN - eps && screen.bottom <= state.height - FIT_MARGIN + eps)
+  assert.equal(fitLayout({ ...TALL, positions: fit.positions }).positions, null)
+  assert.ok(fitLayout({ ...TALL, positions: fit.positions, width: TALL.height, height: TALL.width }).positions)
+})
+
+test('only a complete, fresh, unpinned Force layout with a better zoom turns', () => {
+  for (const change of [
+    { layout: 'hierarchical' }, { layout: 'free' }, { pinned: true }, { fresh: false },
+    { width: 650, height: 650 }, { width: 0 }, { width: 1800, height: 1000 },
+    { positions: [...TALL.positions, { id: '3', x: 2, y: NaN }] },
+    { positions: [] },
+  ]) {
+    const state = { ...TALL, ...change }
+    const view = fitZoom({ ...state, bounds: fitBounds(state.positions) })
+    assert.deepEqual(fitLayout(state), { positions: null, zoom: view?.zoom }, JSON.stringify(change))
+  }
+})
+
+test('a nearly square Force layout fits all 13 captions without crowding the nodes', () => {
+  const positions = Array.from({ length: 13 }, (_, i) => ({
+    id: String(i), x: (i % 4) * 500, y: Math.floor(i / 4) * 460,
+  }))
+  const state = { ...TALL, positions }
+  const fit = fitLayout(state)
+  assert.ok(fit.zoom * state.radius >= 15.6)
+  assert.deepEqual(fit.positions.map((p) => [p.id, p.x]), positions.map((p) => [p.id, p.x]))
+  const bounds = fitBounds(fit.positions)
+  const view = fitZoom({ ...state, bounds })
+  assert.equal(fit.zoom, view.zoom)
+  const screen = onScreen({ ...state, bounds }, view)
+  assert.ok(screen.left >= FIT_MARGIN && screen.right <= state.width - FIT_MARGIN)
+  assert.ok(screen.top >= FIT_MARGIN && screen.bottom <= state.height - FIT_MARGIN)
+  for (const p of fit.positions) for (const q of fit.positions) {
+    if (p.id !== q.id) assert.ok(Math.hypot(p.x - q.x, p.y - q.y) > 2 * state.radius * state.pixelRatio)
+  }
+  for (const change of [{ pinned: true }, { fresh: false }, { layout: 'hierarchical' }, { captions: false }]) {
+    assert.equal(fitLayout({ ...state, ...change }).positions, null)
+  }
+})
+
+test('keep the whole-graph fit if tighter spacing would touch another node', () => {
+  const positions = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 0, y: 120 }, { id: 'c', x: 1600, y: 1400 }]
+  const fit = fitLayout({ ...TALL, positions })
+  assert.equal(fit.positions, null)
+  assert.equal(fit.zoom, fitZoom({ ...TALL, bounds: fitBounds(positions) }).zoom)
 })
 
 test('the cap holds, for one node and for a point', () => {

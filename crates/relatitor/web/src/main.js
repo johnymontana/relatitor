@@ -17,7 +17,7 @@ import {
 } from '@neo4j-nvl/interaction-handlers'
 import { BRIDGE_VERSION, checkCommand, checkMessage } from './bridge.ts'
 import { installDropGuard } from './drop_guard.js'
-import { armFit, fitBounds, fitOrRestore, fitPlan, fitZoom, focusView, viewportOnArrival } from './fit_plan.js'
+import { armFit, fitLayout, fitOrRestore, fitPlan, focusView, viewportOnArrival } from './fit_plan.js'
 
 // A file dropped on the page must not navigate it; the app opens drops (issue #181).
 installDropGuard(window)
@@ -117,8 +117,6 @@ const nvl = new NVL(container, [], [], {
   ...(styling() ? { styling: styling() } : {}),
 }, {
   onLayoutDone: () => {
-    layoutSettled = true
-    reportPositions()
     fitIfPending('layoutDone')
     checkRendered('layoutDone')
   },
@@ -318,17 +316,24 @@ new ResizeObserver(() => {
 // person zooms in. A small graph is zoomed in as far as it still fits whole, up to
 // NVL's natural size (issue #315): `fitZoom` gives the fit its lowest zoom, and NVL
 // zooms to the larger of that and its own fit, in the same animation.
-function fitNodes(ids) {
+function fitNodes(ids, fresh = false) {
   const set = new Set(ids)
   const radius = ids.reduce((r, id) => Math.max(r, nodes.get(id)?.size ?? nvl.getNodeById(id)?.size ?? 25), 0)
-  const view = fitZoom({
-    bounds: fitBounds(nvl.getNodePositions().filter((p) => set.has(p.id))),
+  const positions = nvl.getNodePositions().filter((p) => set.has(p.id))
+  const fit = fitLayout({
+    positions,
+    layout,
+    fresh: fresh && positions.length === ids.length,
+    captions: style.nodeCaptions,
+    // A drag pins in NVL before Rust gets the move.
+    pinned: fresh && ids.some((id) => nodes.get(id)?.pinned || nvl.getNodeById(id)?.pinned),
     radius,
     width: container.clientWidth,
     height: container.clientHeight,
     pixelRatio: window.devicePixelRatio || 1,
   })
-  nvl.fit(ids, view ? { minZoom: view.zoom } : undefined)
+  if (fit.positions) nvl.setNodePositions(fit.positions, false)
+  nvl.fit(ids, fit.zoom ? { minZoom: fit.zoom } : undefined)
   // The fit animates; its end reports the viewport (onZoomTransitionDone). This later
   // report covers an animation whose end never comes, as in a hidden window.
   reportViewport(FIT_REPORT_MS)
@@ -387,12 +392,10 @@ function showFocus(id) {
 // ordinary resize keeps the person's viewport. (`fitPending` and `layoutSettled` are
 // declared above NVL, whose layoutDone callback reads them.)
 function fitIfPending(why) {
-  const settled = why === 'timer' ? !nvl.isLayoutMoving() : layoutSettled
   // Some layouts stop without onLayoutDone, including Hierarchy.
-  if (settled && !layoutSettled) {
-    layoutSettled = true
-    reportPositions()
-  }
+  const settled = why === 'timer' ? !nvl.isLayoutMoving() : why === 'layoutDone' || layoutSettled
+  const justSettled = why === 'layoutDone' || (settled && !layoutSettled)
+  if (settled) layoutSettled = true
   const plan = fitPlan({ pending: fitPending, width: container.clientWidth, height: container.clientHeight, why, settled })
   fitPending = plan.pending
   // A viewport Rust sent for this graph is shown in the fit's place (issue #165), and a
@@ -402,13 +405,13 @@ function fitIfPending(why) {
   let step = fitOrRestore({ plan, viewport, focus })
   pendingViewport = step.viewport
   pendingFocus = step.focus
-  if (step.action === 'focus') {
-    // A node the page does not hold is ignored: the page does what it would have done.
-    if (showFocus(focus)) return
-    step = fitOrRestore({ plan, viewport })
-  }
-  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id))
+  const fresh = step.action === 'fit' && !plan.pending
+  // A node the page does not hold is ignored: the page does what it would have done.
+  if (step.action === 'focus' && !showFocus(focus)) step = fitOrRestore({ plan, viewport })
+  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), fresh)
   else if (step.action === 'restore') showViewport(viewport)
+  // Rust must restore the positions after fitting, including a fit deferred until resize.
+  if (justSettled || fresh) reportPositions()
 }
 
 // Arms the fit for a layout that is about to start. Called before NVL is told to lay
