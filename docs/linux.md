@@ -31,7 +31,17 @@ The script builds the graph bundle and a release executable, then writes `dist/R
 
 Run `./Relatitor/relatitor --selftest` in a desktop session. The Linux run skips the AppKit keyboard probes. To repeat the CI smoke from the source tree, install `xvfb xauth dbus-x11 weston xwayland mesa-vulkan-drivers libgl1-mesa-dri`. Then run `dbus-run-session -- scripts/linux-graph-smoke.sh target/debug/relatitor` after building the debug executable. This uses temporary settings and exercises X11 and XWayland on isolated virtual displays.
 
-Also check the real pointer, focus and scaling by hand. Open a graph and test click, node drag, pan and wheel zoom. Move to another database and back, resize the window and move it between monitors with different scales. Check that a plain key in the graph does not trigger an app action and that Ctrl+K reaches the command palette. In a graph form, try typing after moving the pointer outside the graph. Open the palette with Ctrl+K, then press Escape to return to the form. Native Ctrl+Z left field text unchanged on the WebKitGTK build tested under Xvfb.
+Also check the real pointer, focus and scaling by hand. Open a graph and test click, node drag, pan and wheel zoom. Move to another database and back, resize the window and move it between monitors with different scales. Check that a plain key in the graph does not trigger an app action and that Ctrl+K reaches the command palette. In a graph form, try typing after moving the pointer outside the graph. Open the palette with Ctrl+K, then press Escape to return to the form. Check undo and redo in that field before submitting the form.
+
+To repeat the Linux graph field check (#69), use a disposable copy of a fixture. In Query, run a read that returns nodes, show the Graph, enter edit mode and choose **Create node**. Leave the form open for these steps.
+
+1. Type `Ab` in the label field. Ctrl+Z removes the last character. Ctrl+Shift+Z restores it.
+2. Press Ctrl+A, Ctrl+C, End and Ctrl+V. The label reads `AbAb`. Undo and redo the paste.
+3. Select the last two characters backwards with Shift+Left twice. Cut with Ctrl+X. Undo should restore both the text and selection.
+4. Press End. With GTK Unicode input, press Ctrl+Shift+U, type `e9` and press Enter. The field gains `é`. Undo and redo it as one edit.
+5. Tab to the next field. Ctrl+Z should leave it unchanged. Press Escape to cancel the form.
+
+The automated page tests run with `npm test` in `crates/relatitor/web`.
 
 ## Credits
 

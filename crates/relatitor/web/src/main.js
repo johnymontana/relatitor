@@ -10,7 +10,7 @@
 // mirrors crates/relatitor-core/src/graph/bridge.rs. The page keeps only what it needs
 // to draw: Rust's nodes and relationships by id, the theme and the style. A gesture
 // that would change data, such as a drawn relationship, is reported and not kept.
-import { textFieldEdits } from './text_field.js'
+import { attachLocalHistory, textFieldEdits } from './text_field.js'
 import { NVL } from '@neo4j-nvl/base'
 import {
   ZoomInteraction, PanInteraction, DragNodeInteraction, ClickInteraction,
@@ -112,7 +112,8 @@ let fitTimer = null // the fallback fit after a layout switch or Re-run layout
 let viewportTimer = null // the viewport report waiting for the zoom or pan to rest
 const container = document.getElementById('viz')
 const fieldEdits = textFieldEdits(document, toHost)
-const popups = graphPopups(container, () => theme, toHost, cfg.hostFieldEdits ? fieldEdits.attach : null)
+const attachField = cfg.hostFieldEdits ? fieldEdits.attach : cfg.localFieldHistory ? attachLocalHistory : null
+const popups = graphPopups(container, () => theme, toHost, attachField)
 const nvl = new NVL(container, [], [], {
   renderer: 'canvas',
   layout: 'forceDirected',

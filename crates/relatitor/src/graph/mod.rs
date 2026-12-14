@@ -181,6 +181,7 @@ fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
         "cpuLayout": cfg!(target_os = "linux"),
         "keyProbe": options.key_probe,
         "hostFieldEdits": cfg!(target_os = "macos"),
+        "localFieldHistory": cfg!(target_os = "linux"),
         "version": BRIDGE_VERSION,
         "theme": theme,
     });
@@ -922,6 +923,7 @@ mod tests {
         assert_eq!(config["sabotage"], false);
         assert_eq!(config["keyProbe"], true);
         assert_eq!(config["hostFieldEdits"], cfg!(target_os = "macos"));
+        assert_eq!(config["localFieldHistory"], cfg!(target_os = "linux"));
         assert_eq!(config["cpuLayout"], cfg!(target_os = "linux"));
         assert_eq!(config["version"], BRIDGE_VERSION);
         assert_eq!(config["theme"]["canvas"], theme.canvas);
