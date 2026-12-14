@@ -198,6 +198,11 @@ impl Shell {
             return;
         };
         let mode = db.mode();
+        if mode == Mode::Remote {
+            panel.page = Page::Error("Saving an ontology needs a local writer lease. This remote connection is read-only.".into());
+            cx.notify();
+            return;
+        }
         let Some(settings) = self.persist.store.clone() else {
             panel.page = Page::Error("Local settings are unavailable. Nothing was saved.".into());
             cx.notify();

@@ -282,6 +282,7 @@ fn opening_lines(session: &Session, theme: &Theme) -> Vec<AnyElement> {
         SessionKind::Snapshot => Mode::ReadOnlySnapshot,
         SessionKind::Live => Mode::ReadOnlyLive,
         SessionKind::Writer => Mode::Editing,
+        SessionKind::Remote => Mode::Remote,
     };
     let on_off = |on| if on { "on" } else { "off" }.to_owned();
     let mut lines = vec![

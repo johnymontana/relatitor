@@ -45,6 +45,14 @@ pub fn pins_to_drop(pinned: usize) -> usize {
 /// It reads nothing from disk but the path's canonical form, as it is called
 /// while drawing.
 pub fn store_identity(database: &DatabaseRef) -> StoreIdentity {
+    if let Some(port) = database.served_port() {
+        // The port can serve a different database. Keep saved queries,
+        // history and preferences separate from the locked local store.
+        // Do not canonicalize the address or let a store id fall back
+        // to the local path during settings migration.
+        let local = StoreIdentity::new(database.path(), None).key();
+        return StoreIdentity::new(format!("http://127.0.0.1:{port}/db/neo4j/{local}"), None);
+    }
     store_identity_with(database.path(), None)
 }
 

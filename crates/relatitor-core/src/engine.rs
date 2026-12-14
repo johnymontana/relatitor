@@ -23,6 +23,7 @@ pub(crate) mod literal;
 pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;
+pub mod remote;
 
 pub use embedded::{RelateEngine, store_metadata};
 

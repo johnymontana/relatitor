@@ -47,6 +47,8 @@ pub enum StoreForm {
     Memory,
     /// A folder of Markdown notes the engine reads as a graph.
     MarkdownVault,
+    /// Served through HTTP. No local files are opened.
+    Remote,
 }
 
 /// How a store's snapshot is encoded on disk.

@@ -34,6 +34,7 @@ pub fn form_text(form: StoreForm, format: Option<&SnapshotFormat>) -> String {
         StoreForm::Directory => "Folder",
         StoreForm::Bundle => ".rl file",
         StoreForm::Memory => "In memory",
+        StoreForm::Remote => "Remote · read-only",
         StoreForm::MarkdownVault => {
             return if format.is_some() {
                 "Markdown vault · bootstrapped".into()

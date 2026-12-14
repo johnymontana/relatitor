@@ -94,6 +94,7 @@ fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("fleet-preview").is_some());
+        assert!(cx.debug_bounds("fleet-connect-served").is_some());
         assert!(cx.debug_bounds("fleet-check-499").is_none());
         click(cx, "fleet-open", false);
         assert!(cx.debug_bounds("fleet-notice").is_some());

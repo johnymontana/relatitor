@@ -66,6 +66,8 @@ pub enum ActionScope {
     Always,
     /// Fleet home, including the first launch with no open databases.
     Fleet,
+    /// A locked store has a second way to open.
+    Locked,
     /// While a database is showing.
     Database,
     /// While the left sidebar belongs to what is showing (the Query tab).
@@ -80,6 +82,7 @@ impl ActionScope {
         match self {
             ActionScope::Always => true,
             ActionScope::Fleet => super::home::showing(route),
+            ActionScope::Locked => super::remote::locked(route).is_some(),
             ActionScope::Database => route.scope() == Scope::Database,
             ActionScope::Sidebar => route.has_sidebar(),
             ActionScope::Inspector => route.has_inspector(),
@@ -402,6 +405,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::tabs::query::sidebar::register_actions,
     super::tabs::query::sidebar::row_menu::register_actions,
     super::open::register_actions,
+    super::remote::register_actions,
     super::edit::register_actions,
     super::edit::review::register_actions,
     super::edit::bulk::register_actions,
@@ -939,8 +943,25 @@ mod tests {
         route.select_tab(relatitor_core::shell::DatabaseTab::Query);
         let query = enabled(&route);
         assert!(query.contains(&"shell.toggle_sidebar"));
-        assert_eq!(query.len(), registry.all().len());
+        assert!(!query.contains(&"database.connect_served"));
+        assert_eq!(
+            query.len(),
+            registry
+                .all()
+                .iter()
+                .filter(|e| e.scope != ActionScope::Locked)
+                .count()
+        );
 
+        let path = std::path::PathBuf::from("locked.rl");
+        let id = route
+            .workspace_mut()
+            .begin_open(relatitor_core::shell::DatabaseRef::from_path(&path));
+        let _ = route.workspace_mut().finish_open(
+            id,
+            Err(relatitor_core::session::SessionError::Locked { path }),
+        );
+        assert!(enabled(&route).contains(&"database.connect_served"));
         route.show_fleet();
         let fleet = enabled(&route);
         assert!(!fleet.contains(&"shell.toggle_inspector"));

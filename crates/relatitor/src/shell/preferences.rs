@@ -38,13 +38,19 @@ fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let read = reading.await;
         this.update(cx, |shell, cx| {
-            let prefs = read.unwrap_or_else(|_| {
+            let mut prefs = read.unwrap_or_else(|_| {
                 crate::log_file::notice("settings: the saved preferences could not be read");
                 DatabasePreferences::default()
             });
             let Some(db) = shell.route.workspace_mut().get_mut(id) else {
                 return;
             };
+            if db.database().served_port().is_some() {
+                // A port can be reused between connections. Never carry
+                // sampling or row-sharing permission to another session.
+                prefs.ai_data = Default::default();
+                prefs.embedding_model = None;
+            }
             if db.preferences() == &PreferencesState::Loading {
                 db.set_preferences(PreferencesState::Loaded(Box::new(prefs)));
                 cx.notify();

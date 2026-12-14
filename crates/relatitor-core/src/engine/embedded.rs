@@ -338,6 +338,11 @@ impl Handle {
         };
         let mode = match config.kind {
             SessionKind::Snapshot => OpenMode::ReadOnly,
+            SessionKind::Remote => {
+                return Err(SessionError::Unsupported {
+                    message: "A remote session needs an HTTP endpoint.".into(),
+                });
+            }
             SessionKind::Live => {
                 if !matches!(store.form, StoreForm::Directory | StoreForm::MarkdownVault) {
                     return Err(SessionError::Unsupported {

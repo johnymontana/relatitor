@@ -122,6 +122,13 @@ impl Shell {
             return;
         }
         let id = db.id();
+        if db.mode() == Mode::Remote {
+            self.edit_warning(
+                "Editing requires a local writer lease. This remote connection is read-only.",
+                cx,
+            );
+            return;
+        }
         let entering = db.mode().is_read_only();
         if ask.is_some() && !entering {
             return;
@@ -232,6 +239,15 @@ impl Shell {
 
 pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
     let db = shell.route.workspace().active()?;
+    if db.mode() == Mode::Remote {
+        let id = db.id();
+        return Some(
+            div().debug_selector(|| "remote-disconnect".into()).child(
+                Button::new("remote-disconnect", "Disconnect")
+                    .on_click(cx.listener(move |s, _, _, cx| s.close_database(id, cx))),
+            ),
+        );
+    }
     let editing = db.mode() == Mode::Editing;
     let label = if editing { "Leave edit mode" } else { "Edit" };
     Some(

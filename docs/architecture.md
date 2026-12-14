@@ -259,7 +259,17 @@ The core has no dependency on the app's log. Its own calls are dropped too. The 
 |---|---|
 | Desktop | The Relate Rust crate, embedded. No subprocess and no server for the app's own sessions (ADR-0005). Features with no published crate run the installed `relate` CLI as a subprocess (ADR-0046) |
 | Web | Relate compiled to WebAssembly, with OPFS storage in a worker (ADR-0013) |
-| Remote | Connect to a store another process is serving over HTTP or Bolt, offered when a store is locked by its writer (ADR-0038) |
+| Remote | `engine/remote.rs` implements `Engine` and `EngineSession` over the Relate HTTP Query API v2 (#78, ADR-0038). A locked store offers the server’s loopback HTTP port. The connection uses typed values, a client deadline and an explicit managed READ transaction per statement. |
+
+#### A served connection
+
+The port is the only variable part of the address. The client uses 127.0.0.1, disables proxies and redirects and never scans for servers. Relate cannot attest that its endpoint is serving a particular path. The user chooses the port and explicitly enters or reuses a credential. The masked field is cleared on use. The system keychain keeps it per port only after a successful connection. The connection gets a new database id and separate history and preferences scoped to the locked path and port. Ask’s sample and result sharing switches start off on each connection, even if the port was used before. HTTP errors use local wording so credentials stay out of notices and logs.
+
+An in-memory Relate planner classifies each parameterized statement under the requested safe mode. Only a read is sent. The server also enforces READ on a managed transaction. In Relate 1.6.0, setting `accessMode` on an autocommit request alone did not prevent a write on a disposable test store. The client opens an empty READ transaction, runs the statement and sends DELETE to roll it back, including on cancellation when its id is known. It never commits. The server expires orphaned transactions if the connection drops. Each request has a timeout and responses are bounded at 64 MiB. Stop drops the active request, with up to two seconds for rollback.
+
+The typed format preserves graph entities, paths, temporal values, points and supported vector types. Relate reports types per value, so empty and mixed columns use Any. Binary parameters and half-precision vector parameters are unavailable. This connection uses the data namespace. It has no local storage path. Local editing, ontology saves, backups and serving are blocked. The server and its access mode determine freshness across requests. Bolt is not used for these connections.
+
+To verify against isolated copies of the built fixtures with Relate 1.6.0 installed, run `cargo test --locked -p relatitor-core --lib -- engine::remote --include-ignored`.
 
 #### The desktop dependency
 

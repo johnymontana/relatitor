@@ -1107,3 +1107,115 @@ fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppCont
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[gpui::test]
+fn a_locked_store_connects_remotely_without_accessing_its_file(cx: &mut TestAppContext) {
+    use crate::services::AppSecrets;
+    use relatitor_core::settings::SecretKey;
+    use relatitor_core::shell::DatabaseTab;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = scratch("remote");
+    let path = dir.join("locked.rl");
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let credentials = AppSecrets::memory();
+        let keys = credentials.secrets.clone();
+        app.update(|cx| cx.set_global(credentials));
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let id = shell.update(cx, |s, cx| {
+            let id = s
+                .route
+                .workspace_mut()
+                .begin_open(DatabaseRef::from_path(&path));
+            let _ = s
+                .route
+                .workspace_mut()
+                .finish_open(id, Err(SessionError::Locked { path: path.clone() }));
+            cx.notify();
+            id
+        });
+        redraw(&shell, cx);
+        shell.update(cx, |s, cx| {
+            s.change_preferences(
+                id,
+                |prefs| {
+                    prefs.ai_data.sample_values = true;
+                    prefs.ai_data.result_rows = true;
+                    prefs.embedding_model = Some("local model".into());
+                },
+                cx,
+            );
+        });
+        click("connect-served", cx);
+        assert!(drawn("remote-form", cx));
+        click("remote-connect", cx);
+        assert!(drawn("remote-error", cx));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for reply in [
+                r#"{"transaction":{"id":"tx-1"}}"#,
+                r#"{"data":{"fields":["ready"],"values":[[{"$type":"Integer","_value":"1"}]]}}"#,
+                "{}",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let mut bytes = [0u8; 4096];
+                let n = stream.read(&mut bytes).unwrap();
+                assert!(n > 0);
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.neo4j.query\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+            }
+        });
+        shell.update(cx, |s, cx| {
+            let form = s.remote.as_ref().unwrap();
+            form.port
+                .update(cx, |input, cx| input.set_text(&port.to_string(), cx));
+            form.credential
+                .update(cx, |input, cx| input.set_text("fixture:test-only", cx));
+        });
+        click("remote-connect", cx);
+        wait_until(&shell, cx, "remote query screen", |s| {
+            s.route().mode() == Mode::Remote
+        });
+        server.join().unwrap();
+        assert!(keys.get(SecretKey::ServedHttp(port)).unwrap().is_some());
+        redraw(&shell, cx);
+        assert!(drawn("remote-disconnect", cx));
+        assert!(!drawn("edit-toggle", cx));
+        assert!(!drawn("mode-toggle", cx));
+        shell.update(cx, |s, cx| {
+            assert_eq!(s.route().mode().label(), "Remote · read-only");
+            assert_eq!(s.route().tab(), DatabaseTab::Query);
+            let active = s.workspace().active().unwrap();
+            assert_ne!(active.id(), id);
+            let remote = relatitor_core::query::history::store_identity(active.database());
+            let local =
+                relatitor_core::query::history::store_identity(&DatabaseRef::from_path(&path));
+            assert_ne!(remote.key(), local.key());
+            let relatitor_core::shell::PreferencesState::Loaded(prefs) = active.preferences()
+            else {
+                panic!("preferences unavailable")
+            };
+            assert!(!prefs.ai_data.sample_values && !prefs.ai_data.result_rows);
+            assert!(prefs.embedding_model.is_none());
+            let id = active.id();
+            s.toggle_edit(cx);
+            assert!(!s.start_backup(id, &dir.join("destination"), cx));
+            assert!(
+                s.start_serving(id, relatitor_core::serve::ServeMode::ReadOnly, cx)
+                    .is_err()
+            );
+            s.select_tab(DatabaseTab::Operate, cx);
+        });
+        redraw(&shell, cx);
+        assert!(drawn("remote-operate", cx));
+        click("remote-disconnect", cx);
+        wait_until(&shell, cx, "disconnect", |s| s.workspace().is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

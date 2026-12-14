@@ -240,7 +240,7 @@ fn local_time(t: NaiveTime) -> LocalTime {
     }
 }
 
-fn vector_type(kind: VectorCoordKind) -> VectorCoordinateType {
+pub(super) fn vector_type(kind: VectorCoordKind) -> VectorCoordinateType {
     match kind {
         VectorCoordKind::Int8 => VectorCoordinateType::Integer8,
         VectorCoordKind::Int16 => VectorCoordinateType::Integer16,
@@ -429,7 +429,7 @@ fn naive_time(t: &LocalTime) -> Result<NaiveTime, String> {
     .ok_or_else(|| format!("{t} is not a time of day"))
 }
 
-fn engine_vector_type(t: VectorCoordinateType) -> VectorCoordKind {
+pub(super) fn engine_vector_type(t: VectorCoordinateType) -> VectorCoordKind {
     match t {
         VectorCoordinateType::Integer8 => VectorCoordKind::Int8,
         VectorCoordinateType::Integer16 => VectorCoordKind::Int16,

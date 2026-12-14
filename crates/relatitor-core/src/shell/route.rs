@@ -173,18 +173,26 @@ pub enum Mode {
     ReadOnlySnapshot,
     /// Read-only, following another process's commits as they land.
     ReadOnlyLive,
+    /// Read-only through a local HTTP endpoint.
+    Remote,
     /// Edit mode: Relatitor holds the writer lease.
     Editing,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::ReadOnlySnapshot, Mode::ReadOnlyLive, Mode::Editing];
+    pub const ALL: [Mode; 4] = [
+        Mode::ReadOnlySnapshot,
+        Mode::ReadOnlyLive,
+        Mode::Remote,
+        Mode::Editing,
+    ];
 
     /// The words on the mode pill.
     pub fn label(self) -> &'static str {
         match self {
             Mode::ReadOnlySnapshot => "Read-only · snapshot",
             Mode::ReadOnlyLive => "Read-only · live",
+            Mode::Remote => "Remote · read-only",
             Mode::Editing => "Editing",
         }
     }
@@ -202,6 +210,9 @@ pub struct DatabaseRef {
     pub name: String,
     /// Where the store is.
     pub path: PathBuf,
+    /// The path identifies the locked entry. It cannot establish which
+    /// store the server actually exposes.
+    served_port: Option<std::num::NonZeroU16>,
 }
 
 impl DatabaseRef {
@@ -212,7 +223,21 @@ impl DatabaseRef {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        Self { name, path }
+        Self {
+            name,
+            path,
+            served_port: None,
+        }
+    }
+
+    pub fn through_http(mut self, port: std::num::NonZeroU16) -> Self {
+        self.served_port = Some(port);
+        self.name = format!("{} · 127.0.0.1:{port}", self.name);
+        self
+    }
+
+    pub fn served_port(&self) -> Option<std::num::NonZeroU16> {
+        self.served_port
     }
 
     pub fn path(&self) -> &Path {
@@ -528,10 +553,16 @@ mod tests {
         let labels: Vec<&str> = Mode::ALL.iter().map(|m| m.label()).collect();
         assert_eq!(
             labels,
-            ["Read-only · snapshot", "Read-only · live", "Editing"]
+            [
+                "Read-only · snapshot",
+                "Read-only · live",
+                "Remote · read-only",
+                "Editing"
+            ]
         );
         assert!(Mode::ReadOnlySnapshot.is_read_only());
         assert!(Mode::ReadOnlyLive.is_read_only());
+        assert!(Mode::Remote.is_read_only());
         assert!(!Mode::Editing.is_read_only());
     }
 

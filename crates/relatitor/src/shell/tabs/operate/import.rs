@@ -105,6 +105,9 @@ impl Shell {
             return;
         };
         self.select_tab(DatabaseTab::Operate, cx);
+        if self.route().mode() == relatitor_core::shell::Mode::Remote {
+            return;
+        }
         ensure(self, id, cx);
         self.operate.scroll.show_import.set(true);
         cx.notify();

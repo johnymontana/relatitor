@@ -284,6 +284,9 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(db) = shell.route().workspace().get(id) else {
         return;
     };
+    if db.mode() == relatitor_core::shell::Mode::Remote {
+        return;
+    }
     let database = db.database().path().to_path_buf();
     let name = db.database().name.clone();
     let suggested = suggested_ports();
@@ -407,6 +410,13 @@ fn ready_to_start(
     id: DatabaseId,
     cx: &gpui::App,
 ) -> Result<(ServePlan, PathBuf), String> {
+    if shell
+        .workspace()
+        .get(id)
+        .is_some_and(|db| db.mode() == relatitor_core::shell::Mode::Remote)
+    {
+        return Err("Serving needs direct access to the local database.".into());
+    }
     let panel = shell.serve.get(id).ok_or("The panel is not ready yet.")?;
     if panel.status.is_active() {
         return Err("It is serving already.".to_owned());
