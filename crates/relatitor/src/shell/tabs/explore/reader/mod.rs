@@ -168,6 +168,10 @@ impl Reader {
         self.at = at;
         self.results.clear();
         self.comparing = None;
+        self.clear_correction();
+    }
+
+    fn clear_correction(&mut self) {
         self.edit = None;
         self.merging = None;
         self.notice = None;
@@ -254,6 +258,15 @@ impl Shell {
     fn reader_mut(&mut self, id: DatabaseId) -> Option<&mut Reader> {
         Some(&mut self.explore.get_mut(id)?.reader)
     }
+
+    /// A merge in flight must not stage its links after the user
+    /// discards the batch or leaves the writer that requested it.
+    pub(in crate::shell) fn clear_reader_correction(&mut self, id: DatabaseId) {
+        if let Some(reader) = self.reader_mut(id) {
+            reader.clear_correction();
+        }
+    }
+
     fn active_reader(&self) -> Option<DatabaseId> {
         let db = self.workspace().active()?;
         (db.tab() == DatabaseTab::Explore && db.explore().frame.lens == Lens::Reader)

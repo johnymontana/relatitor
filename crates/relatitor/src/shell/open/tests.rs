@@ -944,6 +944,75 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
 }
 
 #[gpui::test]
+fn undo_off_query_drops_the_preview_before_another_writer_lease(cx: &mut TestAppContext) {
+    use relatitor_core::{edit::canvas::graph_id, graph::Selection, shell::DatabaseTab};
+
+    let dir = scratch("review-undo");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+    wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Query, cx);
+        s.toggle_edit(cx);
+    });
+    wait_until(&shell, cx, "editing", editing);
+    redraw(&shell, cx);
+    let create = |label: &str, cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            let node = s
+                .edits
+                .stage_mut(id)
+                .unwrap()
+                .create_node(vec![label.into()], Default::default());
+            cx.notify();
+            graph_id(node)
+        })
+    };
+    let old = create("Old", cx);
+    redraw(&shell, cx);
+    shell.update(cx, |s, cx| {
+        assert!(
+            s.workspace()
+                .get(id)
+                .unwrap()
+                .graph(DatabaseTab::Query)
+                .unwrap()
+                .node(&old)
+                .is_some()
+        );
+        s.record_page_selection(id, DatabaseTab::Query, Selection::of_nodes([old]), cx);
+        s.select_tab(DatabaseTab::Overview, cx);
+    });
+    redraw(&shell, cx);
+    click("review-undo", cx);
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        assert!(db.graph(DatabaseTab::Query).unwrap().nodes().is_empty());
+        assert!(db.selected_elements().is_empty());
+    });
+    click("edit-toggle", cx);
+    wait_until(&shell, cx, "reader", |s| settled(s, &[id]));
+    click("edit-toggle", cx);
+    wait_until(&shell, cx, "another writer", editing);
+    let next = create("New", cx);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+    redraw(&shell, cx);
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        let graph = db.graph(DatabaseTab::Query).unwrap();
+        assert_eq!(graph.node(&next).unwrap().labels, ["New"]);
+        assert!(db.selected_elements().is_empty());
+    });
+    shell.update(cx, |s, _| s.edits.stage_mut(id).unwrap().clear());
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
 fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
     cx: &mut TestAppContext,
 ) {

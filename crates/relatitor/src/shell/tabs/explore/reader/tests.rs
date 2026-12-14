@@ -137,6 +137,122 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn discarding_off_query_retires_the_preview_before_a_reader_merge(cx: &mut TestAppContext) {
+    use relatitor_core::{
+        edit::{ElementId, canvas::graph_id},
+        graph::Selection,
+        query::RunKind,
+        shell::Selected,
+    };
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path, _)) = copy_of("document") else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = open_explore(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        settle(&shell, cx, "writer profile", |s, _| {
+            s.explore
+                .get(id)
+                .and_then(|tab| tab.key)
+                .is_some_and(|key| key.kind == relatitor_core::session::SessionKind::Writer)
+                && s.explore_profile_settled(id)
+        });
+        shell.update(cx, |s, cx| {
+            s.open_in_query(
+                id,
+                "MATCH (n) RETURN n LIMIT 100".into(),
+                Default::default(),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        shell.update(cx, |s, cx| s.run_query(id, RunKind::Run, cx));
+        settle(&shell, cx, "Query graph", |s, cx| {
+            !s.query.get(id).unwrap().is_busy(cx)
+        });
+        let (old, revision, kept) = shell.update(cx, |s, cx| {
+            let graph = s
+                .workspace()
+                .get(id)
+                .unwrap()
+                .graph(DatabaseTab::Query)
+                .unwrap();
+            assert_eq!(graph.nodes().len(), 17);
+            let kept = graph.nodes()[0].id.clone();
+            let start = ElementId::Stored(kept.parse().unwrap());
+            let end = ElementId::Stored(graph.nodes()[1].id.parse().unwrap());
+            let stage = s.edits.stage_mut(id).unwrap();
+            let edge =
+                stage.create_relationship(start, end, "DISCARDED".into(), Default::default());
+            cx.notify();
+            (graph_id(edge), stage.revision(), kept)
+        });
+        cx.run_until_parked();
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(
+                id,
+                DatabaseTab::Query,
+                Selection {
+                    nodes: vec![kept.clone()],
+                    relationships: vec![old.clone()],
+                },
+                cx,
+            );
+            assert!(s.workspace().get(id).unwrap().selected_elements().is_many());
+            s.select_tab(DatabaseTab::Explore, cx);
+            assert!(s.select_lens(id, Lens::Reader, cx));
+        });
+        let ready = |s: &Shell, _: &gpui::App| s.reader(id).is_some_and(Reader::settled);
+        settle(&shell, cx, "Reader", ready);
+        click("reader-entity-0", cx);
+        assert!(drawn("reader-unlink", cx));
+        click("review-open", cx);
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            assert!(
+                db.graph(DatabaseTab::Query)
+                    .unwrap()
+                    .relationship(&old)
+                    .is_none(),
+                "discard left a pending edge in the hidden Query graph"
+            );
+            assert_eq!(db.selected_elements().items(), &[Selected::Node(kept)]);
+            assert!(!s.edits.stage(id).unwrap().can_undo());
+        });
+        assert!(!drawn("reader-unlink", cx));
+
+        // A merge stages a group of replacement edges in one revision,
+        // without rendering Query between the discard and that revision.
+        click("reader-entity-0", cx);
+        click("reader-merge", cx);
+        click("reader-target-0", cx);
+        settle(&shell, cx, "merge staged", ready);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            let stage = s.edits.stage(id).unwrap();
+            assert!(stage.revision() > revision);
+            let graph = s
+                .workspace()
+                .get(id)
+                .unwrap()
+                .graph(DatabaseTab::Query)
+                .unwrap();
+            assert!(graph.relationship(&old).is_none());
+            assert!(!graph.relationships().is_empty());
+            for edge in graph.relationships() {
+                assert_eq!(edge.rel_type, "FROM_CHUNK");
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn mapping_is_reachable_when_detection_did_not_offer_the_lens(cx: &mut TestAppContext) {
     let Some((_dir, path, _)) = copy_of("basic") else {
         return;

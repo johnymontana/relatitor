@@ -150,6 +150,7 @@ impl Shell {
             return;
         };
         self.edits.drop_for(id);
+        self.clear_reader_correction(id);
         cx.notify();
         let change = cx.background_spawn(async move {
             if entering {

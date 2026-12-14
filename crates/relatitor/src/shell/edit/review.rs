@@ -105,6 +105,18 @@ struct Summary {
     checkpoint: bool,
 }
 
+impl Lease {
+    /// Keep revision and temporary id counters for the life of this writer.
+    fn finish_stage(&mut self) {
+        let mut stage = std::mem::take(&mut self.stage);
+        stage.clear();
+        *self = Self {
+            stage,
+            ..Self::default()
+        };
+    }
+}
+
 impl EditModes {
     pub(in crate::shell) fn busy(&self, id: DatabaseId) -> bool {
         self.0.get(&id).is_some_and(|lease| lease.review.busy)
@@ -225,7 +237,8 @@ impl Shell {
             }
             Op::Keep => review.discarding = false,
             Op::ConfirmDiscard if review.discarding => {
-                *lease = Lease::default();
+                lease.finish_stage();
+                self.clear_reader_correction(id);
                 self.keep_editing(id, cx);
             }
             Op::Commit if !review.open => self.open_review(id, cx),
@@ -311,7 +324,7 @@ impl Shell {
                 };
                 match result {
                     Ok(changes) => {
-                        *lease = Lease::default();
+                        lease.finish_stage();
                         s.keep_editing(id, cx);
                         s.refresh_committed(id, cx);
                         if s.route.workspace().active_id() == Some(id) {
