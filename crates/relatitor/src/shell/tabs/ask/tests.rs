@@ -432,3 +432,41 @@ fn graph_switch_stays_above_the_result_when_the_draft_overflows(cx: &mut TestApp
         assert!(cx.debug_bounds("result-table").is_some());
     }
 }
+
+#[gpui::test]
+fn long_database_names_leave_room_for_the_rail_chevron(cx: &mut TestAppContext) {
+    use relatitor_core::shell::DatabaseRef;
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open(&mut app, theme);
+        cx.update(|_, cx| cx.bind_keys(crate::shell::key_bindings()));
+        shell.update(cx, |s, cx| {
+            s.route.workspace_mut().begin_open(DatabaseRef::from_path(
+                "/data/simon-willison-2.0-bolt-extracted-with-a-very-long-suffix.rl",
+            ));
+            s.route.show_database();
+            s.route.toggle_ask();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("right-panel").unwrap();
+        let target = cx.debug_bounds("ask-target-0").unwrap();
+        let label = cx.debug_bounds("ask-target-label-0").unwrap();
+        let chevron = cx.debug_bounds("ask-target-chevron").unwrap();
+        assert!(panel.left() < target.left() && panel.right() > target.right());
+        assert!(label.left() >= target.left() + px(10.));
+        assert!(label.right() + px(6.) <= chevron.left());
+        assert!(chevron.right() + px(10.) <= target.right());
+        for _ in 0..30 {
+            if cx.debug_bounds("ask-target-full-0").is_some() {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("ask-target-full-0").is_some());
+        cx.simulate_click(chevron.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.ask.picking));
+    }
+}

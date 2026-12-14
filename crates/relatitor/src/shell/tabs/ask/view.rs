@@ -6,11 +6,14 @@ use relatitor_core::settings::{AiDataSwitches, ModelProvider};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
 use super::{Shell, Thread, choice, sharing};
+use crate::icons::{Icon, icon};
 use crate::services::AppSecrets;
 use crate::shell::provider_settings;
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
-use crate::ui::button::{Button, ButtonKind};
+use crate::ui::button::{Button, ButtonKind, button_look};
+use crate::ui::interaction::Interactive;
+use crate::ui::tooltip::Tooltip;
 
 fn row() -> gpui::Div {
     div().flex().items_center().flex_wrap().gap(px(8.))
@@ -51,6 +54,102 @@ pub(in crate::shell) fn render(
     content(shell, false, cx)
 }
 
+/// The selector and every option must fit even at the minimum inspector
+/// width. Keep the suffix (often the only difference between runs).
+#[derive(IntoElement)]
+struct Target {
+    database: relatitor_core::shell::DatabaseRef,
+    option: Option<DatabaseId>,
+    expanded: bool,
+    disabled: bool,
+    shell: gpui::WeakEntity<Shell>,
+}
+
+impl RenderOnce for Target {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let option = self.option;
+        let key = option.map_or(0, |id| id.get() + 1);
+        let focus = window
+            .use_keyed_state(("ask-target-focus", key), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let name = self.database.name.clone();
+        let path = self.database.path().to_string_lossy().into_owned();
+        let control = div()
+            .id(("ask-target", key))
+            .role(gpui::Role::Button)
+            .aria_label(format!("Database · {name}"))
+            .aria_description(path.clone())
+            .when(option.is_none(), |el| el.aria_expanded(self.expanded))
+            .debug_selector(move || format!("ask-target-{key}"))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .w_full()
+            .flex_none()
+            .px(px(10.))
+            .h(px(26.))
+            .border_1()
+            .rounded(px(6.))
+            .child(
+                div()
+                    .debug_selector(move || format!("ask-target-label-{key}"))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis_middle()
+                    .whitespace_nowrap()
+                    .child(name.clone()),
+            )
+            .when(option.is_none(), |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "ask-target-chevron".into())
+                        .flex_none()
+                        .child(icon(Icon::ChevronDown).size(px(14.))),
+                )
+            });
+        let button = Interactive::new(self.disabled, None)
+            .apply(
+                control,
+                |state| button_look(ButtonKind::Default, state, &theme),
+                &theme,
+            )
+            .tooltip(Tooltip::text(format!("{name} · {path}"), None))
+            .when(!self.disabled, |el| {
+                el.track_focus(&focus).on_click(move |_, _, cx| {
+                    self.shell
+                        .update(cx, |shell, cx| {
+                            if let Some(id) = option {
+                                shell.ask.picking = false;
+                                shell.route.workspace_mut().activate(id);
+                            } else {
+                                shell.ask.picking = !shell.ask.picking;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                })
+            });
+        column().flex_none().child(button).when(focused, |el| {
+            el.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(move || format!("ask-target-full-{key}"))
+                    .text_color(theme.muted)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(format!("{name}\n{path}")),
+            )
+        })
+    }
+}
+
 pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let workspace = shell.route.workspace();
     let Some(active) = workspace.active() else {
@@ -58,32 +157,31 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> AnyElem
             .child("Open a database to ask a question.")
             .into_any_element();
     };
-    let mut panel = column().px(px(12.)).pt(px(8.)).size_full().min_h_0().child(
-        Button::new(
-            "ask-target",
-            format!("Database · {} ▾", active.database().name),
-        )
-        .on_click(cx.listener(|shell, _, _, cx| {
-            shell.ask.picking = !shell.ask.picking;
-            cx.notify();
-        })),
-    );
+    let mut panel = column()
+        .px(px(12.))
+        .pt(px(8.))
+        .size_full()
+        .min_h_0()
+        .child(Target {
+            database: active.database().clone(),
+            option: None,
+            expanded: shell.ask.picking,
+            disabled: false,
+            shell: cx.entity().downgrade(),
+        });
     if shell.ask.picking {
         let mut list = column()
             .id("ask-databases")
             .max_h(px(172.))
             .overflow_y_scroll();
-        for (ix, db) in workspace.iter().enumerate() {
-            let id = db.id();
-            list = list.child(
-                Button::new(("ask-db", ix), db.database().name.clone())
-                    .disabled(db.state() != &OpenState::Open)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.ask.picking = false;
-                        s.route.workspace_mut().activate(id);
-                        cx.notify();
-                    })),
-            );
+        for db in workspace.iter() {
+            list = list.child(Target {
+                database: db.database().clone(),
+                option: Some(db.id()),
+                expanded: false,
+                disabled: db.state() != &OpenState::Open,
+                shell: cx.entity().downgrade(),
+            });
         }
         panel = panel.child(list);
     }
