@@ -89,6 +89,12 @@ fn repair_then_follow_up_in_the_panel_and_hold_writes_for_approval(cx: &mut Test
         assert_eq!(view::rows_shown(rows.rows.len()), "1 row shown");
         assert!(thread.table.is_some());
         let draft = answer.trace.final_draft().unwrap().clone();
+        let earlier = view::diagnostic(&answer.trace, 0);
+        assert!(earlier.starts_with("Draft 1\nMATCH (p:Persson)"));
+        assert!(!earlier.contains(&draft.statement));
+        let checked = view::diagnostic(&answer.trace, 1);
+        assert!(checked.starts_with("EXPLAIN"));
+        assert!(!checked.contains(&draft.statement));
         use relatitor_core::session::Namespace;
         s.set_query_namespace(id, Namespace::System, cx);
         s.open_ask_in_query(id, cx);
@@ -118,6 +124,11 @@ fn repair_then_follow_up_in_the_panel_and_hold_writes_for_approval(cx: &mut Test
             panic!("expected rows")
         };
         assert_eq!(rows.rows, [[Value::Integer(30)]]);
+        assert_eq!(answer.trace.attempts.len(), 1);
+        let draft = answer.trace.final_draft().unwrap();
+        let checked = view::diagnostic(&answer.trace, 0);
+        assert!(checked.starts_with("EXPLAIN"));
+        assert!(!checked.contains(&draft.statement));
         s.new_question(cx);
         assert!(s.ask.threads[&id].questions.is_empty());
         assert!(s.ask.threads[&id].answer.is_none());

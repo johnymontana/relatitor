@@ -1,7 +1,7 @@
 //! The full view and narrow panel use the same question, answer and controls.
 //! Only the tab can host the database's single graph surface (ADR-0047).
 use gpui::{AnyElement, Bounds, Context, Window, canvas, div, fill, point, prelude::*, px, size};
-use relatitor_core::ask::{Attempt, Draft, Outcome, Progress, Trace};
+use relatitor_core::ask::{Draft, Outcome, Progress, Trace};
 use relatitor_core::settings::{AiDataSwitches, ModelProvider};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
@@ -414,14 +414,20 @@ fn draft_text(draft: &Draft) -> String {
     text
 }
 
-fn diagnostic(attempt: &Attempt) -> String {
+/// The accepted draft already appears beside its actions. Expanding that
+/// step only adds the planner's notes to the final query.
+pub(super) fn diagnostic(trace: &Trace, index: usize) -> String {
+    let attempt = &trace.attempts[index];
     let mut text = match &attempt.draft {
-        Ok(draft) => draft_text(draft),
+        Ok(_) if index + 1 == trace.attempts.len() && trace.final_draft().is_some() => {
+            String::new()
+        }
+        Ok(draft) => format!("Draft {}\n{}\n", index + 1, draft_text(draft)),
         Err(error) => return format!("{}\n{}", attempt.reply, error),
     };
     match &attempt.explain {
         Some(Ok(plan)) => {
-            text.push_str(&format!("\nEXPLAIN · {:?}", plan.query_kind));
+            text.push_str(&format!("EXPLAIN · {:?}", plan.query_kind));
             for note in &plan.notifications {
                 text.push_str(&format!("\n{} · {}", note.title, note.description));
                 if let Some(remedy) = &note.remedy {
@@ -429,8 +435,8 @@ fn diagnostic(attempt: &Attempt) -> String {
                 }
             }
         }
-        Some(Err(error)) => text.push_str(&format!("\nEXPLAIN · {error}")),
-        None => text.push_str("\nNot planned."),
+        Some(Err(error)) => text.push_str(&format!("EXPLAIN · {error}")),
+        None => text.push_str("Not planned."),
     }
     text
 }
@@ -473,6 +479,8 @@ fn trace_view(
             },
         ));
     }
+    let last = trace.attempts.len();
+    let final_draft = trace.final_draft();
     for (i, attempt) in trace.attempts.iter().enumerate() {
         let ix = i + 1;
         let status = match &attempt.explain {
@@ -482,8 +490,8 @@ fn trace_view(
             None => "Unplanned",
         };
         steps = steps.child(step(id, ix, format!("Draft {ix} · {status}"), cx));
-        if thread.expanded == Some(ix) {
-            detail = Some(diagnostic(attempt));
+        if thread.expanded == Some(ix) && (ix != last || final_draft.is_none()) {
+            detail = Some(diagnostic(trace, i));
         }
     }
     let mut view = column()
@@ -500,9 +508,13 @@ fn trace_view(
                     usage.output_tokens
                 )),
         );
-    if let Some(draft) = trace.final_draft() {
+    if let Some(draft) = final_draft {
         view =
-            view.child(MONO.apply(div()).child(draft_text(draft)))
+            view.child(format!("Final query · Draft {last}"))
+                .child(MONO.apply(div()).child(draft_text(draft)))
+                .when(thread.expanded == Some(last), |v| {
+                    v.child(MONO.apply(div()).child(diagnostic(trace, last - 1)))
+                })
                 .child(
                     row().child(Button::new("ask-open-query", "Open in Query").on_click(
                         cx.listener(move |s, _, _, cx| {
