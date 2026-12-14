@@ -171,11 +171,14 @@ pub fn side_panel(
             MONO.apply(div())
                 .id("explore-map-statement")
                 .debug_selector(|| "explore-map-statement".into())
-                // One line each, scrolled sideways: the panel is narrow.
-                .whitespace_nowrap()
-                .overflow_x_scroll()
+                // Keep the highlighted text intact. Extra space between
+                // clauses distinguishes them from wrapped continuations.
+                .whitespace_normal()
+                .flex_none()
+                .min_w_0()
                 .flex()
                 .flex_col()
+                .gap(px(3.))
                 .p(px(8.))
                 .rounded(px(5.))
                 .bg(theme.deep)
