@@ -4,6 +4,8 @@
 
 mod commit;
 mod compile;
+mod validation;
+pub use validation::{Problem, Validation};
 #[cfg(test)]
 mod tests;
 
@@ -22,13 +24,13 @@ impl TempId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ElementId {
     Stored(i64),
     Temporary(TempId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
     Node(ElementId),
     Relationship(ElementId),
@@ -117,11 +119,18 @@ pub struct Stage {
     redo: Vec<Patch>,
     next_id: u64,
     next_group: u64,
+    revision: u64,
 }
 
 impl Stage {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Changes on every edit, including undo and redo, so a late validation
+    /// answer can be ignored without comparing every property on every frame.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn is_empty(&self) -> bool {
@@ -272,6 +281,7 @@ impl Stage {
     }
 
     fn replace(&mut self, at: usize, count: usize, after: Vec<Entry>) {
+        self.revision += 1;
         let before = self
             .entries
             .splice(at..at + count, after.iter().cloned())
@@ -296,6 +306,7 @@ impl Stage {
             patch.at..patch.at + patch.after.len(),
             patch.before.iter().cloned(),
         );
+        self.revision += 1;
         self.redo.push(patch);
         true
     }
@@ -308,6 +319,7 @@ impl Stage {
             patch.at..patch.at + patch.before.len(),
             patch.after.iter().cloned(),
         );
+        self.revision += 1;
         self.undo.push(patch);
         true
     }
@@ -315,6 +327,7 @@ impl Stage {
     /// Call after a successful commit, or on explicit discard. History must
     /// no longer be able to bring back a change that already ran.
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.entries.clear();
         self.undo.clear();
         self.redo.clear();

@@ -205,6 +205,7 @@ pub fn database(
         .size_full()
         .child(header)
         .children(super::edit::idle_offer(shell, cx))
+        .children(super::edit::validation::bar(shell, cx))
         .children(tabs)
         .child(div().flex_1().min_h_0().child(content))
 }

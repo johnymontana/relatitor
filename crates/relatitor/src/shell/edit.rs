@@ -1,6 +1,8 @@
 //! The database header's Edit control and per-store writer leases (#66).
 //! The session itself holds the lease. A timer only offers to release it.
 
+pub(super) mod validation;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -17,9 +19,15 @@ use crate::typography::SMALL;
 use crate::ui::button::Button;
 use crate::ui::pill::PillTone;
 
-actions!(database, [ToggleEdit]);
+actions!(database, [ToggleEdit, NextEditProblem]);
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<NextEditProblem>(
+        "database.next_edit_problem",
+        "Show the next staged edit problem",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
     registry.register(ActionEntry::new::<ToggleEdit>(
         "database.toggle_edit",
         "Enter or leave edit mode",
@@ -39,6 +47,7 @@ struct Lease {
     timer: Option<Task<()>>,
     /// The staged changes belong to this lease, never to the visible tab.
     stage: Stage,
+    check: Option<validation::Check>,
 }
 
 impl EditModes {

@@ -661,6 +661,7 @@ impl Render for Shell {
         preferences::prepare(self, cx);
         tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);
+        edit::validation::prepare(self, cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
@@ -717,6 +718,9 @@ impl Render for Shell {
         )
         .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
         .on_scroll(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
+        .on_action(
+            cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.next_edit_problem(cx)),
+        )
         .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
         .on_action(
             cx.listener(|this, _: &ShowOverview, _, cx| this.select_tab(DatabaseTab::Overview, cx)),
