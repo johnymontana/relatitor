@@ -449,7 +449,7 @@ XTest on Xvfb exercised both themes with the in-page graph menus (#69). Escape d
 
 **Linux field history (#69).** Native Ctrl+Z left the field unchanged in the app and in an isolated WebKitGTK 2.52.6 child. The child receives key events in its active input even when `document.hasFocus()` reports false. Linux popup fields now use the page’s bounded per-field history for Ctrl+Z and Ctrl+Shift+Z. The listener checks the active input and lets composition finish before accepting a shortcut. GTK still handles the clipboard. The Linux path sends no field or clipboard messages for these shortcuts.
 
-In both themes, XTest on Xvfb exercised the popup and field modules in a WebKitGTK child with the same foreign-window setup as wry. Typing, pasting and composing é through GTK’s Unicode input each undid and redid separately. Undoing a cut restored the original backward selection. Undo in a second field left it unchanged. This was a focused WebKitGTK check. The packaged app and physical input still need a repeat pass for these field edits.
+In both themes, XTest on Xvfb exercised the popup in an isolated WebKitGTK child and in the extracted Ubuntu 24.04 arm64 debug package. Typing, pasting and composing é through GTK’s Unicode input each undid and redid separately. Undoing a cut restored the original backward selection. Undo in a second field left it unchanged. Ctrl+K opened the palette and Escape returned typing to the field. The test dismissed the form without committing. Physical keyboard and input method checks remain open.
 
 The app's surface is `GraphSurface` in `crates/relatitor/src/graph/`, with the page in `crates/relatitor/web/`. The first prototype is in `spikes/nvl-gpui-desktop`, kept as a record; its README lists what was checked then.
 
