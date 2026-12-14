@@ -1118,6 +1118,13 @@ fn the_date_popover_reads_the_years_counts_and_shades_them(cx: &mut TestAppConte
     });
     assert_eq!((total, property.as_deref()), (Some(12), Some("Event.on")));
     assert!(drawn("explore-dates-popover", cx));
+    // #563: a long property name cannot displace the temporal type.
+    let popover = cx.debug_bounds("explore-dates-popover").unwrap();
+    let name = cx.debug_bounds("explore-dates-property").unwrap();
+    let kind = cx.debug_bounds("explore-dates-kind").unwrap();
+    assert!(kind.top() > name.bottom());
+    assert!(kind.left() > popover.left() && kind.right() < popover.right());
+    assert!(name.left() == kind.left() && name.right() <= kind.right());
     // The last day with data, 27 December 2025, is filled; the day after
     // has none.
     assert_eq!(
