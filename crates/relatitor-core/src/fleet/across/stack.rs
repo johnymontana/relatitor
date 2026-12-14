@@ -1,0 +1,347 @@
+//! The stack stores each result once. Column mappings and prefix offsets
+//! make individual typed cells available to a virtual table without filling
+//! whole columns of nulls for stores that lack them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use crate::fleet::Row;
+use crate::result::{ResultSet, Value};
+use crate::session::SessionError;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Waiting,
+    Reading,
+    Done { shown: usize, total: u64 },
+    Locked,
+    TimedOut,
+    Stopped,
+    Failed(String),
+}
+
+impl Progress {
+    pub fn pending(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Reading)
+    }
+    pub fn problem(&self) -> bool {
+        !self.pending() && !matches!(self, Self::Done { .. })
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Self::Waiting => "Waiting".into(),
+            Self::Reading => "Running".into(),
+            Self::Done { shown, total } if (*shown as u64) < *total => {
+                format!("First {shown} of {total} rows")
+            }
+            Self::Done { shown: 1, .. } => "1 row".into(),
+            Self::Done { shown, .. } => format!("{shown} rows"),
+            Self::Locked => "Locked".into(),
+            Self::TimedOut => "Timed out".into(),
+            Self::Stopped => "Stopped".into(),
+            Self::Failed(message) => format!("Failed · {message}"),
+        }
+    }
+}
+
+pub struct Target {
+    pub path: PathBuf,
+    pub progress: Progress,
+    name: Value,
+    status: Value,
+    result: Option<ResultSet>,
+    /// From a column in the union to a column in this store.
+    columns: BTreeMap<usize, usize>,
+    start: usize,
+    group_start: usize,
+}
+
+impl Target {
+    pub fn name(&self) -> &str {
+        match &self.name {
+            Value::String(name) => name,
+            _ => unreachable!(),
+        }
+    }
+    fn len(&self) -> usize {
+        self.result.as_ref().map_or_else(
+            || usize::from(self.progress.problem()),
+            |result| result.rows.len(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Group(usize),
+    Row { target: usize, row: usize },
+}
+
+pub struct Stack {
+    targets: Vec<Target>,
+    columns: Vec<String>,
+    status: Option<usize>,
+    len: usize,
+}
+
+impl Stack {
+    pub(super) fn new(rows: &[Row]) -> Self {
+        let mut names = BTreeMap::new();
+        for row in rows {
+            *names.entry(row.name()).or_insert(0) += 1;
+        }
+        let targets = rows
+            .iter()
+            .map(|row| {
+                let mut name = row.name();
+                if names[&name] > 1 {
+                    name = row.path.display().to_string();
+                }
+                Target {
+                    path: row.path.clone(),
+                    name: Value::String(name),
+                    progress: Progress::Waiting,
+                    status: Value::Null,
+                    result: None,
+                    columns: BTreeMap::new(),
+                    start: 0,
+                    group_start: 0,
+                }
+            })
+            .collect();
+        Self {
+            targets,
+            columns: vec!["database".into()],
+            status: None,
+            len: 0,
+        }
+    }
+
+    pub(super) fn reading(&mut self, index: usize) {
+        self.targets[index].progress = Progress::Reading;
+    }
+
+    pub(super) fn finish(&mut self, index: usize, result: Result<ResultSet, SessionError>) {
+        let target = &mut self.targets[index];
+        target.progress = match result {
+            Ok(data) => {
+                let state = Progress::Done {
+                    shown: data.rows.len(),
+                    total: data.total_rows,
+                };
+                target.result = Some(data);
+                state
+            }
+            Err(SessionError::Locked { .. }) => Progress::Locked,
+            Err(SessionError::Cancelled) => Progress::Stopped,
+            Err(SessionError::TimedOut { .. }) => Progress::TimedOut,
+            Err(e) => Progress::Failed(e.to_string()),
+        };
+        if target.progress.problem() {
+            target.status = Value::String(target.progress.label());
+        }
+    }
+
+    pub(super) fn end_pending(&mut self, error: SessionError) {
+        for i in 0..self.targets.len() {
+            if self.targets[i].progress.pending() {
+                self.finish(i, Err(error.clone()));
+            }
+        }
+    }
+
+    /// Deterministic target order, including when a slow store finishes
+    /// last. Preserve duplicate names by matching each occurrence in turn.
+    pub(super) fn align(&mut self) {
+        self.len = 0;
+        self.columns.truncate(1);
+        let mut used = BTreeSet::from(["database".to_owned(), "status".to_owned()]);
+        let mut union = BTreeMap::new();
+        let mut groups = 0;
+        let mut errors = false;
+        for target in &mut self.targets {
+            target.start = self.len;
+            target.group_start = self.len + groups;
+            self.len += target.len();
+            if !target.progress.pending() {
+                groups += 1;
+            }
+            errors |= target.progress.problem();
+            let Some(result) = &target.result else {
+                continue;
+            };
+            target.columns.clear();
+            let mut occurrences = BTreeMap::new();
+            for (source, column) in result.columns.iter().enumerate() {
+                let occurrence = occurrences.entry(&column.name).or_insert(0);
+                *occurrence += 1;
+                let index = union.entry((&column.name, *occurrence)).or_insert_with(|| {
+                    let mut title = column.name.clone();
+                    let mut next = 2;
+                    while !used.insert(title.clone()) {
+                        title = format!("{} ({next})", column.name);
+                        next += 1;
+                    }
+                    self.columns.push(title);
+                    self.columns.len() - 1
+                });
+                target.columns.insert(*index, source);
+            }
+        }
+        self.status = errors.then(|| {
+            self.columns.push("status".into());
+            self.columns.len() - 1
+        });
+    }
+
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+    pub fn status_column(&self) -> Option<usize> {
+        self.status
+    }
+    pub fn len(&self, grouped: bool) -> usize {
+        self.len
+            + if grouped {
+                self.targets
+                    .iter()
+                    .filter(|t| !t.progress.pending())
+                    .count()
+            } else {
+                0
+            }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn entry(&self, index: usize, grouped: bool) -> Option<Entry> {
+        let start = |t: &Target| if grouped { t.group_start } else { t.start };
+        let i = self
+            .targets
+            .partition_point(|t| start(t) <= index)
+            .checked_sub(1)?;
+        let target = &self.targets[i];
+        if target.progress.pending() {
+            return None;
+        }
+        let offset = index - start(target);
+        if grouped && offset == 0 {
+            return Some(Entry::Group(i));
+        }
+        let row = offset - usize::from(grouped);
+        (row < target.len()).then_some(Entry::Row { target: i, row })
+    }
+
+    /// The virtual header of a group has no data cells. Missing fields
+    /// in a real row are typed nulls, not empty strings.
+    pub fn cell(&self, entry: Entry, col: usize) -> Option<&Value> {
+        let Entry::Row { target, row } = entry else {
+            return None;
+        };
+        let target = self.targets.get(target)?;
+        if col >= self.columns.len() || row >= target.len() {
+            return None;
+        }
+        if col == 0 {
+            return Some(&target.name);
+        }
+        if self.status == Some(col) {
+            return Some(&target.status);
+        }
+        let data = target.result.as_ref().and_then(|r| r.rows.get(row));
+        Some(
+            target
+                .columns
+                .get(&col)
+                .and_then(|&i| data?.get(i))
+                .unwrap_or(&Value::Null),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::Status;
+    use crate::result::{Column, ColumnType, QueryKind};
+    use crate::session::StoreForm;
+    fn row(path: &str) -> Row {
+        Row {
+            path: path.into(),
+            form: StoreForm::Bundle,
+            group: "x".into(),
+            status: Status::Idle,
+            tags: vec![],
+            metadata: None,
+            cached_while_locked: false,
+        }
+    }
+
+    fn result(names: &[&str], values: &[i64]) -> ResultSet {
+        ResultSet {
+            columns: names
+                .iter()
+                .map(|name| Column {
+                    name: (*name).into(),
+                    column_type: ColumnType::Integer,
+                })
+                .collect(),
+            rows: vec![values.iter().map(|v| Value::Integer(*v)).collect()],
+            total_rows: 1,
+            kept_rows: 1,
+            truncated: false,
+            query_kind: QueryKind::Read,
+            timings: Default::default(),
+            plan: None,
+            notifications: vec![],
+        }
+    }
+
+    #[test]
+    fn union_by_name_in_target_order_including_duplicates_and_sparse_nulls() {
+        let mut stack = Stack::new(&[row("a/store.rl"), row("b/store.rl"), row("c.rl")]);
+        stack.finish(1, Ok(result(&["b", "a", "database"], &[4, 3, 7])));
+        stack.align();
+        assert_eq!(
+            stack.entry(0, false),
+            Some(Entry::Row { target: 1, row: 0 })
+        );
+        stack.finish(0, Ok(result(&["a", "a", "status"], &[1, 2, 6])));
+        stack.finish(
+            2,
+            Err(SessionError::TimedOut {
+                limit: std::time::Duration::from_secs(1),
+            }),
+        );
+        stack.align();
+        assert_eq!(
+            stack.columns(),
+            [
+                "database",
+                "a",
+                "a (2)",
+                "status (2)",
+                "b",
+                "database (2)",
+                "status"
+            ]
+        );
+        let cell = |i, j| stack.cell(stack.entry(i, false).unwrap(), j).unwrap();
+        assert_eq!(cell(0, 0), &Value::String("a/store.rl".into()));
+        assert_eq!(cell(0, 2), &Value::Integer(2));
+        assert_eq!(cell(0, 4), &Value::Null);
+        assert_eq!(cell(1, 1), &Value::Integer(3));
+        assert_eq!(cell(1, 2), &Value::Null);
+        assert_eq!(cell(1, 5), &Value::Integer(7));
+        assert_eq!(cell(1, 6), &Value::Null);
+        assert_eq!(cell(2, 1), &Value::Null);
+        assert_eq!(cell(2, 6), &Value::String("Timed out".into()));
+        assert_eq!(stack.entry(2, true), Some(Entry::Group(1)));
+        assert_eq!(stack.entry(5, true), Some(Entry::Row { target: 2, row: 0 }));
+        assert_eq!(stack.entry(6, true), None);
+    }
+}
