@@ -168,6 +168,9 @@ pub(in crate::shell) fn selected_vector_node(
 /// The inspector panel's content for the database showing.
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let theme = cx.theme().clone();
+    if let Some(panel) = crate::shell::tabs::reader::inspector(shell, cx) {
+        return panel;
+    }
     if let Some(panel) = crate::shell::tabs::vectors::inspector(shell, cx) {
         return panel;
     }

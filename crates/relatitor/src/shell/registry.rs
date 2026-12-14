@@ -422,6 +422,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::tabs::register_explore_actions,
     super::tabs::register_operate_actions,
     super::tabs::register_map_actions,
+    super::tabs::reader::register_actions,
     super::tabs::vectors::register_actions,
 ];
 

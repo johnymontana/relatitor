@@ -6,11 +6,12 @@ mod meaning;
 mod tests;
 mod view;
 
+use super::job::Job;
 use crate::shell::{
     Shell,
     registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
 };
-use gpui::{Context, Task, actions, prelude::*};
+use gpui::{Context, actions, prelude::*};
 use relatitor_core::{
     catalog::CatalogState,
     explore::{
@@ -21,12 +22,11 @@ use relatitor_core::{
     },
     inspect::similar::{self, SimilarHit, SimilarRequest, VectorIndexChoice},
     query::RunKind,
-    session::{CancelToken, Pending, RunOptions, SessionError},
+    session::RunOptions,
     settings::Lens,
     shell::{DatabaseId, DatabaseTab, Selected, SelectedElements},
 };
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 pub(in crate::shell) use view::inspector;
 pub(super) use view::render;
 
@@ -128,48 +128,6 @@ struct Request {
     property: Property,
     colour: Option<String>,
     filter: Filter,
-}
-
-/// A new property, filter, or selection retires its previous read, including
-/// work queued behind another request on the same session.
-struct Job {
-    token: CancelToken,
-    _task: Task<()>,
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.token.cancel();
-    }
-}
-
-impl Job {
-    fn start<T: Send + 'static>(
-        mut pending: Pending<T>,
-        cx: &mut Context<Shell>,
-        done: impl FnOnce(&mut Shell, Result<T, SessionError>, &mut Context<Shell>) + 'static,
-    ) -> Self {
-        let token = pending.cancel_token();
-        let task = cx.spawn(async move |this, cx| {
-            loop {
-                if let Some(result) = pending.try_take() {
-                    this.update(cx, |shell, cx| {
-                        done(shell, result, cx);
-                        cx.notify();
-                    })
-                    .ok();
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
-        Self { token, _task: task }
-    }
 }
 
 #[derive(Default)]

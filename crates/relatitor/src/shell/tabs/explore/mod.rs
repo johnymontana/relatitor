@@ -42,12 +42,14 @@ mod date_counts;
 mod dates;
 mod filter_bar;
 mod graph;
+mod job;
 mod lens_row;
 mod map;
 mod state;
 mod table;
 mod time;
 pub(in crate::shell) use time::system_first_weekday;
+pub(in crate::shell) mod reader;
 mod value_counts;
 pub(in crate::shell) mod vectors;
 
@@ -58,7 +60,7 @@ use std::time::SystemTime;
 use relatitor_core::explore::filter::{CompiledFilter, Filter, FilterError, TextMatch};
 use relatitor_core::explore::frame::{
     Availability, ChipKind, ExploreFrame, LensChoice, availability_in, filter_error_words,
-    lens_builder, lens_title, show_cypher_for,
+    show_cypher_for,
 };
 use relatitor_core::query::RunKind;
 use relatitor_core::settings::Lens;
@@ -171,15 +173,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     state::ensure_profile(shell, id, cx);
     state::settle_lens(shell, id, cx);
     vectors::ensure(shell, id, cx);
-}
-
-/// The title of a lens's empty state until its issue builds it.
-pub fn lens_arrives(lens: Lens) -> String {
-    let (issue, milestone) = lens_builder(lens);
-    format!(
-        "The {} lens arrives with issue {issue} ({milestone})",
-        lens_title(lens)
-    )
+    reader::ensure(shell, id, cx);
 }
 
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
@@ -204,7 +198,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     // Build the statement only while shown. The Vectors read can have
     // 20,000 ids, and a drag redraws the plot on every mouse move.
     let shown = if tab.popover == Some(ExplorePopover::Cypher) {
-        shown_query(frame, lens_choice(shell, id))
+        shown_for(shell, id)
     } else {
         None
     };
@@ -226,7 +220,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         Lens::Time => time::render(shell, id, window, cx),
         Lens::Map => map::render(shell, id, window, cx),
         Lens::Vectors => vectors::render(shell, id, cx),
-        lens => lens_placeholder(lens),
+        Lens::Reader => reader::render(shell, id, cx),
     };
 
     div()
@@ -261,6 +255,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex()
         .flex_col()
         .child(lenses)
+        .children(reader::mapping_form(id, &tab.reader, cx))
         .child(bar)
         .child(
             div()
@@ -270,21 +265,6 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .child(body),
         )
         .into_any_element()
-}
-
-/// The body of a lens not built yet: an empty state naming its issue.
-fn lens_placeholder(lens: Lens) -> AnyElement {
-    super::placeholder_element(
-        div()
-            .debug_selector(|| "explore-lens-placeholder".into())
-            .child(
-                EmptyState::new(lens_icon(lens), lens_arrives(lens)).message(
-                    "Every lens shares the filter above. Show Cypher shows the statement \
-                     it will run.",
-                ),
-            )
-            .into_any_element(),
-    )
 }
 
 /// The words of a lens with no label chosen (owner decision, provisional).
@@ -407,6 +387,19 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
 struct ShownQuery {
     compiled: CompiledFilter,
     run: bool,
+}
+
+fn shown_for(shell: &Shell, id: DatabaseId) -> Option<Result<ShownQuery, FilterError>> {
+    let frame = shell.explore_frame(id)?;
+    if frame.lens == Lens::Reader
+        && let Some(compiled) = shell.explore.get(id)?.reader.shown()
+    {
+        return Some(Ok(ShownQuery {
+            compiled,
+            run: false,
+        }));
+    }
+    shown_query(frame, lens_choice(shell, id))
 }
 
 fn shown_query(
@@ -587,6 +580,9 @@ impl Shell {
         let (Some(frame), Some(tab)) = (self.explore_frame(id), self.explore.get(id)) else {
             return false;
         };
+        if frame.lens == Lens::Reader {
+            return tab.reader.settled();
+        }
         let Some(filter) = frame.filter() else {
             return true;
         };
@@ -647,7 +643,7 @@ impl Shell {
             tab.popover = Some(ExplorePopover::Cypher);
         }
         cx.notify();
-        Some(shown_query(self.explore_frame(id)?, lens_choice(self, id))?.map(|q| q.compiled))
+        Some(shown_for(self, id)?.map(|q| q.compiled))
     }
 }
 

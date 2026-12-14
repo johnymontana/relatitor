@@ -18,7 +18,6 @@ use relatitor_core::settings::{Lens, SettingsStore, ThemeChoice};
 use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, ShellLayout};
 
 use super::filter_bar::{CHOOSE_LABEL, chip_selector};
-use super::lens_arrives;
 use super::state::{ExplorePopover, KEY_RECHECK};
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
@@ -193,18 +192,6 @@ fn offered(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) ->
 
 fn lens_of(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> Lens {
     shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().lens)
-}
-
-#[test]
-fn every_lens_names_what_builds_it() {
-    assert_eq!(
-        lens_arrives(Lens::Graph),
-        "The Graph lens arrives with issue #337 (M2)"
-    );
-    assert_eq!(
-        lens_arrives(Lens::Reader),
-        "The Reader lens arrives with issue #94 (M6)"
-    );
 }
 
 #[test]

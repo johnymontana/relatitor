@@ -100,6 +100,7 @@ pub struct ExploreTab {
     /// Point choices shared by Map, Time and the date picker, once per profile.
     points: OnceCell<Vec<(String, String)>>,
     pub(super) map: map::MapLens,
+    pub(super) reader: super::reader::Reader,
     pub(super) vectors: super::vectors::Vectors,
     pub(super) popover: Option<ExplorePopover>,
     /// The Graph lens: its sample and the read that fills it (issue #337).
@@ -143,6 +144,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             restored: false,
             points: OnceCell::new(),
             map: map::MapLens::new(id, cx),
+            reader: Default::default(),
             vectors: Default::default(),
             popover: None,
             graph: super::graph::GraphLens::new(id, cx),
@@ -330,7 +332,15 @@ pub(super) fn date_point(shell: &Shell, id: DatabaseId) -> Option<String> {
 pub(super) fn lens_row(shell: &Shell, id: DatabaseId) -> [(Lens, Availability); 6] {
     let key = shell.explore.get(id).and_then(|tab| tab.key);
     match shell.route().workspace().get(id) {
-        Some(db) => availability_for(db.explore().profile_state(), key.as_ref()),
+        Some(db) => {
+            let mut row = availability_for(db.explore().profile_state(), key.as_ref());
+            if matches!(db.preferences(),PreferencesState::Loaded(prefs) if prefs.document_mapping.is_some())
+                && let Some((_, status)) = row.iter_mut().find(|(l, _)| *l == Lens::Reader)
+            {
+                *status = Availability::Offered;
+            }
+            row
+        }
         None => relatitor_core::explore::frame::lens_availability(None),
     }
 }

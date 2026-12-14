@@ -63,6 +63,7 @@ pub fn lens_row(
         .border_b_1()
         .border_color(theme.line)
         .child(bar)
+        .when(!checking, |d| d.child(super::reader::mapping_button(cx)))
         .when(checking, |this| {
             this.child(
                 SMALL
