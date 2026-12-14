@@ -157,7 +157,7 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                 .position(|k| *k == row.kind)
                 .unwrap_or(0);
             let kinds = ParamKind::ALL.iter().fold(
-                SegmentedControl::new(("param-kind", at)),
+                SegmentedControl::new(("param-kind", at)).wrap(),
                 |control, kind| control.option(Segment::new(kind.title())),
             );
             let shell_kind = shell.clone();
@@ -169,9 +169,6 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                 }
             });
             let moved = row.kind.moved_datetime(row.value.read(cx).text());
-            // Ten kinds are wider than the room beside a name and a value, so
-            // they take their own line under the row, from its left edge
-            // (issues #193, #351).
             div()
                 .flex()
                 .flex_col()
@@ -210,24 +207,9 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                             )),
                     )
                 })
-                // Ten kinds are wider than the narrowest Query tab, so the
-                // line scrolls sideways inside the panel there rather than
-                // running past it (issue #351).
-                .child(
-                    div()
-                        .id(("param-kinds", at))
-                        .debug_selector(move || format!("param-kinds-{at}"))
-                        .w_full()
-                        .overflow_x_scroll()
-                        .child(
-                            div().flex().child(
-                                div()
-                                    .debug_selector(move || format!("param-kinds-line-{at}"))
-                                    .flex_none()
-                                    .child(kinds),
-                            ),
-                        ),
-                )
+                // Keep the kinds left-aligned under the fields, wrapping only
+                // when they cannot fit on one line (#452).
+                .child(div().flex().child(kinds))
         });
     div()
         .debug_selector(|| "query-params-panel".into())

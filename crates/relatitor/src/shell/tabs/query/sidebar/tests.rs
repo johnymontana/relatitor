@@ -1612,12 +1612,11 @@ fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_light(cx: &mut TestApp
     a_saved_time_loads_as_a_time_row_and_runs_as_a_time(ThemeChoice::Light, cx);
 }
 
-/// The ten kinds' line is a sideways scroll that stays inside the Params
-/// panel at the default window size and at the narrowest, where the kinds
-/// are wider than the panel (issue #351).
+/// The ten choices wrap at the narrowest width and stay on one line when
+/// there is room. Every choice is reachable without scrolling (#452).
 #[gpui::test]
 fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext) {
-    use relatitor_core::shell::MIN_WINDOW;
+    use relatitor_core::shell::{MIN_CENTRE_WIDTH, MIN_WINDOW};
 
     let (_db_dir, path) = small_store();
     let (shell, cx) = open_shell(None, cx);
@@ -1626,25 +1625,34 @@ fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext
     shell.update(cx, |s, _| {
         s.query.get_mut(id).unwrap().params.set_open(true)
     });
-    let mut measure = |width: f32, height: f32| {
-        cx.simulate_resize(size(px(width), px(height)));
-        cx.run_until_parked();
-        redraw(&shell, cx);
-        let panel = bounds("query-params-panel", cx).expect("the Params panel");
-        let scroll = bounds("param-kinds-0", cx).expect("the kinds' scroll");
-        let line = bounds("param-kinds-line-0", cx).expect("the kinds' line");
-        assert!(
-            scroll.left() >= panel.left() && scroll.right() <= panel.right(),
-            "at {width} wide the scroll {scroll:?} runs past the panel {panel:?}"
-        );
-        (panel, line)
-    };
-    // Whether they fit at 1280 depends on the real fonts, which headless
-    // tests do not shape; that was checked by eye in both themes.
-    measure(1280., 800.);
-    let (panel, line) = measure(MIN_WINDOW.0, MIN_WINDOW.1);
-    assert!(
-        line.right() > panel.right(),
-        "at the narrowest the kinds {line:?} are wider than {panel:?}, so they scroll"
-    );
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        for (width, height) in [MIN_WINDOW, (1600., 800.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            redraw(&shell, cx);
+            let panel = bounds("query-params-panel", cx).expect("the Params panel");
+            let narrow = width == MIN_WINDOW.0;
+            if narrow {
+                assert_eq!(panel.size.width, px(MIN_CENTRE_WIDTH));
+            }
+            let first = bounds("param-kind-0-0", cx).expect("String");
+            let mut wraps = false;
+            for (index, kind) in ParamKind::ALL.into_iter().enumerate() {
+                let segment = bounds(&format!("param-kind-0-{index}"), cx).expect(kind.title());
+                assert!(
+                    panel.contains(&segment.origin) && panel.contains(&segment.bottom_right()),
+                    "{kind:?} at {segment:?} outside {panel:?}"
+                );
+                wraps |= segment.top() > first.top();
+                cx.simulate_click(segment.center(), Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(
+                    shell.read_with(cx, |s, _| s.query.get(id).unwrap().params.rows()[0].kind),
+                    kind
+                );
+            }
+            assert_eq!(wraps, narrow, "at window width {width}");
+        }
+    }
 }
