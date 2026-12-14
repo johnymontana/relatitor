@@ -298,3 +298,36 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
         10
     );
 }
+
+/// #562: both vector storage formats are plottable. Only the indexed
+/// embedding can be searched. Inspecting the menu never changes the plot.
+#[gpui::test]
+fn property_menu_identifies_indexed_vectors_before_projecting(cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of("vectors") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let id = open_explore(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        s.set_explore_label(id, "Item", cx);
+        assert!(s.select_lens(id, Lens::Vectors, cx));
+    });
+    let ready = |s: &Shell, _: &gpui::App| s.vector_view(id).is_some_and(|v| v.settled());
+    settle(&shell, cx, "plot", ready);
+    click("vectors-property", cx);
+    assert!(drawn("list-row-name-Indexed · Item.embedding", cx));
+    assert!(drawn("list-row-name-PCA only · Item.embeddingList", cx));
+    click("vectors-property-1", cx);
+    settle(&shell, cx, "list projection", ready);
+    assert!(drawn("vectors-plot", cx));
+    assert!(drawn("vectors-no-index", cx));
+    click("vectors-meaning", cx);
+    assert!(drawn("meaning-notice", cx));
+    click("vectors-indexed-alternatives", cx);
+    assert!(drawn("list-row-name-Indexed · Item.embedding", cx));
+    click("vectors-property-0", cx);
+    settle(&shell, cx, "indexed projection", ready);
+    assert!(!drawn("vectors-no-index", cx));
+    assert!(!drawn("meaning-notice", cx));
+    assert!(drawn("vectors-plot", cx));
+}

@@ -25,13 +25,13 @@ fn row() -> Div {
 }
 
 enum Choice {
-    Property(Property),
+    Property(Property, bool),
     Colour(Option<String>),
 }
 impl Choice {
     fn name(&self) -> String {
         match self {
-            Self::Property(p) => format!("{}.{}", p.label, p.name),
+            Self::Property(p, _) => format!("{}.{}", p.label, p.name),
             Self::Colour(name) => name.clone().unwrap_or_else(|| "Label".into()),
         }
     }
@@ -48,7 +48,7 @@ fn picker(
         Picker::Property => (
             "vectors-property",
             "Property",
-            v.property.clone().map(Choice::Property),
+            v.property.clone().map(|p| Choice::Property(p, false)),
         ),
         Picker::Colour => (
             "vectors-colour",
@@ -59,21 +59,35 @@ fn picker(
     let chosen = chosen.map_or_else(|| "Choose…".into(), |c| c.name());
     let mut list = popover_panel(cx.theme())
         .id(format!("{name}-list"))
-        .w(px(272.))
+        .w(px(if kind == Picker::Property { 365. } else { 272. }))
         .max_h(px(340.))
-        .overflow_y_scroll();
+        .overflow_y_scroll()
+        .when(kind == Picker::Property, |list| {
+            list.child(
+                SMALL
+                    .apply(div())
+                    .px(px(12.))
+                    .text_color(cx.theme().muted)
+                    .child("Indexed properties support neighbours and search by meaning."),
+            )
+        });
     for (index, choice) in items.into_iter().enumerate() {
         let text = choice.name();
         let selector = format!("{name}-{index}");
+        let label = match &choice {
+            Choice::Property(_, true) => format!("Indexed · {text}"),
+            Choice::Property(_, false) => format!("PCA only · {text}"),
+            Choice::Colour(_) => text.clone(),
+        };
         list = list.child(
             div().debug_selector(move || selector).child(
-                ListRow::new((name, index), text.clone())
+                ListRow::new((name, index), label)
                     .selected(text == chosen)
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(v) = shell.vector_view_mut(id) {
                             v.picker = None;
                             match &choice {
-                                Choice::Property(p) => {
+                                Choice::Property(p, _) => {
                                     v.property = Some(p.clone());
                                     v.colour = None;
                                     shell.set_explore_label(id, &p.label, cx);
@@ -144,19 +158,23 @@ pub(in crate::shell::tabs::explore) fn render(
             .child("No node vector has a known dimension.")
             .into_any_element();
     }
+    let properties: Vec<_> = properties
+        .into_iter()
+        .map(|p| {
+            let indexed = Vectors::index_for(&p, shell, id).is_some();
+            Choice::Property(p, indexed)
+        })
+        .collect();
+    let has_alternative = properties
+        .iter()
+        .any(|p| matches!(p, Choice::Property(_, true)));
     let mut toolbar = row()
         .px_3()
         .py_2()
         .bg(theme.raised)
         .border_b_1()
         .border_color(theme.line)
-        .child(picker(
-            id,
-            v,
-            Picker::Property,
-            properties.into_iter().map(Choice::Property).collect(),
-            cx,
-        ))
+        .child(picker(id, v, Picker::Property, properties, cx))
         .child(Pill::new("vectors-pca", "PCA"));
     if let Some(property) = &v.property {
         let choices = std::iter::once(Choice::Colour(None))
@@ -169,6 +187,31 @@ pub(in crate::shell::tabs::explore) fn render(
         toolbar = toolbar.child(picker(id, v, Picker::Colour, choices, cx));
     }
     toolbar = toolbar.child(super::meaning::toggle(v.meaning.is_some(), cx));
+    if v.property.is_some() && v.index(shell, id).is_none() {
+        toolbar = toolbar.child(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "vectors-no-index".into())
+                .text_color(theme.muted)
+                .child("Requires a vector index"),
+        );
+        if has_alternative {
+            toolbar = toolbar.child(
+                div()
+                    .debug_selector(|| "vectors-indexed-alternatives".into())
+                    .child(
+                        Button::new("vectors-indexed-alternatives", "Choose property…").on_click(
+                            cx.listener(move |shell, _, _, cx| {
+                                if let Some(v) = shell.vector_view_mut(id) {
+                                    v.picker = Some(Picker::Property);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        }
+    }
     let mut frame = div()
         .debug_selector(|| "vectors-lens".into())
         .size_full()

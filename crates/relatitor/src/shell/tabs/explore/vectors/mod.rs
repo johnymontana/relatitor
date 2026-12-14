@@ -172,7 +172,10 @@ impl Vectors {
     }
 
     fn index(&self, shell: &Shell, id: DatabaseId) -> Option<VectorIndexChoice> {
-        let property = self.property.as_ref()?;
+        Self::index_for(self.property.as_ref()?, shell, id)
+    }
+
+    fn index_for(property: &Property, shell: &Shell, id: DatabaseId) -> Option<VectorIndexChoice> {
         let CatalogState::Loaded(catalog) = shell.workspace().get(id)?.catalog() else {
             return None;
         };
