@@ -155,6 +155,16 @@ fn a_cancelled_search_stops() {
     let catalog = Catalog::load(&session, RunOptions::default())
         .wait()
         .expect("the catalog loads");
+    // The session takes jobs in order. Keep the search queued until we
+    // cancel it, or it can finish before the test thread calls cancel (#431).
+    let blocker = session.run(
+        "UNWIND range(1, 1000000000) AS x WITH x WHERE x < 0 RETURN count(x) AS n",
+        Default::default(),
+        RunOptions {
+            timeout: None,
+            ..RunOptions::background(session.safe_mode())
+        },
+    );
     let pending = search_nodes(
         &session,
         plan(&catalog, None),
@@ -163,5 +173,7 @@ fn a_cancelled_search_stops() {
         RunOptions::background(),
     );
     pending.cancel();
-    assert!(matches!(pending.wait(), Err(SessionError::Cancelled)));
+    blocker.cancel();
+    assert_eq!(blocker.wait().unwrap_err(), SessionError::Cancelled);
+    assert_eq!(pending.wait(), Err(SessionError::Cancelled));
 }
