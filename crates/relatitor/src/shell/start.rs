@@ -38,12 +38,13 @@ use std::time::Duration;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use relatitor_core::catalog::CatalogState;
 use relatitor_core::explore::frame::{Availability, availability_in, filter_error_words};
+use relatitor_core::graph::Selection;
 use relatitor_core::graph::bridge::Layout;
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Selected, StartLayout,
-    StartPopover, StartSelect, StartView, StartWord, Viewport, parse_start,
+    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Scope, Selected,
+    StartLayout, StartPopover, StartSelect, StartView, StartWord, Viewport, parse_start,
 };
 
 use super::Shell;
@@ -284,6 +285,7 @@ async fn run_word(
             show_selection(shell, id, Some(selected), cx);
             Ok(())
         }),
+        StartWord::SelectMany(n) => select_many(this, cx, *n).await,
         StartWord::Style => update(this, cx, |shell, _, cx| {
             let id = shell.open_showing().ok_or(NO_DATABASE)?;
             let open = shell
@@ -1627,6 +1629,44 @@ async fn run_statement(
     })
     .await
     .into()
+}
+
+/// A box selection of the first `n` nodes of the graph showing (issue #434).
+async fn select_many(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, n: usize) -> Outcome {
+    let ready = until(this, cx, |shell, _, cx| {
+        shell
+            .open_showing()
+            .is_none_or(|id| match shell.route.tab() {
+                DatabaseTab::Explore => shell.explore_lens_settled(id, cx),
+                DatabaseTab::Overview => shell.overview.get(id).is_some_and(|tab| !tab.is_busy(cx)),
+                _ => true,
+            })
+    })
+    .await;
+    if !ready {
+        return Outcome::TimedOut;
+    }
+    update(this, cx, |shell, _, cx| {
+        let id = shell.open_showing().ok_or(NO_DATABASE)?;
+        let tab = shell.route.tab();
+        let graph = shell
+            .route
+            .workspace()
+            .get(id)
+            .filter(|db| shell.route.scope() == Scope::Database && db.draws_graph())
+            .and_then(|db| db.graph(tab))
+            .ok_or("the tab showing has no graph")?;
+        let nodes = graph.nodes().get(..n).ok_or("the graph has fewer nodes")?;
+        let selection = Selection::of_nodes(nodes.iter().map(|node| node.id.clone()));
+        // A real box has already drawn its selection before reporting it.
+        if shell.surfaces.tab_of(id) == Some(tab)
+            && let Some(surface) = shell.surfaces.get(id)
+        {
+            surface.update(cx, |surface, _| surface.select(selection.clone()));
+        }
+        shell.record_page_selection(id, tab, selection, cx);
+        Ok(())
+    })
 }
 
 /// The element a `select:` word names, from database `id`'s Query graph.

@@ -1117,3 +1117,22 @@ fn explore_add_words_open_the_add_control_and_add_conditions() {
         );
     }
 }
+
+#[test]
+fn select_many_reads_and_prints_a_node_count() {
+    let read = words("SELECT-MANY: 3,select-many:0");
+    assert_eq!(
+        read,
+        vec![StartWord::SelectMany(3), StartWord::SelectMany(0)]
+    );
+    for word in read {
+        assert_eq!(words(&word.to_string()), vec![word]);
+    }
+    for bad in ["select-many:", "select-many:-1", "select-many:three"] {
+        assert_eq!(
+            errors(bad)[0].reason,
+            "select-many needs a node count: select-many:<n>",
+            "{bad}"
+        );
+    }
+}
