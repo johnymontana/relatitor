@@ -329,10 +329,7 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    cx.defer_in(window, move |shell, _, cx| {
-        spark::ensure(shell, id, cx);
-        ensure(shell, id, cx);
-    });
+    cx.defer_in(window, move |shell, _, cx| ensure(shell, id, cx));
     let theme = cx.theme().clone();
     let (Some(db), Some(tab)) = (shell.route().workspace().get(id), shell.explore.get(id)) else {
         return progress("Checking the data…");
@@ -401,7 +398,7 @@ pub(super) fn render(
                         .p(px(16.))
                         .child(body),
                 )
-                .child(right_panel(shell, id, &theme, cx)),
+                .child(right_panel(shell, id, &theme, window, cx)),
         )
         .into_any_element()
 }
@@ -412,6 +409,7 @@ fn right_panel(
     shell: &Shell,
     id: DatabaseId,
     theme: &Theme,
+    window: &Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let property = shell
@@ -421,7 +419,7 @@ fn right_panel(
     let showing = property
         .as_ref()
         .is_some_and(|p| filter.is_some_and(|f| f.uses_date(p)));
-    let spark = spark::spark_section(shell, id, theme);
+    let spark = spark::spark_section(shell, id, theme, window, cx);
     let inferred = property.as_ref().is_some_and(|p| p.is_inferred());
     if showing && !inferred && spark.is_none() {
         return super::dates::time_panel(shell, id, cx);

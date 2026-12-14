@@ -1360,8 +1360,11 @@ fn spark_catalog() -> Catalog {
                 "RANKED",
                 vec![
                     property("at", &["DATE NOT NULL"]),
+                    property("ended", &["ZONED DATETIME"]),
+                    property("mixed", &["STRING", "INTEGER"]),
                     property("note", &["STRING"]),
                     property("rank", &["INTEGER NOT NULL"]),
+                    property("score", &["INTEGER", "FLOAT"]),
                 ],
             ),
             rel(
@@ -1382,6 +1385,8 @@ fn spark_series_need_a_date_and_a_number() {
         properties: vec![
             typed_entry(rel("ABOUT"), "since", PropertyKind::Date),
             typed_entry(rel("RANKED"), "at", PropertyKind::Date),
+            typed_entry(rel("RANKED"), "ended", ZONED),
+            typed_entry(rel("RANKED"), "note", TEXT_DATE),
             typed_entry(rel("ROAD"), "opened", PropertyKind::Date),
             typed_entry(Owner::Label("City".into()), "founded", PropertyKind::Date),
         ],
@@ -1389,18 +1394,13 @@ fn spark_series_need_a_date_and_a_number() {
     };
     let series = spark_series(&profile, &spark_catalog());
     assert_eq!(
-        series,
+        series.iter().map(spark_caption).collect::<Vec<_>>(),
         [
-            SparkSeries {
-                relationship_type: "RANKED".into(),
-                date_property: "at".into(),
-                value_property: "rank".into(),
-            },
-            SparkSeries {
-                relationship_type: "ROAD".into(),
-                date_property: "opened".into(),
-                value_property: "km".into(),
-            },
+            "RANKED rank over at",
+            "RANKED score over at",
+            "RANKED rank over ended",
+            "RANKED score over ended",
+            "ROAD km over opened",
         ]
     );
     assert!(spark_series(&TypeProfile::default(), &spark_catalog()).is_empty());
