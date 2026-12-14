@@ -62,8 +62,9 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ontology**
 
-- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes. Draft from data and Start from the schema arrive in #65.
+- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
 - Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
+- When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both produce unsaved drafts and use the same Validate and Save steps (#65).
 
 **Inspector**
 
@@ -174,7 +175,7 @@ crates/
       tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
       tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
       tabs/ask.rs, tabs/ask/           Ask tab, trace, answer and global panel
-      tabs/ontology.rs, tabs/ontology/   ontology studio, type inspector and graph edits
+      tabs/ontology.rs, tabs/ontology/   ontology studio, graph edits, review, history and drafting
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
     src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
@@ -197,7 +198,7 @@ crates/
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
     src/ask.rs, ask/         the Ask context and per-database switches (#59), then draft, explain, repair and run reads (#60)
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
-    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64)
+    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64), schema and model drafts (#65)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages

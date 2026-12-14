@@ -133,6 +133,47 @@ pub(crate) fn read_properties(
     })
 }
 
+/// Ontology drafts also need the declared type of a constrained property
+/// when no matching node or relationship has a value yet.
+pub(crate) fn read_constraints(
+    run: impl FnOnce(&str) -> Result<ResultSet, SessionError>,
+    definitions: &mut SchemaProperties,
+) -> Result<Vec<ConstraintEntry>, SessionError> {
+    let rows = run(CONSTRAINTS)?;
+    let entries = constraints(&rows)?;
+    let name = column(&rows, CONSTRAINTS, "name")?;
+    let declared = column(&rows, CONSTRAINTS, "propertyType")?;
+    let types: BTreeMap<_, _> = rows
+        .rows
+        .iter()
+        .filter_map(|row| Some((text(cell(row, name))?, text(cell(row, declared))?)))
+        .collect();
+    for constraint in &entries {
+        let Some(&kind) = types.get(constraint.name.as_str()) else {
+            continue;
+        };
+        let properties = match constraint.entity {
+            EntityKind::Node => &mut definitions.nodes,
+            EntityKind::Relationship => &mut definitions.relationships,
+        }
+        .entry(constraint.label_or_type.clone())
+        .or_default();
+        for key in &constraint.properties {
+            let types = vec![kind.to_owned()];
+            if let Some(property) = properties.iter_mut().find(|p| &p.name == key) {
+                property.types = types;
+            } else {
+                properties.push(PropertyEntry {
+                    name: key.clone(),
+                    types,
+                    mandatory: None,
+                });
+            }
+        }
+    }
+    Ok(entries)
+}
+
 pub(crate) fn read_indexes(
     run: impl FnOnce(&str) -> Result<ResultSet, SessionError>,
 ) -> Result<Vec<IndexEntry>, SessionError> {

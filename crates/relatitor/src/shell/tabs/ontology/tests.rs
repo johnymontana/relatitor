@@ -153,6 +153,40 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
         matches!(s.ontology.0.get(&second), Some(Slot::Empty))
     });
     assert!(cx.debug_bounds("ontology-empty").is_some());
+    // Model sharing is opt-in. Backing out of the prompt or a running
+    // schema read leaves the database empty, even if the read already ended.
+    shell.update(cx, |s, cx| {
+        s.begin_ontology_draft(second, draft::Source::Data, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ontology-sharing").is_some());
+    shell.update(cx, |s, cx| {
+        s.cancel_ontology_draft(second, cx);
+        s.begin_ontology_draft(second, draft::Source::Schema, cx);
+        s.cancel_ontology_draft(second, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ontology-empty").is_some());
+    shell.update(cx, |s, cx| {
+        s.begin_ontology_draft(second, draft::Source::Schema, cx)
+    });
+    settle(&shell, cx, |s| s.ontology.get(second).is_some());
+    shell.read_with(cx, |s, cx| {
+        let studio = s.ontology.get(second).unwrap();
+        assert!(studio.original.is_none());
+        assert!(studio.valid());
+        assert!(studio.editor.read(cx).text().contains("WORKS_AT"));
+        assert_eq!(
+            s.workspace()
+                .get(second)
+                .unwrap()
+                .graph(TAB)
+                .unwrap()
+                .nodes()
+                .len(),
+            3
+        );
+    });
     shell.update(cx, |s, cx| s.activate_database(id, cx));
     cx.run_until_parked();
     assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), change);

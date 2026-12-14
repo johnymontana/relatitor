@@ -114,3 +114,48 @@ fn openai_ask_basic() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[test]
+#[ignore = "one billable OpenAI call with synthetic basic fixture schema"]
+fn openai_ontology_basic() {
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::ontology::{self, draft::Request};
+    use relatitor_core::session::{Location, RunOptions, Session};
+    if std::env::var("RELATITOR_LIVE_OPENAI").as_deref() != Ok("1") {
+        eprintln!("Skipping live OpenAI check. See docs/model-client.md.");
+        return;
+    }
+    eprintln!(
+        "OpenAI v1/responses, {MODEL}. Draft an ontology from basic.rl. Schema and indexes only."
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(path))
+        .expect("build the basic fixture");
+    let options = RunOptions::background();
+    assert!(ontology::get(&session, options).wait().unwrap().is_none());
+    let secrets = Arc::new(MemorySecrets::new());
+    let provider = ModelProvider::OpenAi;
+    secrets
+        .set(SecretKey::ApiKey(provider), &local_key())
+        .unwrap();
+    let result = Request::from_data(
+        &session,
+        options,
+        false,
+        Arc::new(ProviderClient::new(provider, secrets)),
+        MODEL.into(),
+    )
+    .wait();
+    assert!(ontology::get(&session, options).wait().unwrap().is_none());
+    let Ok(draft) = result else {
+        panic!("no valid draft was returned")
+    };
+    let model = draft.document().model();
+    assert_eq!((model.nodes.len(), model.relationships.len()), (3, 3));
+    assert!(
+        model
+            .nodes
+            .values()
+            .any(|node| !node.description.trim().is_empty())
+    );
+}
