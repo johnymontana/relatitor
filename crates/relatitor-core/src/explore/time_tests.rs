@@ -606,6 +606,46 @@ fn a_failed_count_is_not_asked_again_until_the_basis_changes() {
 }
 
 #[test]
+fn failed_months_stay_with_the_property_until_the_basis_changes() {
+    let on = prop("Event", "on", PropertyKind::Date);
+    let mut state = TimeLensState::new();
+    state.rebase(basis(1, Filter::label("Event")));
+    state.set_property(on.clone());
+    let years = state.next_ask().unwrap();
+    state.store(&years, &[row(d(2024, 1, 1), 8)]);
+    let days = state.next_ask().unwrap();
+    state.store(&days, &[row(d(2024, 3, 4), 8)]);
+    let months = Ask::Months {
+        property: on.clone(),
+    };
+    assert_eq!(state.next_ask(), Some(months.clone()));
+    state.fail(months.clone(), "timed out");
+
+    assert_eq!(state.failure(), None);
+    assert_eq!(state.days().unwrap().total(), 8);
+    assert_eq!(state.months_failure(), Some("timed out"));
+    assert_eq!(state.months(), None);
+    assert_eq!(state.next_ask(), None);
+    assert_eq!(state.months_ask(), None);
+
+    // Even a second monthly failure cannot displace the first.
+    state.set_property(prop("Event", "startsAt", ZONED));
+    assert_eq!(state.months_failure(), None);
+    state.fail(state.months_ask().unwrap(), "another failure");
+    state.set_property(on);
+    assert!(!state.rebase(basis(1, Filter::label("Event"))));
+    assert_eq!(state.months_failure(), Some("timed out"));
+    assert_eq!(state.next_ask(), None);
+
+    assert!(state.rebase(basis(2, Filter::label("Event"))));
+    assert_eq!(state.months_failure(), None);
+    assert_eq!(state.months_ask(), Some(months.clone()));
+    state.store(&years, &[row(d(2024, 1, 1), 8)]);
+    state.grain = TimeGrain::Year;
+    assert_eq!(state.next_ask(), Some(months));
+}
+
+#[test]
 fn another_property_starts_from_its_latest_year() {
     let mut state = TimeLensState::new();
     state.set_property(prop("Event", "on", PropertyKind::Date));

@@ -159,7 +159,7 @@ pub(super) fn render(
         .and_then(|_| state.months());
     let caption = match (chosen, months) {
         (None, _) => "Filter the map by date".to_owned(),
-        (_, None) => state.failure().unwrap_or("Counting…").to_owned(),
+        (_, None) => state.months_failure().unwrap_or("Counting…").to_owned(),
         (_, Some(data)) if data.is_empty() => "No dates for these places".to_owned(),
         (_, Some(data)) => selected.map_or_else(
             || {

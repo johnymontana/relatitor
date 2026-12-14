@@ -552,6 +552,58 @@ fn typed_draws_the_gap_callout_the_months_and_the_weekdays(cx: &mut TestAppConte
     assert_eq!(dates_of(&shell, id, cx), None);
 }
 
+/// A timeout in the optional all-months count leaves each year's chart
+/// and weekday counts in place (#438).
+fn check_months_timeout(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(choice, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    shell.update(cx, |s, cx| {
+        let state = &mut s.time_lens_mut(id).unwrap().state;
+        let property = state.property.clone().unwrap();
+        let limit = Duration::from_secs(30);
+        super::take_count(
+            state,
+            super::Ask::Months { property },
+            super::RunState::TimedOut { limit },
+            None,
+        );
+        assert_eq!(
+            state.months_failure(),
+            Some("The count ran past the statement timeout (30 s).")
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, cell_selector(d(2024, 3, 4))));
+    assert!(drawn(cx, "explore-time-weekdays".into()));
+    assert!(drawn(cx, "explore-time-months-failure".into()));
+    assert!(!drawn(cx, "explore-time-months".into()));
+    assert!(!drawn(cx, "explore-time-gap".into()));
+
+    shell.update(cx, |s, cx| s.set_time_grain(id, TimeGrain::Month, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx, bar_selector("month", 2)));
+    assert!(drawn(cx, "explore-time-months-failure".into()));
+    shell.read_with(cx, |s, cx| {
+        let lens = s.time_lens(id).unwrap();
+        assert!(!lens.is_busy(cx));
+        assert_eq!(lens.state.next_ask(), None);
+    });
+}
+
+#[gpui::test]
+fn months_timeout_dark(cx: &mut TestAppContext) {
+    check_months_timeout(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn months_timeout_light(cx: &mut TestAppContext) {
+    check_months_timeout(ThemeChoice::Light, cx);
+}
+
 /// Clicking a month of the all-months chart shows its year and selects its
 /// days.
 #[gpui::test]
