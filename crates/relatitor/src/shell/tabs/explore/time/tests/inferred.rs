@@ -171,3 +171,47 @@ fn a_year_property_shows_the_year_grain_only(cx: &mut TestAppContext) {
     assert!(drawn(cx, "explore-time-inferred".into()));
     assert!(!drawn(cx, "explore-time-unparsed".into()));
 }
+
+/// #553: a sparse historical outlier and a long modern run, as in books.rl.
+/// Never depend on horizontal scrolling to see the end of the year axis.
+#[gpui::test]
+fn dense_year_chart_keeps_the_last_bar_and_tick_inside_the_pane(cx: &mut TestAppContext) {
+    let (_dir, path) = temporary_store("publication-years");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        let mut connection = db.connect().unwrap();
+        connection
+            .query("CREATE (:Book {first_publish_year: 1050})")
+            .unwrap();
+        connection
+            .query("UNWIND range(1907, 2026) AS y CREATE (:Book {first_publish_year: y})")
+            .unwrap();
+        db.checkpoint().unwrap();
+    }
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_explore_on(&shell, &path, "Book", cx);
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
+    settle(&shell, cx, "inferred publication years", |s, cx| {
+        s.time_lens(id)
+            .is_some_and(|lens| !lens.is_busy(cx) && lens.state.inferred().is_some())
+    });
+    for width in [1172., 968., 1600.] {
+        cx.simulate_resize(size(px(width), px(762.)));
+        cx.run_until_parked();
+        let pane = bounds(cx, "explore-time".into());
+        let right = bounds(cx, "explore-time-right".into()).left();
+        let first = bounds(cx, "time-tick-year-1050".into());
+        let last = bounds(cx, "time-tick-year-2026".into());
+        assert!(first.left() >= pane.left() + px(12.));
+        assert!(
+            last.right() <= right - px(12.),
+            "{width}: {last:?} at {right:?}"
+        );
+        assert!(last.size.width >= px(24.));
+        for index in 0..121 {
+            let bar = bounds(cx, bar_selector("year", index));
+            assert!(bar.size.width >= px(1.));
+            assert!(bar.left() >= pane.left() && bar.right() <= right);
+        }
+    }
+}
