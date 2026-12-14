@@ -4,11 +4,13 @@ Guidance for coding agents, and for people, working in this repository.
 
 ## What this is
 
-Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. It is written in Rust with GPUI. It opens one database to explore, query and edit it, and it manages every Relate database on a device as a fleet.
+Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. The desktop app opens several databases, lets you explore, query and edit one at a time, and manages recent and watched databases as a fleet. The browser viewer opens a local JSON snapshot read-only.
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 One database, read-only is built, and is verified on macOS only; what is left of it needs the owner at the Mac: #119 (the rest of the hands-on input pass) and #154 (the self-test's exit 12 with the screen really locked). M2 Lenses and operate is in progress, in the GitHub milestone M2. Following the 13 Dec 2026 testing pause, work resumed on M3–M6. This checkout includes Ask, ontology, editing, Fleet, import, sync, new lenses, Linux and the read-only web viewer. The feature descriptions below apply to source builds. Version 0.2.0 is the second alpha for macOS on Apple silicon. `docs/release.md` says how it is built and released. The Windows graph host is in M2 (#37, ADR-0050); the rest of the Windows work, packaging included, is in the Windows milestone. The build plan is in GitHub milestones M0 to M6, the Windows milestone, and their issues. `docs/architecture.md`, "What exists", says which parts are built, area by area.
+**0.2.0 is the second macOS alpha for Apple silicon.** See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the running app. The feature inventory below describes the desktop source build unless it names another platform.
+
+The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 
 ### What the app does today
 
@@ -69,7 +71,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
-- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device, plans and repairs drafts, shows the trace and the answer as rows or a graph, and can load the final statement in Query. Review in edit mode hands a supported write to the shared stage. Only Commit runs it (#72).
+- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). Both views show the trace and rows. The tab also shows a graph. Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
 
 **Ontology**
 
@@ -91,17 +93,17 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Explore**
 
-- The frame (#42): a row of lenses, Graph, Table, Map, Time, Vectors and Reader, each offered only when the type profile (#40) finds what it needs, and otherwise drawn disabled with the reason on hover. A shared filter bar has the label pill, the date control, the Add control, removable chips, Clear and Show Cypher, which shows the statement the lens showing runs, with Copy and Open in Query. The lens picked is remembered per database.
+- Graph and Table are always available. Map, Time, Vectors and Reader depend on the type profile (#40, #42). Hover over a disabled lens for the reason. The shared filter bar has a label picker, a date control, Add, removable chips, Clear and Show Cypher. The lens choice is remembered per database.
 - The Explore actions work from the command palette wherever the focus is (#395).
-- The Add control adds a text, an equals, a date or an area condition, each a removable chip: Text and Equals pick a property of the label and take a value, Equals lists the 20 commonest values, Date opens the date picker and Area the Map lens's Box and Circle tools; a text match uses a fulltext index when one covers the property, else contains, ignoring case (#396, decided).
+- The Add control adds a text, an equals, a date or an area condition, each a removable chip: Text and Equals pick a property of the label and take a value, Equals lists the 20 commonest values, Date opens the date picker and Area the Map lens's Box, Circle and Polygon tools; a text match uses a fulltext index when one covers the property, else contains, ignoring case (#396, decided).
 - The Graph lens draws a bounded sample of the chosen label's nodes, at most 1,000 (decided), on the database's graph surface, and the Table lens pages through them in the result table; both honour the shared filter and share one selection with the inspector (#337).
 - The Time lens counts a label's nodes per day of a date property and draws a year heatmap with weekday rows, or bars per week, month or year; clicking a day or dragging across several sets the shared date filter (#43). The heatmap and date picker follow the system's first weekday on macOS, Windows and glibc Linux, falling back to Monday when unavailable (#412). On zoned date-times the shared filter uses each value's own calendar day, as the heatmap does (#411).
 - The Time lens says when a period is thin compared with its neighbours, with a button to show it, and draws every month of the whole range and the counts by weekday of the year in view (#45). Show Cypher shows the statement the lens runs, the day or year counts, and Open in Query runs it (#410).
 - Convert to dates in the Time lens or a profiled Schema row previews every value on a label or relationship type, then stages the dates as one group in edit mode. Invalid values stay untouched (#74).
-- The Time lens also reads dates stored as text (ISO forms) and integer years, for viewing only (#336, decided): it marks them "Inferred", lists the values it could not read, says they cannot be filtered in the engine until edit mode converts them (M4), and lets no day be selected on them. Under its right panel a sparkline draws a relationship property over time for the selected node. Choose series lists every date and number pair on each relationship type, with the first pair as the default (#457).
+- The Time lens marks dates inferred from ISO text or integer years as “Inferred” and lists values it could not read (#336). Day selection and shared date filtering require typed dates. Under its right panel a sparkline draws a relationship property over time for the selected node. Choose series lists every date and number pair on each relationship type, with the first pair as the default (#457).
 - The date picker is a month grid shaded by the Time lens's day counts, with Day, Week, Month and Range modes and full keyboard use, shown as the filter bar's date control on every lens, as the Time lens's right panel and in the gallery's `date-picker` section; the half-open range it chooses is the shared date filter, so the same chip shows on every lens, and under the grid it shows the range's count and its top values by a property (#44).
 - The Map lens draws the filter's label's WGS-84 points on the basemap as dots in the label's colour, sized by degree or a numeric property, at most 5,000 with the cap stated in words; it fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (#49). Show Cypher shows the side panel’s places statement with its parameters. Open in Query runs it (#417).
-- The map draws the Natural Earth basemap from tiers embedded in the app: land, lakes, rivers, borders, roads and labels by zoom, the labels on a halo, with the credit and a scale bar in the system's units. The gallery's `map` section shows it too (#333, #394, #393).
+- The map draws the Natural Earth basemap from tiers embedded in the app, up to zoom 8. It shows land, lakes, rivers, borders, roads and labels by zoom, with the credit and a scale bar in the system's units. The gallery's `map` section shows it too (#333, #394, #393). Street-level detail is tracked in #100.
 - The Map lens searches by area (#50): its Box and Circle tools draw a box or a circle, moved and resized by handles, that becomes the shared filter's area, compiled to `point.withinBBox` or `point.distance` (a box across the antimeridian is split in two), and the side panel shows the count in the area, the time and which predicate ran.
 - Polygon search narrows candidates by bounding box, then checks the outline locally (#95). Shade counts points by country or state and lets a region become the shared filter (#96). Matched place names can use an outline and anchor for display. Filters still use stored coordinates (#97).
 - The Map lens's time brush counts by month on a real date property of the place or of a node one relationship away. Dragging a range sets the same date chip as the calendar and Time lens, keeping the place label and other conditions (#415).
@@ -118,7 +120,8 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Operate**
 
-- The Serve panel, first on the tab, serves the database showing over Bolt, HTTP and MCP with the installed `relate serve`, on 127.0.0.1 only, read-only by default or read-write after a confirmation (the app then follows the store live and the header says "Served read-write"), with a credential the app makes and keeps in the system keychain and gives the child only in its environment; it shows the command, the status and the log, offers snippets to copy, and stops every child on Stop, on closing the database and on quit (#332). Every child also ends when the app dies, a crash included (#358, #375).
+- Serve runs the installed `relate serve` over Bolt, HTTP and MCP on 127.0.0.1 only. It shows the command, status, log and connection snippets. The app stores a generated credential in the system keychain and passes it to the child only through its environment. Stop, closing the database, quitting the app or a crash ends the child (#332, #358, #375).
+- Serve defaults to read-only. Read-write requires a directory store, matching CLI version and confirmation. The child takes the writer lease and the app follows the store live with “Served read-write” in the header (ADR-0054).
 - The app finds the installed `relate` CLI on `PATH`, then in the usual install folders (`~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `%LOCALAPPDATA%\Programs\relate` on Windows, a provisional order), so the Serve panel works in an app opened from Finder, and the panel's command shows the full path of the CLI found (#460).
 - Back up and convert copies the database showing to a new path, as a directory or a `.rl` file, keeping its snapshot format or converting it to Parquet, JSON or Markdown, with the embedded engine's clone; it shows the equivalent `relate clone` command and the time passed, checks the counts of the copy against the source, and never overwrites an existing path (#56).
 - Sync reviews Neo4j and Aura pulls and push plans. Push uses a private copy and requires confirmation. Connections live in settings and passwords in session memory or the keychain (#86).
@@ -129,7 +132,6 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Settings and diagnostics**
 
 - AI provider (#57) lets the user store, test or remove a key for OpenAI or Anthropic in the system keychain, pick a model or type its ID, and opt into samples or result rows separately for the current database.
-
 - Durable preferences, layout, query and ontology history, and the library are in `settings.rl` (ADR-0051). Settings includes appearance, history, remote images, the AI provider, default limits, About and keyboard shortcuts from the action registry (#36).
 - About, in Settings and the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
 - The log records notices, plus a panic’s thread name and source location (#471). At startup the app rotates `relatitor.log` in the settings folder to `relatitor.log.1` past 1 MiB (#462).
@@ -138,10 +140,10 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Platforms**
 
-- macOS: built and run, with the graph surface in a WKWebView. Verified on macOS only.
-- Windows: builds and passes the tests in CI, with the graph surface in a WebView2 child window; never run (#37).
-- Linux: WebKitGTK child on X11 or XWayland, automated graph checks, experimental tarball. No hands-on input pass yet (#75). See `docs/linux.md`.
-- Web (#89, #90). A GPUI viewer uses the NVL page and Relate in a worker. Build and test the static artifact as in `web/README.md`. Chrome on macOS has been tested with local JSON snapshots up to the 32 MiB input limit.
+- **macOS.** The desktop app has had hands-on checks with the graph in WKWebView.
+- **Windows.** The app builds and passes tests in CI. Running the WebView2 child window interactively remains unverified (#37).
+- **Linux.** WebKitGTK on X11 or XWayland. The experimental tarball has automated graph checks. A hands-on input pass is outstanding (#75). See [Linux](docs/linux.md).
+- **Web.** The [browser viewer](web/README.md) uses GPUI and the NVL page with Relate in a worker (#89, #90). Chrome has been tested with local JSON `.rl` snapshots. The input limit is 32 MiB. Explore covers the overview sample or the last query's nodes. There is no model access, editing or Fleet.
 
 The macOS graph self-test covers copy, cut, paste, select all, undo and redo in page and GPUI fields using a private clipboard (#120). The external keyboard pass remains in the #119 checklist. See “Not yet confirmed” in `docs/architecture.md`.
 
@@ -166,6 +168,7 @@ rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
 .github/
   workflows/ci.yml        CI on macOS, Windows and Linux
+  workflows/web.yml       builds and tests the static viewer in Chrome and uploads it as an artifact
   workflows/release.yml   the macOS app bundle as an artifact: on a tag, by hand, and on packaging pull requests; on a tag also a draft release, a pre-release below 1.0.0
   release-notes-template.md
   ISSUE_TEMPLATE/task.md  the issue template
@@ -250,6 +253,8 @@ crates/
 web/                      static viewer, worker, packaging and browser tests (#89, #90)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
+  linux.md                X11 and XWayland installation, packaging and checks
+  model-client.md         provider requests, recorded tests and opt-in live OpenAI checks
   adr/                    decision records: a Relate markdown vault
     ADR/NNNN-slug.md      one decision each
     Area/                 the areas decisions belong to
@@ -276,13 +281,15 @@ scripts/
   build-fixtures.sh       builds fixtures/out with the embedded engine
   derive-land-mask.py     derives assets/geo/land-mask.txt from Natural Earth countries
   package-macos.sh        builds dist/Relatitor.app and its zip (docs/release.md)
+  package-linux.sh        builds the Linux tarball (docs/linux.md)
+  linux-graph-smoke.sh    runs the packaged graph self-test on X11 and XWayland
 spikes/
   basemap-format/         the basemap tier format spike (issue #46, ADR-0055); its own Rust crate and npm package
   nvl-gpui-desktop/       the graph surface prototype (GPUI + wry + NVL)
 LICENSE                   Apache 2.0
 ```
 
-The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock` and toolchain file, and builds from its own folder.
+The spikes live outside the workspace. Build each from its own folder.
 
 ## Working an issue
 
@@ -298,16 +305,16 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **The ADR vault is read-only to tools.** Query it with `--read-only`. Never open it for writing, so that Relate does not write a manifest into it. Add or change ADRs by editing markdown files.
 - **Crate boundary.** `relatitor-core` has no dependency on GPUI or any windowing crate (ADR-0004). UI code never builds Cypher strings. It asks the core.
 - **Cypher.** Values always go in as parameters, never by string interpolation. Text copied for the person to paste elsewhere (the inspector's Copy Cypher) may carry an integer element id that the core formats; every statement the app runs still takes values as parameters.
-- **Read-only by default.** A database opens as a read-only snapshot. Only edit mode takes the writer lease (ADR-0006). Listing databases never opens them.
+- **Read-only by default.** A database opens as a read-only snapshot. Listing databases never opens them. Use edit mode for a writer lease (ADR-0006). A confirmed ontology replacement or Fleet checkpoint uses a short, dedicated edit lease. For read-write Serve, the child process holds the lease (ADR-0054).
 - **The graph surface.** Rust owns the graph and the page is a view (ADR-0009). Bindings for plain keys are scoped to GPUI focus (ADR-0010). One graph surface per open database, shared by its tabs; closing the database drops it (ADR-0047).
 - **Colour.** Components use role tokens, never a brand colour or a hex value (ADR-0016). Label colours come from the eight slots in order (ADR-0017). Status colours carry an icon or a word.
 - **Serve.** Bind to loopback. Never expose unauthenticated Bolt beyond loopback (ADR-0040).
-- **AI features.** Only schema and ontology go to a model by default (ADR-0033). API keys live in the system keychain and never in a file or a log (ADR-0034).
+- **AI features.** Default database context is the stored ontology or inferred schema plus index metadata (ADR-0033). Samples and previous result rows require separate per-database opt-ins. Ask includes the question and thread, and can return a draft and planning diagnostics for repair. Ontology drafting never sends result rows. Search by meaning sends the typed text to OpenAI for embedding and searches locally. Keep app credentials in the system keychain through `Secrets`. Never persist keys in settings, logs or screenshots (ADR-0034).
 - **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
 - **Actions.** An issue that adds an action registers it in `crates/relatitor/src/shell/registry.rs` (its own provider function, one line in `PROVIDERS`) and adds its row to `docs/design/cli-map.md` in the same pull request (ADR-0050). An action that runs nothing in Relate goes in the app-only table at the end of that file; a test fails if a registered action has no row. Plain-key shortcuts need a key context, and registration rejects one without (ADR-0010). Key bindings come from the registry, not from a hand-written list.
 - **Engine crates.** `relate`, `relate-storage`, `relate-model`, `relate-ontology` and `relate-parser` are pinned to `=1.6.0` and move together. An engine upgrade is its own pull request: it updates `ENGINE_VERSION` by hand and re-runs the tests that match engine message text (ADR-0045).
 - **Features with no engine crate.** Serve, import, Neo4j pull and push, extensions and supported version checks run the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). Check `relate --version` against the engine version and report a mismatch. Read only machine output (`--json`, `--mode envelope`), never screen text. Pass values as arguments, never interpolated. Serve binds to loopback only.
-- **Settings.** Everything the app keeps about itself is in one Relate store, `settings.rl` in the settings folder, through `relatitor_core::settings::SettingsStore` (ADR-0051). No JSON settings file is read or written. New settings data is added to its graph model and migration chain in `crates/relatitor-core/src/settings/`, with statements as constants and values as parameters. Never put a secret in it (ADR-0034).
+- **Settings.** Desktop settings, preferences, saved queries and history live in one Relate store, `settings.rl` in the settings folder. Use `relatitor_core::settings::SettingsStore` (ADR-0051). No JSON settings file is read or written. New settings data is added to its graph model and migration chain in `crates/relatitor-core/src/settings/`, with statements as constants and values as parameters. Never put a secret in it (ADR-0034).
 - **Guardrails.** The row limit is a display limit ("Show first N rows"); never present it as protection. A statement timeout is always on; the user can change its length, not remove it (ADR-0048).
 
 ## Toolchain
@@ -325,25 +332,35 @@ The workspace, from the repository root:
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)  # required before building the desktop app
 (cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check: tsc, then node --test
-cargo build --workspace                                # build the workspace
-cargo test --workspace                                 # unit tests, the bridge and colour checks, the UI-dependency check
-cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
-cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix
-scripts/build-fixtures.sh                              # build the test fixtures with the embedded engine; no relate CLI needed (fixtures/README.md)
-cargo run -p relatitor                                 # open the app window
-cargo run -p relatitor -- PATH                         # open the store at PATH (a folder or a .rl file) read-only in the main window
-cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light); the saved choice is unchanged
-cargo run -p relatitor -- --gallery                    # the gallery: tokens, label colours, type, icons and every component
-cargo run -p relatitor -- --gallery buttons            # one gallery section; an unknown name lists the sections
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+scripts/build-fixtures.sh                              # recreates fixtures/out/ with the embedded engine (fixtures/README.md)
+RELATITOR_REQUIRE_FIXTURES=1 cargo test --workspace --locked
+```
+
+For basemap or packaging work, choose the relevant commands below. The committed basemap tiers are sufficient for a normal build.
+
+```sh
 scripts/basemap/fetch.sh --verify                      # check the Natural Earth sources in assets/basemap/source/ against their SHA-256; downloads nothing
 scripts/basemap/build-all.sh                           # rebuild assets/basemap/ (tiers and manifest) from those sources; needs `npm ci --ignore-scripts` in scripts/basemap; no network
 (cd scripts/basemap && npm test)                       # the pipeline's own tests: the converter against the spike's bytes, fetch.sh --verify; no data needed
 scripts/package-linux.sh                               # Linux tarball and runtime dependencies in docs/linux.md
 scripts/package-macos.sh                               # macOS: dist/Relatitor.app and its zip, signed ad-hoc unless the signing variables are set (docs/release.md)
-cargo run -p relatitor -- --settings-dir /tmp/rt-settings   # keep settings in a temporary folder; manual checks and agent runs always do this
 ```
 
-Manual checks and agent runs always pass `--settings-dir` with a temporary folder, so that they never change the real settings. The self-test, `--key-probe`, `--popup-probe` and `--gallery` accept it too. The folder is created if it is missing, a relative path is taken from the current folder, and the app prints the folder it uses once to standard error at start.
+Manual checks and agent runs always use a temporary settings folder. Pass `--settings-dir <folder>` or set `RELATITOR_SETTINGS_DIR` for the shell session. The flag takes precedence. A settings folder alone does not isolate the keychain. In a POSIX shell, run the two exports before choosing a debug example or probe below.
+
+```sh
+RELATITOR_SETTINGS_DIR="$(mktemp -d)" || exit 1
+export RELATITOR_SETTINGS_DIR
+export RELATITOR_SECRETS=memory
+cargo run -p relatitor                                 # open the app window
+cargo run -p relatitor -- fixtures/out/basic.rl         # open a fixture read-only
+cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
+cargo run -p relatitor -- --gallery                    # show the component gallery
+cargo run -p relatitor -- --gallery buttons            # one section, an unknown name lists the sections
+```
 
 The macOS probes need an unlocked GUI session. The graph self-test also runs on Linux, including in the virtual displays set up by `scripts/linux-graph-smoke.sh`. Only the macOS host runs the AppKit keyboard stages.
 
@@ -367,7 +384,8 @@ Environment variables:
 |---|---|
 | `RELATITOR_SHELL_START=query,ask-panel` | Debug builds only. Words, separated by `,`, that put the main window into a state, for checking screens by eye without a pointer or keyboard. Every word, by area, and what it prints are in `docs/start-words.md`; use `--settings-dir` |
 | `RELATITOR_GALLERY_MEASURE=1` | The gallery's `lists` section (debug builds only) starts "Measure scrolling" as soon as it is drawn, and prints `LISTS frame_ms p50=.. p95=.. max=..` when done. The `map` section, when shown, runs a scripted pan at world view, a pan at zoom 6 and a zoom from 0 to 8, in debug and release builds, and prints `MAP frame_ms zoom=<z> p50=.. p95=.. max=..` per phase. In debug builds, `RELATITOR_GALLERY_MAP_VIEW=world`, `europe`, `portugal` or `bay-area` starts the `map` section on that view, for captures |
-| `RELATITOR_BLESS=1` | Rewrites `web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
+| `RELATITOR_BLESS=1` | Rewrites `crates/relatitor/web/test/bridge-samples.json` when running `cargo test -p relatitor --test bridge_schema` |
+| `RELATITOR_LIVE_OPENAI=1` | Opts the explicitly selected, ignored `model_live` tests into billable calls. Only those tests read `OPENAI_API_KEY` from the ignored root `.env` into memory. See [Model client](docs/model-client.md#verification) for the synthetic prompts and individual commands. Ordinary checks need no provider key. |
 | `RELATITOR_REQUIRE_FIXTURES=1` | A missing fixture fails a test instead of skipping it. CI sets it |
 | `RELATITOR_REQUIRE_RELATE_CLI=1` | A missing `relate` CLI fails the checks that compare with the CLI instead of skipping them |
 | `RELATITOR_SETTINGS_DIR=/tmp/rt-settings` | Keeps settings in this folder for the run, as `--settings-dir` does; the flag wins when both are given. An empty value is ignored |
@@ -375,17 +393,19 @@ Environment variables:
 
 Two more variables are set by `crates/relatitor/build.rs` for the compiler and are not for the user to set: `RELATITOR_BUILD_COMMIT` (the commit About's Build row shows) and `RELATITOR_NVL_VERSION`.
 
-The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on every desktop platform. The bundle, `dist/` and `node_modules/` are never committed. `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. The Linux job runs the graph self-test on virtual displays. The macOS self-test still needs a desktop session. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
+The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `crates/relatitor/web/dist/index.html` and `crates/relatitor/web/dist/nvl-bundle.js`, which `build.rs` embeds on every desktop platform. The bundle, `dist/` and `node_modules/` are never committed. `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `crates/relatitor/web/src/`. The Linux job runs the graph self-test on virtual displays. The macOS self-test still needs a desktop session. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
 
-Running the app writes `settings.rl`, a single-file Relate store, in the settings folder. By default that is the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. `--settings-dir <folder>` or `RELATITOR_SETTINGS_DIR` moves it to another folder for the run; both name a folder, never a file, and the keychain is not affected. The folder is chosen once at start (`crates/relatitor/src/settings_dir.rs`), and every path that reads or writes settings takes its store from there. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. The store is read once before the first window opens; saves are queued and written on the store's own thread, which takes the writer lease only for each save. At start the app prints to standard error how long after launch the layout was known, and the store's notice if it could not be used: held by another process, written by a newer app or engine (left untouched, nothing saved), or damaged (moved aside as `settings.rl.corrupt-<seconds>`). The `relate` CLI can read the store with `--read-only` while the app is not saving. Tests do not write to the real folder: core tests use `SettingsStore::at` or `SettingsStore::open_with` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store or one in a temporary folder. The ignored self-test runs the app binary, which reads the saved theme but saves nothing; `cargo test -p relatitor --test settings_dir -- --ignored --test-threads=1` runs it with the override and checks that the real folder is unchanged. If you run the main window without `--settings-dir`, it changes your own settings store. Every run, the self-test and the probes included, appends a start line (time, version, build commit, OS, architecture) and each `relatitor:` notice to `relatitor.log` in the settings folder of the run. A panic adds only the thread and source location (#471). Keep secrets, statement text and parameter values out of the log. A test in `crates/relatitor/src/log_file.rs` lists the files allowed to write notices.
+Running the app writes `settings.rl`, a single-file Relate store, in the settings folder. By default that is the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. `--settings-dir <folder>` or `RELATITOR_SETTINGS_DIR` moves it to another folder for the run; both name a folder, never a file, and the keychain is not affected. The folder is chosen once at start (`crates/relatitor/src/settings_dir.rs`), and every path that reads or writes settings takes its store from there. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. The store is read once before the first window opens; saves are queued and written on the store's own thread, which takes the writer lease only for each save. At start the app prints to standard error how long after launch the layout was known, and the store's notice if it could not be used: held by another process, written by a newer app or engine (left untouched, nothing saved), or damaged (moved aside as `settings.rl.corrupt-<seconds>`). The `relate` CLI can read the store with `--read-only` while the app is not saving. Tests do not write to the real folder: core tests use `SettingsStore::at` or `SettingsStore::open_with` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store or one in a temporary folder. The ignored graph self-test runs the app binary, which still opens its log and reads the saved theme. Set `RELATITOR_SETTINGS_DIR` for that test. `cargo test -p relatitor --test settings_dir -- --ignored --test-threads=1` runs it with the override and checks that the real folder is unchanged. If you run the main window without `--settings-dir`, it changes your own settings store. Every run, the self-test and the probes included, appends a start line (time, version, build commit, OS, architecture) and each `relatitor:` notice to `relatitor.log` in the settings folder of the run. A panic adds only the thread and source location (#471). Keep secrets, statement text and parameter values out of the log. A test in `crates/relatitor/src/log_file.rs` lists the files allowed to write notices.
 
-Build output and git worktrees. Each worktree should have its own cargo target folder, which is what cargo does by default (`target/` in the worktree). A target folder shared between worktrees, through `CARGO_TARGET_DIR` or a `build.target-dir` setting, can link a crate built from another worktree. Tests then give wrong results, and tests that embed a path at compile time (`env!("CARGO_MANIFEST_DIR")`, used by the bridge schema, colour, fixture and font tests) fail once that worktree is removed. Use a target folder per worktree, or run `cargo clean -p relatitor-core -p relatitor` first.
+Build output and git worktrees. Each worktree should have its own cargo target folder, which is what cargo does by default (`target/` in the worktree). A target folder shared between worktrees, through `CARGO_TARGET_DIR` or a `build.target-dir` setting, can link a crate built from another worktree. Tests then give wrong results, and tests that embed a path at compile time (`env!("CARGO_MANIFEST_DIR")`, used by the bridge schema, colour, fixture and font tests) fail once that worktree is removed. Use a target folder per worktree, or run `cargo clean -p relatitor-core -p relatitor -p relatitor-web` first.
 
-The bridge messages between Rust and the page are defined twice, as serde types in `crates/relatitor-core/src/graph/bridge.rs` and as TypeScript types in `crates/relatitor/web/src/bridge.ts`, with a version number the page reports at ready. `web/test/bridge-samples.json` holds one sample of every message, written by Rust: `cargo test` fails when it is out of date, and `npm test` fails when the TypeScript schema does not match it. After changing a message on purpose, change both files, bump `BRIDGE_VERSION` in both, then run `RELATITOR_BLESS=1 cargo test -p relatitor --test bridge_schema` and `npm test`.
+The bridge messages between Rust and the page are defined twice, as serde types in `crates/relatitor-core/src/graph/bridge.rs` and as TypeScript types in `crates/relatitor/web/src/bridge.ts`, with a version number the page reports at ready. `crates/relatitor/web/test/bridge-samples.json` holds one sample of every message, written by Rust: `cargo test` fails when it is out of date, and `npm test` fails when the TypeScript schema does not match it. After changing a message on purpose, change both files, bump `BRIDGE_VERSION` in both, then run `RELATITOR_BLESS=1 cargo test -p relatitor --test bridge_schema` and `npm test --prefix crates/relatitor/web`.
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if any of these appears anywhere else in the app crate (ADR-0016): a hex colour (`#` and six or eight digits, a `0x` integer of six or eight digits, or a whole string literal such as `"#fff"` or `"#0a6f"`); a `rgb(`, `rgba(` or `hsla(` call; or a call to one of gpui's named colours, such as `black()`, `white()`, `red()` or `transparent_black()`, outside comments and strings. Issue numbers such as #121 are not colours.
 
 CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. Each desktop job first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. Before the tests it builds the fixtures with the embedded engine (`cargo run -p relatitor-core --example build_fixtures`), and the tests run with `RELATITOR_REQUIRE_FIXTURES=1`, so fixture tests run on all three platforms and a missing fixture fails. The `relate` CLI is not installed there, so a check that needs the CLI must skip with a clear message when it is missing; anything else that must be covered builds its own store with the embedded engine. The Linux job also unpacks a debug tarball and runs the graph self-test on Xvfb and on Weston with XWayland.
+
+The separate [Web viewer workflow](.github/workflows/web.yml) runs on relevant pull requests and pushes to `main`. It checks all three crates for `wasm32-unknown-unknown`, builds the worker and GPUI viewer, runs Chrome tests and uploads `web/dist/site/` as `relatitor-web-viewer`. Follow [the browser build and test instructions](web/README.md#build-and-run) for the local equivalent.
 
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 
@@ -418,5 +438,5 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 - The NVL bundle. It is fetched by npm at build time. NVL's licence allows use only with Neo4j products, and Neo4j has given permission for its use in Relatitor. That permission does not extend to other projects.
 - The Relate brand kit. Only the logo and app icon files the app needs are committed, in `assets/brand/` (ADR-0044). The rest of the kit is not. The mascot appears only inside the published design brief, which is frozen at Draft 6, as inline SVG; the app never uses it (ADR-0044). The Apache 2.0 licence does not cover the Relate name, logo or mascot (ADR-0043), and `assets/brand/README.md` gives the usage rules.
 - Natural Earth source downloads. `scripts/basemap/fetch.sh` fetches the 40 approved files into `assets/basemap/source/` (git-ignored) and checks each against `scripts/basemap/SHA256SUMS`. The tiers built from them are committed in `assets/basemap/`.
-- Built fixtures (`fixtures/out/`), the web bundle (`web/dist/`) and `node_modules/`. Each is built locally.
+- Built fixtures (`fixtures/out/`), the desktop graph bundle (`crates/relatitor/web/dist/`), the browser viewer (`web/dist/`) and `node_modules/`. Each is built locally.
 - The app bundle, its icon and its zip (`dist/`), made by `scripts/package-macos.sh`. Signing credentials are repository secrets that only the owner adds; never create, ask for or handle them (`docs/release.md`).

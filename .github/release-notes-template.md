@@ -15,7 +15,7 @@ Relatitor is a workbench for Relate, the embedded graph database.
 | Download | `Relatitor-<version>-macos-<arch>.zip` |
 | Signed | <Developer ID, notarised / unsigned (ad-hoc)> |
 
-The About section, at the end of Settings, shows the same versions.
+Settings → About shows the same versions and the build commit.
 
 ## What changed
 
@@ -27,11 +27,13 @@ The About section, at the end of Settings, shows the same versions.
 - <Apple silicon only: the binary is built for arm64 and is not universal.>
 - <macOS <minimum version, LSMinimumSystemVersion in the bundle's Info.plist> or later.>
 - <For an unsigned build: macOS blocks it the first time. Try to open it, then choose Open Anyway in System Settings, Privacy & Security; on macOS 14 and earlier, right-click the app and choose Open.>
-- Databases open read-only. <Other limits of this release.>
+- Databases open read-only. Test edits on a copy and review the staged changes before committing.
+- <If the settings schema changed, include backup and rollback instructions for the previous alpha. See docs/release.md.>
+- <Other limits of this release.>
 
 ## Install
 
-Unzip the download and move `Relatitor.app` to Applications. Nothing else is needed: the Relate engine and the graph view are inside the app.
+Unzip the download and move `Relatitor.app` to Applications. The Relate engine and graph view are bundled. Install the matching `relate` CLI for Serve, import, Neo4j sync and command extensions. AI features are optional and use your own provider key.
 
 ## Credits
 

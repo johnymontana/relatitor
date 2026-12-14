@@ -1,98 +1,89 @@
 # Relatitor
 
-A workbench for [Relate](https://relatedb.ai), the embedded graph database. Explore, query and edit a database or manage several databases on your device. It is written in Rust with GPUI and targets macOS, Windows, Linux and the web.
+Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded graph database. Open a local database, explore its schema, run Cypher and inspect the results on a graph, a map or a timeline. Use Fleet to compare databases and run the same read across several of them.
 
-Databases open as read-only snapshots. In edit mode, changes are staged for review before you commit them in one transaction. You can also review and confirm operations such as saving an ontology or serving a database read-write.
+**[Download the 0.2.0 alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0)** · [Take the screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Try the browser viewer](web/README.md)
 
-![Relatitor in the dark theme with the New York Times articles database open: the Query tab with a graph of six global-warming articles about California and their topics, places, organisations and people, the labels and relationship types in the sidebar, and the selected California place in the inspector with its location point, world locator and relationships](docs/screenshots/inspector-node.png)
+![Six New York Times articles linked to California, with their topics, people, organisations and places. The inspector shows California’s coordinates and 818 incoming links.](docs/screenshots/inspector-node.png)
 
-The pictures in this README were taken on a real database, the New York Times popular-articles store (about 650 MB, 128,980 nodes). [`docs/tour.md`](docs/tour.md) has the full set, with a caption each and how they were made.
+This graph starts with six articles tagged with both California and Global Warming. Selecting California reveals links to other articles, including ones outside the query result. The [tour](docs/tour.md) uses a New York Times popular-articles database with 45,336 articles, 128,980 nodes and 509,601 relationships.
 
-## Status
+## Getting started
 
-**Version 0.2.0, the second alpha for macOS on Apple silicon.** Hands-on verification is on macOS only. Windows builds in CI. [Linux](docs/linux.md) has an experimental tarball and automated graph checks on X11 and XWayland. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
+On an Apple silicon Mac running macOS 11 or later, unzip the [alpha](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0) and move `Relatitor.app` to Applications. The database engine and graph view are bundled.
 
-The features below describe this checkout. See the [release guide](docs/release.md) for packaged builds and [verification notes](docs/architecture.md#not-yet-confirmed) for outstanding hands-on checks.
+**Upgrading from 0.1.0?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.2.0. The new version upgrades this file automatically. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
 
-## What it does today
+1. Drop a Relate folder or `.rl` file onto the window, or choose **Open**. Each database opens as a read-only snapshot. Directory stores can also follow a writer live.
+2. Check **Overview** for counts, indexes, findings and the schema graph. Open **Schema** to profile a property, or press ⌘K to search nodes and actions.
+3. In **Query**, choose a label in the sidebar for a bounded sample. Switch between Graph, Table, Plan and Raw. Use **Explain** to see the plan or **Profile** to measure a run. The timeout is always on. “Show first” only limits the rows displayed.
 
-- **Shell.** One window with a title bar, rail, database header, tabs, side panels and a status bar with the engine version. Several databases open at once, each with its own tabs and graph surface. Dark and light themes. Window position and panel sizes are kept between runs.
-- **Opening.** A Relate database opens read-only, as a snapshot: from the open dialog (⌘O), by dropping a folder or a `.rl` file on the window, from a path on the command line, or from the recents on the home screen. A directory store can follow its writer live instead.
-- **Overview.** Headline counts, labels and relationship types with counts, indexes, constraints, findings with the query that shows their evidence, and a graph of the schema.
+## Ask a question and check the Cypher
 
-  ![The Overview tab: headline counts, the schema graph of the seven labels, and the labels with counts beside the findings and indexes](docs/screenshots/overview-counts-schema.png)
-- **Schema.** Every property of every label and relationship type, with a profile of any one on request.
+Which topics appear most often in the Climate section? Ask drafted a parameterised query, checked it with the local engine and returned 543 articles tagged Global Warming. The [two versions of this question](docs/tour.md#ask) show how searching titles instead changes the answer.
 
-  ![The Schema tab in the light theme, filtered to Article, with the profile of the section property](docs/screenshots/schema-profile.png)
-- **Query.** A Cypher editor with highlighting and completion from the schema. Run, Explain and Profile under visible guardrails: a timeout that is always on, safe mode and a display limit. Parameters by type. Results as a graph, a table, a plan or raw JSON. History per database, pinned results, saved queries, and a library of queries shared by every database.
+![Ask shows the Climate section question, the checked Cypher with its parameters and a ranked table of five topics. Both optional sharing switches are off.](docs/screenshots/ask-section.png)
 
-  ![The Query tab with a profiled statement in the Plan view: operators with estimates, rows, database hits and time](docs/screenshots/query-plan.png)
-- **Inspector.** The selected node, relationship, label or type, with typed values, vector pictures, neighbours, copy actions, and Find similar through a vector index.
+Ask and **Ontology → Draft from data** work with OpenAI or Anthropic. Set a provider, model and key in **Settings → AI provider**. Desktop keys live in the system keychain. Model calls can incur charges. The app sends structural information such as the ontology or schema and indexes. Ask also sends your question and thread context. Sharing sample values and previous result rows is off by default. [See what each feature sends](docs/model-client.md#what-leaves-the-device).
 
-  ![Find similar on an article: ten neighbours through the article_embedding vector index, each with a picture of its vector and a score](docs/screenshots/inspector-find-similar.png)
-- **Explore.** A row of lenses over one shared filter (a label, text and equals conditions, a date range, an area). The Graph and Table lenses show a label's nodes. The Time lens draws a year heatmap, months, weekdays and thin periods, with a date picker shaded by the data. The Map lens draws points on a built-in Natural Earth basemap, filters by box, circle, polygon or region, shades areas by count and draws lines between places. The Vectors lens plots embeddings and the Reader lens highlights extracted entities in their source text. Show Cypher shows the statement behind each read.
+In **Ontology**, edit the graph and YAML together, compare the document with the database and review changes before saving. You can [start from the schema locally or review a generated draft](docs/tour.md#ontology).
 
-  ![The Time lens on Article.published for 2024: a year heatmap by day, the thin-period callout, counts by weekday and the date picker shaded by the data](docs/screenshots/time-heatmap.png)
+## Explore the data
 
-  ![The Map lens: places on the Natural Earth basemap sized by degree, with curved lines between places named by the same articles](docs/screenshots/map-lines.png)
-- **Search.** ⌘K opens a command palette of every action, database, recent, label and saved query, and searches the nodes of the database showing.
+The six Explore lenses share filters. Start in **Graph** or **Table**, narrow a date range in **Time**, then use **Show Cypher** to inspect the statement and parameters. **Reader** highlights entities in linked source text.
 
-  ![The command palette searching for climate: Article hits from the fulltext index, each with a snippet and a score](docs/screenshots/palette-node-search.png)
-- **Ask.** Use an OpenAI or Anthropic key to ask a question about one database. Inspect the context, query, planning steps and results. Sample values and follow-up rows are off by default. Supported write proposals go through edit review.
-- **Ontology.** Start from the schema or an existing document. Edit the graph and YAML together, check for drift, review a diff and restore earlier versions.
-- **Editing.** Create and connect nodes on the canvas, edit typed properties in the inspector or stage changes across a selection. Review the Cypher, check constraints and commit or discard.
-- **Fleet.** Watch folders, compare structure and content, run a read across selected stores, and review backups, checkpoints or ontology copies.
-- **Data transfer.** Import CSV or Parquet into a new store, plan a Neo4j or Aura transfer, or run an installed Relate extension.
-- **Operate.** Serve the database over Bolt, HTTP and MCP on 127.0.0.1 with the installed `relate` CLI. Back up and convert to a new path, directory or `.rl` file, in Parquet, JSON or Markdown. Inspect the engine settings and adjust local session limits.
+![The Time lens highlights July 2024 in the year heatmap and counts 922 articles in the selected range.](docs/screenshots/time-date-picker.png)
 
-  ![The Serve panel serving the database read-only over HTTP and MCP on 127.0.0.1, with the command, a masked credential, the status and the log](docs/screenshots/operate-serve.png)
-- **Settings and diagnostics.** About shows the app, engine and NVL versions and the commit a build came from. The log in the settings folder records notices and the thread name and source location of a panic.
+In **Map**, draw a box, circle or polygon, select a region, or [connect places mentioned in the same article](docs/tour.md#map). The built-in Natural Earth map works offline.
 
-  ![Settings in the light theme: theme, history, About with the app, engine and NVL versions and the build, credits and the log file](docs/screenshots/settings-about.png)
+![Countries shaded by the number of geocoded places, with the legend, unmatched points and top places alongside the map.](docs/screenshots/map-regions.png)
 
-[`AGENTS.md`](AGENTS.md), "What the app does today", has the full list with issue numbers. [`docs/tour.md`](docs/tour.md) shows the earlier desktop screens in pictures.
+In **Vectors**, colour a projection by property, select a point and compare its nearest neighbours. The projection below samples 20,000 article embeddings. Local similarity uses all 384 dimensions. **Search by meaning** requires an OpenAI embedding model compatible with the index.
 
-## Getting a build
+![Article vectors coloured by section with a selected article, its vector and ten nearest neighbours in the inspector.](docs/screenshots/vectors-articles.png)
 
-Alpha builds of the macOS app bundle are made by the release workflow; [`docs/release.md`](docs/release.md) says how they are made and how to open one on another Mac. You can also build the bundle yourself with `scripts/package-macos.sh`, or run the app from source as below.
+## Review edits
 
-Install the `relate` CLI at version 1.6.0 for Serve, import, Neo4j sync, extensions and CLI checks. The embedded engine handles local reads and staged edits. AI requests use the provider key you configure in Settings. Keys are stored in the system keychain.
+Choose **Edit** on a working copy. Create nodes and relationships on the canvas, change typed properties in the inspector or edit a selection together. Review the staged Cypher, parameters and checks. Commit the group in one transaction or discard it.
+
+![Three selected articles have a pending collection property. Review shows the parameterised updates and the Commit and Discard controls.](docs/screenshots/edit-review.png)
+
+## Work across databases
+
+**Fleet** lists recent stores and watched folders without opening each database. Compare schemas and contents, query a selection, or preview a batch of backups, checkpoints or ontology copies. Here the same query counts articles by section in a small California extract and the full archive.
+
+![Fleet groups article counts by database. The extract has four sections and the full store shows its five most frequent sections.](docs/screenshots/fleet-across.png)
+
+**Operate** can [back up a store, convert its snapshot format and adjust session limits](docs/tour.md#operate). Install the matching `relate` 1.6.0 CLI to serve on loopback over Bolt, HTTP or MCP, import CSV or Parquet into a new database, transfer data to or from Neo4j or Aura, and run installed command extensions.
+
+## Platforms
+
+| Platform | Current support |
+|---|---|
+| macOS | [Second alpha](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0) for Apple silicon. Desktop hands-on testing has been on macOS. |
+| Windows | Builds and tests in CI. Interactive WebView2 checks and packaging are outstanding. |
+| Linux | [Experimental tarball](docs/linux.md) with automated graph checks on X11 and XWayland. |
+| Browser | [Read-only viewer](web/README.md) tested in Chrome. Open local JSON-snapshot `.rl` files up to 32 MiB. Use a small extract for larger stores. |
+
+The [feature inventory](AGENTS.md#what-the-app-does-today) links features to issues. See [milestones](https://github.com/johnymontana/relatitor/milestones), [open issues](https://github.com/johnymontana/relatitor/issues) and [remaining verification](docs/architecture.md#not-yet-confirmed).
 
 ## Build and run from source
 
-You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and Node and npm for the graph surface page. On Linux also install the [system dependencies](docs/linux.md). From the repository root:
+Install Rust through rustup (the repository pins 1.100.1), Node.js and npm. CI uses Node 22. On Linux, install the [system dependencies](docs/linux.md) first.
 
 ```sh
-(cd crates/relatitor/web && npm ci && npm run build)  # the graph surface page on every desktop platform
-cargo run -p relatitor                                 # open the app
-cargo run -p relatitor -- PATH                         # open the store at PATH (a folder or a .rl file)
-cargo run -p relatitor -- --settings-dir /tmp/rt-try   # try it without touching your own settings
-cargo test --workspace                                 # run the tests
+(cd crates/relatitor/web && npm ci && npm run build)
+cargo run --locked -p relatitor
+cargo run --locked -p relatitor -- /path/to/store.rl
 ```
 
-### Browser viewer
+For an isolated debug session, give the app a temporary settings directory and keep credentials in memory for that run.
 
-The [browser build instructions](web/README.md) cover the static viewer and its tests. Drop a JSON-snapshot `.rl` file up to 32 MiB, or open a copy you explicitly saved in browser storage. Use Overview, read-only Query, Explore and the inspector. Explore uses a sample or the returned nodes. For Parquet stores, convert a copy on desktop first.
+```sh
+RELATITOR_SECRETS=memory cargo run --locked -p relatitor -- --settings-dir "$(mktemp -d)"
+```
 
-### Desktop settings
-
-The app keeps its settings in `settings.rl` in the platform config folder (`~/Library/Application Support/Relatitor/` on macOS). `--settings-dir` puts them, and the log, in another folder for one run.
-
-[`AGENTS.md`](AGENTS.md) lists every command, the debug modes and what each needs.
-
-## Build plan
-
-| Milestone | Scope |
-|---|---|
-| M0 · Foundations | Workspace, CI, engine embedding, shell, themes, graph surface host |
-| M1 · One database, read-only | Overview, query workspace, inspector, vector pictures, typed cells |
-| M2 · Lenses and operate | Time lens, Map lens with basemap, find similar, serve, back up and convert |
-| M3 · Ask and ontology | Provider settings, question to Cypher, ontology studio |
-| M4 · Editing | Edit mode, staging, canvas edits, checks, Linux port |
-| M5 · Fleet | Discovery, fleet home, compare, query across, fleet actions |
-| M6 · Import, sync, web and more lenses | Import, Neo4j sync, extensions, web build, Vectors lens, source reader, polygon search, region shading, findings |
-
-See the [milestones](https://github.com/johnymontana/relatitor/milestones) and [issues](https://github.com/johnymontana/relatitor/issues).
+The desktop app normally keeps its settings, query history and saved queries in `settings.rl` in the platform config folder. Use [the contributor guide](CONTRIBUTING.md) for tests and fixtures, [the release guide](docs/release.md) for local Mac packaging, and [the web instructions](web/README.md) for the separate Wasm build.
 
 ## Where to look
 

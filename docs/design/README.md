@@ -12,7 +12,7 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 ## Status
 
-Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. M1 is built, and verified on macOS only: the Overview and Schema tabs, the inspector and the Query tab, with its editor, completion, guardrails, parameters and result views ([screens.md](screens.md) marks each part "Built"). M2 is in progress. The M3–M6 source builds also include Ask, ontology, editing, Fleet, import, sync, more lenses and the Linux and browser hosts. See [current implementation and verification](../architecture.md) for platform limits.
+The [0.2.0 screenshot tour](../tour.md) shows the implemented desktop and browser views. The [feature inventory](../../AGENTS.md#what-the-app-does-today) links each area to its issues. [Architecture](../architecture.md#what-exists) covers implementation and [remaining checks](../architecture.md#not-yet-confirmed), including platform limits. The desktop release targets Apple silicon. The [Linux build](../linux.md) is experimental and the [browser viewer](../../web/README.md) is read-only.
 
 The design follows the accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
 
@@ -38,7 +38,7 @@ Settings shows shortcuts from the action registry (#36). The map uses binary tie
 
 ## Principles
 
-1. **Read-only until you say otherwise.** Relate allows one writer per database. Relatitor opens a snapshot, can follow a live writer, and takes the writer lease only when you switch to editing.
+1. **Read-only until you say otherwise.** Relate allows one writer per database. Relatitor opens a snapshot and can follow a live writer. Editing takes the writer lease. Confirmed operations such as replacing an ontology can also take a short write lease.
 2. **Schema and ontology steer everything.** Completion, Ask, validation of edits and drift reports all read the same two sources.
 3. **Show the shape of data, not its bytes.** Vectors render as pictures, points as a map, dates as a calendar. Long text folds. Counts come before rows.
 4. **Everything maps to something Relate already does.** Each action corresponds to a CLI command or procedure, so the app and the terminal never disagree.
