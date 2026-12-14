@@ -173,17 +173,14 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                             .id(("recent", i))
                             .debug_selector(move || format!("recent-{i}"))
                             .flex_none()
-                            .cursor_pointer()
-                            .max_w(px(196.))
-                            .truncate()
-                            .tooltip(Tooltip::text(path.display().to_string(), None))
                             .child(
                                 Pill::new(("fleet-recent", i), recent_name(&path))
-                                    .icon(Icon::Database),
+                                    .icon(Icon::Database)
+                                    .bounded_label(px(196.), path.display().to_string())
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.open_recent(&path, cx);
+                                    })),
                             )
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.open_recent(&path, cx);
-                            }))
                     })),
             )
         })

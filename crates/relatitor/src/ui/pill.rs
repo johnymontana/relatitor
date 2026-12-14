@@ -111,6 +111,7 @@ pub struct Pill {
     lead: Lead,
     disabled: bool,
     preview: Option<Interaction>,
+    bounded_label: Option<(gpui::Pixels, SharedString)>,
     on_click: Option<crate::ui::button::ClickHandler>,
 }
 
@@ -123,6 +124,7 @@ impl Pill {
             lead: Lead::None,
             disabled: false,
             preview: None,
+            bounded_label: None,
             on_click: None,
         }
     }
@@ -135,6 +137,13 @@ impl Pill {
     /// An icon before the text, in the text colour.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.lead = Lead::Icon(icon);
+        self
+    }
+
+    /// Reserve the icon and insets. Only the middle of the label can
+    /// disappear, with the full identity available on focus or hover.
+    pub fn bounded_label(mut self, width: gpui::Pixels, full: impl Into<SharedString>) -> Self {
+        self.bounded_label = Some((width, full.into()));
         self
     }
 
@@ -166,11 +175,11 @@ impl Pill {
 }
 
 impl RenderOnce for Pill {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tone = self.tone;
         let element = CAPTION
-            .apply(div().id(self.id))
+            .apply(div().id(self.id.clone()))
             // Pills keep their text as written: the caption face, without capitals.
             .flex()
             .flex_none()
@@ -191,7 +200,29 @@ impl RenderOnce for Pill {
                         .bg(tone.colours(&theme).0),
                 ),
             })
-            .child(self.text);
+            .map(|el| {
+                if let Some((width, full)) = self.bounded_label {
+                    let key = self.id.clone();
+                    let pill = el
+                        .max_w(width)
+                        .role(gpui::Role::Button)
+                        .aria_label(self.text.clone())
+                        .child(
+                            div()
+                                .debug_selector(move || format!("{key}-label"))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .child(self.text),
+                        );
+                    super::tooltip::Tooltip::on_focus_and_hover(
+                        pill, self.id, full, 26., window, cx,
+                    )
+                } else {
+                    el.child(self.text)
+                }
+            });
         let looks = |state| pill_look(tone, state, &theme);
         // A pill is a control only when it has something to do, or when the gallery
         // shows its control states.
