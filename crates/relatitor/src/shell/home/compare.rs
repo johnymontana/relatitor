@@ -1,0 +1,282 @@
+//! The first fully read column is the reference. A checkpoint-only
+//! column remains visible and carries its own reason in the header.
+
+use std::path::Path;
+use std::time::Duration;
+
+use super::{Shell, Tool};
+use crate::icons::Icon;
+use crate::theme::ActiveTheme;
+use crate::typography::{HEADING, SMALL};
+use crate::ui::button::Button;
+use crate::ui::pill::{Pill, PillTone};
+use crate::ui::tooltip::Tooltip;
+use crate::ui::virtual_list::VirtualListState;
+use crate::ui::virtual_table::{Column, VirtualTable};
+use gpui::{AnyElement, App, Context, Task, div, prelude::*, px};
+use relatitor_core::fleet::Row;
+use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
+
+pub(super) struct CompareTab {
+    pub comparison: Comparison,
+    pub filter: Filter,
+    visible: Vec<usize>,
+    list: VirtualListState,
+    _poll: Task<()>,
+}
+
+impl CompareTab {
+    pub fn new(
+        rows: &[Row],
+        settings: Option<&Path>,
+        cx: &mut Context<Shell>,
+    ) -> Result<Self, String> {
+        let comparison = Comparison::start(rows, settings)?;
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let busy = this.update(cx, |shell, cx| {
+                    let Some(Tool::Compare(tab)) = &mut shell.fleet.tool else {
+                        return false;
+                    };
+                    if tab.comparison.poll() {
+                        tab.refilter();
+                        cx.notify();
+                    }
+                    tab.comparison.busy()
+                });
+                if !matches!(busy, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        let mut tab = Self {
+            comparison,
+            filter: Filter::default(),
+            visible: Vec::new(),
+            list: VirtualListState::fixed(0, px(44.)),
+            _poll: poll,
+        };
+        tab.refilter();
+        Ok(tab)
+    }
+
+    fn refilter(&mut self) {
+        self.visible = self
+            .comparison
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.filter.includes(row))
+            .map(|(i, _)| i)
+            .collect();
+        self.list.set_count(self.visible.len());
+    }
+
+    pub fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let columns = self.comparison.columns();
+        let reference = self.comparison.reference();
+        let count = self
+            .comparison
+            .rows()
+            .iter()
+            .filter(|r| r.differs())
+            .count();
+        let mut headers =
+            vec![Column::new("Schema", px(226.)).subtitle(format!("{count} differences"))];
+        for (i, column) in columns.iter().enumerate() {
+            let mut state = column.state.word().to_owned();
+            if reference == Some(i) {
+                state.push_str(" · Reference");
+            } else if column.state != State::Ready {
+                state.push_str(" · Checkpoint only");
+            }
+            headers.push(Column::new(column.name.clone(), px(210.)).subtitle(state));
+        }
+        let this = cx.entity().downgrade();
+        let table = VirtualTable::new(
+            "fleet-comparison",
+            &self.list,
+            headers,
+            move |row, col, _, cx| {
+                if let Some(shell) = this.upgrade()
+                    && let Some(Tool::Compare(tab)) = &shell.read(cx).fleet.tool
+                {
+                    return tab.cell(row, col, cx);
+                }
+                div().into_any_element()
+            },
+        );
+        let status = if self.comparison.busy() {
+            "Reading schemas in read-only snapshots…".to_owned()
+        } else if columns.iter().filter(|c| c.state == State::Ready).count() < 2 {
+            "At least two readable schemas are needed to identify differences.".to_owned()
+        } else if count == 0 {
+            "No differences between readable schemas.".to_owned()
+        } else {
+            format!("{count} rows differ from the reference database.")
+        };
+        div()
+            .debug_selector(|| "fleet-targets".into())
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div().debug_selector(|| "compare-back".into()).child(
+                            Button::new("compare-back", "Back")
+                                .icon(Icon::ChevronLeft)
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.fleet.tool = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(HEADING.text(format!("Compare schemas · {}", columns.len())))
+                    .child(div().flex_1())
+                    .child(self.pill("compare-differences", "Only differences", None, cx))
+                    .child(self.pill("compare-labels", "Only labels", Some(Section::Labels), cx))
+                    .child(self.pill(
+                        "compare-catalog",
+                        "Only catalog",
+                        Some(Section::Catalog),
+                        cx,
+                    ))
+                    .when(self.comparison.busy(), |d| {
+                        d.child(Button::new("compare-stop", "Stop").on_click(cx.listener(
+                            |shell, _, _, cx| {
+                                if let Some(Tool::Compare(tab)) = &mut shell.fleet.tool {
+                                    tab.comparison.stop();
+                                    cx.notify();
+                                }
+                            },
+                        )))
+                    }),
+            )
+            .child(SMALL.apply(div()).text_color(theme.muted).child(status))
+            .children(columns.iter().enumerate().filter_map(|(i, col)| {
+                let reason = match &col.state {
+                    State::Failed(message) => message.as_str(),
+                    State::Locked => "Locked by an active writer",
+                    State::Stopped => "Stopped",
+                    _ => return None,
+                };
+                Some(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.warn)
+                        .debug_selector(move || format!("compare-problem-{i}"))
+                        .child(format!(
+                            "{} · {reason}. Excluded from differences.",
+                            col.name
+                        )),
+                )
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(px(5.))
+                    .bg(theme.deep)
+                    .border_1()
+                    .border_color(theme.line)
+                    .child(table),
+            )
+            .when(self.visible.is_empty() && !self.comparison.busy(), |d| {
+                d.child(SMALL.text("No matching rows."))
+            })
+            .into_any_element()
+    }
+
+    fn pill(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        section: Option<Section>,
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
+        let selected = section.map_or(self.filter.differences, |s| self.filter.section == s);
+        div()
+            .debug_selector(move || id.into())
+            .child(
+                Pill::new(id, title)
+                    .tone(if selected {
+                        PillTone::Accent
+                    } else {
+                        PillTone::Neutral
+                    })
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(Tool::Compare(tab)) = &mut shell.fleet.tool {
+                            match section {
+                                None => tab.filter.differences = !tab.filter.differences,
+                                Some(section) => {
+                                    tab.filter.section =
+                                        if selected { Section::All } else { section }
+                                }
+                            }
+                            tab.refilter();
+                            if !tab.visible.is_empty() {
+                                tab.list.scroll_to(0);
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn cell(&self, row: usize, col: usize, cx: &App) -> AnyElement {
+        let Some(&index) = self.visible.get(row) else {
+            return div().into_any_element();
+        };
+        let record = &self.comparison.rows()[index];
+        let theme = cx.theme();
+        let cell = div()
+            .id((
+                "comparison-cell",
+                row * (self.comparison.columns().len() + 1) + col,
+            ))
+            .flex()
+            .flex_col()
+            .min_w_0();
+        if col == 0 {
+            let title = record.metric.title();
+            return cell
+                .tooltip(Tooltip::text(title.clone(), None))
+                .child(div().truncate().child(title))
+                .into_any_element();
+        }
+        let fact = &record.cells[col - 1];
+        let column = &self.comparison.columns()[col - 1];
+        let detail = format!(
+            "{} · {} · {}",
+            column.path.display(),
+            record.metric.title(),
+            fact.value
+        );
+        cell.tooltip(Tooltip::text(detail, None))
+            .when(column.state != State::Ready, |d| d.text_color(theme.muted))
+            .child(div().truncate().child(fact.value.clone()))
+            .when_some(fact.difference, |d, mark| {
+                d.child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.warn)
+                        .debug_selector(move || format!("compare-mark-{index}-{col}"))
+                        .child(mark.word()),
+                )
+            })
+            .into_any_element()
+    }
+}

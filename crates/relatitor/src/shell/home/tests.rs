@@ -116,7 +116,12 @@ fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
         click(cx, "fleet-compare", false);
         assert!(cx.debug_bounds("fleet-targets").is_some());
         assert_eq!(
-            shell.read_with(cx, |s, _| s.fleet.tool.as_ref().unwrap().1.len()),
+            shell.read_with(cx, |s, _| {
+                let Some(Tool::Compare(tab)) = &s.fleet.tool else {
+                    panic!("expected comparison")
+                };
+                tab.comparison.columns().len()
+            }),
             5
         );
     }
@@ -175,6 +180,44 @@ fn watch_group_preview_and_tag_fixture_copies(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert_eq!(store.fleet_tags().unwrap().len(), 2);
+        click(cx, "fleet-compare", false);
+        for _ in 0..250 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            if shell.read_with(
+                cx,
+                |s, _| matches!(&s.fleet.tool,Some(Tool::Compare(tab)) if !tab.comparison.busy()),
+            ) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        click(cx, "compare-catalog", false);
+        shell.read_with(cx, |s, _| {
+            let Some(Tool::Compare(tab)) = &s.fleet.tool else {
+                panic!("expected comparison");
+            };
+            let rows = tab.comparison.rows();
+            assert!(!tab.comparison.busy());
+            assert_eq!(
+                rows.iter().filter(|row| tab.filter.includes(row)).count(),
+                3
+            );
+            assert!(s.workspace().is_empty());
+        });
+        click(cx, "compare-differences", false);
+        shell.read_with(cx, |s, _| {
+            let Some(Tool::Compare(tab)) = &s.fleet.tool else {
+                panic!("expected comparison");
+            };
+            assert!(
+                tab.comparison
+                    .rows()
+                    .iter()
+                    .all(|row| !tab.filter.includes(row))
+            );
+        });
+        click(cx, "compare-back", false);
         click(cx, "fleet-filter-tag-0", false);
         assert_eq!(shell.read_with(cx, |s, _| s.fleet.list.count()), 1);
         click(cx, "fleet-filter-tag-0", false);
@@ -188,5 +231,64 @@ fn watch_group_preview_and_tag_fixture_copies(cx: &mut TestAppContext) {
         drop(store);
         drop(shell);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn schema_counts_and_words_in_both_themes(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out");
+    let recents = vec![root.join("basic.rl"), root.join("typed.rl")];
+    if recents.iter().any(|p| !p.is_file()) {
+        assert!(
+            !std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1"),
+            "build fixtures first"
+        );
+        eprintln!("SKIPPED: compare fixtures missing");
+        return;
+    }
+    let discovered = relatitor_core::fleet::Registry::default().scan(&Sources {
+        recents,
+        ..Sources::default()
+    });
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(discovered.clone(), cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-1", false);
+        click(cx, "fleet-compare", false);
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(80));
+            cx.run_until_parked();
+            if cx.debug_bounds("compare-mark-0-2").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            cx.debug_bounds("compare-mark-0-2").is_some(),
+            "different count"
+        );
+        click(cx, "compare-labels", false);
+        click(cx, "compare-differences", false);
+        shell.read_with(cx, |s, _| {
+            let Some(Tool::Compare(tab)) = &s.fleet.tool else {
+                panic!("expected comparison");
+            };
+            assert!(tab.filter.differences);
+            assert_eq!(
+                tab.filter.section,
+                relatitor_core::fleet::compare::Section::Labels
+            );
+            assert!(
+                tab.comparison
+                    .rows()
+                    .iter()
+                    .any(|row| tab.filter.includes(row))
+            );
+        });
+        click(cx, "compare-back", false);
+        assert!(cx.debug_bounds("fleet-check-0").is_some());
     }
 }

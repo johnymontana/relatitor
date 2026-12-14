@@ -1,0 +1,135 @@
+//! A bounded set of short-lived read-only sessions. Each worker owns its
+//! session and publishes one result before taking the next queued target.
+//! Dropping the owner requests cancellation without joining on a UI thread.
+
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
+use std::thread;
+
+use super::{
+    Row, Status,
+    discover::{canonical, is_settings},
+    writers::Writers,
+};
+use crate::engine::RelateEngine;
+use crate::session::{CancelToken, Location, Pending, Session, SessionError};
+
+const MAX_READERS: usize = 3;
+
+pub(super) enum Event<T> {
+    Started(usize),
+    Done(usize, Result<T, SessionError>),
+}
+
+pub(super) struct Reads<T> {
+    cancel: CancelToken,
+    updates: mpsc::Receiver<Event<T>>,
+}
+
+impl<T> Drop for Reads<T> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl<T: Send + 'static> Reads<T> {
+    pub fn start(
+        rows: &[Row],
+        settings: Option<&Path>,
+        run: impl Fn(&Session) -> Pending<T> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let (tx, updates) = mpsc::channel();
+        let pool = Self {
+            cancel: CancelToken::new(),
+            updates,
+        };
+        let settings = settings.map(Path::to_owned);
+        let mut queue = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if row.status == Status::WriterActive {
+                let _ = tx.send(Event::Done(
+                    index,
+                    Err(SessionError::Locked {
+                        path: row.path.clone(),
+                    }),
+                ));
+            } else {
+                queue.push((index, row.path.clone()));
+            }
+        }
+        let queue = Arc::new(queue);
+        let next = Arc::new(AtomicUsize::new(0));
+        let run = Arc::new(run);
+        for _ in 0..MAX_READERS.min(queue.len()) {
+            let (queue, next, run, tx, cancel, settings) = (
+                queue.clone(),
+                next.clone(),
+                run.clone(),
+                tx.clone(),
+                pool.cancel.clone(),
+                settings.clone(),
+            );
+            thread::Builder::new()
+                .name("relatitor-fleet-read".into())
+                .spawn(move || {
+                    while let Some((index, path)) = queue.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        if cancel.is_cancelled() || tx.send(Event::Started(*index)).is_err() {
+                            break;
+                        }
+                        let result = read(path, settings.as_deref(), &cancel, &*run);
+                        if tx.send(Event::Done(*index, result)).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+        }
+        Ok(pool)
+    }
+
+    pub fn take(&self) -> Result<Event<T>, mpsc::TryRecvError> {
+        self.updates.try_recv()
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+fn read<T>(
+    path: &Path,
+    settings: Option<&Path>,
+    cancel: &CancelToken,
+    run: &impl Fn(&Session) -> Pending<T>,
+) -> Result<T, SessionError> {
+    // Registry rows are canonical. A symlink may have replaced a target
+    // after selection. Never follow a changed path or read app settings.
+    let current = canonical(path);
+    if !path.is_absolute() || current != path || is_settings(&current, settings) {
+        return Err(SessionError::Unsupported {
+            message: "This path is unavailable for fleet reads.".into(),
+        });
+    }
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled);
+    }
+    // A writer may have started while this store was in the queue.
+    if Writers::read()
+        .active(&current, current.is_file())
+        .unwrap_or(false)
+    {
+        return Err(SessionError::Locked { path: current });
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::Path(current))?;
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled);
+    }
+    let pending = run(&session);
+    let stop = pending.cancel_token();
+    cancel.on_cancel(move || stop.cancel());
+    pending.wait()
+}
