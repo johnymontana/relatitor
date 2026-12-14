@@ -332,3 +332,101 @@ async function isolatedField(page) {
   await input.waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.popups.at(-1).values), ["Sample界"]);
 }
+
+// Exercise trusted pointer events on the desktop bundle without enabling
+// any editing UI or engine writes in the browser viewer.
+test("NVL canvas gestures report proposals in page and layout coordinates", async t => {
+  const { browser } = await start(t, true);
+  for (const deviceScaleFactor of [1, 2]) {
+    await t.test("scale factor " + deviceScaleFactor, async t => {
+      const page = await browser.newPage({ deviceScaleFactor });
+      t.after(() => page.close());
+      page.setDefaultTimeout(4000);
+      await page.setContent('<div id="viz" style="position:absolute;left:42px;top:60px;width:800px;height:500px"></div>');
+      await page.evaluate(() => {
+        window.messages = [];
+        // Observe actual canvas labels without adding a testing API to the bundle.
+        window.captions = new Set();
+        const draw = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+          captions.add(text);
+          return draw.call(this, text, ...args);
+        };
+        window.ipc = { postMessage: message => messages.push(JSON.parse(message)) };
+      });
+      await page.addScriptTag({ path: "dist/site/dist/nvl-bundle.js" });
+      let serial = 0;
+      const send = async message => {
+        const reply = await page.evaluate(command => {
+          nvlBridge.receive(command);
+          return messages.find(m => m.t === "ack" && m.reqId === command.reqId);
+        }, { ...message, reqId: ++serial });
+        assert.equal(reply?.ok, true, JSON.stringify(reply));
+        return reply.detail;
+      };
+      const latest = async type => page.evaluate(kind => messages.filter(m => m.t === kind).at(-1), type);
+      const node = (id, pinned = null) => ({
+        id, labels: ["A"], caption: id, size: 25, slot: 0, pinned, amount: null,
+      });
+      const cx = 442;
+      const cy = 310;
+      const zoom = deviceScaleFactor === 1 ? 1 : 0.8;
+      const layout = deviceScaleFactor === 1 ? "forceDirected" : "hierarchical";
+      const dx = 120 * zoom / deviceScaleFactor;
+      const x = cx - dx;
+      const positions = [{ id: "1", x: -100, y: 10 }, { id: "2", x: 140, y: 10 }];
+      await send({
+        cmd: "setGraph", layout, nodes: [node("1"), node("2")],
+        relationships: [], selection: { nodes: [], relationships: [] }, positions,
+      });
+      await send({ cmd: "setViewport", zoom, panX: 20, panY: 10 });
+      await page.waitForFunction(() => messages.some(m => m.t === "viewport" && m.panX === 20));
+      await page.mouse.dblclick(x, cy);
+      const clicked = await latest("nodeDoubleClick");
+      assert.equal(clicked?.id, "1");
+      assert.deepEqual(clicked.at, { x: x - 42, y: 250 });
+      await page.mouse.dblclick(cx, cy - 100);
+      const empty = await latest("canvasDoubleClick");
+      assert.deepEqual(empty.at, { x: 400, y: 150 });
+      assert.deepEqual(empty.position, { x: 20, y: 10 - 100 * deviceScaleFactor / zoom });
+      await page.mouse.click(cx, cy - 100, { button: "right" });
+      assert.deepEqual((await latest("contextMenu")).position, empty.position);
+      await page.keyboard.press("ContextMenu");
+      assert.equal((await latest("contextMenu")).position, null);
+
+      await send({ cmd: "setMode", mode: "draw" });
+      const drag = async (toX, toY) => {
+        // Draw begins on NVL's ring outside the visible node.
+        await page.mouse.move(x + 25 * zoom + 3, cy);
+        await page.mouse.down();
+        await page.mouse.move(toX, toY, { steps: 8 });
+        await page.mouse.up();
+        return latest("drawEnded");
+      };
+      assert.deepEqual(await drag(cx + dx, cy), { t: "drawEnded", from: "1", to: "2", at: null });
+      const toEmpty = await drag(cx, cy - 100);
+      assert.equal(toEmpty.to, null);
+      assert.deepEqual(toEmpty.at, empty.position);
+      await send({ cmd: "setMode", mode: "pan" });
+      await send({ cmd: "setStyle", style: { nodeCaptions: false, relationshipCaptions: false, relationshipWidth: 1 } });
+      const created = { ...node("pending:3", empty.position), caption: "Pending · Three" };
+      const edge = { id: "pending:4", from: "1", to: created.id, type: "A", caption: "Pending · A", width: 1 };
+      assert.deepEqual(await send({ cmd: "add", nodes: [created], relationships: [edge] }), { nodes: 3, relationships: 1 });
+      await send({ cmd: "update", nodes: [{ ...node("2"), caption: "Delete · Two" }], relationships: [] });
+      // NVL may wrap a node caption over multiple lines.
+      await page.waitForFunction(() =>
+        captions.has("Pending · A") && [...captions].some(line => line.startsWith("Delete")) &&
+        [...captions].some(line => line.includes("Three")));
+      await page.mouse.dblclick(cx, cy - 100);
+      assert.equal((await latest("nodeDoubleClick")).id, created.id);
+      assert.deepEqual(await send({ cmd: "remove", nodes: [created.id], relationships: [edge.id] }), { nodes: 2, relationships: 0 });
+      // Neither pending operation should start the chosen force layout.
+      await page.mouse.dblclick(x, cy);
+      assert.equal((await latest("nodeDoubleClick")).id, "1");
+      await page.mouse.dblclick(cx + dx, cy);
+      assert.equal((await latest("nodeDoubleClick")).id, "2");
+      assert.deepEqual(await send({ cmd: "relayout" }), { nodes: 2, layout });
+      assert.equal(await latest("error"), undefined);
+    });
+  }
+});
