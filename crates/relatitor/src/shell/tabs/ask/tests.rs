@@ -136,6 +136,52 @@ fn repair_then_follow_up_in_the_panel_and_hold_writes_for_approval(cx: &mut Test
 }
 
 #[gpui::test]
+fn skipped_draft_explains_the_retry_and_discloses_diagnostics_on_request(cx: &mut TestAppContext) {
+    const INLINE: &str = r#"{"statement":"RETURN 'Climate' AS section","params":{}}"#;
+    const REPAIRED: &str =
+        r#"{"statement":"RETURN $section AS section","params":{"section":"Climate"}}"#;
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open(&mut app, theme);
+        cx.simulate_resize(size(px(1280.), px(1200.)));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+        cx.run_until_parked();
+        let client = Arc::new(RecordedClient::new(
+            [INLINE, REPAIRED, COUNT].map(RecordedReply::text),
+        ));
+        turn(&shell, id, "Show Climate", client.clone(), cx);
+        shell.update(cx, |s, cx| {
+            let thread = s.ask.threads.get_mut(&id).unwrap();
+            let answer = thread.answer.as_ref().unwrap();
+            assert!(matches!(answer.outcome, Ok(Outcome::Rows(_))));
+            assert_eq!(answer.trace.attempts[0].reply, INLINE);
+            let detail = view::diagnostic(&answer.trace, 0);
+            assert!(detail.contains("RETURN 'Climate' AS section"));
+            assert!(detail.contains("parameter"));
+            assert!(detail.contains("automatically in Draft 2"));
+            assert!(!detail.contains("Pass data values"));
+            assert!(!detail.contains("params"));
+            thread.expanded = Some(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ask-raw-response").is_none());
+        for visible in [true, false, true] {
+            let toggle = cx.debug_bounds("ask-toggle-diagnostics").unwrap();
+            cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("ask-raw-response").is_some(), visible);
+        }
+        turn(&shell, id, "Count people", client, cx);
+        assert!(!shell.read_with(cx, |s, _| s.ask.threads[&id].show_diagnostics));
+    }
+}
+
+#[gpui::test]
 fn the_ask_graph_is_independent_and_a_sharing_change_cancels_the_turn(cx: &mut TestAppContext) {
     let Some((_temp, path)) = basic_copy() else {
         return;

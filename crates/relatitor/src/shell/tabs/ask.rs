@@ -84,6 +84,7 @@ struct Thread {
     table: Option<Entity<ResultTable>>,
     graph: bool,
     expanded: Option<usize>,
+    show_diagnostics: bool,
     controls_scroll: gpui::ScrollHandle,
     notice: Option<String>,
 }
@@ -110,6 +111,7 @@ impl Thread {
             table: None,
             graph: false,
             expanded: None,
+            show_diagnostics: false,
             controls_scroll: gpui::ScrollHandle::new(),
             notice: None,
         }
@@ -259,6 +261,7 @@ impl Shell {
         thread.field.update(cx, |input, cx| input.set_text("", cx));
         thread.questions.push(text);
         thread.expanded = None;
+        thread.show_diagnostics = false;
         thread.answer = None;
         thread.table = None;
         thread.graph = false;

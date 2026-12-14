@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     AskContext, DEFAULT_CONTEXT_BYTES, context,
-    draft::{self, Draft},
+    draft::{self, Draft, Rejection},
 };
 use crate::model::{Message, ModelClient, ModelError, Prompt, Usage};
 use crate::result::{Notification, ResultSet};
@@ -111,7 +111,7 @@ pub struct Trace {
 pub struct Attempt {
     /// Exact model reply, even when it could not be parsed as a proposal.
     pub reply: String,
-    pub draft: Result<Draft, String>,
+    pub draft: Result<Draft, Rejection>,
     pub usage: Usage,
     pub generation_time: Duration,
     /// A malformed reply never reaches the planner.
@@ -327,7 +327,7 @@ impl Turn {
                 self.trace.attempts.push(attempt);
                 let last = self.trace.attempts.last().unwrap();
                 match &last.draft {
-                    Err(reason) => self.generate(Some(reason.clone()))?,
+                    Err(reason) => self.generate(Some(reason.instruction.clone()))?,
                     Ok(draft) => {
                         self.stage_started = Instant::now();
                         self.stage = Stage::Explain(

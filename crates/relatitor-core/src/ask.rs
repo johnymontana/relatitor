@@ -8,7 +8,7 @@
 mod category;
 mod draft;
 mod turn;
-pub use draft::Draft;
+pub use draft::{Draft, Rejection};
 pub use turn::{
     Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Progress, Question, Trace, Turn,
 };
