@@ -392,8 +392,12 @@ impl Viewer {
                         && data.lens == Lens::Graph
                     {
                         let changed = data.model.record_selection(selection);
+                        // A table row can inspect an edge without visible
+                        // endpoints. Clearing it on an already empty graph
+                        // selection must still redraw the inspector.
+                        let refresh = changed || data.inspected != *data.model.selection();
                         data.inspected = data.model.selection().clone();
-                        return Ok(changed);
+                        return Ok(refresh);
                     }
                 }
                 FromPage::NodesMoved { positions, .. } => {

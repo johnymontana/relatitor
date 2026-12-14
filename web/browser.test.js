@@ -218,6 +218,19 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
       await status(page, "1 selected");
       await graphMenus(page, rect);
       await isolatedField(page);
+      // The relationship is inspectable in Table even though one end
+      // is missing from the graph. An empty canvas click clears it.
+      await page.fill("#statement", "MATCH (a)-[r]->(b) RETURN r, a LIMIT 2");
+      await page.click("#run");
+      await status(page, "2 of 2 rows");
+      await page.mouse.click(360, 78);
+      await status(page, "Table ·");
+      await page.mouse.click(95, 248);
+      await status(page, "1 selected");
+      await page.mouse.click(296, 78);
+      await status(page, "Graph ·");
+      await page.mouse.click(rect.x + 15, rect.y + 15);
+      await status(page, "0 selected");
       await page.fill("#statement", "CREATE (:Person)");
       await page.click("#run");
       await page.waitForFunction(() => /read access mode|read-only/.test(document.querySelector("#status").textContent));
