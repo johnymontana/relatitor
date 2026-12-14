@@ -4,11 +4,11 @@ use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Console::{
-    CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList,
+    AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -20,12 +20,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-/// Whether this process has a console its children can share. Read once.
-///
-/// The app is a console program today (it sets no `windows_subsystem`), so it has
-/// one unless it was started detached. A process with no console gives its children
-/// a hidden console of their own, which a Ctrl+Break from here cannot reach.
-pub(super) fn shares_console() -> bool {
+/// Remember the original console, so a concurrent spawn never mistakes a
+/// temporary attachment during a stop for the app's own console.
+fn shares_console() -> bool {
     static SHARES: OnceLock<bool> = OnceLock::new();
     *SHARES.get_or_init(|| {
         let mut list = [0u32; 1];
@@ -102,21 +99,33 @@ pub(super) fn join_job(child: &Child) {
     }
 }
 
-/// Sends Ctrl+Break to the child's process group when the console is shared.
-/// Returns whether it was sent.
-///
-/// The child is checked to be still running just before: a group id with no
-/// process left in it can make the console send the event to every process on it,
-/// the app included. A child that ends in the instant between the check and the
-/// send is the one case left.
+/// GenerateConsoleCtrlEvent requires a shared console. A detached app briefly
+/// joins the child's hidden console (#376). Only one console can be attached to
+/// the process at a time. Release the lock before waiting for the child.
 pub(super) fn request_stop(child: &Child) -> bool {
-    if !shares_console() {
-        log::debug!(
-            "relate CLI: no shared console, child {} is stopped by force",
-            child.id()
-        );
+    if shares_console() {
+        return send_break(child);
+    }
+
+    static ATTACHMENT: Mutex<()> = Mutex::new(());
+    let _lock = ATTACHMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the child owns its process id for the life of its handle. Only
+    // this path attaches a console and only a successful attach is undone.
+    if let Err(err) = unsafe { AttachConsole(child.id()) } {
+        log::debug!("relate CLI: cannot attach to child {}: {err}", child.id());
         return false;
     }
+    let sent = send_break(child);
+    // SAFETY: we are still holding the lock for the console we just attached.
+    if let Err(err) = unsafe { FreeConsole() } {
+        log::warn!("relate CLI: cannot detach from child {}: {err}", child.id());
+    }
+    sent
+}
+
+/// Check immediately before sending. A group with no process left in it can
+/// cause a broadcast to the whole console, including the app.
+fn send_break(child: &Child) -> bool {
     // SAFETY: the child's handle is valid while `child` is borrowed; a zero wait
     // only reads its state.
     let running = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 0) } == WAIT_TIMEOUT;

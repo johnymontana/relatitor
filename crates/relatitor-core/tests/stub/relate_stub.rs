@@ -15,7 +15,7 @@
 //! - `fail` echoes the password to standard error and exits with code 3.
 //! - `serve` writes its process id to `pid` next to itself, prints a line with the
 //!   password, then writes a counter to `heartbeat` next to itself every 50 ms until
-//!   it is stopped. A clean stop (SIGTERM on Unix, Ctrl+Break or Ctrl+C on Windows)
+//!   it is stopped. A clean stop (SIGTERM on Unix, Ctrl+Break on Windows)
 //!   is caught: it then writes `clean-exit` next to itself and exits with code 0.
 //! - `serve-stubborn` serves the same way but ignores the clean stop, so only a
 //!   forced one ends it.
@@ -213,8 +213,9 @@ fn catch_stop(stubborn: bool) {
 
 #[cfg(windows)]
 unsafe extern "system" fn on_ctrl(ctrl: u32) -> windows::core::BOOL {
-    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    if ctrl == CTRL_BREAK_EVENT || ctrl == CTRL_C_EVENT {
+    use windows::Win32::System::Console::CTRL_BREAK_EVENT;
+    // Only Ctrl+Break can produce the clean-exit marker on Windows (#376).
+    if ctrl == CTRL_BREAK_EVENT {
         STOP.store(true, Ordering::SeqCst);
         return true.into();
     }
@@ -227,7 +228,7 @@ unsafe extern "system" fn ignore_ctrl(ctrl: u32) -> windows::core::BOOL {
     (ctrl == CTRL_BREAK_EVENT || ctrl == CTRL_C_EVENT).into()
 }
 
-/// Catches Ctrl+Break and Ctrl+C, or swallows them when `stubborn`.
+/// Catches Ctrl+Break, or swallows both Ctrl+Break and Ctrl+C when `stubborn`.
 #[cfg(windows)]
 fn catch_stop(stubborn: bool) {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
