@@ -112,7 +112,18 @@ impl Shell {
         let snapshot = session.snapshot_time();
         let source = doc.as_ref().map(|d| d.source().to_owned());
         let draft = source.is_some();
-        let pending = drift::compare(session, doc, self.ask_guardrails(id).run_options());
+        let options = self.ask_guardrails(id).run_options();
+        let pending = match doc {
+            Some(doc)
+                if self.ontology.get(id).is_some_and(|studio| {
+                    studio.original.is_none()
+                        && studio.inferred_source.as_deref() == Some(doc.source())
+                }) =>
+            {
+                drift::compare_inferred(session, doc, options)
+            }
+            other => drift::compare(session, other, options),
+        };
         let cancel = pending.cancel_token();
         let checks = if draft {
             &mut self.ontology.1.draft
@@ -159,6 +170,14 @@ fn description(check: &Check) -> String {
         Some(Ok(None)) => "No stored ontology".into(),
         Some(Ok(Some(report))) => match report.findings.len() {
             0 => "No ontology drift found".into(),
+            1 if report.findings[0].kind == drift::Kind::Inferred => "1 inference to review".into(),
+            n if report
+                .findings
+                .iter()
+                .all(|f| f.kind == drift::Kind::Inferred) =>
+            {
+                format!("{n} inferences to review")
+            }
             1 => "1 ontology difference".into(),
             n => format!("{n} ontology differences"),
         },
@@ -268,7 +287,11 @@ pub(super) fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> O
         }
         for (i, finding) in report.findings.iter().enumerate().skip(start).take(PAGE) {
             let evidence = finding.evidence.clone();
-            let message = format!("{} · {}", finding.message, finding.count);
+            let message = if finding.kind == drift::Kind::Inferred {
+                finding.message.clone()
+            } else {
+                format!("{} · {}", finding.message, finding.count)
+            };
             let open = Button::new(("drift-open", i), "Open in Query").on_click(cx.listener(
                 move |s, _, _, cx| {
                     if s.workspace().active_id() == Some(id) {
@@ -287,10 +310,11 @@ pub(super) fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> O
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().flex_1().child(message))
+                    .child(div().flex_1().min_w_0().child(message))
                     .child(
                         div()
                             .debug_selector(move || format!("drift-open-{i}"))
+                            .flex_none()
                             .child(open),
                     ),
             );
