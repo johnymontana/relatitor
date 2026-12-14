@@ -131,7 +131,7 @@ The core's `src/explore/` holds what the Explore tab's lenses need, with no UI: 
 
 The core's `src/basemap/` reads and prepares the basemap, with no UI: `rbt.rs`, `model.rs` and the private `varint.rs` (the RBT1 tier reader, #357, ADR-0055), `projection.rs` and `viewport.rs` (Web Mercator and the map's viewport, #48), and `tiers.rs`, `cull.rs`, `simplify.rs`, `outline.rs`, `geometry.rs`, `labels.rs` and `scale.rs` (the tier for a zoom, culling to the view, simplifying in screen space, border lines, the cached geometry, label placement and the scale bar, #333). `write.rs` is a test-only encoder.
 
-Not built yet from the "Layers" tables below: the fleet registry, edit staging, the ontology service, the Ask UI, fan-out, the vector projection, the YAML editor, and the Vectors and Reader lenses.
+Not built yet from the "Layers" tables below: the fleet registry, edit staging, the ontology service, fan-out, the vector projection, the YAML editor, and the Vectors and Reader lenses.
 
 ### Settings in a Relate store (ADR-0051)
 
@@ -541,6 +541,12 @@ Stop cancels metadata and result reads and the model request. Relate 1.6.0 expos
 The model returns one JSON object with a Cypher `statement` and a separate `params` object. A missing value, a data literal in the statement or extra statements prompt a correction. A valid proposal goes to the engine's planner. A rejected statement or warning goes back to the model with the proposal. Four attempts include the initial reply. The trace retains each draft, its diagnostic or plan, usage and elapsed times even on failure. Only a clean plan classified as a read runs, in a read-only session in the data namespace with a nonzero timeout and the requested row display limit. Writes stop at `NeedsApproval`.
 
 The conversation keeps earlier questions. It includes an accepted statement in later requests only if the draft saw no samples or result rows. Earlier generated parameter values, context and repairs stay out of later prompts. The latest answer contributes rows only through the new question's context builder. `tests/ask_loop.rs` exercises this with a recorded model and the embedded engine.
+
+### Ask tab and panel (issue #61)
+
+`shell/tabs/ask.rs` keeps one in-memory conversation per open database. The rail panel chooses an open database and shares its question, switches, Stop, trace and table with the tab. A new question clears the thread. Changing database, sharing permissions or the selected model stops an active request. A replacement session clears the previous answer. Switching models starts fresh on the next question.
+
+Answers use the same virtual table as Query and a separate Rust graph on the database's shared surface. Open in Query loads the statement, values and namespace without executing anything. The approval button on writes stays disabled pending staged review (#72).
 
 ## What Relate's design asks of the app
 
