@@ -801,12 +801,12 @@ pub struct TimeLensState {
     basis: Option<Basis>,
     years: HashMap<String, Arc<Vec<(i32, u64)>>>,
     days: HashMap<(String, i32), Arc<DayCounts>>,
-    /// The months with data per property, oldest first.
-    months: HashMap<String, Arc<Vec<MonthCount>>>,
+    /// The months per property, oldest first, or why that chart is missing.
+    months: HashMap<String, Result<Arc<Vec<MonthCount>>, String>>,
     /// The values of inferred properties, read and counted (issue #336).
     inferred: HashMap<String, Arc<InferredCounts>>,
-    /// A count that failed, and why, so it is not asked for again until the
-    /// basis changes.
+    /// A failed read for the main chart. Monthly failures stay with their
+    /// property in `months` so they cannot hide a year's counts (#438).
     failed: Option<(Ask, String)>,
 }
 
@@ -872,10 +872,30 @@ impl TimeLensState {
     /// The months with data of the property shown, oldest first, once read.
     /// [`all_months`] fills the empty ones between.
     pub fn months(&self) -> Option<&Arc<Vec<MonthCount>>> {
-        self.months.get(&self.property.as_ref()?.name())
+        self.months
+            .get(&self.property.as_ref()?.name())?
+            .as_ref()
+            .ok()
     }
 
-    /// Why the last count failed, while the basis is unchanged.
+    /// Why the all-months chart and the gaps are missing for this property.
+    pub fn months_failure(&self) -> Option<&str> {
+        self.months
+            .get(&self.property.as_ref()?.name())?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
+    /// The Time lens and the Map brush both wait for a new basis after a failure.
+    pub fn months_ask(&self) -> Option<Ask> {
+        let property = self.property.as_ref()?;
+        (!self.months.contains_key(&property.name())).then(|| Ask::Months {
+            property: property.clone(),
+        })
+    }
+
+    /// Why the main chart's count failed, while the basis is unchanged.
     pub fn failure(&self) -> Option<&str> {
         self.failed.as_ref().map(|(_, why)| why.as_str())
     }
@@ -900,10 +920,8 @@ impl TimeLensState {
             let year = self.year_shown()?;
             if self.grain != TimeGrain::Year && self.days().is_none() {
                 Ask::Days { property, year }
-            } else if self.months().is_none() {
-                Ask::Months { property }
             } else {
-                return None;
+                return self.months_ask();
             }
         };
         match &self.failed {
@@ -925,7 +943,7 @@ impl TimeLensState {
             }
             Ask::Months { property } => {
                 self.months
-                    .insert(property.name(), Arc::new(month_counts(rows)));
+                    .insert(property.name(), Ok(Arc::new(month_counts(rows))));
             }
             Ask::Inferred { property } => self.store_inferred(property, rows),
         }
@@ -949,14 +967,18 @@ impl TimeLensState {
                 );
             }
             self.months
-                .insert(name.clone(), Arc::new(inferred_months(&counts)));
+                .insert(name.clone(), Ok(Arc::new(inferred_months(&counts))));
         }
         self.inferred.insert(name, Arc::new(counts));
     }
 
     /// Records that `ask` failed.
     pub fn fail(&mut self, ask: Ask, why: impl Into<String>) {
-        self.failed = Some((ask, why.into()));
+        if let Ask::Months { property } = ask {
+            self.months.insert(property.name(), Err(why.into()));
+        } else {
+            self.failed = Some((ask, why.into()));
+        }
     }
 
     /// The first and last year with data.

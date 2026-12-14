@@ -241,8 +241,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     }
     // Map shares this runner and cache but only needs the monthly counts.
     let next = if brush {
-        (lens.state.months().is_none() && lens.state.failure().is_none())
-            .then_some(Ask::Months { property })
+        lens.state.months_ask()
     } else {
         lens.state.next_ask()
     };
@@ -303,10 +302,16 @@ fn count_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         cx.notify();
         return;
     }
+    take_count(&mut lens.state, ask, state, result);
+    cx.notify();
+}
+
+/// Keep the result or failure with the count that produced it.
+fn take_count(counts: &mut TimeLensState, ask: Ask, state: RunState, result: Option<ResultSet>) {
     match (state, result) {
-        (RunState::Finished { .. }, Some(rows)) => lens.state.store(&ask, &rows.rows),
-        (RunState::Failed(err), _) => lens.state.fail(ask, err.to_string()),
-        (RunState::TimedOut { limit }, _) => lens.state.fail(
+        (RunState::Finished { .. }, Some(rows)) => counts.store(&ask, &rows.rows),
+        (RunState::Failed(err), _) => counts.fail(ask, err.to_string()),
+        (RunState::TimedOut { limit }, _) => counts.fail(
             ask,
             format!(
                 "The count ran past the statement timeout ({} s).",
@@ -315,7 +320,6 @@ fn count_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         ),
         _ => {}
     }
-    cx.notify();
 }
 
 /// The Time lens of database `id`.
@@ -592,12 +596,27 @@ fn time_body(
         .months()
         .and_then(|months| gap::gap_callout(id, &gaps(months), theme, cx));
     let grain = grain_body(id, lens, selected, theme, cx);
-    let months = lens.state.months().filter(|m| !m.is_empty()).map(|months| {
-        section(
-            "All months",
-            months::months_chart(id, months, lens.state.year_shown(), theme, cx),
-        )
-    });
+    let months = match lens.state.months_failure() {
+        Some(why) => Some(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "explore-time-months-failure".into())
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_color(theme.warn)
+                        .child(icon(Icon::Warning).size(px(14.))),
+                )
+                .child(format!("Monthly counts and gaps are unavailable. {why}"))
+                .into_any_element(),
+        ),
+        None => lens
+            .state
+            .months()
+            .filter(|m| !m.is_empty())
+            .map(|months| months::months_chart(id, months, lens.state.year_shown(), theme, cx)),
+    };
     let weekdays = match (lens.state.grain, lens.state.days()) {
         (TimeGrain::Year, _) | (_, None) => None,
         (_, Some(days)) => Some(
@@ -615,7 +634,7 @@ fn time_body(
         .children(inferred_callout(lens, theme))
         .children(callout)
         .child(grain)
-        .children(months)
+        .children(months.map(|chart| section("All months", chart)))
         .children(weekdays)
         .into_any_element()
 }
