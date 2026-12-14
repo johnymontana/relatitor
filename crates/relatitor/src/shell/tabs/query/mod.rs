@@ -347,6 +347,17 @@ impl Shell {
             tab.params.sync_names(&names, cx);
             tab.params.set_open(!rows.is_empty() || !names.is_empty());
             tab.notice = None;
+            // A failure describes the discarded statement. Retire its footer
+            // and result together with the notice, keeping the history entry.
+            // A running request still needs its inputs in on_query_done.
+            if !tab.runner.read(cx).is_busy()
+                && let Some(db) = self.route.workspace_mut().get_mut(id)
+                && matches!(db.result(), ResultSlot::Failed(_))
+            {
+                db.set_result(ResultSlot::Empty);
+                tab.last_request = None;
+                views::on_result(self, id, cx);
+            }
         }
         if self.route.workspace_mut().activate(id) {
             self.route.show_database();

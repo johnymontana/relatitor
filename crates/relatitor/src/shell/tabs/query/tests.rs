@@ -539,6 +539,41 @@ fn explain_shows_the_plan_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    let invalid = "MATCH (p:Person) RETURNN p LIMIT 3";
+    set_statement(&shell, id, invalid, cx);
+    run(&shell, id, RunKind::Run, cx);
+    settle_runner(&shell, id, cx);
+    assert!(matches!(slot(&shell, id, cx), ResultSlot::Failed(_)));
+    assert!(notice(&shell, id, cx).is_some());
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+    cx.run_until_parked();
+
+    let checked = "MATCH (p:Person) RETURN count(p) AS people LIMIT 1";
+    shell.update(cx, |s, cx| {
+        s.open_in_query(id, checked.into(), Params::new(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.route().tab(), DatabaseTab::Query);
+        let tab = s.query.get(id).unwrap();
+        assert_eq!(tab.editor.read(cx).text(), checked);
+        assert!(tab.editor.read(cx).syntax_error().is_none());
+        assert!(tab.notice.is_none());
+        assert!(tab.last_request.is_none(), "no stale pin status");
+        assert!(!tab.runner.read(cx).is_busy());
+        assert_eq!(tab.history.entries.len(), 1);
+        assert_eq!(tab.history.entries[0].statement, invalid);
+    });
+}
+
+#[gpui::test]
 fn open_in_query_fills_the_editor_and_runs_nothing(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;
