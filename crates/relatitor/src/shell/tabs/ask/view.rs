@@ -36,6 +36,13 @@ pub(super) fn disclosure(switches: AiDataSwitches) -> String {
     words
 }
 
+pub(super) fn rows_shown(count: usize) -> String {
+    format!(
+        "{} shown",
+        super::super::query::views::table::rows_words(count)
+    )
+}
+
 fn progress(stage: Progress) -> String {
     match stage {
         Progress::Context => "Reading schema and indexes…".into(),
@@ -311,7 +318,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                         .border_color(cx.theme().line)
                         .pt(px(6.))
                         .debug_selector(|| "ask-answer-toolbar".into())
-                        .child(format!("{} rows shown", rows.rows.len()))
+                        .child(rows_shown(rows.rows.len()))
                         .when(graph, |r| {
                             r.child(div().debug_selector(|| "ask-switch-view".into()).child(
                                 Button::new("ask-graph", label).on_click(cx.listener(

@@ -475,7 +475,7 @@ impl ResultTable {
 }
 
 /// `1 row`, `3 rows`.
-fn rows_words(n: usize) -> String {
+pub(in crate::shell::tabs) fn rows_words(n: usize) -> String {
     format!(
         "{} {}",
         group_thousands(n),

@@ -86,6 +86,7 @@ fn repair_then_follow_up_in_the_panel_and_hold_writes_for_approval(cx: &mut Test
             panic!("expected rows")
         };
         assert_eq!(rows.rows, [[Value::Integer(30)]]);
+        assert_eq!(view::rows_shown(rows.rows.len()), "1 row shown");
         assert!(thread.table.is_some());
         let draft = answer.trace.final_draft().unwrap().clone();
         use relatitor_core::session::Namespace;
@@ -422,5 +423,17 @@ fn long_database_names_leave_room_for_the_rail_chevron(cx: &mut TestAppContext) 
         cx.simulate_click(chevron.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.ask.picking));
+    }
+}
+
+#[test]
+fn answer_summary_counts_rows_in_the_tab_and_panel() {
+    for (count, expected) in [
+        (0, "0 rows shown"),
+        (1, "1 row shown"),
+        (2, "2 rows shown"),
+        (1000, "1,000 rows shown"),
+    ] {
+        assert_eq!(view::rows_shown(count), expected);
     }
 }
