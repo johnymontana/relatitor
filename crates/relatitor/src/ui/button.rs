@@ -179,6 +179,11 @@ impl RenderOnce for Button {
         let icon_only = kind == ButtonKind::IconOnly;
         let element = BODY
             .apply(div().id(self.id))
+            .role(gpui::Role::Button)
+            .aria_label(self.label.clone())
+            .when(self.disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .flex()
             .flex_none()
             .items_center()

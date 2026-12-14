@@ -6228,6 +6228,7 @@ dependencies = [
 name = "relatitor"
 version = "0.2.0"
 dependencies = [
+ "accesskit_macos",
  "futures",
  "gdkx11",
  "gpui",

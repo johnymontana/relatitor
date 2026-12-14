@@ -57,6 +57,7 @@ raw-window-handle = "0.6"
 
 # The macOS host reads AppKit state for the self-test.
 [target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "=0.26.3"
 objc2 = "0.6"
 # NSLocale for the map scale. The same Foundation bindings as GPUI.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSString"] }

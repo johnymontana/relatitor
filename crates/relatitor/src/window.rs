@@ -116,6 +116,8 @@ pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
     let (store, layout) = saved_layout(cx);
     let options = window_options(opening_bounds(layout.window.as_ref(), cx));
     cx.open_window(options, move |window, cx| {
+        #[cfg(target_os = "macos")]
+        forward_accessibility_focus();
         let appearance = theme::observe_system_appearance(window);
         cx.new(|cx| {
             let mut shell = Shell::new(layout, store, SurfacePolicy::Create, window, cx);
@@ -130,6 +132,33 @@ pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// GPUI hosts the AccessKit tree on the content view. macOS can ask the
+/// window itself for the focused element, in particular after leaving a graph.
+#[cfg(target_os = "macos")]
+fn forward_accessibility_focus() {
+    use objc2::{runtime::AnyClass, sel};
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        // The window has already been created. Only extend GPUI's own class,
+        // and leave any implementation supplied by GPUI intact.
+        let Some(class) = AnyClass::get(c"GPUIWindow") else {
+            return;
+        };
+        if class
+            .superclass()
+            .is_some_and(|parent| parent.name() == c"NSWindow")
+            && !class
+                .instance_methods()
+                .iter()
+                .any(|m| m.name() == sel!(accessibilityFocusedUIElement))
+        {
+            // SAFETY: checked NSWindow subclass above. AccessKit is statically
+            // linked into this executable and remains loaded for its lifetime.
+            unsafe { accesskit_macos::add_focus_forwarder_to_window_class("GPUIWindow") };
+        }
+    });
 }
 
 #[cfg(test)]

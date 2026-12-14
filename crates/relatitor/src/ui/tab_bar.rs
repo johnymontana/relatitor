@@ -183,7 +183,12 @@ impl RenderOnce for TabBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kind = self.kind;
-        let bar = div().id(self.id).flex().flex_none().items_center();
+        let bar = div()
+            .id(self.id)
+            .role(gpui::Role::TabList)
+            .flex()
+            .flex_none()
+            .items_center();
         let bar = match kind {
             TabBarKind::Primary => bar
                 .gap(px(2.))
@@ -206,6 +211,12 @@ impl RenderOnce for TabBar {
             let selector = format!("tab-{}", tab.label);
             let element = style
                 .apply(div().id(index))
+                .role(gpui::Role::Tab)
+                .aria_label(tab.label.clone())
+                .aria_selected(selected)
+                .when(tab.disabled, |el| {
+                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
                 // Lets tests find a tab by its label: `tab-Query`.
                 .debug_selector(move || selector)
                 .flex()
