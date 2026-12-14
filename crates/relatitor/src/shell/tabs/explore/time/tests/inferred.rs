@@ -155,6 +155,19 @@ fn a_year_property_shows_the_year_grain_only(cx: &mut TestAppContext) {
     assert_eq!(years.iter().map(|(_, c)| c).sum::<u64>(), 24);
     assert!(drawn(cx, "explore-time-bars-year".into()));
     assert!(drawn(cx, "explore-time-year-only".into()));
+    // #552: the only available grain remains visible next to the property,
+    // even with the Inspector open at the minimum window width.
+    for width in [1172., 968.] {
+        cx.simulate_resize(size(px(width), px(762.)));
+        cx.run_until_parked();
+        let bar = bounds(cx, "explore-time-bar".into());
+        let grain = bounds(cx, "explore-time-grain".into());
+        assert!(grain.right() <= bar.right() - px(8.));
+        assert!(grain.size.width >= px(30.));
+        assert!(grain.bottom() <= bar.bottom());
+        assert!(!drawn(cx, "explore-time-previous".into()));
+        assert!(!drawn(cx, "explore-time-next".into()));
+    }
     assert!(drawn(cx, "explore-time-inferred".into()));
     assert!(!drawn(cx, "explore-time-unparsed".into()));
 }

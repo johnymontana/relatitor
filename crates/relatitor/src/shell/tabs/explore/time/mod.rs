@@ -545,6 +545,7 @@ fn lens_bar(
             .map(|d| format!("{} in {}", count_words(d.total()), d.year)),
     };
     let stepper = div()
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -581,6 +582,7 @@ fn lens_bar(
                     })),
             ),
         );
+    let year_only = lens.state.property().is_some_and(TimeProperty::is_year);
     let kind = lens.state.property().map(|p| p.kind.clone());
     let offered = |grain: TimeGrain| kind.as_ref().is_none_or(|k| grain_offered(k, grain));
     let grain = TimeGrain::ALL
@@ -594,11 +596,21 @@ fn lens_bar(
                 shell.set_time_grain(id, grain, cx);
             }
         }));
+    let grain = if year_only {
+        // A year has no day, week or month. The disabled year stepper and
+        // three disabled segments would do nothing but push Year out of view.
+        Pill::new("explore-time-year-grain", TimeGrain::Year.title())
+            .tone(PillTone::Accent)
+            .into_any_element()
+    } else {
+        grain.into_any_element()
+    };
     // An inferred property is marked in words with an icon, in the warning
     // colour, never by colour alone.
     let inferred = lens.state.property().filter(|p| p.is_inferred()).map(|_| {
         div()
             .debug_selector(|| "explore-time-inferred".into())
+            .flex_none()
             .child(
                 Pill::new("explore-time-inferred", "Inferred")
                     .icon(Icon::Info)
@@ -608,26 +620,29 @@ fn lens_bar(
     div()
         .debug_selector(|| "explore-time-bar".into())
         .flex()
+        .flex_wrap()
         .flex_none()
         .items_center()
-        .gap(px(12.))
+        .gap(px(8.))
         .px(px(12.))
         .py(px(8.))
         .border_b_1()
         .border_color(theme.line)
-        .child(stepper)
+        .when(!year_only, |this| this.child(stepper))
         .child(property_picker(id, lens, properties, theme, cx))
         .children(inferred)
         .child(div().flex_1())
         .children(total.map(|words| {
             MONO.apply(div())
                 .debug_selector(|| "explore-time-total".into())
+                .flex_none()
                 .text_color(theme.muted)
                 .child(words)
         }))
         .child(
             div()
                 .debug_selector(|| "explore-time-grain".into())
+                .flex_none()
                 .child(grain),
         )
         .into_any_element()
@@ -645,7 +660,12 @@ fn property_picker(
     let chosen = lens.state.property();
     let text = chosen.map_or_else(
         || CHOOSE_PROPERTY.to_owned(),
-        |p| format!("{} · {}", p.name(), p.kind_words()),
+        |p| {
+            // The visible badge already says Inferred. Keep the full wording
+            // in the list where each property needs to stand alone.
+            let kind = p.kind_words().trim_end_matches(" · inferred");
+            format!("{} · {kind}", p.name())
+        },
     );
     let rows: Vec<AnyElement> = properties
         .iter()
@@ -675,6 +695,7 @@ fn property_picker(
     let entity = cx.entity().downgrade();
     div()
         .debug_selector(|| "explore-time-property".into())
+        .flex_none()
         .child(
             Popover::new("explore-time-property", lens.picker_open)
                 .trigger(
