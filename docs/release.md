@@ -29,7 +29,9 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-An alpha is a draft pre-release (a version below 1.0.0, now `0.2.0`), built for testing on a Mac other than the one that built it.
+Relatitor 0.2.0 is the second alpha for macOS on Apple silicon. The tag workflow prepares it as a draft pre-release.
+
+**Upgrading from 0.1.0.** Quit the app and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` before opening 0.2.0. The new app upgrades the settings format automatically. With that file, 0.1.0 uses defaults and cannot save settings. To go back, quit both versions, keep the upgraded file separately and restore the original copy. This file holds settings, query history and saved queries. Back up your databases separately before trying edits.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
