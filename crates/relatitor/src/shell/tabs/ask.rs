@@ -84,6 +84,7 @@ struct Thread {
     table: Option<Entity<ResultTable>>,
     graph: bool,
     expanded: Option<usize>,
+    controls_scroll: gpui::ScrollHandle,
     notice: Option<String>,
 }
 
@@ -109,6 +110,7 @@ impl Thread {
             table: None,
             graph: false,
             expanded: None,
+            controls_scroll: gpui::ScrollHandle::new(),
             notice: None,
         }
     }
