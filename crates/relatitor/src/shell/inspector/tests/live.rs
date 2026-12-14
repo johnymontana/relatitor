@@ -593,7 +593,7 @@ fn show_more_during_a_check_reads_the_next_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn live_rounds_share_a_limit_and_mark_deep_rows_out_of_date(cx: &mut TestAppContext) {
-    use super::super::state::LIVE_RELOAD_ROWS;
+    use super::super::state::{LIVE_RELOAD_ROWS, refresh_live};
 
     let (_dir, path) = hub_store();
     {
@@ -618,8 +618,15 @@ fn live_rounds_share_a_limit_and_mark_deep_rows_out_of_date(cx: &mut TestAppCont
         .unwrap();
     follow_live(&shell, id, hub.id, cx);
 
-    // Load the same rows as 52 pages of Show more without advancing the
-    // test clock through dozens of reads before the first live round.
+    // This test checks the order of two consecutive rounds (#309). Waiting
+    // for a real session thread advances the simulated clock by an unknown
+    // number of polls. Stop the timer and trigger its callback once per
+    // round so a slow read cannot let another round change the stale group.
+    shell.update(cx, |s, _| {
+        assert!(s.inspector.get_mut(id).unwrap().refresh.take().is_some());
+    });
+
+    // Load the same rows as 52 pages of Show more.
     for (g, count) in [2000, 300, 300].into_iter().enumerate() {
         let rows = shell
             .read_with(cx, |s, _| {
@@ -667,8 +674,7 @@ fn live_rounds_share_a_limit_and_mark_deep_rows_out_of_date(cx: &mut TestAppCont
     // stale one first and still cannot reread all 2,000 rows.
     for (choice, skipped) in [(ThemeChoice::Dark, 2), (ThemeChoice::Light, 1)] {
         cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
-        cx.executor().advance_clock(LIVE_REFRESH);
-        cx.run_until_parked();
+        shell.update(cx, |s, cx| refresh_live(s, id, cx));
         read(&shell, id, cx);
         shell.read_with(cx, |s, _| {
             let state = s.inspector.get(id).unwrap();
@@ -685,9 +691,6 @@ fn live_rounds_share_a_limit_and_mark_deep_rows_out_of_date(cx: &mut TestAppCont
     }
 
     // Even a fully loaded group with no Show more row can be refreshed.
-    // Stop the test clock from starting a third live round as we wait for
-    // this explicit read of all 2,000 rows to finish.
-    shell.update(cx, |s, _| s.inspector.get_mut(id).unwrap().refresh = None);
     for _ in 0..2 {
         shell.update(cx, |s, cx| s.inspector_toggle_group(id, 0, cx));
     }

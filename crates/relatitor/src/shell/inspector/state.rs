@@ -540,7 +540,7 @@ fn ended(state: &RunState) -> Option<String> {
 /// Reads the element database `id`'s inspector shows again, when the
 /// database shows, follows its writer live, the inspector shows one node or
 /// relationship and reads nothing else (issue #248).
-fn refresh_live(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(super) fn refresh_live(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if shell.route.scope() != Scope::Database
         || shell.route.panels(&shell.layout).right != Some(RightPanel::Inspector)
         || shell.route.workspace().active().map(|db| db.id()) != Some(id)
