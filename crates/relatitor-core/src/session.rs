@@ -55,8 +55,8 @@ pub use cancel::CancelToken;
 pub use edit::EditRefusal;
 pub use error::{Rejection, SessionError};
 pub use options::{
-    DEFAULT_TIMEOUT, Explained, Namespace, OpenConfig, OpenLimit, OpenLimits, Params, RunOptions,
-    SessionKind,
+    DEFAULT_TIMEOUT, Explained, LimitChoices, Namespace, OpenConfig, OpenLimit, OpenLimits, Params,
+    RunOptions, SessionKind,
 };
 pub use store::{Location, SnapshotFormat, Store, StoreForm};
 
@@ -273,6 +273,20 @@ impl Session {
     /// The current handle's limits, refreshed on a successful reopen.
     pub fn open_limits(&self) -> Option<OpenLimits> {
         self.info().limits
+    }
+
+    /// The values to carry across mode switches, without freezing inherited limits.
+    pub fn limit_choices(&self) -> LimitChoices {
+        self.open_limits().map(|v| v.choices).unwrap_or_default()
+    }
+
+    /// Reopen on the session thread, preserving the old reader if opening fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_limits(&self, limits: LimitChoices) -> Pending<SystemTime> {
+        self.submit(move |engine, _| {
+            engine.set_limits(limits)?;
+            Ok(engine.loaded_at())
+        })
     }
 
     /// Whether safe mode is on for the store as it is open now. Leave
@@ -601,6 +615,11 @@ impl FollowSafeMode<'_> {
 impl EngineSession for FollowSafeMode<'_> {
     fn open_limits(&self) -> Option<OpenLimits> {
         self.0.open_limits()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_limits(&mut self, limits: LimitChoices) -> Result<(), SessionError> {
+        self.0.set_limits(limits)
     }
 
     fn safe_mode(&self) -> bool {

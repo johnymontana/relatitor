@@ -80,7 +80,8 @@ const READ_APP: &str = "MATCH (a:AppSettings) RETURN a.theme, a.timeout_secs, a.
      a.row_limit, a.model_provider, a.model_name, a.history_stores_values, a.window_x, \
      a.window_y, a.window_width, a.window_height, a.window_maximized, a.sidebar_width, \
      a.sidebar_collapsed, a.inspector_width, a.inspector_collapsed, \
-     a.saved_query_keeps_values LIMIT 1";
+     a.saved_query_keeps_values, a.graph_bytes, a.traversal_depth, a.expression_bytes, \
+     a.workspace_bytes LIMIT 1";
 const READ_RECENTS: &str = "MATCH (r:Recent) RETURN r.path ORDER BY r.order";
 const READ_CONNECTIONS: &str = "MATCH (c:Neo4jConnection) RETURN c.id,c.name,c.uri,c.username,c.database,c.plain,c.saved ORDER BY c.order";
 const DELETE_CONNECTIONS: &str = "MATCH (c:Neo4jConnection) DETACH DELETE c";
@@ -97,7 +98,9 @@ const CREATE_APP: &str = "CREATE (:AppSettings {theme: $theme, timeout_secs: $ti
      window_height: $window_height, window_maximized: $window_maximized, \
      sidebar_width: $sidebar_width, sidebar_collapsed: $sidebar_collapsed, \
      inspector_width: $inspector_width, inspector_collapsed: $inspector_collapsed, \
-     saved_query_keeps_values: $saved_query_keeps_values})";
+     saved_query_keeps_values: $saved_query_keeps_values, graph_bytes: $graph_bytes, \
+     traversal_depth: $traversal_depth, expression_bytes: $expression_bytes, \
+     workspace_bytes: $workspace_bytes})";
 const CREATE_RECENTS: &str =
     "UNWIND $items AS item CREATE (:Recent {path: item.path, order: item.order})";
 const CREATE_WATCHED: &str =
@@ -146,6 +149,11 @@ pub(super) fn read_app(session: &dyn Rows) -> Result<AppSettings, SessionError> 
         app.shell = shell;
         // Absent in a store written before issue #322: the switch opens on.
         app.saved_query_keeps_values = boolean(at(16)).unwrap_or(true);
+        // Decimal text keeps the full u64 range of the engine's size parser.
+        let field = |i| text(at(i)).unwrap_or_default();
+        app.default_limits =
+            crate::session::LimitChoices::parse(&field(17), &field(18), &field(19), &field(20))
+                .unwrap_or_default();
     }
     app.recents = paths(session.rows(READ_RECENTS, Params::new())?);
     app.watched_folders = paths(session.rows(READ_WATCHED, Params::new())?);
@@ -201,6 +209,7 @@ pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
     };
     // A zero timeout is written as the default (ADR-0048).
     let guardrails = app.default_guardrails.sanitized();
+    let limits = app.default_limits;
     vec![
         statement(DELETE_APP, []),
         statement(DELETE_RECENTS, []),
@@ -243,6 +252,22 @@ pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
                 ),
                 ("safe_mode", Value::Boolean(guardrails.safe_mode)),
                 ("row_limit", Value::Integer(i64::from(guardrails.row_limit))),
+                (
+                    "graph_bytes",
+                    optional(limits.graph_bytes.map(|n| n.to_string())),
+                ),
+                (
+                    "traversal_depth",
+                    optional(limits.traversal_depth.map(|n| n.to_string())),
+                ),
+                (
+                    "expression_bytes",
+                    optional(limits.expression_bytes.map(|n| n.to_string())),
+                ),
+                (
+                    "workspace_bytes",
+                    optional(limits.workspace_bytes.map(|n| n.to_string())),
+                ),
                 ("model_provider", provider),
                 ("model_name", model),
                 (

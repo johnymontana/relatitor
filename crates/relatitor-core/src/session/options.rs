@@ -52,6 +52,8 @@ pub struct OpenConfig {
     /// namespace are available. The app opts in for its own sessions
     /// (ADR-0035).
     pub ontology_preview: bool,
+    /// Applied to every handle of this session, including a safe mode refresh.
+    pub limits: LimitChoices,
     /// Only this crate grants writes. A grant is never part of a public
     /// constructor, even for a caller asking for a writer.
     writer: Option<WriterGrant>,
@@ -74,8 +76,14 @@ impl OpenConfig {
             kind,
             safe_mode: true,
             ontology_preview: true,
+            limits: LimitChoices::default(),
             writer: None,
         }
+    }
+
+    /// Set explicit limits. Unset limits keep the normal environment fallback.
+    pub fn with_limits(self, limits: LimitChoices) -> Self {
+        Self { limits, ..self }
     }
 
     /// The same configuration with safe mode on or off.
@@ -120,6 +128,20 @@ impl OpenConfig {
     }
 }
 
+/// The optional local opening limits chosen in Settings or for a session.
+/// None inherits the environment, then the engine default. A zero graph or
+/// expression cap is an explicit request for unlimited. The workspace pool
+/// accepts only a positive size.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct LimitChoices {
+    pub graph_bytes: Option<u64>,
+    pub traversal_depth: Option<u32>,
+    pub expression_bytes: Option<u64>,
+    pub workspace_bytes: Option<u64>,
+}
+
 /// A limit as resolved when opening the store. A supplied value can equal
 /// the default, so keep the source as well as the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +154,8 @@ pub struct OpenLimit<T> {
 /// A zero byte limit means no cap. None of these bounds process memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenLimits {
+    /// The explicit values, distinct from inherited limits of the same size.
+    pub choices: LimitChoices,
     /// Live graph and indexes together.
     pub graph_bytes: OpenLimit<u64>,
     /// Largest explicit hop bound admitted in a statement.

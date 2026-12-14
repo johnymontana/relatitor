@@ -347,3 +347,57 @@ fn a_store_with_no_notice_changes_nothing(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("status-message").is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn version_probe_never_infers_a_release_or_a_skill_from_human_output() {
+    use relatitor_core::engine::ENGINE_VERSION;
+
+    let mut status = StatusBar::new();
+    status.cli(None);
+    assert_eq!(status.items()[1].label.as_ref(), "Checking CLI…");
+    for (cli, label) in [
+        (
+            CliStatus::Ready {
+                program: "relate".into(),
+                version: ENGINE_VERSION.into(),
+            },
+            format!("CLI v{ENGINE_VERSION}"),
+        ),
+        (CliStatus::Missing, "CLI missing".into()),
+        (
+            CliStatus::Mismatch {
+                program: "relate".into(),
+                found: "1.5.0".into(),
+                expected: ENGINE_VERSION,
+            },
+            "CLI v1.5.0 · mismatch".into(),
+        ),
+        (
+            CliStatus::Unreadable {
+                program: "relate".into(),
+                reason: "bad output".into(),
+            },
+            "CLI unreadable".into(),
+        ),
+    ] {
+        status.cli(Some(&cli));
+        let items = status.items();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].id, ENGINE_ITEM);
+        assert_eq!(items[1].label.as_ref(), label);
+        assert_eq!(items[2].label.as_ref(), "Upgrade status unknown");
+        assert_eq!(items[3].label.as_ref(), "Skill status unknown");
+        for (item, command) in [
+            (&items[2], "relate upgrade --check"),
+            (&items[3], "relate skill check"),
+        ] {
+            assert!(item.action.is_none());
+            let detail = item.detail.as_ref().unwrap();
+            assert!(detail.contains(command));
+            assert_eq!(
+                detail.contains("No machine-readable status"),
+                cli.is_ready()
+            );
+        }
+    }
+}

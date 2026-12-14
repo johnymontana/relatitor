@@ -29,6 +29,7 @@
 //! (:SettingsSchema {version})                 one node; absent means version 0
 //! (:Neo4jConnection {id, name, uri, username, database, plain, saved, order})
 //! (:AppSettings {theme, timeout_secs, safe_mode, row_limit,
+//!                graph_bytes, traversal_depth, expression_bytes, workspace_bytes,  version 12 (#88)
 //!                model_provider, model_name, history_stores_values,
 //!                window_x, window_y, window_width, window_height, window_maximized,
 //!                sidebar_width, sidebar_collapsed, inspector_width, inspector_collapsed,
@@ -37,7 +38,7 @@
 //! (:WatchedFolder {path, order})
 //! (:Database {key, path, store_id, embedding_model, tags,    tags added in version 7 (#76)
 //!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity,
-//!             place_dots})  ids of places to keep as dots (#97)
+//!             dismissed_findings, remote_images, place_dots})  ids of places to keep as dots (#97)
 //!   -[:HAS_LABEL_COLOUR]->       (:LabelColour {label, slot})            slot 0 to 7
 //!   -[:HAS_LABEL_STYLE]->        (:LabelStyle {label, caption, size_by, colour_by,
 //!                                              size, neutral})        size, neutral: version 2

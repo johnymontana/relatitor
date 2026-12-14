@@ -392,6 +392,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::about::register_actions,
     super::provider_settings::register_actions,
     super::images::register_actions,
+    super::limits::register_actions,
     super::tabs::ask::register_actions,
     crate::ui::code_editor::register_actions,
     super::tabs::query::views::table::register_actions,

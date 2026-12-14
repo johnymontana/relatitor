@@ -52,7 +52,8 @@ The milestone column says when a row is planned, not that it is built; what is b
 | `relate import · --check` | Import wizard (`operate.import`, #85). Map CSV or Parquet columns, check the schema and counts with `--check --json`, then confirm import into a new store. | M6 |
 | `relate pull · relate push --dry-run` | Sync with Neo4j or Aura (`operate.sync`, #86). Review the pull command or the local JSON dry run before confirming a push. | M6 |
 | `relate run · relate extension` | Extensions (`operate.extensions`, #87). List local packages, review their arguments and run into a new database. | M6 |
-| `relate upgrade --check · relate skill check` | Engine version, CLI version, upgrade check and agent skill status in the status bar (ADR-0049). | M6 |
+| `relate query --max-traversal-depth · --logical-graph-size-limit · --expression-memory-limit · --concurrent-logical-workspace-limit · --timeout · --max-rows` | `operate.limits` adjusts a local reader’s opening limits and Query’s timeout and row display limit (#88). | M6 |
+| `relate --version --json · relate upgrade --check · relate skill check` | The status bar shows the embedded version and checks the CLI version in the background (#88). Relate 1.6.0 supplies no machine output for the two tool checks. Both statuses read “unknown” and the tooltips give the manual commands. | M6 |
 
 ## Rows with no published crate
 
@@ -64,7 +65,7 @@ The app embeds the Relate engine crates (ADR-0005, ADR-0045), and most rows abov
 - `relate run` and `relate extension`
 - `relate upgrade --check` and `relate skill check`
 
-The app reaches all five through the installed `relate` CLI, run as a subprocess behind a small trait in the core (ADR-0046). It checks `relate --version` against the engine version and reports a mismatch, reads only machine output (`--json` or `--mode envelope`), passes values as arguments, never interpolated, and serves on loopback only (ADR-0040).
+The app uses the installed `relate` CLI through a small trait in the core when the command offers machine output (ADR-0046). It checks `relate --version` against the engine version and reports a mismatch, reads only machine output (`--json` or `--mode envelope`), passes values as arguments, never interpolated, and serves on loopback only (ADR-0040).
 
 `--max-rows` is a CLI flag, not an engine option. The app keeps the row limit itself, after the engine has produced every row, so it is a display limit ("Show first N rows"), not protection. All rows keeps every row; memory use is then bounded only by the statement timeout, which is always on (ADR-0048).
 
@@ -106,6 +107,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.about` | About Relatitor (shows the settings page; its About section lists the versions and credits) | none |
 | `app.image_settings` | Review the active database’s opt-in to load HTTPS previews. A thumbnail click opens the larger view (#99). | none |
 | `app.clear_image_cache` | Clear cached images for every database in this settings folder (#99). | none |
+| `app.limit_defaults` | Save opening limits and Query defaults for new local sessions in Settings (#88). | none |
 | `app.model_settings` | Set up the model provider, API key and model. Test lists models directly from the provider. Choose sharing settings per database. | none |
 | `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
 | `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
