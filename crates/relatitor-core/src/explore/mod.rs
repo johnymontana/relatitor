@@ -46,6 +46,7 @@ pub mod frame;
 pub mod graph;
 pub mod lines;
 pub mod map;
+pub mod meaning;
 mod path;
 pub mod profile;
 pub mod projection;

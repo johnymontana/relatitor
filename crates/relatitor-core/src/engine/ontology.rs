@@ -13,8 +13,8 @@ use saphyr::{LoadableYamlNode, MarkedYaml, Marker, SafelyIndex, YamlData};
 // These are the published Ontology Graph Spec types that Relate re-exports.
 // Property maps retain the order the person wrote them in.
 pub use relate_ontology::{
-    Constraint, ConstraintType, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION, Neo4jType, Node,
-    PINNED_SCHEMA_URI, Property, Relationship, RelationshipTarget,
+    Constraint, ConstraintType, CustomValue, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION,
+    Neo4jType, Node, PINNED_SCHEMA_URI, Property, Relationship, RelationshipTarget,
 };
 
 /// One-based line and character column in the person's text.

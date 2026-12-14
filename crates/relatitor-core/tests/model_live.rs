@@ -159,3 +159,27 @@ fn openai_ontology_basic() {
             .any(|node| !node.description.trim().is_empty())
     );
 }
+
+#[test]
+#[ignore = "one billable OpenAI embedding request, requires RELATITOR_LIVE_OPENAI=1"]
+fn openai_embedding_small() {
+    if std::env::var("RELATITOR_LIVE_OPENAI").as_deref() != Ok("1") {
+        eprintln!("Skipping live OpenAI check. See docs/model-client.md.");
+        return;
+    }
+    let provider = ModelProvider::OpenAi;
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .set(SecretKey::ApiKey(provider), &local_key())
+        .unwrap();
+    let client = ProviderClient::new(provider, secrets);
+    let embedding = client
+        .embed(
+            "text-embedding-3-small",
+            "Pines grow on the island.",
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(embedding.vector.len(), 1_536);
+    assert!(embedding.vector.iter().all(|value| value.is_finite()));
+}

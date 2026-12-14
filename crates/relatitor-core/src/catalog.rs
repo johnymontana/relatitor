@@ -47,6 +47,7 @@ mod profile_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use findings::declared_dimensions;
 pub use findings::{
     EVIDENCE_ROWS, Evidence, Finding, FindingKind, FindingLimits, UNINDEXED_LABEL_NODES,
     VECTOR_INDEX_OPTIONS, VECTOR_SAMPLE, VectorDimensions, catalog_findings,
