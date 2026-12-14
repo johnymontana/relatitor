@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::catalog::Owner;
 use crate::explore::document::DocumentShape;
-use crate::explore::filter::{DateRange, PropertyEquals, TextMatch};
+use crate::explore::filter::{DateRange, PlaceWeight, PropertyEquals, TextMatch};
 use crate::explore::profile::{PropertyKind, PropertyType};
 use crate::result::Date;
 use crate::session::{SessionError, SessionKind};
@@ -533,6 +533,37 @@ fn show_cypher_on_time_with_the_frame_on_another_label_counts_that_label_alone()
 }
 
 #[test]
+fn show_cypher_on_map_is_the_side_panels_places_statement() {
+    let plain = Filter::label("City");
+    let mut filtered = plain.clone();
+    filtered.equals = Some(PropertyEquals {
+        property: "country".into(),
+        value: Value::String("PT".into()),
+    });
+    for weight in [
+        PlaceWeight::Degree,
+        PlaceWeight::Property("population".into()),
+    ] {
+        let choice = LensChoice::Map(MapChoice {
+            property: "location".into(),
+            weight: weight.clone(),
+        });
+        for filter in [&plain, &filtered] {
+            let expected =
+                MapStatements::new(filter, "location", &weight, MAP_POINT_LIMIT).unwrap();
+            let shown = show_cypher_for(&frame_on(Lens::Map, filter.clone()), &choice)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&shown, expected.shown());
+            assert_eq!(
+                shown.params.get("limit"),
+                Some(&Value::Integer(MAP_POINT_LIMIT as i64))
+            );
+        }
+    }
+}
+
+#[test]
 fn show_cypher_for_nodes_is_the_frame_s_nodes_statement() {
     for lens in LENSES {
         let frame = frame_on(lens, full_filter());
@@ -553,7 +584,14 @@ fn show_cypher_for_any_choice_is_none_until_a_label_is_chosen() {
         lens: Lens::Time,
         filter: None,
     };
-    for choice in [LensChoice::Nodes, time_choice(TimeGrain::Day, Some(2024))] {
+    for choice in [
+        LensChoice::Nodes,
+        time_choice(TimeGrain::Day, Some(2024)),
+        LensChoice::Map(MapChoice {
+            property: "location".into(),
+            weight: PlaceWeight::Degree,
+        }),
+    ] {
         assert_eq!(show_cypher_for(&frame, &choice), None);
     }
 }

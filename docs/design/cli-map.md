@@ -133,7 +133,7 @@ None yet. The Overview's Reload, `overview.reload`, runs Relate statements, so i
 
 | Action id | Title | Shortcut |
 |---|---|---|
-| `explore.show_cypher` | Show the Explore filter as Cypher: the statement the lens showing runs, from the filter compiler (the nodes statement on Graph, Table and the lenses whose own statement is not shown yet, the day or year counts on Time), its parameters, Copy and Open in Query, which loads it into the Query tab and runs nothing (issues #42, #410) | none |
+| `explore.show_cypher` | Show the active lens's statement and parameters, with Copy and Open in Query. Open in Query loads the nodes statement by default (#42) or the counts on Time (#410). On Map it loads and runs the side panel's places statement (#417) | none |
 | `explore.clear_filter` | Remove every condition of the Explore filter; the label stays (issue #42) | none |
 | `explore.lens_graph` | Show the Graph lens of the Explore tab (issue #42) | none |
 | `explore.lens_table` | Show the Table lens of the Explore tab (issue #42) | none |

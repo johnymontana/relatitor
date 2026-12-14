@@ -354,14 +354,17 @@ fn selected_node_ids(shell: &Shell, id: DatabaseId) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the lens showing on database `id` has chosen, for Show Cypher: the
-/// Time lens's property, grain and year shown, else the frame's nodes. The
-/// core builds the statement from it.
+/// Show Cypher uses the active Map or Time lens's choices when available.
+/// The core builds the statement from them and the shared filter.
 fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
     let Some(lens) = shell.explore_frame(id).map(|frame| frame.lens) else {
         return LensChoice::Nodes;
     };
     match lens {
+        Lens::Map => shell
+            .map_choice(id)
+            .map(LensChoice::Map)
+            .unwrap_or(LensChoice::Nodes),
         Lens::Time => shell
             .time_lens(id)
             .and_then(|time| {

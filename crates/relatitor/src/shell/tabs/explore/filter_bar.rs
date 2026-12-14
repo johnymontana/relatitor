@@ -7,7 +7,7 @@
 //! its parameters, Copy and Open in Query.
 //!
 //! The statement and its parameters come from the core
-//! ([`relatitor_core::explore::frame::show_cypher`]); this only draws them.
+//! ([`relatitor_core::explore::frame::show_cypher_for`]).
 
 use gpui::{
     AnyElement, ClipboardItem, Context, HighlightStyle, SharedString, StyledText, div, prelude::*,
@@ -16,9 +16,11 @@ use gpui::{
 use relatitor_core::catalog::Catalog;
 use relatitor_core::cypher::{TokenKind, tokenize};
 use relatitor_core::explore::filter::{CompiledFilter, FilterError};
-use relatitor_core::explore::frame::{ChipKind, ExploreFrame, chips, filter_error_words};
+use relatitor_core::explore::frame::{
+    ChipKind, ExploreFrame, LensChoice, chips, filter_error_words,
+};
 use relatitor_core::graph::style::label_slot;
-use relatitor_core::query::param_row;
+use relatitor_core::query::{RunKind, param_row};
 use relatitor_core::settings::LabelColours;
 use relatitor_core::shell::DatabaseId;
 
@@ -446,8 +448,13 @@ fn compiled_view(
                             Button::new("explore-cypher-open-in-query", "Open in Query")
                                 .icon(Icon::Code)
                                 .on_click(cx.listener(move |shell, _, _, cx| {
+                                    let run =
+                                        matches!(super::lens_choice(shell, id), LensChoice::Map(_));
                                     shell.close_explore_popover(id, cx);
                                     shell.open_in_query(id, statement.clone(), params.clone(), cx);
+                                    if run {
+                                        shell.run_query(id, RunKind::Run, cx);
+                                    }
                                 })),
                         ),
                 ),

@@ -64,6 +64,13 @@ impl Default for MapLensState {
     }
 }
 
+/// The Map lens's resolved point property and dot size for the shared label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapChoice {
+    pub property: String,
+    pub weight: PlaceWeight,
+}
+
 /// One place on the map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
