@@ -29,10 +29,11 @@
 //! until then. If another app takes the front during the run, the window is covered:
 //! GPUI stops drawing a covered window, so the web view is never hidden, and the
 //! page's animation frames stop, so the first render never reports. The run therefore
-//! takes the key window back, up to three times, and stops with exit 13 the fourth
-//! time. `SELFTEST preflight` lines say what it found. The "hidden" stage looks again
-//! until the web view hides, and the "shown" stage waits on the page's own report of
-//! its size and visibility (the `fit` acknowledgement), not on a fixed delay.
+//! takes the key window back up to three times, even when the other window belongs
+//! to this app. Only losses still observed by AppKit at the next poll count (#454).
+//! A fourth stops the run with exit 13. The "hidden" stage looks again until the
+//! web view hides, and the "shown" stage waits on the page's own report of its size
+//! and visibility (the `fit` acknowledgement), not on a fixed delay.
 //!
 //! Exit codes:
 //!
@@ -68,7 +69,7 @@ use relatitor_core::graph::{
 use serde_json::Value;
 
 use super::bridge::{FromPage, ToPage};
-use super::preflight::{self, Verdict};
+use super::preflight::{self, Recovery, Verdict};
 use super::{GraphSurface, SelfTestOptions as Options, SurfaceOptions, page};
 use crate::theme::{ActiveTheme, Appearance, Theme};
 
@@ -254,12 +255,11 @@ struct SelfTest {
     keys: KeyCounts,
     /// Key stages waiting for the page's answer to `keyProbe` or `keyReport`.
     waiting: Vec<(&'static str, futures::channel::oneshot::Sender<Value>)>,
-    /// The window has been the key window since the preflight; until then the
-    /// page's messages wait in `held`.
+    /// While waiting for the window to become key, page messages wait in `held`.
     key_ready: bool,
     held: Vec<FromPage>,
-    /// How often the window lost the key window to another app during the run.
-    times_lost: u32,
+    /// How often the run has had to take the key window back.
+    taken_back: u32,
     /// When the "shown" stage made the surface visible again.
     shown_at: Option<Instant>,
     _events: Subscription,
@@ -334,7 +334,7 @@ impl SelfTest {
             waiting: Vec::new(),
             key_ready: false,
             held: Vec::new(),
-            times_lost: 0,
+            taken_back: 0,
             shown_at: None,
             _events: events,
             _activation: activation,
@@ -392,8 +392,9 @@ impl SelfTest {
                 fail(
                     code,
                     format!(
-                        "preflight ({why}, session={}, waited {KEY_WAIT:?}): {reason}",
-                        session.name()
+                        "preflight ({why}, session={}, waited {KEY_WAIT:?}, {}): {reason}",
+                        session.name(),
+                        preflight::key_window_report()
                     ),
                 );
             }
@@ -423,34 +424,51 @@ impl SelfTest {
         }
     }
 
-    /// The window stopped being the key window during the run: take it back, up to
-    /// [`preflight::TAKE_BACKS`] times.
+    /// During deactivation isKeyWindow can be false while NSApp.keyWindow still
+    /// names the self-test window (#454). Log both sides of the transition and
+    /// check again at the next poll. Further notifications belong to the same loss.
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() || !self.key_ready || self.stage == Stage::Done {
             return;
         }
-        let front = match preflight::frontmost_app() {
-            Some((_, true)) => "this app".to_string(),
-            Some((name, false)) => name,
-            None => "none".to_string(),
-        };
-        self.times_lost += 1;
-        if !preflight::may_take_back(self.times_lost) {
-            fail(
+        self.key_ready = false;
+        let noticed = Instant::now();
+        st(format!(
+            "preflight deactivated at stage={:?} ({})",
+            self.stage,
+            preflight::key_window_report()
+        ));
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(KEY_POLL).await;
+            this.update_in(cx, |this, window, cx| this.recheck_key(noticed, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn recheck_key(&mut self, noticed: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let is_key = self.host_check(cx, |h| h.window_is_key());
+        let report = preflight::key_window_report();
+        match preflight::recovery(is_key, self.taken_back) {
+            Recovery::AlreadyKey => self.on_key("already restored", noticed, window, cx),
+            Recovery::TakeBack => {
+                self.taken_back += 1;
+                st(format!(
+                    "preflight lost key at stage={:?} ({report}), taking it back ({}/{})",
+                    self.stage,
+                    self.taken_back,
+                    preflight::TAKE_BACKS
+                ));
+                Self::take_key_window("taken back", window, cx);
+            }
+            Recovery::Stop => fail(
                 exit::NOT_KEY,
                 format!(
-                    "preflight: the window lost the key window {} times by stage={:?} (front app: {front}); another app keeps taking the keyboard",
-                    self.times_lost, self.stage
+                    "preflight: lost key again after {} take-backs at stage={:?} ({report})",
+                    self.taken_back, self.stage
                 ),
-            );
+            ),
         }
-        st(format!(
-            "preflight the window lost the key window at stage={:?} (front app: {front}); taking it back ({}/{})",
-            self.stage,
-            self.times_lost,
-            preflight::TAKE_BACKS
-        ));
-        Self::take_key_window("taken back", window, cx);
     }
 
     fn on_message(&mut self, msg: &FromPage, window: &mut Window, cx: &mut Context<Self>) {
@@ -1062,13 +1080,15 @@ impl SelfTest {
                 })
                 .is_ok();
             pause(cx, 500).await;
+            let report = preflight::key_window_report();
             if !key_window || !read(&this, cx, |this, cx| this.host_check(cx, |h| h.window_is_key()))
             {
                 fail(
                     exit::NOT_KEY,
-                    "keys: the self-test window is not the key window, so posted keys cannot reach it; run it with nothing else taking the keyboard",
+                    format!("keys: the self-test window is not key ({report})"),
                 );
             }
+            st(format!("preflight stage=Keys ({report})"));
 
             // The page takes the keyboard, as a click on the graph gives it.
             this.update_in(cx, |this, window, cx| {

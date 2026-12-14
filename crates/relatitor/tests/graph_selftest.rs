@@ -77,6 +77,8 @@ fn assert_passed(code: i32, stdout: &str) {
         "SELFTEST error in command surfaced",
         "SELFTEST error outside command surfaced",
         "SELFTEST offline ok",
+        "SELFTEST preflight stage=Keys (front app: ",
+        "this app's key window: ",
         "SELFTEST keys page has the keyboard ",
         "SELFTEST keys page backspace pageSaw=true unhandledKey=true gpuiGotItBack=true gpuiActions=0",
         "SELFTEST keys page cmd-j gpuiActions=1 ",
