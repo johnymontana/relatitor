@@ -732,6 +732,11 @@ impl Render for Shell {
         .on_action(
             cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.next_edit_problem(cx)),
         )
+        .on_action(
+            cx.listener(|shell, _: &edit::convert::ConvertDates, _, cx| {
+                shell.convert_time_dates(cx)
+            }),
+        )
         .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
         .on_action(
             cx.listener(|shell, _: &edit::bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)),

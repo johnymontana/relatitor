@@ -2,6 +2,7 @@
 //! The session itself holds the lease. A timer only offers to release it.
 
 pub(super) mod bulk;
+pub(super) mod convert;
 pub(super) mod review;
 pub(super) mod validation;
 
@@ -52,6 +53,7 @@ struct Lease {
     review: review::State,
     check: Option<validation::Check>,
     bulk: Option<bulk::Panel>,
+    conversion: Option<convert::Panel>,
 }
 
 impl EditModes {

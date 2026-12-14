@@ -256,6 +256,17 @@ fn right_panel(
                             .text_color(theme.muted)
                             .child(INFERRED_NO_PICKER),
                     )
+                    .child(
+                        div()
+                            .debug_selector(|| "explore-time-convert".into())
+                            .child(
+                                Button::new("explore-time-convert", "Convert to dates…")
+                                    .icon(Icon::Calendar)
+                                    .on_click(
+                                        cx.listener(|shell, _, _, cx| shell.convert_time_dates(cx)),
+                                    ),
+                            ),
+                    )
                     .into_any_element(),
             ),
             false,

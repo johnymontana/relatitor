@@ -10,6 +10,7 @@ mod review;
 pub use review::Counts;
 mod validation;
 pub use validation::{Problem, Validation};
+pub mod convert;
 pub mod fields;
 #[cfg(test)]
 mod tests;

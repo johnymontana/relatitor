@@ -272,6 +272,35 @@ pub fn table(
                         });
                         // An ended profile's first statement opens in Query,
                         // with its parameters, running nothing (issue #231).
+                        let convert = s
+                            .profiles
+                            .get(&at)
+                            .and_then(|result| result.as_ref().ok())
+                            .and_then(|profile| {
+                                relatitor_core::edit::convert::Source::schema(row, profile)
+                            })
+                            .map(|source| {
+                                let shell = entity.clone();
+                                div()
+                                    .flex_none()
+                                    .debug_selector(move || format!("schema-convert-{at}"))
+                                    .child(
+                                        Button::icon_only(
+                                            ("schema-convert", at),
+                                            Icon::Calendar,
+                                            "Convert to dates…",
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                shell
+                                                    .update(cx, |s, cx| {
+                                                        s.preview_dates(id, source.clone(), cx)
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
+                                    )
+                            });
                         let open = ended.then(|| open_in_query_button(id, at, entity));
                         let found = match s.profiles.get(&at) {
                             Some(Ok(p)) => {
@@ -323,6 +352,7 @@ pub fn table(
                                     .child(button),
                             )
                             .children(open)
+                            .children(convert)
                             .children(found)
                             .into_any_element()
                     }
