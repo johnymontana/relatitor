@@ -197,8 +197,8 @@ fn the_words_of_the_bar_and_panel() {
         basemap_words(6., true),
         "Zoom 6.0 · Shading later · Lines on"
     );
-    assert_eq!(in_view_words(1), "1 place in view");
-    assert_eq!(in_view_words(1_200), "1,200 places in view");
+    assert_eq!(in_view_words(1, false), "1 place in view");
+    assert_eq!(in_view_words(1_200, false), "1,200 places in view");
     let place = |id: &str, weight: f64, in_filter: bool| Place {
         id: id.into(),
         caption: id.into(),
@@ -216,12 +216,21 @@ fn the_words_of_the_bar_and_panel() {
         )
         .unwrap(),
     };
-    assert_eq!(count_words(&points(11, 11)), "11 places");
-    assert_eq!(count_words(&points(1, 1)), "1 place");
+    assert_eq!(count_words(&points(11, 11), false), "11 places");
+    assert_eq!(count_words(&points(1, 1), false), "1 place");
     assert_eq!(
-        count_words(&points(5, 11)),
+        count_words(&points(5, 11), false),
         "5 of 11 places, the heaviest first"
     );
+    let mut capped = points(5, 11);
+    for place in &mut capped.places {
+        place.in_filter = false;
+    }
+    assert_eq!(
+        count_words(&capped, true),
+        "The map draws 5 of 11 places, the heaviest first · 0 in the area"
+    );
+    assert_eq!(in_view_words(0, true), "0 places in the area and in view");
     // Dots: sized by weight, faded outside the filter, the selected marked.
     let drawn = dots(
         &[
@@ -525,6 +534,37 @@ fn filter_param(
     .and_then(|c| c.params.get(name).cloned())
 }
 
+/// Zoom in on one match. The bar still counts all eight dots and every
+/// match in the search area, while the panel counts just the visible match.
+fn check_area_counts(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    centre: relatitor_core::basemap::projection::LonLat,
+    matches: usize,
+    cx: &mut VisualTestContext,
+) {
+    let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+    map.update(cx, |m, cx| m.set_view(centre, 5., cx));
+    cx.run_until_parked();
+    for selector in [
+        "explore-map-count",
+        "explore-map-in-area",
+        "explore-map-in-view",
+    ] {
+        assert!(drawn(selector, cx), "{selector}");
+    }
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.map_summary(id)).unwrap(),
+        format!("Place.location: The map draws 8 places · {matches} in the area")
+    );
+    let view = map.read_with(cx, |m, _| m.viewport().visible_box());
+    let visible = relatitor_core::explore::map::count_in(&places(shell, id, cx), &view);
+    assert_eq!(
+        in_view_words(visible, true),
+        "1 place in the area and in view"
+    );
+}
+
 /// Issue #50: a box dragged with the Box tool becomes the shared filter's
 /// area; dots inside stay full and the rest fade; Escape mid-drag cancels; a
 /// corner handle resizes it; the Graph lens's query carries the same area;
@@ -654,6 +694,8 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
         ["Lisbon", "Mumbai", "Nairobi", "Reykjavik"]
     );
 
+    check_area_counts(&shell, id, LonLat::new(-9.14, 38.72), 4, cx);
+
     // The area is the shared filter's: the Graph lens's query carries it.
     let filter = shell
         .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone())
@@ -729,6 +771,7 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
     );
     let words = shell.read_with(cx, |s, _| s.map_area_summary(id)).unwrap();
     assert!(words.starts_with("3 places, "), "{words}");
+    check_area_counts(&shell, id, LonLat::new(139.65, 35.68), 3, cx);
 
     // The actions, as the palette sends them: Draw box sets the tool, Clear
     // area removes the area.

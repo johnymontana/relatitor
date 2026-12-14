@@ -740,8 +740,8 @@ impl Shell {
         let (filter, property) = target(self, id)?;
         let words = match self.explore.get(id)?.map.loaded.as_ref()? {
             Loaded::Points(points) => {
-                let mut words =
-                    format!("{}.{property}: {}", filter.label, bar::count_words(points));
+                let count = bar::count_words(points, filter.area.is_some());
+                let mut words = format!("{}.{property}: {count}", filter.label);
                 if let Some(off) = not_mappable_words(points.not_mappable) {
                     words.push_str("; ");
                     words.push_str(&off);

@@ -150,7 +150,7 @@ pub fn side_panel(
                 .apply(div())
                 .debug_selector(|| "explore-map-in-view".into())
                 .text_color(theme.text)
-                .child(in_view_words(in_view)),
+                .child(in_view_words(in_view, area.is_some())),
         )
         .child(SectionCaption::new(top_heading))
         .child(
@@ -165,11 +165,13 @@ pub fn side_panel(
     panel.into_any_element()
 }
 
-/// "8 places in view".
-pub fn in_view_words(n: usize) -> String {
-    match n {
-        1 => "1 place in view".to_owned(),
-        n => format!("{} places in view", group_thousands(n)),
+/// The visible count includes only dots that pass the filter.
+pub fn in_view_words(n: usize, has_area: bool) -> String {
+    let places = place_count_words(n);
+    if has_area {
+        format!("{places} in the area and in view")
+    } else {
+        format!("{places} in view")
     }
 }
 
