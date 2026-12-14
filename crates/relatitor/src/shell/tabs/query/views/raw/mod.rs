@@ -304,18 +304,21 @@ pub fn render(
     let searching = !view.search_text(cx).trim().is_empty();
     let count = view.matches.len();
 
-    let bar = div()
-        .debug_selector(|| "raw-bar".into())
-        .flex_none()
+    // Shrink the field first. If the buttons would squeeze it past a
+    // usable width, wrap the document actions together onto another row.
+    let find = div()
         .flex()
+        .flex_1()
+        .min_w(px(270.))
         .items_center()
         .gap(px(6.))
-        .px(px(12.))
-        .py(px(6.))
-        .border_b_1()
-        .border_color(theme.line)
         .when_some(view.search.clone(), |this, search| {
-            this.child(tagged("raw-search", div().w(px(260.)).child(search)))
+            this.child(
+                tagged("raw-search", search)
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(260.)),
+            )
         })
         .child(
             SMALL
@@ -336,8 +339,12 @@ pub fn render(
             Button::icon_only("raw-next", Icon::ChevronRight, "Next match")
                 .disabled(count == 0)
                 .on_click(cx.listener(move |shell, _, _, cx| step(shell, id, 1, cx))),
-        ))
-        .child(div().flex_1())
+        ));
+    let actions = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
         .child(tagged(
             "raw-fold-all",
             Button::new("raw-fold-all", "Fold all").on_click(
@@ -356,6 +363,19 @@ pub fn render(
                 .icon(Icon::Copy)
                 .on_click(cx.listener(move |shell, _, _, cx| copy_all(shell, id, cx))),
         ));
+    let bar = div()
+        .debug_selector(|| "raw-bar".into())
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(6.))
+        .border_b_1()
+        .border_color(theme.line)
+        .child(find)
+        .child(actions);
 
     let doc = doc.clone();
     let matches = view.matches.clone();

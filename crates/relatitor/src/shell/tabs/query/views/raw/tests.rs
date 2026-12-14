@@ -193,6 +193,43 @@ fn copy_all_gives_json_whose_rows_are_the_tables(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn raw_actions_fit_between_both_panels_at_compact_widths(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = run_on(&shell, &path, PEOPLE, RunKind::Run, cx);
+    show_raw(&shell, id, cx);
+    for (width, height) in [(1172., 762.), (968., 584.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for params in [false, true] {
+            shell.update(cx, |s, cx| {
+                s.query.get_mut(id).unwrap().params.set_open(params);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("raw-bar").unwrap();
+            let search = cx.debug_bounds("raw-search").unwrap();
+            let next = cx.debug_bounds("raw-next").unwrap();
+            let fold = cx.debug_bounds("raw-fold-all").unwrap();
+            let unfold = cx.debug_bounds("raw-unfold-all").unwrap();
+            let copy = cx.debug_bounds("raw-copy-all").unwrap();
+            assert!(bar.left() >= cx.debug_bounds("sidebar").unwrap().right());
+            assert!(bar.right() <= cx.debug_bounds("right-panel").unwrap().left());
+            assert!(search.size.width >= px(100.), "{search:?}");
+            assert!(next.right() <= fold.left() || next.bottom() <= fold.top());
+            assert!(fold.right() <= unfold.left() && unfold.right() <= copy.left());
+            assert!(copy.right() <= bar.right() - px(11.), "{copy:?} in {bar:?}");
+            assert!(copy.bottom() <= bar.bottom());
+            cx.simulate_click(copy.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(clipboard(cx).is_some_and(|text| text.contains("\"rows\"")));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        }
+    }
+}
+
+#[gpui::test]
 fn folding_and_search_change_the_lines_shown(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;
