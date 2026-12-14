@@ -182,6 +182,9 @@ struct Persist {
 pub struct Shell {
     focus_handle: FocusHandle,
     route: Route,
+    // Only initial snapshot reads and retries can be dismissed. Mode changes
+    // and writer handoffs have separate lifetimes.
+    snapshot_starts: std::collections::HashMap<DatabaseId, std::time::Instant>,
     layout: ShellLayout,
     search: Entity<TextInput>,
     /// One graph surface per open database (ADR-0047).
@@ -276,6 +279,7 @@ impl Shell {
         let mut shell = Self {
             focus_handle,
             route: Route::new(),
+            snapshot_starts: Default::default(),
             layout: layout.sanitized(),
             search,
             surfaces: GraphSurfaces::new(surfaces),
@@ -351,6 +355,24 @@ impl Shell {
             return id;
         }
         let id = self.route.workspace_mut().begin_open(database.clone());
+        let started = std::time::Instant::now();
+        self.snapshot_starts.insert(id, started);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let active = this.update(cx, |shell, cx| {
+                    let active = shell.snapshot_starts.get(&id) == Some(&started);
+                    if active {
+                        cx.notify();
+                    }
+                    active
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
         let path = database.path().to_path_buf();
         let defaults = self
             .persist
@@ -391,6 +413,7 @@ impl Shell {
                 .update(cx, |this, cx| {
                     cx.notify();
                     let result = result.take().expect("taken once");
+                    this.snapshot_starts.remove(&id);
                     let unwanted = this.route.workspace_mut().finish_open(id, result);
                     let opened = this.route.workspace().get(id).map(|db| db.state());
                     if opened == Some(&OpenState::Open) {
@@ -436,6 +459,7 @@ impl Shell {
         if !self.can_leave_edit(id, cx) {
             return;
         }
+        self.snapshot_starts.remove(&id);
         self.edits.drop_for(id);
         self.query.drop_for(id);
         self.ask.drop_for(id);

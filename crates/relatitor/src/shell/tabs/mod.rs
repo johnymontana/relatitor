@@ -157,6 +157,14 @@ pub fn failure_view(name: &str, err: &SessionError) -> FailureView {
     }
 }
 
+fn snapshot_progress(seconds: u64) -> String {
+    match seconds {
+        0 => "Opening".into(),
+        1..60 => format!("Opening · {seconds} s"),
+        _ => format!("Opening · {} min {} s", seconds / 60, seconds % 60),
+    }
+}
+
 /// What `db` shows in place of its tabs while it is not open, if anything.
 fn state_view(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let icon = state_icon(db.state())?;
@@ -167,6 +175,26 @@ fn state_view(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> Opti
             div().debug_selector(|| "ontology-writing".into()).child(
                 EmptyState::new(Icon::Edit, format!("Saving the ontology in {name}…"))
                     .action(InlineProgress::new("ontology-saving", "Editing")),
+            )
+        }
+        OpenState::Opening if shell.snapshot_starts.contains_key(&db.id()) => {
+            let id = db.id();
+            let elapsed = shell.snapshot_starts[&id].elapsed().as_secs();
+            div().debug_selector(|| "database-opening".into()).child(
+                EmptyState::new(icon, opening_title(&name))
+                    .message("Opening a read-only snapshot. Cancel closes this tab. The current read may finish in the background and will be discarded.")
+                    .action(div().flex().items_center().gap(px(12.))
+                        .child(InlineProgress::new("opening-progress", snapshot_progress(elapsed)))
+                        .child(div().debug_selector(|| "cancel-open".into()).child(
+                            Button::new("cancel-open", "Cancel").on_click(cx.listener(
+                                move |shell, _, _, cx| {
+                                    // A late click must not close an already opened store.
+                                    if shell.snapshot_starts.contains_key(&id) {
+                                        shell.close_database(id, cx);
+                                    }
+                                }
+                            ))
+                        )))
             )
         }
         OpenState::Opening => div().debug_selector(|| "database-opening".into()).child(
