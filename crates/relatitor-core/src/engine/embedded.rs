@@ -54,6 +54,60 @@ use crate::session::{
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RelateEngine;
 
+fn describe_info(location: &Location, info: &relate_storage::StoreInfo) -> Store {
+    let bundle_version = match info.layout {
+        StoreLayout::Bundle { superblock_version } => Some(superblock_version),
+        StoreLayout::NativeDir => None,
+    };
+    let (snapshot_format, format_version) = match &info.snapshot {
+        StoreSnapshot::Parquet(manifest) => {
+            (Some(SnapshotFormat::Parquet), Some(manifest.format_version))
+        }
+        StoreSnapshot::Envelope { codec, .. } => (Some(snapshot_format(*codec)), None),
+        StoreSnapshot::None => (None, None),
+    };
+    let form = match (info.layout, &snapshot_format) {
+        (StoreLayout::Bundle { .. }, _) => StoreForm::Bundle,
+        (StoreLayout::NativeDir, Some(SnapshotFormat::Markdown)) => StoreForm::MarkdownVault,
+        (StoreLayout::NativeDir, _) => StoreForm::Directory,
+    };
+    Store {
+        location: location.clone(),
+        form,
+        snapshot_format,
+        format_version,
+        bundle_version,
+        engine_version: ENGINE_VERSION.to_owned(),
+    }
+}
+
+/// One lock-free projection for the fleet. Read layout, counts and checkpoint
+/// together so the fields cannot describe different checkpoints.
+pub fn store_metadata(path: &Path) -> Result<super::StoreMetadata, SessionError> {
+    let info = relate_storage::store_info(path).map_err(|err| session_error(&err, Some(path)))?;
+    let (checkpoint_lsn, commit_ts, catalog) = match &info.snapshot {
+        StoreSnapshot::Parquet(manifest) => (
+            Some(manifest.checkpoint_lsn),
+            Some(manifest.commit_ts),
+            Some(cold_catalog(manifest)),
+        ),
+        StoreSnapshot::Envelope {
+            checkpoint_lsn,
+            commit_ts,
+            ..
+        } => (Some(*checkpoint_lsn), Some(*commit_ts), None),
+        StoreSnapshot::None => (None, None, None),
+    };
+    Ok(super::StoreMetadata {
+        store: describe_info(&Location::path(path), &info),
+        total_bytes: info.total_bytes,
+        wal_segments: info.wal_segments,
+        checkpoint_lsn,
+        commit_ts,
+        catalog,
+    })
+}
+
 impl Engine for RelateEngine {
     fn version(&self) -> &str {
         ENGINE_VERSION
@@ -75,30 +129,7 @@ impl Engine for RelateEngine {
         }
         let info = relate_storage::store_info_uri(uri(path)?)
             .map_err(|err| session_error(&err, Some(path)))?;
-        let bundle_version = match info.layout {
-            StoreLayout::Bundle { superblock_version } => Some(superblock_version),
-            StoreLayout::NativeDir => None,
-        };
-        let (snapshot_format, format_version) = match &info.snapshot {
-            StoreSnapshot::Parquet(manifest) => {
-                (Some(SnapshotFormat::Parquet), Some(manifest.format_version))
-            }
-            StoreSnapshot::Envelope { codec, .. } => (Some(snapshot_format(*codec)), None),
-            StoreSnapshot::None => (None, None),
-        };
-        let form = match (info.layout, &snapshot_format) {
-            (StoreLayout::Bundle { .. }, _) => StoreForm::Bundle,
-            (StoreLayout::NativeDir, Some(SnapshotFormat::Markdown)) => StoreForm::MarkdownVault,
-            (StoreLayout::NativeDir, _) => StoreForm::Directory,
-        };
-        Ok(Store {
-            location: location.clone(),
-            form,
-            snapshot_format,
-            format_version,
-            bundle_version,
-            engine_version: ENGINE_VERSION.to_owned(),
-        })
+        Ok(describe_info(location, &info))
     }
 
     fn describe_catalog(&self, location: &Location) -> Result<Option<ColdCatalog>, SessionError> {

@@ -23,6 +23,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_4,
     to_version_5,
     to_version_6,
+    to_version_7,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -80,6 +81,11 @@ fn to_version_6() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 6 to 7 (issue #76). A missing list of fleet tags reads as empty.
+fn to_version_7() -> Vec<Statement> {
+    Vec::new()
+}
+
 /// The statements that take a store at `from` to the end of `steps`, ending
 /// with the version, or nothing if it is already there.
 pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
@@ -104,8 +110,8 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_six() {
-        assert_eq!(SCHEMA_VERSION, 6);
+    fn the_schema_is_at_seven() {
+        assert_eq!(SCHEMA_VERSION, 7);
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
@@ -113,6 +119,7 @@ mod tests {
         assert_eq!(statements(3, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(4, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(5, MIGRATIONS).len(), 1, "only the version");
+        assert_eq!(statements(6, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain
@@ -299,7 +306,7 @@ mod tests {
         writer
             .run_in_transaction(
                 vec![(
-                    "CREATE (:SettingsSchema {version: 7})".to_owned(),
+                    "CREATE (:SettingsSchema {version: 8})".to_owned(),
                     Params::new(),
                 )],
                 run_options(),
@@ -313,8 +320,8 @@ mod tests {
         assert!(matches!(
             store.notice(),
             Some(SettingsNotice::NewerApp {
-                found: 7,
-                supported: 6
+                found: 8,
+                supported: 7
             })
         ));
         assert!(store.load_library().unwrap().is_empty());
