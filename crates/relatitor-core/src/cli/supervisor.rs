@@ -13,8 +13,7 @@ use super::command::{CliCommand, Redactor};
 use super::process::{spawn, stop_children};
 use super::runner::CliError;
 
-/// How long children get to end cleanly (SIGTERM on Unix, Ctrl+Break on Windows
-/// where the console is shared) when the supervisor is dropped.
+/// How long children get to end cleanly when the supervisor is dropped.
 pub const SHORT_GRACE: Duration = Duration::from_secs(2);
 
 /// How many output lines are kept per child; older lines are dropped.
@@ -70,8 +69,8 @@ struct Supervised {
 /// Owns every child it started. It stops them when asked, at quit with
 /// [`Supervisor::stop_all`], and when it is dropped, so a child never outlives
 /// it while the app runs. A stop is graceful where the platform allows, then a
-/// kill after the grace period: SIGTERM on Unix; Ctrl+Break on Windows when the
-/// app's console is shared, otherwise a kill at once.
+/// kill after the grace period. The supervisor sends SIGTERM on Unix and
+/// Ctrl+Break on Windows.
 ///
 /// An app that crashes or is killed does not drop its supervisor. Its children
 /// still end with it (issue #358): on Linux by the parent-death signal (SIGTERM),

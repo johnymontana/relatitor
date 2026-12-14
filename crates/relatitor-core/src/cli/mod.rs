@@ -19,7 +19,7 @@
 //!   timeout and reads only machine output (`--json`, `--mode envelope`).
 //! - [`Supervisor`] owns long-running children such as `relate serve`. It stops
 //!   them when asked and when it is dropped: gracefully where the platform allows
-//!   (SIGTERM on Unix, Ctrl+Break on Windows with a shared console), then by force.
+//!   (SIGTERM on Unix, Ctrl+Break on Windows), then by force.
 //! - Every child, the runner's and the supervisor's, ends when the app dies, even
 //!   by a crash: the parent-death signal on Linux, a watchdog process on macOS, a
 //!   Job Object on Windows (issue #358). [`clean_stop_available`] says whether a

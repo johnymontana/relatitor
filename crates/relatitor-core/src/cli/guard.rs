@@ -25,9 +25,8 @@
 //!   it joining the job, in which a process the child starts would not join.
 //!
 //! A clean stop sends SIGTERM with `kill(2)` on Unix. On Windows the child is
-//! started in its own console process group and sent Ctrl+Break, which needs it to
-//! share the app's console: when the app has no console, the child gets a hidden
-//! one of its own and the stop is `TerminateProcess` at once.
+//! started in its own process group and sent Ctrl+Break. A detached app joins
+//! the child's hidden console just long enough to send the event (#376).
 
 use std::process::{Child, Command};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -68,8 +67,7 @@ pub(crate) fn after_spawn(child: &Child) {
 }
 
 /// Asks `child`, which is not reaped yet, to end cleanly: SIGTERM on Unix,
-/// Ctrl+Break on Windows where the console is shared. Returns whether it was asked;
-/// `false` means only a forced stop is left.
+/// Ctrl+Break on Windows. Returns `false` if only a forced stop is left.
 pub(crate) fn request_stop(child: &Child) -> bool {
     #[cfg(unix)]
     {
@@ -92,20 +90,7 @@ pub(crate) fn request_stop(child: &Child) -> bool {
     }
 }
 
-/// Whether a clean stop can be asked of a child on this platform and in this
-/// process: always on Unix; on Windows only when the app has a console its
-/// children share.
+/// Whether this platform supports asking a child to stop cleanly.
 pub fn clean_stop_available() -> bool {
-    #[cfg(unix)]
-    {
-        true
-    }
-    #[cfg(windows)]
-    {
-        win::shares_console()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
+    cfg!(any(unix, windows))
 }
