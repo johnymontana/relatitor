@@ -1,0 +1,462 @@
+//! Vectors lens (#92). The profile and projection belong to the database.
+//! The current filter and colour choice only refresh the small id/group read.
+mod canvas;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::shell::{
+    Shell,
+    registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
+};
+use gpui::{Context, Task, actions, prelude::*};
+use relatitor_core::{
+    catalog::CatalogState,
+    explore::{
+        ProfileKey,
+        filter::Filter,
+        projection::{self, Progress, Property},
+        scatter::{self, Plot},
+    },
+    inspect::similar::{self, SimilarHit, SimilarRequest, VectorIndexChoice},
+    query::RunKind,
+    session::{CancelToken, Pending, RunOptions, SessionError},
+    settings::Lens,
+    shell::{DatabaseId, DatabaseTab, Selected, SelectedElements},
+};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+pub(in crate::shell) use view::inspector;
+pub(super) use view::render;
+
+actions!(
+    vectors,
+    [FitScatter, Lasso, ShowGraph, ShowTable, SelectNeighbours]
+);
+
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    for action in [
+        ActionEntry::new::<FitScatter>(
+            "vectors.fit",
+            "Fit the vector plot",
+            ActionScope::Database,
+            MapsTo::AppOnly,
+        ),
+        ActionEntry::new::<Lasso>(
+            "vectors.lasso",
+            "Lasso points on the vector plot",
+            ActionScope::Database,
+            MapsTo::AppOnly,
+        ),
+        ActionEntry::new::<SelectNeighbours>(
+            "vectors.select_neighbours",
+            "Select vector neighbours",
+            ActionScope::Database,
+            MapsTo::AppOnly,
+        ),
+        ActionEntry::new::<ShowGraph>(
+            "vectors.graph",
+            "Show vector selection as a graph",
+            ActionScope::Database,
+            MapsTo::Relate("id(n) IN $ids"),
+        ),
+        ActionEntry::new::<ShowTable>(
+            "vectors.table",
+            "Show vector selection as a table",
+            ActionScope::Database,
+            MapsTo::Relate("id(n) IN $ids"),
+        ),
+    ] {
+        r.register(action)?;
+    }
+    Ok(())
+}
+
+pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(cx.listener(|s, _: &FitScatter, _, cx| s.vector_action(Command::Fit, cx)))
+        .on_action(cx.listener(|s, _: &Lasso, _, cx| s.vector_action(Command::Lasso, cx)))
+        .on_action(cx.listener(|s, _: &ShowGraph, _, cx| s.vector_action(Command::Graph, cx)))
+        .on_action(cx.listener(|s, _: &ShowTable, _, cx| s.vector_action(Command::Table, cx)))
+        .on_action(
+            cx.listener(|s, _: &SelectNeighbours, _, cx| s.vector_action(Command::Neighbours, cx)),
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    Property,
+    Colour,
+}
+
+#[derive(Clone, Copy)]
+enum Command {
+    Fit,
+    Lasso,
+    Select,
+    Graph,
+    Table,
+    Neighbours,
+    NeighboursGraph,
+}
+
+#[derive(Clone, PartialEq)]
+struct Request {
+    key: ProfileKey,
+    property: Property,
+    colour: Option<String>,
+    filter: Filter,
+}
+
+/// A new property, filter, or selection retires its previous read, including
+/// work queued behind another request on the same session.
+struct Job {
+    token: CancelToken,
+    _task: Task<()>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
+}
+
+impl Job {
+    fn start<T: Send + 'static>(
+        mut pending: Pending<T>,
+        cx: &mut Context<Shell>,
+        done: impl FnOnce(&mut Shell, Result<T, SessionError>, &mut Context<Shell>) + 'static,
+    ) -> Self {
+        let token = pending.cancel_token();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                if let Some(result) = pending.try_take() {
+                    this.update(cx, |shell, cx| {
+                        done(shell, result, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { token, _task: task }
+    }
+}
+
+#[derive(Default)]
+struct Neighbours {
+    job: Option<Job>,
+    request: Option<SimilarRequest>,
+    error: Option<String>,
+    hits: Vec<SimilarHit>,
+}
+
+#[derive(Default)]
+pub(super) struct Vectors {
+    picker: Option<Picker>,
+    property: Option<Property>,
+    colour: Option<String>,
+    request: Option<Request>,
+    progress: Option<Arc<Mutex<Progress>>>,
+    work: Option<Job>,
+    plot: Option<Arc<Plot>>,
+    error: Option<String>,
+    surface: canvas::Surface,
+    selection: Vec<i64>,
+    mirrored: SelectedElements,
+    neighbours: Neighbours,
+}
+
+impl Vectors {
+    pub(super) fn settled(&self) -> bool {
+        self.request.is_some() && self.work.is_none() && self.neighbours.job.is_none()
+    }
+
+    pub(super) fn choice(&self) -> Option<relatitor_core::explore::frame::LensChoice> {
+        Some(relatitor_core::explore::frame::LensChoice::Vectors {
+            projection: self.plot.as_ref()?.projection.clone(),
+            colour: self.colour.clone(),
+        })
+    }
+
+    fn index(&self, shell: &Shell, id: DatabaseId) -> Option<VectorIndexChoice> {
+        let property = self.property.as_ref()?;
+        let CatalogState::Loaded(catalog) = shell.workspace().get(id)?.catalog() else {
+            return None;
+        };
+        similar::vector_indexes_for(catalog, std::slice::from_ref(&property.label))
+            .into_iter()
+            .find(|choice| choice.property == property.name)
+    }
+}
+
+fn request(shell: &Shell, id: DatabaseId) -> Option<Request> {
+    let tab = shell.explore.get(id)?;
+    let key = tab.key?;
+    let db = shell.workspace().get(id)?;
+    let frame = &db.explore().frame;
+    if frame.lens != Lens::Vectors {
+        return None;
+    }
+    let profile = db.explore().profile(&key)?;
+    let properties = scatter::properties(profile);
+    let label = frame.filter().map(|f| f.label.as_str());
+    let property = tab
+        .vectors
+        .property
+        .as_ref()
+        .filter(|p| properties.contains(p) && Some(p.label.as_str()) == label)
+        .or_else(|| properties.iter().find(|p| Some(p.label.as_str()) == label))
+        .or_else(|| properties.first())?
+        .clone();
+    let colour = if tab.vectors.property.as_ref() == Some(&property) {
+        tab.vectors.colour.clone()
+    } else {
+        scatter::colours(profile, &property.label)
+            .into_iter()
+            .find(|name| !matches!(name.as_str(), "id" | "name" | "title"))
+    };
+    let filter = frame
+        .filter()
+        .filter(|f| f.label == property.label)
+        .cloned()
+        .unwrap_or_else(|| Filter::label(&property.label));
+    Some(Request {
+        key,
+        property,
+        colour,
+        filter,
+    })
+}
+
+pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let Some(request) = request(shell, id) else {
+        return;
+    };
+    if shell
+        .explore_frame(id)
+        .and_then(|f| f.filter())
+        .is_none_or(|f| f.label != request.property.label)
+    {
+        shell.set_explore_label(id, &request.property.label, cx);
+    }
+    let Some(view) = shell.vector_view(id) else {
+        return;
+    };
+    if view.request.as_ref() == Some(&request) {
+        // Another lens or tab can change the shared selection while this
+        // plot is hidden. Mirror its visible nodes without starting a search.
+        if let Some(plot) = &view.plot
+            && let Some(db) = shell.workspace().get(id)
+            && db.selected_elements() != &view.mirrored
+        {
+            let selected = db.selected_elements().clone();
+            let visible: std::collections::HashSet<_> =
+                plot.dots.iter().map(|d| d.point.id).collect();
+            let ids = selected
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    Selected::Node(id) => id.parse::<i64>().ok().filter(|id| visible.contains(id)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(view) = shell.vector_view_mut(id) {
+                view.selection = ids;
+                view.mirrored = selected;
+                view.neighbours = Neighbours::default();
+                cx.notify();
+            }
+        }
+        return;
+    }
+    let Some(view) = shell.vector_view_mut(id) else {
+        return;
+    };
+    // A colour change keeps the projection, camera and selection.
+    if !view.request.as_ref().is_some_and(|old| {
+        old.property == request.property && old.filter == request.filter && old.key == request.key
+    }) {
+        *view = Vectors::default();
+    }
+    view.error = None;
+    view.property = Some(request.property.clone());
+    view.colour = request.colour.clone();
+    view.request = Some(request.clone());
+    load(shell, id, request, cx);
+}
+
+fn load(shell: &mut Shell, id: DatabaseId, request: Request, cx: &mut Context<Shell>) {
+    let Some(db) = shell.workspace().get(id) else {
+        return;
+    };
+    let Some(session) = db.session() else {
+        return;
+    };
+    let options = RunOptions::for_profile(&shell.default_guardrails());
+    let mut status = None;
+    let job = if let Some(projection) = db.explore().projection(&request.key, &request.property) {
+        let pending = scatter::read(
+            session,
+            projection.clone(),
+            request.filter.clone(),
+            request.colour.clone(),
+            options,
+        );
+        Job::start(pending, cx, move |s, outcome, _| {
+            let Some(view) = s
+                .vector_view_mut(id)
+                .filter(|v| v.request.as_ref() == Some(&request))
+            else {
+                return;
+            };
+            view.work = None;
+            match outcome {
+                Ok(plot) => view.plot = Some(Arc::new(plot)),
+                Err(error) => view.error = Some(error.to_string()),
+            }
+        })
+    } else {
+        let progress = Arc::new(Mutex::new(Progress::Reading { examined: 0 }));
+        status = Some(progress.clone());
+        let pending = projection::project(session, request.property.clone(), options, move |p| {
+            if let Ok(mut current) = progress.lock() {
+                *current = p;
+            }
+        });
+        Job::start(pending, cx, move |s, outcome, cx| {
+            let Some(view) = s
+                .vector_view_mut(id)
+                .filter(|v| v.request.as_ref() == Some(&request))
+            else {
+                return;
+            };
+            view.work = None;
+            view.progress = None;
+            match outcome {
+                Ok(projection) => {
+                    if let Some(db) = s.route.workspace_mut().get_mut(id)
+                        && db
+                            .explore_mut()
+                            .keep_projection(request.key, Arc::new(projection))
+                    {
+                        load(s, id, request, cx);
+                    }
+                }
+                Err(error) => view.error = Some(error.to_string()),
+            }
+        })
+    };
+    if let Some(view) = shell.vector_view_mut(id) {
+        view.work = Some(job);
+        view.progress = status;
+    }
+    cx.notify();
+}
+
+impl Shell {
+    fn vector_view(&self, id: DatabaseId) -> Option<&Vectors> {
+        self.explore.get(id).map(|tab| &tab.vectors)
+    }
+    fn vector_view_mut(&mut self, id: DatabaseId) -> Option<&mut Vectors> {
+        self.explore.get_mut(id).map(|tab| &mut tab.vectors)
+    }
+
+    fn select_vectors(
+        &mut self,
+        id: DatabaseId,
+        ids: Vec<i64>,
+        find: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.vector_view(id).and_then(|v| v.index(self, id));
+        let Some(db) = self.route.workspace_mut().get_mut(id) else {
+            return;
+        };
+        db.select_many(SelectedElements::from_items(
+            ids.iter().map(|id| Selected::Node(id.to_string())),
+        ));
+        let mirrored = db.selected_elements().clone();
+        let mut result = Neighbours::default();
+        if find
+            && let [node] = ids.as_slice()
+            && let Some(choice) = index
+            && let Some(session) = db.session()
+        {
+            let request = similar::similar_request(*node, &choice, similar::DEFAULT_NEIGHBOURS);
+            let pending = similar::find_similar(session, &request, RunOptions::background());
+            result.request = Some(request);
+            result.job = Some(Job::start(pending, cx, move |s, outcome, _| {
+                let Some(v) = s.vector_view_mut(id) else {
+                    return;
+                };
+                v.neighbours.job = None;
+                match outcome {
+                    Ok(hits) => v.neighbours.hits = hits,
+                    Err(error) => v.neighbours.error = Some(error.to_string()),
+                }
+            }));
+        }
+        if let Some(v) = self.vector_view_mut(id) {
+            v.mirrored = mirrored;
+            v.selection = ids;
+            v.neighbours = result;
+        }
+        cx.notify();
+    }
+
+    fn vector_action(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .workspace()
+            .active()
+            .filter(|db| {
+                db.tab() == DatabaseTab::Explore && db.explore().frame.lens == Lens::Vectors
+            })
+            .map(|db| db.id())
+        else {
+            return;
+        };
+        let Some(v) = self.vector_view_mut(id) else {
+            return;
+        };
+        match cmd {
+            Command::Fit => v.surface.fit(),
+            Command::Lasso => v.surface.lasso = true,
+            Command::Select => v.surface.lasso = false,
+            Command::Neighbours => {
+                let hits = v
+                    .neighbours
+                    .hits
+                    .iter()
+                    .map(|h| h.node.id)
+                    .collect::<Vec<_>>();
+                if !hits.is_empty() {
+                    self.select_vectors(id, hits, false, cx);
+                }
+            }
+            Command::Graph | Command::Table | Command::NeighboursGraph => {
+                let mut ids = v.selection.clone();
+                if matches!(cmd, Command::NeighboursGraph) {
+                    ids.extend(v.neighbours.hits.iter().map(|h| h.node.id));
+                }
+                if ids.is_empty() || self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
+                    return;
+                }
+                let statement = if matches!(cmd, Command::Graph | Command::NeighboursGraph) {
+                    scatter::SHOW_NODES
+                } else {
+                    scatter::SHOW_TABLE
+                };
+                self.open_in_query(id, statement.into(), scatter::selected_nodes(&ids), cx);
+                self.run_query(id, RunKind::Run, cx);
+            }
+        }
+        cx.notify();
+    }
+}

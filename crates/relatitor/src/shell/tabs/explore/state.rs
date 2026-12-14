@@ -100,6 +100,7 @@ pub struct ExploreTab {
     /// Point choices shared by Map, Time and the date picker, once per profile.
     points: OnceCell<Vec<(String, String)>>,
     pub(super) map: map::MapLens,
+    pub(super) vectors: super::vectors::Vectors,
     pub(super) popover: Option<ExplorePopover>,
     /// The Graph lens: its sample and the read that fills it (issue #337).
     pub(super) graph: super::graph::GraphLens,
@@ -142,6 +143,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             restored: false,
             points: OnceCell::new(),
             map: map::MapLens::new(id, cx),
+            vectors: Default::default(),
             popover: None,
             graph: super::graph::GraphLens::new(id, cx),
             table: super::table::TableLens::new(id, cx),

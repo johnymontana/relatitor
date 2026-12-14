@@ -10,6 +10,7 @@
 
 pub(super) mod ask;
 mod explore;
+pub(super) use explore::vectors;
 pub(super) mod ontology;
 pub(super) use explore::system_first_weekday;
 mod operate;
