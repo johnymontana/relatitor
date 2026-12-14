@@ -90,6 +90,7 @@ pub struct OverviewTab {
     /// Whether the findings scan has run to the end.
     pub(super) checked: bool,
     pub(super) skipped: Vec<String>,
+    pub(super) show_skipped: bool,
     /// The session's snapshot time ([`Session::snapshot_time`]) when the load
     /// started. A safe-mode reopen loads the store again, and a switch between
     /// a snapshot and live opens a new session: either gives a new time, so
@@ -185,6 +186,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
             findings_page: 0,
             checked: false,
             skipped: Vec::new(),
+            show_skipped: false,
             loaded_for,
             labels: VirtualListState::fixed(0, px(ROW_HEIGHT)),
             types: VirtualListState::fixed(0, px(ROW_HEIGHT)),

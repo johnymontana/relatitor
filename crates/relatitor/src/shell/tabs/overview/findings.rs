@@ -119,6 +119,33 @@ fn caption(group: FindingGroup) -> &'static str {
     }
 }
 
+/// Group the scan's reason suffixes without including potentially very
+/// long index or label names. The disclosure keeps each original message.
+pub(super) fn skipped_summary(skipped: &[String]) -> String {
+    let mut reasons = std::collections::BTreeMap::new();
+    for item in skipped {
+        let reason = if item.ends_with(" (time limit)") {
+            "time limit"
+        } else if item.ends_with(" (read failed)") {
+            "read failed"
+        } else if item.ends_with(" (dimension unavailable)") {
+            "dimension unavailable"
+        } else {
+            "other"
+        };
+        *reasons.entry(reason).or_insert(0_usize) += 1;
+    }
+    let mut summary = format!("{} checks skipped", skipped.len());
+    for (reason, count) in reasons {
+        summary.push_str(" · ");
+        summary.push_str(reason);
+        if count != skipped.len() {
+            summary.push_str(&format!(" ({count})"));
+        }
+    }
+    summary
+}
+
 /// The four groups keep a fixed order. The original index remains part
 /// of the button id when another finding is hidden.
 pub(super) fn panel(
@@ -184,13 +211,59 @@ pub(super) fn panel(
             }))
             .into_any_element();
     }
-    if !tab.skipped.is_empty() {
+    if let [item] = tab.skipped.as_slice() {
         panel = panel.child(
             note()
                 .text_color(theme.warn)
                 .debug_selector(|| "overview-skipped".into())
-                .child(format!("Skipped · {}", tab.skipped.join(" · "))),
+                .child(format!("Skipped · {item}")),
         );
+    } else if !tab.skipped.is_empty() {
+        let (label, icon) = if tab.show_skipped {
+            ("Hide skipped", Icon::ChevronDown)
+        } else {
+            ("Show skipped", Icon::ChevronRight)
+        };
+        let toggle = Button::new("overview-skipped-toggle", label)
+            .icon(icon)
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if let Some(tab) = shell.overview.get_mut(id) {
+                    tab.show_skipped = !tab.show_skipped;
+                    cx.notify();
+                }
+            }));
+        panel = panel.child(
+            div()
+                .debug_selector(|| "overview-skipped".into())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.warn)
+                        .child(skipped_summary(&tab.skipped)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "overview-skipped-toggle".into())
+                        .flex_none()
+                        .child(toggle),
+                ),
+        );
+        if tab.show_skipped {
+            panel = panel.child(
+                note()
+                    .debug_selector(|| "overview-skipped-list".into())
+                    .id("overview-skipped-list")
+                    .max_h(px(144.))
+                    .overflow_y_scroll()
+                    .child(tab.skipped.join("\n")),
+            );
+        }
     }
     if findings.is_empty() {
         let words = if !tab.skipped.is_empty() {

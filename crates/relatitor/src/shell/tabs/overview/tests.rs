@@ -21,7 +21,7 @@ use relatitor_core::shell::{
 };
 
 use super::catalog_list::{kind_heading, target};
-use super::findings::{describe, how_many};
+use super::findings::{describe, how_many, skipped_summary};
 use super::headline::{UNKNOWN_TOOLTIP, count_text, form_text, load_notice};
 use crate::query_runner::{POLL_INTERVAL, QueryRunner, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
@@ -1189,6 +1189,18 @@ fn the_schema_failure_reads_as_words() {
     assert!(failed.ends_with("Reload to read it again."), "{failed}");
 }
 
+#[test]
+fn skipped_checks_summarise_reasons_without_repeating_index_names() {
+    let mut skipped = vec![format!("Index {} (time limit)", "x".repeat(500)); 70];
+    assert_eq!(skipped_summary(&skipped), "70 checks skipped · time limit");
+    skipped.push("Index A (read failed)".into());
+    skipped.push("Vector B (dimension unavailable)".into());
+    assert_eq!(
+        skipped_summary(&skipped),
+        "72 checks skipped · dimension unavailable (1) · read failed (1) · time limit (70)"
+    );
+}
+
 #[gpui::test]
 fn many_findings_page_without_burying_indexes_and_keep_their_evidence(cx: &mut TestAppContext) {
     let Some((_dir, path)) = copy_of("basic.rl") else {
@@ -1202,6 +1214,9 @@ fn many_findings_page_without_burying_indexes_and_keep_their_evidence(cx: &mut T
         s.toggle_panel(crate::shell::Side::Right, cx);
         let tab = s.overview.get_mut(id).unwrap();
         tab.checked = true;
+        tab.skipped = (0..70)
+            .map(|ix| format!("Index message_property_{ix} on Message (time limit)"))
+            .collect();
         tab.findings = (0..43)
             .map(|ix| {
                 let mut item = finding(
@@ -1225,6 +1240,13 @@ fn many_findings_page_without_burying_indexes_and_keep_their_evidence(cx: &mut T
     );
     assert!(drawn("overview-finding-0", cx));
     assert!(!drawn("overview-finding-4", cx));
+    assert!(drawn("overview-skipped", cx));
+    assert!(!drawn("overview-skipped-list", cx));
+    click("overview-skipped-toggle", cx);
+    let list = cx.debug_bounds("overview-skipped-list").unwrap();
+    assert!(list.size.height > px(0.) && list.size.height <= px(144.));
+    click("overview-skipped-toggle", cx);
+    assert!(!drawn("overview-skipped-list", cx));
     for _ in 0..10 {
         click("overview-findings-next", cx);
     }
@@ -1259,15 +1281,12 @@ fn findings_can_be_dismissed_and_restored_and_skips_are_visible(cx: &mut TestApp
         click("overview-restore", cx);
         assert!(drawn("overview-dismiss-0", cx));
         shell.update(cx, |s, cx| {
-            s.overview
-                .get_mut(id)
-                .unwrap()
-                .skipped
-                .push("Other label (time limit)".into());
+            s.overview.get_mut(id).unwrap().skipped = vec!["Other label (time limit)".into()];
             cx.notify();
         });
         redraw(&shell, cx);
         assert!(drawn("overview-skipped", cx));
+        assert!(!drawn("overview-skipped-toggle", cx));
         click("overview-open-evidence-0", cx);
         let shown = query_tab(&shell, id, cx);
         assert_eq!(shown.tab, DatabaseTab::Query);
