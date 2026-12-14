@@ -20,6 +20,7 @@ fn property(property: &str, kind: PropertyKind) -> PropertyType {
         sampled: 10,
         present: 10,
         share: 1.0,
+        category_coverage: 0.,
         date_range: None,
     }
 }

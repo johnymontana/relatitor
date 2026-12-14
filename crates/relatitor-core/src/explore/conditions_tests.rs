@@ -73,6 +73,7 @@ fn profile() -> TypeProfile {
             sampled: 20,
             present: 20,
             share: 1.0,
+            category_coverage: 0.,
             date_range: None,
         }],
         document: None,

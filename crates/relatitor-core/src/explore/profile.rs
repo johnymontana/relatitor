@@ -53,7 +53,7 @@
 //!
 //! The rules are tried in that order: links, dates, long text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::Runner;
 use super::document::{self, DocumentShape};
@@ -130,6 +130,9 @@ pub struct PropertyType {
     pub present: u64,
     /// `present / sampled`, 0 to 1; 0 when nothing was sampled.
     pub share: f64,
+    /// Share of the text sample covered by recurring, compact categories
+    /// in the available colour slots. Zero for non-categorical properties.
+    pub category_coverage: f64,
     /// For a date or a date-time, the earliest and latest value in the
     /// sample.
     pub date_range: Option<(Value, Value)>,
@@ -618,9 +621,40 @@ impl Read {
             } else {
                 self.present as f64 / self.sampled as f64
             },
+            category_coverage: if matches!(probe, Probe::Text) {
+                category_coverage(&self.texts)
+            } else {
+                0.
+            },
             date_range,
         }
     }
+}
+
+/// Use the profiler's existing bounded sample without retaining any text.
+/// A constant property, unique identifiers and prose make poor legends.
+pub(super) fn category_coverage(texts: &[String]) -> f64 {
+    let mut groups = HashMap::new();
+    for value in texts {
+        if !value.trim().is_empty() && value.chars().take(33).count() <= 32 {
+            *groups.entry(value).or_insert(0usize) += 1;
+        }
+    }
+    let mut counts: Vec<_> = groups.into_values().filter(|count| *count > 1).collect();
+    if counts.len() < 2 {
+        return 0.;
+    }
+    counts.sort_unstable_by(|a, b| b.cmp(a));
+    // A nearly constant value can cover the whole sample while hiding
+    // almost all variation. Keep it in the picker but prefer another field.
+    if counts[0] * 10 > texts.len() * 9 {
+        return 0.;
+    }
+    let covered: usize = counts
+        .iter()
+        .take(crate::graph::style::MAX_COLOUR_GROUPS)
+        .sum();
+    covered as f64 / texts.len() as f64
 }
 
 pub(crate) fn column(

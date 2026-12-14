@@ -311,6 +311,7 @@ fn lookups_find_points_dates_vectors_and_one_property() {
         sampled: 10,
         present: 5,
         share: 0.5,
+        category_coverage: 0.,
         date_range: None,
     };
     let place = Owner::Label("Place".into());
@@ -353,4 +354,55 @@ fn lookups_find_points_dates_vectors_and_one_property() {
     );
     assert!(profile.of(&place, "opened").is_none());
     assert!(profile.of(&road, "missing").is_none());
+}
+
+#[test]
+fn vector_colour_prefers_compact_categories_and_falls_back_to_label() {
+    use super::scatter::{colours, default_colour};
+    let entry = |property: &str, values: &[String]| PropertyType {
+        owner: Owner::Label("Article".into()),
+        property: property.into(),
+        kind: PropertyKind::Plain,
+        sampled: values.len() as u64,
+        present: values.len() as u64,
+        share: 1.,
+        date_range: None,
+        category_coverage: category_coverage(values),
+    };
+    let abstract_text: Vec<_> = (0..200)
+        .map(|i| format!("A long article about a different topic {i}"))
+        .collect();
+    let unique: Vec<_> = (0..200).map(|i| i.to_string()).collect();
+    let mut profile = TypeProfile {
+        properties: vec![
+            entry("abstract", &abstract_text),
+            entry("id", &unique),
+            entry("source", &vec![String::from("NYT"); 200]),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(default_colour(&profile, "Article"), None);
+    let section: Vec<_> = (0..200).map(|i| format!("Section {}", i % 8)).collect();
+    profile.properties.push(entry("section", &section));
+    assert_eq!(
+        default_colour(&profile, "Article").as_deref(),
+        Some("section")
+    );
+    assert_eq!(default_colour(&profile, "Other"), None);
+    assert_eq!(
+        colours(&profile, "Article"),
+        ["abstract", "id", "source", "section"]
+    );
+}
+
+#[test]
+fn a_nearly_constant_colour_does_not_outrank_balanced_sections() {
+    let mut source = vec![String::from("NYT"); 200];
+    source[0] = "Other".into();
+    source[1] = "Other".into();
+    let section: Vec<_> = (0..200).map(|i| format!("Section {}", i % 8)).collect();
+    assert_eq!(category_coverage(&source), 0.);
+    assert!(category_coverage(&section) > category_coverage(&source));
+    source[..20].fill("Other".into());
+    assert_eq!(category_coverage(&source), 1.);
 }
