@@ -2,6 +2,7 @@
 # Builds the macOS app bundle and its zip (issue #38). See docs/release.md.
 #
 #   scripts/package-macos.sh
+#   scripts/package-macos.sh --check-notarisation   (release workflow, flags only)
 #
 # Writes dist/Relatitor.app and dist/Relatitor-<version>-macos-<arch>.zip. Needs
 # macOS, the Rust toolchain from rust-toolchain.toml, and Node and npm (for the
@@ -23,6 +24,19 @@
 
 set -euo pipefail
 
+# On a signed version tag, check before the workflow imports the certificate
+# or builds anything. This step receives only presence flags, never secrets.
+if [[ $# -eq 1 && "$1" == --check-notarisation ]]; then
+    for name in MACOS_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+        flag="HAS_$name"
+        if [[ "${!flag:-}" != true ]]; then
+            echo "package-macos.sh: signed release tags require notarisation. Missing repository secret $name." >&2
+            exit 1
+        fi
+    done
+    exit 0
+fi
+
 # The bundle identifier, chosen by the owner on 2026-12-12 (issue #156, #272). It
 # must not change after the first signed release: macOS keys saved window state,
 # preferences, Gatekeeper records and keychain access to it.
@@ -33,7 +47,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     exit 2
 fi
 if [[ $# -ne 0 ]]; then
-    echo "usage: scripts/package-macos.sh   (it takes no arguments; see docs/release.md)" >&2
+    echo "usage: scripts/package-macos.sh [--check-notarisation]   (see docs/release.md)" >&2
     exit 2
 fi
 
