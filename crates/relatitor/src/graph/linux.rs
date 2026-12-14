@@ -1,6 +1,8 @@
 //! Linux graph host support (ADR-0012). GPUI and GTK use the same X server,
 //! including on Wayland desktops, where DISPLAY points to XWayland.
 
+pub(super) mod keyboard;
+
 use std::time::Duration;
 
 use raw_window_handle::{

@@ -25,7 +25,7 @@
 //! Hosts: macOS attaches a WKWebView through a GPUI NativeView. Windows
 //! (WebView2) and Linux (WebKitGTK on X11 or XWayland) use a child window,
 //! placed by the slot's canvas and hidden by GraphSurface::not_drawn.
-//! Only the macOS host has the native keyboard guard and key probes (#329).
+//! Linux routes native keys in linux/keyboard.rs. The key probes are macOS only.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -328,7 +328,7 @@ impl GraphSurface {
     }
 
     /// The Windows and Linux hosts: a child window with the same bridge, drops and
-    /// page as macOS. No keyboard guard yet (#329).
+    /// page as macOS. Windows keyboard scoping remains open (#329).
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn create_host(
         &mut self,
@@ -339,7 +339,15 @@ impl GraphSurface {
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
         let (drops_tx, drops) = futures::channel::mpsc::unbounded();
-        match child_host::ChildHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window) {
+        match child_host::ChildHost::new(
+            script,
+            page::rgba8(theme.deep),
+            tx,
+            drops_tx,
+            window,
+            #[cfg(target_os = "linux")]
+            cx,
+        ) {
             Ok(host) => {
                 self.host = Some(std::rc::Rc::new(host));
                 self.start_pumps(rx, drops, cx);
@@ -438,6 +446,13 @@ impl GraphSurface {
 
     /// Runs a command's script in the page.
     fn deliver(&mut self, cmd: &Command) {
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &self.host
+            && let ToPage::SetPopup { popup: Some(popup) } = &cmd.body
+            && popup.kind != relatitor_core::graph::bridge::PopupKind::Tooltip
+        {
+            host.keyboard.take();
+        }
         if let ToPage::SetGraph { .. } = &cmd.body {
             self.graph_request = cmd.req_id.expect("the link numbers every command");
         }
@@ -630,7 +645,12 @@ impl GraphSurface {
             use gpui::Focusable as _;
             self.host.as_ref().map(|host| host.view().focus_handle(cx))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = cx;
+            self.host.as_ref().map(|host| host.keyboard.focus.clone())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = cx;
             None
@@ -785,8 +805,12 @@ impl Render for GraphSurface {
             .into_any_element();
         };
         let slot = self.slot.clone();
-        div()
-            .id("graph-surface")
+        #[cfg(target_os = "linux")]
+        let input = std::rc::Rc::downgrade(&host);
+        let surface = div().id("graph-surface");
+        #[cfg(target_os = "linux")]
+        let surface = surface.track_focus(&host.keyboard.focus);
+        surface
             .key_context(keys::PAGE_CONTEXT)
             .size_full()
             .relative()
@@ -797,7 +821,18 @@ impl Render for GraphSurface {
                         slot.set(Some(bounds));
                         host.painted(bounds, window.scale_factor());
                     },
-                    |_, _, _, _| {},
+                    |_, _, _window, _| {
+                        #[cfg(target_os = "linux")]
+                        // GPUI receives clicks outside the X child. Hand the
+                        // keyboard back before the clicked control takes focus.
+                        _window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, _| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && let Some(host) = input.upgrade()
+                            {
+                                host.keyboard.release()
+                            }
+                        });
+                    },
                 )
                 .absolute()
                 .top_0()
