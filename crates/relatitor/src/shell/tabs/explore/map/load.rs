@@ -7,17 +7,81 @@ use gpui::Context;
 use relatitor_core::explore::filter::{Filter, PlaceWeight};
 use relatitor_core::explore::frame::filter_error_words;
 use relatitor_core::explore::map::{MAP_POINT_LIMIT, MapStatements, fit_box, load_points};
+use relatitor_core::session::RunOptions;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
 use super::{MapLens, PlacesRead, Presentation, draw, target};
 use crate::query_runner::RunState;
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 
 /// The snapshot and statements that own a load. A compile error replaces
 /// the previous request just as a different set of statements does.
 pub(super) type Request = (MapStatements, SystemTime);
+
+/// Starting waits for a free runner. Only Running owns a completion.
+/// A compilation error settles immediately without owning a runner.
+pub(super) enum PlacesLoad {
+    Starting {
+        previous: Option<Rc<PlacesRead>>,
+    },
+    Running {
+        request: Rc<Request>,
+        previous: Option<Rc<PlacesRead>>,
+    },
+    Settled {
+        request: Rc<Request>,
+        outcome: Result<Rc<PlacesRead>, String>,
+    },
+    Invalid(String),
+}
+
+impl PlacesLoad {
+    pub(super) fn ready(&self) -> Option<&Rc<PlacesRead>> {
+        match self {
+            Self::Settled {
+                outcome: Ok(read), ..
+            } => Some(read),
+            _ => None,
+        }
+    }
+
+    pub(super) fn retained(&self) -> Option<&Rc<PlacesRead>> {
+        match self {
+            Self::Starting { previous } | Self::Running { previous, .. } => previous.as_ref(),
+            _ => self.ready(),
+        }
+    }
+
+    fn previous_for(&self, request: &Request) -> Option<Rc<PlacesRead>> {
+        self.retained()
+            .filter(|read| read.source.as_ref() == &request.0.places)
+            .cloned()
+    }
+
+    pub(super) fn presentation(&self) -> Presentation {
+        match self {
+            Self::Starting { previous } | Self::Running { previous, .. } => Presentation::Loading {
+                previous: previous.clone(),
+            },
+            Self::Settled {
+                outcome: Ok(read), ..
+            } => Presentation::Ready(read.clone()),
+            Self::Settled {
+                outcome: Err(why), ..
+            }
+            | Self::Invalid(why) => Presentation::Failed(why.clone()),
+        }
+    }
+
+    fn settled_for(&self, wanted: &Result<Request, String>) -> bool {
+        match (self, wanted) {
+            (Self::Invalid(why), Err(error)) => why == error,
+            (Self::Settled { request, .. }, Ok(key)) => request.as_ref() == key,
+            _ => false,
+        }
+    }
+}
 
 fn request(
     filter: &Filter,
@@ -50,40 +114,37 @@ pub(super) fn start(
         &lens.state.weight,
         session.snapshot_time(),
     );
-    if lens.load.as_ref() == Some(&wanted) {
+    if lens.load.settled_for(&wanted) {
         return;
     }
-    // Cancellation is cooperative. Remove ownership before asking the old
-    // runner to stop, even if the new filter cannot be compiled.
-    lens.load = None;
-    let busy = lens.runner.read(cx).is_busy();
-    if busy {
+    if let PlacesLoad::Running { request, .. } = &lens.load {
+        if wanted.as_ref().ok() == Some(request.as_ref()) {
+            return;
+        }
         lens.runner.update(cx, |r, cx| r.stop(cx));
     }
-    match &wanted {
+    let request = match wanted {
         Err(why) => {
-            lens.publish(Presentation::Failed(why.clone()), cx);
+            lens.publish(PlacesLoad::Invalid(why), cx);
+            return;
         }
-        Ok((statements, _)) => {
-            // Publish the replacement even while the previous read stops.
-            // The next frame starts it once the runner is free.
-            lens.publish(lens.presentation.loading(&statements.places), cx);
-            if busy {
-                return;
-            }
-            let options = profile_run_options(&defaults);
-            if lens
-                .runner
-                .update(cx, |r, cx| {
-                    r.start(cx, || load_points(session, statements.clone(), options))
-                })
-                .is_err()
-            {
-                return;
-            }
-        }
-    }
-    lens.load = Some(wanted);
+        Ok(request) => request,
+    };
+    let previous = lens.load.previous_for(&request);
+    let options = RunOptions::for_profile(&defaults);
+    let started = lens.runner.update(cx, |r, cx| {
+        r.start(cx, || load_points(session, request.0.clone(), options))
+    });
+    // Cancellation is cooperative. While an obsolete read finishes, keep
+    // compatible dots but discard ownership of that read's completion.
+    let next = match started {
+        Ok(()) => PlacesLoad::Running {
+            request: Rc::new(request),
+            previous,
+        },
+        Err(_) => PlacesLoad::Starting { previous },
+    };
+    lens.publish(next, cx);
 }
 
 fn current(shell: &Shell, id: DatabaseId) -> Option<Result<Request, String>> {
@@ -94,9 +155,11 @@ fn current(shell: &Shell, id: DatabaseId) -> Option<Result<Request, String>> {
 }
 
 pub(super) fn settled(shell: &Shell, id: DatabaseId) -> bool {
-    shell.explore.get(id).is_some_and(|tab| {
-        let lens = &tab.map;
-        !lens.is_loading() && lens.load.is_some() && lens.load == current(shell, id)
+    current(shell, id).is_some_and(|wanted| {
+        shell
+            .explore
+            .get(id)
+            .is_some_and(|tab| tab.map.load.settled_for(&wanted))
     })
 }
 
@@ -111,59 +174,71 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .runner
         .update(cx, |r, _| (r.state().clone(), r.take_result()));
     cx.notify();
-    let Some(Ok((sent, _))) = &lens.load else {
+    let PlacesLoad::Running { request, previous } = &lens.load else {
         return;
     };
-    if current != lens.load {
-        lens.load = None;
+    let wanted = current.as_ref().and_then(|key| key.as_ref().ok());
+    if wanted != Some(request.as_ref()) {
+        let previous = wanted.and_then(|key| lens.load.previous_for(key));
+        lens.publish(PlacesLoad::Starting { previous }, cx);
+        draw(shell, id, cx);
         return;
     }
-    let presentation = match (state, result) {
-        (RunState::Finished { took }, Some(points)) => Presentation::Ready(Rc::new(PlacesRead {
-            source: Rc::new(sent.places.clone()),
+    let outcome = match (state, result) {
+        (RunState::Finished { took }, Some(points)) => Ok(Rc::new(PlacesRead {
+            source: Rc::new(request.0.places.clone()),
             points,
             took,
         })),
-        (RunState::Failed(err), _) => Presentation::Failed(failure_words(&err)),
-        (RunState::TimedOut { limit }, _) => {
-            Presentation::Failed(failure_words(&SessionError::TimedOut { limit }))
-        }
+        (RunState::Failed(err), _) => Err(failure_words(&err)),
+        (RunState::TimedOut { limit }, _) => Err(failure_words(&SessionError::TimedOut { limit })),
         _ => {
-            lens.load = None;
+            lens.publish(
+                PlacesLoad::Starting {
+                    previous: previous.clone(),
+                },
+                cx,
+            );
             return;
         }
     };
-    lens.publish(presentation, cx);
+    lens.publish(
+        PlacesLoad::Settled {
+            request: request.clone(),
+            outcome,
+        },
+        cx,
+    );
     draw(shell, id, cx);
 }
 
 impl MapLens {
-    fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
-        if self.presentation == presentation {
+    fn publish(&mut self, next: PlacesLoad, cx: &mut Context<Shell>) {
+        let before = self.load.presentation();
+        self.load = next;
+        let after = self.load.presentation();
+        if before == after {
             return;
         }
-        let same_dots = self.presentation.same_dots(&presentation);
-        self.presentation = presentation;
         cx.notify();
-        // A refresh can change the status without changing the dots.
-        if same_dots {
+        if before.same_dots(&after) {
             return;
         }
 
         // Keep the view while drawing an area. Fit only a new set of places.
         let fit = fit_box(self.places());
-        let mut refit = false;
-        if let Presentation::Ready(read) = &self.presentation
-            && self.fitted.as_ref() != Some(&read.source)
-        {
-            self.fitted = Some(read.source.clone());
-            refit = true;
-        }
+        let camera = match self.load.ready() {
+            Some(read) if self.fitted.as_ref() != Some(&read.source) => {
+                self.fitted = Some(read.source.clone());
+                fit
+            }
+            _ => None,
+        };
         self.generation += 1;
         self.hovered = None;
         self.view.update(cx, |map, cx| {
             map.set_fit_box(fit);
-            if let Some(fit) = fit.filter(|_| refit) {
+            if let Some(fit) = camera {
                 map.fit(fit, cx);
             }
         });

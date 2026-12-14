@@ -46,6 +46,7 @@ pub mod frame;
 pub mod graph;
 pub mod lines;
 pub mod map;
+mod path;
 pub mod profile;
 pub mod state;
 pub mod time;

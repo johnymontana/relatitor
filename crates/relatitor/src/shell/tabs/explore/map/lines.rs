@@ -34,6 +34,7 @@ use relatitor_core::explore::lines::{
     point_labels,
 };
 use relatitor_core::inspect::parse_element_id;
+use relatitor_core::session::RunOptions;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
@@ -42,7 +43,6 @@ use super::{MapLens, MapPopover, schema};
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 use crate::theme::Theme;
 use crate::typography::SMALL;
 use crate::ui::list_row::ListRow;
@@ -230,7 +230,7 @@ pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         runner.update(cx, |r, cx| r.stop(cx));
         return;
     }
-    let options = profile_run_options(&defaults);
+    let options = RunOptions::for_profile(&defaults);
     let job = wanted.0.clone();
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || load_pairs(session, job, LINE_PAIR_LIMIT, options))
@@ -697,7 +697,7 @@ impl Shell {
         let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
-        let options = profile_run_options(&defaults);
+        let options = RunOptions::for_profile(&defaults);
         let runner = lines.paths_runner.clone();
         if runner.read(cx).is_busy() {
             runner.update(cx, |r, cx| r.stop(cx));

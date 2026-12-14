@@ -518,8 +518,8 @@ impl Shell {
         let Some(db) = self.route.workspace_mut().get_mut(id) else {
             return;
         };
-        if let Some(shared) = db.explore_mut().frame.filter.as_mut() {
-            shared.text = Some(filter);
+        if db.explore_mut().frame.add_text(filter).is_err() {
+            return;
         }
         self.activate_database(id, cx);
         self.navigate(cx, |route| route.show_database());

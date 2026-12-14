@@ -13,7 +13,7 @@ use relatitor_core::catalog::{
     Catalog, CatalogSource, CatalogState, Count, LabelEntry, Mark, PropertyEntry,
 };
 use relatitor_core::session::{Params, RunOptions, SessionError};
-use relatitor_core::settings::{Guardrails, ThemeChoice};
+use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, RAIL_WIDTH, ShellLayout,
 };
@@ -22,7 +22,6 @@ use super::state::{BUSY, ROW_HEIGHT};
 use super::table::{mandatory_text, mark_icon, mark_is_warning, profile_failure};
 use super::{count_line, load_failure};
 use crate::query_runner::POLL_INTERVAL;
-use crate::shell::tabs::profile_run_options;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -678,30 +677,6 @@ fn closing_the_database_drops_its_schema_tab(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, _| s.schema.get(id).is_none()));
-}
-
-#[test]
-fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode() {
-    let options = profile_run_options(&Guardrails {
-        timeout_secs: 0,
-        safe_mode: false,
-        row_limit: 10,
-    });
-    assert_eq!(
-        options.timeout,
-        Some(relatitor_core::session::DEFAULT_TIMEOUT)
-    );
-    assert_eq!(options.row_limit, None);
-    assert_eq!(options.safe_mode, None, "the session's own setting");
-    assert_eq!(options.namespace, relatitor_core::session::Namespace::Data);
-
-    // A timeout set in Settings is kept.
-    let options = profile_run_options(&Guardrails {
-        timeout_secs: 60,
-        ..Guardrails::default()
-    });
-    assert_eq!(options.timeout, Some(std::time::Duration::from_secs(60)));
-    assert_eq!(options.row_limit, None);
 }
 
 #[test]

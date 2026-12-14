@@ -18,13 +18,16 @@
 use std::time::SystemTime;
 
 use super::TypeProfile;
-use super::dates::{DatePath, DateRange, DateRead, DateTarget};
-use super::filter::{AreaFilter, CompiledFilter, Filter, FilterError, Output, compile};
+use super::conditions::ConditionError;
+use super::dates::{DatePath, DateRead};
+use super::filter::{
+    AreaFilter, CompiledFilter, Filter, FilterError, Output, PropertyEquals, TextMatch, compile,
+};
 use super::map::{MAP_POINT_LIMIT, MapChoice, MapStatements};
 use super::state::{ProfileKey, ProfileState};
 use super::time::{self, Ask, Basis, TimeGrain, TimeProperty};
 use crate::query::param_row;
-use crate::result::Value;
+use crate::result::{Date, Value};
 use crate::settings::Lens;
 
 /// Every lens, in the order the lens row shows them.
@@ -232,15 +235,22 @@ pub fn lens_builder(lens: Lens) -> (&'static str, &'static str) {
     }
 }
 
+/// An active range owns its path in the shared filter. Only a brush
+/// without bounds needs to keep a separate path for the next selection.
+#[derive(Debug, Clone, PartialEq)]
+enum Brush {
+    Off,
+    Unbounded(DatePath),
+    Filtered,
+}
+
 /// The lens showing and the filter the lenses share, for one open database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExploreFrame {
     pub lens: Lens,
     /// The shared filter; `None` until a label is chosen.
-    pub filter: Option<Filter>,
-    /// The brush keeps its choice when the range is cleared. The shared
-    /// filter itself contains only active constraints.
-    brush: Option<DatePath>,
+    filter: Option<Filter>,
+    brush: Brush,
 }
 
 impl Default for ExploreFrame {
@@ -248,7 +258,7 @@ impl Default for ExploreFrame {
         Self {
             lens: Lens::Graph,
             filter: None,
-            brush: None,
+            brush: Brush::Off,
         }
     }
 }
@@ -256,6 +266,32 @@ impl Default for ExploreFrame {
 impl ExploreFrame {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The constraints currently shared by every lens.
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
+    }
+
+    /// Puts the text match on the frame's filter, replacing one already there.
+    /// Refused while no label is chosen.
+    pub fn add_text(&mut self, text: TextMatch) -> Result<(), ConditionError> {
+        let filter = self.filter.as_mut().ok_or(ConditionError::NoLabel)?;
+        filter.text = Some(text);
+        Ok(())
+    }
+
+    /// Puts the equality on the frame's filter, replacing one already there.
+    /// Refused while no label is chosen.
+    pub fn add_equals(&mut self, equals: PropertyEquals) -> Result<(), ConditionError> {
+        let filter = self.filter.as_mut().ok_or(ConditionError::NoLabel)?;
+        filter.equals = Some(equals);
+        Ok(())
+    }
+
+    pub fn set_area(&mut self, area: AreaFilter) -> Result<(), ConditionError> {
+        self.filter.as_mut().ok_or(ConditionError::NoLabel)?.area = Some(area);
+        Ok(())
     }
 
     /// Filters `label`'s nodes. Choosing another label drops every condition,
@@ -266,35 +302,36 @@ impl ExploreFrame {
             return;
         }
         self.filter = Some(Filter::label(label));
-        self.brush = None;
+        self.brush = Brush::Off;
     }
 
     pub fn has_brush(&self) -> bool {
-        self.brush.is_some()
+        !matches!(self.brush, Brush::Off)
     }
 
     /// An existing direct range is visible on Map without changing it.
     pub fn date_path(&self) -> Option<DatePath> {
-        let filter = self.filter.as_ref()?;
-        filter
-            .dates
-            .as_ref()
-            .map(|r| r.path(&filter.label))
-            .or_else(|| self.brush.clone())
+        let filter = self.filter()?;
+        match &self.brush {
+            Brush::Unbounded(path) => Some(path.clone()),
+            Brush::Off | Brush::Filtered => Some(filter.dates.as_ref()?.path(&filter.label)),
+        }
     }
 
     /// Map and Time keep the same range only for the same date and
     /// directed step. Switching the point property does not change either.
     fn change_date_path(&mut self, path: Option<DatePath>) {
-        if let Some(filter) = &mut self.filter
-            && filter
-                .dates
-                .as_ref()
-                .is_some_and(|r| Some(&r.path(&filter.label)) != path.as_ref())
+        let Some(filter) = &mut self.filter else {
+            return;
+        };
+        if let Some(range) = &filter.dates
+            && Some(&range.path(&filter.label)) == path.as_ref()
         {
+            self.brush = Brush::Filtered;
+        } else {
             filter.dates = None;
+            self.brush = path.map_or(Brush::Off, Brush::Unbounded);
         }
-        self.brush = path;
     }
 
     pub fn set_date_path(&mut self, path: DatePath) {
@@ -304,7 +341,8 @@ impl ExploreFrame {
     /// Real dates on the same traversal retain the place and its other
     /// conditions. An unrelated or inferred property follows its own label.
     pub fn set_time_property(&mut self, property: &TimeProperty) {
-        if let Some(mut path) = self.brush.clone()
+        if self.has_brush()
+            && let Some(mut path) = self.date_path()
             && !property.is_inferred()
             && path.date.label == property.label
         {
@@ -321,36 +359,37 @@ impl ExploreFrame {
         }
     }
 
-    /// The picker and brush supply the bounds. The frame owns the route
-    /// to the dated node, even after clearing and reselecting a range.
-    pub fn select_dates(&mut self, mut range: DateRange) {
-        let Some(filter) = &mut self.filter else {
-            return;
+    /// The picker supplies half-open days for the current source. Refuse
+    /// stale choices, including the same property name on a different label.
+    pub fn select_dates(&mut self, property: &TimeProperty, chosen: (Date, Date)) -> bool {
+        let Some(path) = self.date_for(property) else {
+            return false;
         };
-        if let Some(path) = &self.brush
-            && path.date.property == range.property()
-            && let Some(step) = &path.step
-        {
-            range.target = DateTarget::Related {
-                step: step.clone(),
-                property: range.property().to_owned(),
-            };
+        if property.is_inferred() {
+            return false;
         }
-        if self.lens == Lens::Map || self.brush.is_some() || range.step().is_some() {
-            self.brush = Some(range.path(&filter.label));
+        let bounds = super::calendar::date_bounds(&property.kind, chosen);
+        if self.lens == Lens::Map || self.has_brush() {
+            self.brush = Brush::Filtered;
         }
-        filter.dates = Some(range);
+        if let Some(filter) = &mut self.filter {
+            filter.dates = Some(path.with_bounds(bounds));
+        }
+        true
+    }
+
+    fn date_for(&self, property: &TimeProperty) -> Option<DatePath> {
+        match self.date_path() {
+            Some(path) => (path.date == *property).then_some(path),
+            None => (self.filter()?.label == property.label).then(|| DatePath {
+                step: None,
+                date: property.clone(),
+            }),
+        }
     }
 
     pub fn uses_date(&self, property: &TimeProperty) -> bool {
-        self.date_path().map_or_else(
-            || {
-                self.filter
-                    .as_ref()
-                    .is_some_and(|f| f.label == property.label)
-            },
-            |path| path.date == *property,
-        )
+        self.date_for(property).is_some()
     }
 
     /// An inferred property can be viewed but cannot be filtered (#336).
@@ -374,7 +413,7 @@ impl ExploreFrame {
     ) -> (Filter, Option<DateRead>) {
         let path = self.date_path().filter(|path| path.date == *property);
         let read = path
-            .filter(|path| path.step.is_some() || self.brush.is_some() || self.lens == Lens::Map)
+            .filter(|path| path.step.is_some() || self.has_brush() || self.lens == Lens::Map)
             .map(|path| DateRead {
                 path,
                 point: point.map(str::to_owned),
@@ -408,8 +447,8 @@ impl ExploreFrame {
     }
 
     pub fn remove_dates(&mut self) {
-        if self.lens == Lens::Map {
-            self.brush = self.date_path();
+        if self.lens == Lens::Map || self.has_brush() {
+            self.brush = self.date_path().map_or(Brush::Off, Brush::Unbounded);
         }
         if let Some(filter) = &mut self.filter {
             filter.dates = None;
@@ -494,6 +533,7 @@ pub fn chips(filter: &Filter) -> Vec<Chip> {
         });
     }
     if let Some(dates) = &filter.dates {
+        let (from, to) = dates.bounds.values();
         chips.push(Chip {
             kind: ChipKind::Dates,
             text: format!(
@@ -502,8 +542,8 @@ pub fn chips(filter: &Filter) -> Vec<Chip> {
                     || dates.property().to_owned(),
                     |step| format!("{}.{}", step.to, dates.property())
                 ),
-                value_words(&dates.from()),
-                value_words(&dates.to())
+                value_words(&from),
+                value_words(&to)
             ),
         });
     }

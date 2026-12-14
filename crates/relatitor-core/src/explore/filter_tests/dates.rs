@@ -150,11 +150,6 @@ fn a_brush_count_resolves_its_source_even_without_an_active_range() {
         dates: Some(a_range()),
         ..Filter::label("Place")
     };
-    let output = Output::CountsByGrain {
-        property: "on".into(),
-        grain: Grain::Month,
-        limit: 12,
-    };
     let mut read = DateRead {
         path: DatePath {
             step: None,
@@ -166,7 +161,8 @@ fn a_brush_count_resolves_its_source_even_without_an_active_range() {
         },
         point: Some("location".into()),
     };
-    let direct = compile_date_counts(&filter, &output, None, Some(&read)).unwrap();
+    let direct =
+        compile_date_counts(&filter, DateSource::from(&read), Grain::Month, 12, None).unwrap();
     assert!(direct.statement.contains("n[$grainProperty]"));
     assert!(!direct.statement.contains("WITH DISTINCT"));
     read.path.date.label = "Event".into();
@@ -175,12 +171,23 @@ fn a_brush_count_resolves_its_source_even_without_an_active_range() {
         forward: false,
         to: "Event".into(),
     });
-    let related = compile_date_counts(&filter, &output, None, Some(&read)).unwrap();
+    let related =
+        compile_date_counts(&filter, DateSource::from(&read), Grain::Month, 12, None).unwrap();
     assert!(
         related
             .statement
             .contains("WITH DISTINCT d\nWITH date.truncate($grain, d[$grainProperty])")
     );
+    let summary = date_summary(
+        &filter,
+        DateSource::from(&read),
+        &a_range().bounds,
+        "name",
+        5,
+    )
+    .unwrap();
+    assert_eq!(summary.params["dateProperty"], s("on"));
+    assert!(summary.statement.contains("WITH DISTINCT d"));
     for query in [direct, related] {
         assert_eq!(query.params["placeProperty"], s("location"));
         assert!(query.statement.contains("n[$placeProperty].srid IN $srids"));

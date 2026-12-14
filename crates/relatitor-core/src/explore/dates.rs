@@ -1,54 +1,8 @@
 //! Date and traversal descriptors shared by the filter compiler and lenses.
 
+use super::path::PathStep;
 use super::profile::PropertyKind;
-use crate::catalog::SchemaPattern;
-use crate::cypher::quote_name;
 use crate::result::{Date, DateTime, LocalDateTime, Value};
-
-/// One relationship of a candidate path: its type, whether it is followed
-/// from its start to its end (`forward`) or the other way, and the label it
-/// leads to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PathStep {
-    pub rel_type: String,
-    pub forward: bool,
-    pub to: String,
-}
-
-impl PathStep {
-    /// The directions in which a schema pattern can be followed from a label.
-    pub(super) fn from_pattern(pattern: &SchemaPattern, from: &str) -> impl Iterator<Item = Self> {
-        [
-            (pattern.from == from).then(|| Self {
-                rel_type: pattern.rel_type.clone(),
-                forward: true,
-                to: pattern.to.clone(),
-            }),
-            (pattern.to == from).then(|| Self {
-                rel_type: pattern.rel_type.clone(),
-                forward: false,
-                to: pattern.from.clone(),
-            }),
-        ]
-        .into_iter()
-        .flatten()
-    }
-
-    /// A quoted relationship and its destination. The caller supplies a
-    /// variable name from the statement, never a value from the store.
-    pub(super) fn pattern_end(&self, name: &str) -> Option<String> {
-        if self.to.is_empty() || self.rel_type.is_empty() {
-            return None;
-        }
-        let rel = quote_name(&self.rel_type);
-        let label = quote_name(&self.to);
-        Some(if self.forward {
-            format!("-[:{rel}]->({name}:{label})")
-        } else {
-            format!("<-[:{rel}]-({name}:{label})")
-        })
-    }
-}
 
 /// A date or date-time property of a label: what drives the lens.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +18,26 @@ pub struct TimeProperty {
 pub struct DatePath {
     pub step: Option<PathStep>,
     pub date: TimeProperty,
+}
+
+impl DatePath {
+    /// Bind the chosen days to this exact traversal.
+    pub(super) fn with_bounds(self, bounds: DateBounds) -> DateRange {
+        let property = self.date.property;
+        let target = match self.step {
+            Some(step) => DateTarget::Related { step, property },
+            None => DateTarget::Direct(property),
+        };
+        DateRange { target, bounds }
+    }
+
+    /// Show the place and the direction when the date is on a neighbour.
+    pub fn caption(&self, from: &str) -> String {
+        match &self.step {
+            Some(step) => format!("{from}{}.{}", step.words(), self.date.property),
+            None => self.date.name(),
+        }
+    }
 }
 
 /// A read over a brush path, including the current place predicate.
@@ -89,6 +63,17 @@ pub enum DateBounds {
     Local(LocalDateTime, LocalDateTime),
     Zoned(DateTime, DateTime),
     ZonedDays(Date, Date),
+}
+
+impl DateBounds {
+    /// The same typed endpoints are displayed on the chip and bound by the compiler.
+    pub fn values(&self) -> (Value, Value) {
+        match self {
+            Self::Dates(a, b) | Self::ZonedDays(a, b) => (Value::Date(*a), Value::Date(*b)),
+            Self::Local(a, b) => (Value::LocalDateTime(*a), Value::LocalDateTime(*b)),
+            Self::Zoned(a, b) => (Value::DateTime(a.clone()), Value::DateTime(b.clone())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,19 +104,11 @@ impl DateRange {
     }
 
     pub fn from(&self) -> Value {
-        match &self.bounds {
-            DateBounds::Dates(d, _) | DateBounds::ZonedDays(d, _) => Value::Date(*d),
-            DateBounds::Local(t, _) => Value::LocalDateTime(*t),
-            DateBounds::Zoned(t, _) => Value::DateTime(t.clone()),
-        }
+        self.bounds.values().0
     }
 
     pub fn to(&self) -> Value {
-        match &self.bounds {
-            DateBounds::Dates(_, d) | DateBounds::ZonedDays(_, d) => Value::Date(*d),
-            DateBounds::Local(_, t) => Value::LocalDateTime(*t),
-            DateBounds::Zoned(_, t) => Value::DateTime(t.clone()),
-        }
+        self.bounds.values().1
     }
 
     pub(super) fn path(&self, label: &str) -> DatePath {

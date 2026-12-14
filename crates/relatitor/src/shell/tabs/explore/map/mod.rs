@@ -167,14 +167,6 @@ impl Presentation {
             _ => false,
         }
     }
-
-    fn loading(&self, source: &CompiledFilter) -> Self {
-        let previous = self
-            .retained()
-            .filter(|read| read.source.as_ref() == source)
-            .cloned();
-        Self::Loading { previous }
-    }
 }
 
 /// Which popover of the lens bar is open.
@@ -191,9 +183,7 @@ pub struct MapLens {
     pub(super) view: Entity<MapView>,
     pub(super) state: MapLensState,
     runner: Entity<QueryRunner<MapPoints>>,
-    /// The current request or the reason it could not be compiled.
-    load: Option<Result<load::Request, String>>,
-    presentation: Presentation,
+    load: load::PlacesLoad,
     /// Bumped when the plotted places change, so the overlays are built again.
     generation: u64,
     /// What the overlays were last built from: the load, the selection and
@@ -231,8 +221,7 @@ impl MapLens {
             view,
             state: MapLensState::default(),
             runner,
-            load: None,
-            presentation: Presentation::Loading { previous: None },
+            load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
             drawn: None,
             hovered: None,
@@ -247,20 +236,15 @@ impl MapLens {
 
     /// While refreshing, only the dots use the previous result.
     fn places(&self) -> &[Place] {
-        self.presentation
-            .retained()
-            .map_or(&[], |read| &read.points.places)
+        self.load.retained().map_or(&[], |read| &read.points.places)
     }
 
     fn points(&self) -> Option<&MapPoints> {
-        match &self.presentation {
-            Presentation::Ready(read) => Some(&read.points),
-            _ => None,
-        }
+        self.load.ready().map(|read| &read.points)
     }
 
     fn is_loading(&self) -> bool {
-        matches!(self.presentation, Presentation::Loading { .. })
+        matches!(self.load.presentation(), Presentation::Loading { .. })
     }
 }
 
@@ -269,7 +253,7 @@ impl MapLens {
 /// read.
 fn target(shell: &Shell, id: DatabaseId) -> Option<(Filter, String)> {
     let (label, property) = state::point_choice(shell, id)?;
-    let filter = shell.explore_frame(id)?.filter.as_ref();
+    let filter = shell.explore_frame(id)?.filter();
     let filter = match filter {
         Some(filter) if filter.label == label => filter.clone(),
         _ => Filter::label(label),
@@ -289,7 +273,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     // shared filter takes it, so Show Cypher and the other lenses agree.
     let has_label = shell
         .explore_frame(id)
-        .is_some_and(|frame| frame.filter.is_some());
+        .is_some_and(|frame| frame.filter().is_some());
     if !has_label {
         shell.set_explore_label(id, &filter.label, cx);
     }
@@ -306,7 +290,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .explore_frame(id)
         .is_some_and(|frame| frame.date_path().is_some())
     {
-        super::time::ensure(shell, id, Some(&property), cx);
+        super::date_counts::ensure(shell, id, super::date_counts::Demand::Months, cx);
     }
 }
 
@@ -362,20 +346,18 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         return;
     }
     lens.drawn = Some(now);
-    let (under, over) = if !lens.places().is_empty() {
-        lines::layers(&lens.lines)
+    let layers = if lens.places().is_empty() {
+        Vec::new()
     } else {
-        (Vec::new(), Vec::new())
-    };
-    let mut layers = under;
-    if !lens.places().is_empty() {
+        let (mut layers, over) = lines::layers(&lens.lines);
         layers.push(OverlayLayer::new(
             PLACES_LAYER,
             OverlayShape::Dots(dots(lens.places(), selected.as_deref())),
             OverlayColour::LabelSlot(slot),
         ));
-    }
-    layers.extend(over);
+        layers.extend(over);
+        layers
+    };
     lens.view.update(cx, |map, cx| map.set_overlays(layers, cx));
 }
 
@@ -431,7 +413,7 @@ pub(super) fn render(
     };
     let frame_label = shell
         .explore_frame(id)
-        .and_then(|f| f.filter.as_ref())
+        .and_then(|f| f.filter())
         .map(|f| f.label.clone());
     let shown = target(shell, id);
     let catalog = shell
@@ -569,7 +551,7 @@ fn map_area(
                 .child(SMALL.apply(div()).text_color(theme.muted).child(weight)),
         )
     });
-    let status: Option<AnyElement> = match &lens.presentation {
+    let status: Option<AnyElement> = match &lens.load.presentation() {
         Presentation::Loading { .. } => Some(
             div()
                 .debug_selector(|| "explore-map-loading".into())
@@ -642,7 +624,7 @@ impl Shell {
     /// What the map and its side panel show.
     #[cfg(test)]
     fn map_presentation(&self, id: DatabaseId) -> Option<Presentation> {
-        self.explore.get(id).map(|tab| tab.map.presentation.clone())
+        self.explore.get(id).map(|tab| tab.map.load.presentation())
     }
 
     /// Whether the Map lens has a result or error for the current target.
@@ -654,7 +636,7 @@ impl Shell {
     /// the property, the count, and the points not on the map.
     pub(crate) fn map_summary(&self, id: DatabaseId) -> Option<String> {
         let (filter, property) = target(self, id)?;
-        let words = match &self.explore.get(id)?.map.presentation {
+        let words = match &self.explore.get(id)?.map.load.presentation() {
             Presentation::Loading { .. } => return None,
             Presentation::Ready(read) => {
                 let points = &read.points;
@@ -827,11 +809,10 @@ impl Shell {
             self.clear_map_area(id, cx);
             return Ok(());
         };
-        let filter = self
-            .explore_frame_mut(id)
-            .and_then(|frame| frame.filter.as_mut())
-            .ok_or("no label is chosen in the Explore filter")?;
-        filter.area = Some(area);
+        self.explore_frame_mut(id)
+            .ok_or("no label is chosen in the Explore filter")?
+            .set_area(area)
+            .map_err(|_| "no label is chosen in the Explore filter")?;
         cx.notify();
         Ok(())
     }
@@ -845,7 +826,7 @@ impl Shell {
     /// "3 places, 12 ms", or why the places were not read.
     pub(crate) fn map_area_summary(&self, id: DatabaseId) -> Option<String> {
         let lens = &self.explore.get(id)?.map;
-        match &lens.presentation {
+        match &lens.load.presentation() {
             Presentation::Loading { .. } => None,
             Presentation::Ready(read) => {
                 let n = side_panel::in_area(&read.points.places);

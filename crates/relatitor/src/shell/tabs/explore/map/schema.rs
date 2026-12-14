@@ -5,12 +5,12 @@ use std::time::SystemTime;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, Subscription, div, prelude::*, px};
 use relatitor_core::catalog::{SchemaPattern, load_schema_patterns};
+use relatitor_core::session::RunOptions;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 use crate::theme::Theme;
 use crate::typography::SMALL;
 
@@ -80,7 +80,7 @@ pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         schema.runner.update(cx, |r, cx| r.stop(cx));
         return;
     }
-    let options = profile_run_options(&defaults);
+    let options = RunOptions::for_profile(&defaults);
     if schema
         .runner
         .update(cx, |r, cx| {

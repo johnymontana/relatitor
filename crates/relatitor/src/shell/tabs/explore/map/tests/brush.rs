@@ -49,7 +49,7 @@ fn check_brush(choice: ThemeChoice, cx: &mut TestAppContext) {
         day,
     };
     shell.read_with(cx, |s, _| {
-        let f = s.explore_frame(id).unwrap().filter.as_ref().unwrap();
+        let f = s.explore_frame(id).unwrap().filter().unwrap();
         assert_eq!(f.label, "Place");
         assert_eq!(
             chips(f)
@@ -62,7 +62,9 @@ fn check_brush(choice: ThemeChoice, cx: &mut TestAppContext) {
         let range = f.dates.as_ref().unwrap();
         assert_eq!(range.step().unwrap().rel_type, "HELD_IN");
         assert_eq!(s.map_choice(id).unwrap().property, "location");
-        assert_eq!(s.time_lens(id).unwrap().state.months().unwrap().len(), 20);
+        let counts = &s.time_lens(id).unwrap().state;
+        assert_eq!(counts.months().unwrap().len(), 20);
+        assert!(counts.years().is_none() && counts.days().is_none());
     });
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Time, cx)));
     settle(&shell, cx, "the brushed year", |s, cx| {
@@ -223,7 +225,7 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
         s.set_map_property(id, "Place", "second", cx).unwrap();
         super::super::prepare(s, id, cx);
         assert!(matches!(
-            s.explore.get(id).unwrap().map.presentation,
+            s.explore.get(id).unwrap().map.load.presentation(),
             Presentation::Loading { previous: None }
         ));
     });
@@ -254,8 +256,7 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
         assert!(
             s.explore_frame(id)
                 .unwrap()
-                .filter
-                .as_ref()
+                .filter()
                 .unwrap()
                 .dates
                 .is_some()

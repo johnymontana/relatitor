@@ -58,7 +58,7 @@ pub fn filter_bar(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let dates = date_picker_control(id, dates, &theme, cx);
-    let chips = frame.filter.as_ref().map(chips).unwrap_or_default();
+    let chips = frame.filter().map(chips).unwrap_or_default();
     let label = chips.first().map(|chip| chip.text.clone());
 
     let label_pill = label_picker(id, label.as_deref(), catalog, colours, popover, &theme, cx);

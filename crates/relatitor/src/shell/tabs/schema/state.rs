@@ -14,12 +14,12 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use crate::shell::tabs::profile_run_options;
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
     Catalog, CatalogState, Count, EntityKind, Profile, PropertyRow, filter_rows, profile,
     profile_statements, property_rows,
 };
+use relatitor_core::session::RunOptions;
 use relatitor_core::session::{Session, SessionError};
 use relatitor_core::shell::DatabaseId;
 
@@ -263,7 +263,7 @@ pub(super) fn start_profile(shell: &mut Shell, id: DatabaseId, at: usize, cx: &m
     let Some(row) = tab.rows.rows.get(at).cloned() else {
         return;
     };
-    let options = profile_run_options(&defaults);
+    let options = RunOptions::for_profile(&defaults);
     let runner = tab.runner.clone();
     let started = runner.update(cx, |r, cx| r.start(cx, || profile(session, &row, options)));
     let Some(tab) = shell.schema.get_mut(id) else {

@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Runner;
-pub use super::dates::PathStep;
 use super::filter::{CompiledFilter, FilterError, MAP_SRIDS};
+pub use super::path::PathStep;
 use crate::basemap::projection::LonLat;
 use crate::basemap::viewport::{ScreenPoint, Viewport};
 use crate::catalog::SchemaPattern;
@@ -77,11 +77,7 @@ impl CandidatePath {
     pub fn words(&self) -> String {
         let mut words = self.from.clone();
         for step in &self.steps {
-            if step.forward {
-                words.push_str(&format!(" -{}-> {}", step.rel_type, step.to));
-            } else {
-                words.push_str(&format!(" <-{}- {}", step.rel_type, step.to));
-            }
+            words.push_str(&step.words());
         }
         words
     }

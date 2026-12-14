@@ -148,7 +148,8 @@ fn another_property_starts_from_its_latest_year() {
 
 #[test]
 fn brush_paths_remember_the_step_without_the_bounds() {
-    use crate::explore::dates::{DatePath, PathStep};
+    use crate::explore::dates::DatePath;
+    use crate::explore::path::PathStep;
     let date = prop("Event", "on", ZONED);
     let path = |forward| DatePath {
         step: Some(PathStep {
@@ -165,7 +166,11 @@ fn brush_paths_remember_the_step_without_the_bounds() {
         |frame: &ExploreFrame| frame.time_basis(SystemTime::UNIX_EPOCH, &date, Some("point"));
     let mut cache = TimeLensState::new();
     assert!(cache.rebase(basis(&frame)));
-    frame.select_dates(day_range("on", d(2024, 1, 1), d(2024, 3, 31), &ZONED));
+    assert!(frame.select_dates(&date, (d(2024, 1, 1), d(2024, 4, 1))));
+    let other = day_range("other", d(2024, 4, 1), d(2024, 4, 2), &ZONED);
+    let summary = basis(&frame).summary_statement(&other, "name", 5).unwrap();
+    assert_eq!(summary.params["dateProperty"], text("on"));
+    assert_eq!(summary.params["from"], other.from());
     assert!(!cache.rebase(basis(&frame)));
     frame.remove_dates();
     assert!(!cache.rebase(basis(&frame)));
@@ -222,10 +227,12 @@ fn stale_months_and_failures_are_hidden_before_the_next_read() {
         &on,
         Some("point"),
     );
-    frame.filter.as_mut().unwrap().equals = Some(PropertyEquals {
-        property: "id".into(),
-        value: Value::Integer(1),
-    });
+    frame
+        .add_equals(PropertyEquals {
+            property: "id".into(),
+            value: Value::Integer(1),
+        })
+        .unwrap();
     let changed_filter = frame.time_basis(snapshot, &on, Some("point"));
     let others = [changed_point, changed_snapshot, changed_filter];
     assert!(others.iter().all(|b| state.months_for(b).is_none()));
@@ -256,25 +263,45 @@ fn reconcile_prefers_the_path_then_an_eligible_selection_then_a_label_default() 
     let label = Some("Place");
     assert!(state.reconcile(None, label, &profile));
     let opened = prop("Place", "opened", PropertyKind::Date);
-    assert_eq!(state.property, Some(opened.clone()));
+    assert_eq!(state.property(), Some(&opened));
     state.set_property(prop("Place", "at", LOCAL));
     state.year = Some(2024);
     assert!(!state.reconcile(None, label, &profile));
     assert_eq!(state.year, Some(2024));
     assert!(state.reconcile(Some(opened.clone()), label, &profile));
-    assert_eq!(state.property, Some(opened));
+    assert_eq!(state.property(), Some(&opened));
     assert_eq!(state.year, None);
     let on = prop("Event", "on", ZONED);
     assert!(state.reconcile(Some(on.clone()), label, &profile));
-    assert_eq!(state.property, Some(on));
+    assert_eq!(state.property(), Some(&on));
     let inferred = prop("Place", "year", PropertyKind::YearInteger);
     state.set_property(inferred);
     assert!(!state.reconcile(None, label, &profile));
     assert_eq!(state.grain, TimeGrain::Year);
     state.year = Some(2024);
     assert!(state.reconcile(None, label, &TypeProfile::default()));
-    assert_eq!(state.property, None);
+    assert_eq!(state.property(), None);
     assert_eq!(state.year, None);
+}
+
+#[test]
+fn inferred_days_cover_gap_years_without_another_request() {
+    let mut state = TimeLensState::new();
+    state.set_property(prop("Record", "noted", TEXT_DATE));
+    let ask = state.next_ask().unwrap();
+    state.store(
+        &ask,
+        &[
+            value_row(text("2021-05-04"), 2),
+            value_row(text("2021-10-01"), 3),
+            value_row(text("2023-02-01"), 4),
+        ],
+    );
+    for (year, total) in [(2021, 5), (2022, 0), (2023, 4)] {
+        state.year = Some(year);
+        assert_eq!(state.days().unwrap().total(), total);
+        assert_eq!(state.next_ask(), None);
+    }
 }
 
 #[test]

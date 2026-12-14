@@ -33,8 +33,7 @@ pub(super) use overview::{
 pub(super) use schema::{SchemaTabs, prepare as prepare_schema};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use relatitor_core::session::{RunOptions, SessionError};
-use relatitor_core::settings::Guardrails;
+use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState};
 
 use super::Shell;
@@ -46,15 +45,6 @@ use crate::ui::progress::InlineProgress;
 pub(super) use query::{
     QueryTabs, prepare as prepare_query, register_actions as register_query_actions,
 };
-
-/// Schema and Explore bound the rows of each profile read themselves.
-/// Keep the session's safe mode and use the default guardrails' timeout.
-fn profile_run_options(defaults: &Guardrails) -> RunOptions {
-    RunOptions {
-        timeout: Some(defaults.timeout()),
-        ..RunOptions::background()
-    }
-}
 
 /// The content of `tab` for the database showing, or the state it is in.
 pub fn content(

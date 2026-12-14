@@ -27,13 +27,13 @@ use relatitor_core::explore::time::{
 };
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{Date, ResultSet};
+use relatitor_core::session::RunOptions;
 use relatitor_core::shell::{DatabaseId, OpenState, Selected};
 
 use super::profile_of;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 use crate::theme::Theme;
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::list_row::ListRow;
@@ -170,7 +170,7 @@ fn ensure(shell: &mut Shell, id: DatabaseId, key: SparkKey, cx: &mut Context<She
     let Some(session) = db.session() else {
         return;
     };
-    let options = profile_run_options(&defaults);
+    let options = RunOptions::for_profile(&defaults);
     let (statement, params) = spark_statement(key.node, &key.series);
     let started = runner.update(cx, |r, cx| {
         run_statement(r, session, statement, params, options, cx)

@@ -270,8 +270,8 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| s
             .explore_frame(id)
             .unwrap()
-            .filter
-            .clone()
+            .filter()
+            .cloned()
             .map(|f| f.label)),
         Some("Place".into())
     );
@@ -427,7 +427,7 @@ fn frame_area(
 ) -> Option<relatitor_core::explore::filter::AreaFilter> {
     shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .and_then(|f| f.area.clone())
     })
 }
@@ -622,7 +622,7 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
 
     // The area is the shared filter's: the Graph lens's query carries it.
     let filter = shell
-        .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone())
+        .read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned())
         .unwrap();
     let graph = relatitor_core::explore::graph::graph_query(&filter).unwrap();
     assert!(graph.rows.statement.contains("point.withinBBox"));

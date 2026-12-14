@@ -1093,7 +1093,7 @@ fn show_cypher_for_an_inferred_property_is_the_inferred_statement() {
             year: Some(2021),
         },
     );
-    let expected = inferred_statement(&lens_filter(frame.filter.as_ref(), &property), "noted");
+    let expected = inferred_statement(&lens_filter(frame.filter(), &property), "noted");
     assert_eq!(shown, Some(expected));
 }
 

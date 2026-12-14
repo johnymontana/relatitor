@@ -383,7 +383,7 @@ fn date_paths_follow_distinct_schema_steps_and_skip_inferred_dates() {
     frame.set_label("Place");
     frame.set_date_path(paths[1].clone());
     assert!(!frame.has_conditions());
-    let filter = frame.filter.as_ref().unwrap();
+    let filter = frame.filter().unwrap();
     assert!(
         MapStatements::new(filter, "point", &PlaceWeight::Degree, 10)
             .unwrap()

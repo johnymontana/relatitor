@@ -6,14 +6,15 @@ use std::time::SystemTime;
 
 use super::{
     DAY_LIMIT, DayCounts, InferredCounts, MONTH_LIMIT, MonthCount, TimeGrain, YEAR_LIMIT,
-    day_counts, day_counts_from, grain_statement, inferred_counts, inferred_months,
-    inferred_statement, is_inferred_kind, is_lens_kind, month_counts, year_bars, year_counts,
-    year_range,
+    day_counts, inferred_counts, inferred_months, inferred_statement, is_inferred_kind,
+    is_lens_kind, month_counts, year_bounds, year_counts,
 };
 use crate::catalog::Owner;
 use crate::explore::TypeProfile;
 use crate::explore::dates::{DateRange, DateRead, TimeProperty};
-use crate::explore::filter::{CompiledFilter, Filter, FilterError, Grain, date_summary};
+use crate::explore::filter::{
+    CompiledFilter, DateSource, Filter, FilterError, Grain, compile_date_counts, date_summary,
+};
 use crate::result::Value;
 
 /// What the lens's counts were made over: the session's snapshot time and
@@ -33,7 +34,11 @@ impl Basis {
         by: &str,
         limit: usize,
     ) -> Result<CompiledFilter, FilterError> {
-        date_summary(&self.filter, range, by, limit, self.read.as_ref())
+        let source = self
+            .read
+            .as_ref()
+            .map_or_else(|| DateSource::from(range), DateSource::from);
+        date_summary(&self.filter, source, &range.bounds, by, limit)
     }
 }
 
@@ -89,47 +94,19 @@ impl Ask {
         filter: &Filter,
         read: Option<&DateRead>,
     ) -> Result<CompiledFilter, FilterError> {
-        let (property, grain, limit, range) = match self {
+        let (property, grain, limit, bounds) = match self {
             Self::Years { property } => (property, Grain::Year, YEAR_LIMIT, None),
             Self::Days { property, year } => (
                 property,
                 Grain::Day,
                 DAY_LIMIT,
-                Some(year_range(&property.property, &property.kind, *year)),
+                Some(year_bounds(&property.kind, *year)),
             ),
             Self::Months { property } => (property, Grain::Month, MONTH_LIMIT, None),
             Self::Inferred { property } => return inferred_statement(filter, &property.property),
         };
-        grain_statement(filter, &property.property, grain, limit, range, read)
-    }
-}
-
-/// All charts of an inferred property come from the same read. They
-/// are replaced together when that read succeeds again or fails.
-#[derive(Debug, Clone, PartialEq)]
-struct InferredRead {
-    parsed: Arc<InferredCounts>,
-    years: Arc<Vec<(i32, u64)>>,
-    days: HashMap<i32, Arc<DayCounts>>,
-    months: Option<Arc<Vec<MonthCount>>>,
-}
-
-impl InferredRead {
-    fn new(property: &TimeProperty, rows: &[Vec<Value>]) -> Self {
-        let parsed = inferred_counts(rows, &property.kind);
-        let mut days = HashMap::new();
-        let months = (!property.is_year()).then(|| {
-            for (year, _) in year_bars(&parsed.years) {
-                days.insert(year, Arc::new(day_counts_from(&parsed, year)));
-            }
-            Arc::new(inferred_months(&parsed))
-        });
-        Self {
-            years: Arc::new(parsed.years.clone()),
-            parsed: Arc::new(parsed),
-            days,
-            months,
-        }
+        let source = read.map_or_else(|| DateSource::direct(&property.property), DateSource::from);
+        compile_date_counts(filter, source, grain, limit, bounds.as_ref())
     }
 }
 
@@ -166,12 +143,27 @@ struct PropertyCounts {
     years: Option<Outcome<Vec<(i32, u64)>>>,
     days: HashMap<i32, Outcome<DayCounts>>,
     months: Option<Outcome<Vec<MonthCount>>>,
-    inferred: Option<Outcome<InferredRead>>,
+    inferred: Option<Outcome<InferredCounts>>,
 }
 
 impl PropertyCounts {
-    fn inferred(&self) -> Option<&InferredRead> {
-        self.inferred.as_ref()?.as_deref().ok()
+    /// One inferred read supplies all charts. Replace the slots together,
+    /// including on failure, so the last successful chart cannot linger.
+    fn inferred(property: &TimeProperty, rows: Result<&[Vec<Value>], String>) -> Self {
+        let mut counts = Self::default();
+        let parsed = rows.map(|rows| inferred_counts(rows, &property.kind));
+        if let Ok(values) = &parsed {
+            counts.years = Some(Ok(Arc::new(values.years.clone())));
+            if !property.is_year() {
+                counts.months = Some(Ok(Arc::new(inferred_months(values))));
+                counts.days = values
+                    .by_year()
+                    .map(|days| (days.year, Ok(Arc::new(days))))
+                    .collect();
+            }
+        }
+        counts.inferred = Some(parsed.map(Arc::new));
+        counts
     }
 }
 
@@ -179,7 +171,7 @@ impl PropertyCounts {
 /// and the counts read for them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TimeLensState {
-    pub property: Option<TimeProperty>,
+    property: Option<TimeProperty>,
     /// The year chosen with the stepper; `None` shows the latest with data.
     pub year: Option<i32>,
     pub grain: TimeGrain,
@@ -232,6 +224,10 @@ impl TimeLensState {
         self.change_property(next)
     }
 
+    pub fn property(&self) -> Option<&TimeProperty> {
+        self.property.as_ref()
+    }
+
     pub fn set_property(&mut self, property: TimeProperty) {
         self.change_property(Some(property));
     }
@@ -254,7 +250,7 @@ impl TimeLensState {
     }
 
     pub fn inferred(&self) -> Option<&Arc<InferredCounts>> {
-        Some(&self.current()?.inferred()?.parsed)
+        self.current()?.inferred.as_ref()?.as_ref().ok()
     }
 
     /// Keeps the counts when `basis` is the one they were made over, else
@@ -274,11 +270,7 @@ impl TimeLensState {
 
     /// The years with data of the property shown, once read.
     pub fn years(&self) -> Option<&Arc<Vec<(i32, u64)>>> {
-        let counts = self.current()?;
-        if let Some(read) = counts.inferred() {
-            return Some(&read.years);
-        }
-        counts.years.as_ref()?.as_ref().ok()
+        self.current()?.years.as_ref()?.as_ref().ok()
     }
 
     /// The year shown: the one chosen, else the latest with data.
@@ -290,20 +282,12 @@ impl TimeLensState {
     /// The day counts of the year shown, once read.
     pub fn days(&self) -> Option<&Arc<DayCounts>> {
         let year = self.year_shown()?;
-        let counts = self.current()?;
-        if let Some(read) = counts.inferred() {
-            return read.days.get(&year);
-        }
-        counts.days.get(&year)?.as_ref().ok()
+        self.current()?.days.get(&year)?.as_ref().ok()
     }
 
     /// The months with data of the property shown, oldest first, once read.
     pub fn months(&self) -> Option<&Arc<Vec<MonthCount>>> {
-        let counts = self.current()?;
-        if let Some(read) = counts.inferred() {
-            return read.months.as_ref();
-        }
-        counts.months.as_ref()?.as_ref().ok()
+        self.current()?.months.as_ref()?.as_ref().ok()
     }
 
     /// A pending brush refresh must not display previous counts or errors.
@@ -407,8 +391,7 @@ impl TimeLensState {
                 counts.months = Some(rows.map(|rows| Arc::new(month_counts(rows))))
             }
             Ask::Inferred { property } => {
-                counts.inferred =
-                    Some(rows.map(|rows| Arc::new(InferredRead::new(property, rows))));
+                *counts = PropertyCounts::inferred(property, rows);
             }
         }
     }

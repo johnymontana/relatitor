@@ -38,6 +38,7 @@
 //! the focus is while the Explore tab shows (#395).
 
 mod conditions;
+mod date_counts;
 mod dates;
 mod filter_bar;
 mod graph;
@@ -46,6 +47,7 @@ mod map;
 mod state;
 mod table;
 mod time;
+mod value_counts;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*};
 use relatitor_core::catalog::CatalogState;
@@ -333,7 +335,10 @@ fn lens_input(shell: &Shell, id: DatabaseId, lens: Lens) -> Option<(Option<Filte
         return None;
     }
     let session = db.session()?;
-    Some((db.explore().frame.filter.clone(), session.snapshot_time()))
+    Some((
+        db.explore().frame.filter().cloned(),
+        session.snapshot_time(),
+    ))
 }
 
 /// The node ids among what database `id` has selected, in order.
@@ -371,7 +376,7 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
             .and_then(|time| {
                 let state = &time.state;
                 Some(LensChoice::Time {
-                    property: state.property.clone()?,
+                    property: state.property().cloned()?,
                     grain: state.grain,
                     year: state.year_shown(),
                     point: state::date_point(shell, id),
@@ -486,7 +491,7 @@ impl Shell {
             .route
             .workspace()
             .get(id)
-            .and_then(|db| db.explore().frame.filter.as_ref())
+            .and_then(|db| db.explore().frame.filter())
             && let Some(tab) = self.explore.get_mut(id)
         {
             tab.graph.forget_include_unless(&filter.label);
@@ -503,15 +508,14 @@ impl Shell {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let filter = self
-            .explore_frame_mut(id)
-            .and_then(|frame| frame.filter.as_mut())
-            .ok_or("no label is chosen in the Explore filter")?;
-        filter.text = Some(TextMatch {
-            text: text.to_owned(),
-            property: Some(property.to_owned()),
-            index: None,
-        });
+        self.explore_frame_mut(id)
+            .ok_or("no label is chosen in the Explore filter")?
+            .add_text(TextMatch {
+                text: text.to_owned(),
+                property: Some(property.to_owned()),
+                index: None,
+            })
+            .map_err(|_| "no label is chosen in the Explore filter")?;
         cx.notify();
         Ok(())
     }
@@ -568,7 +572,7 @@ impl Shell {
         let (Some(frame), Some(tab)) = (self.explore_frame(id), self.explore.get(id)) else {
             return false;
         };
-        let Some(filter) = frame.filter.as_ref() else {
+        let Some(filter) = frame.filter() else {
             return true;
         };
         match frame.lens {

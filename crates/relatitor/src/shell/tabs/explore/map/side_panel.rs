@@ -45,7 +45,8 @@ pub fn side_panel(
         .border_l_1()
         .border_color(theme.line)
         .bg(theme.ground);
-    let (points, took) = match &lens.presentation {
+    let presentation = lens.load.presentation();
+    let (points, took) = match &presentation {
         Presentation::Loading { .. } => {
             return panel
                 .child(

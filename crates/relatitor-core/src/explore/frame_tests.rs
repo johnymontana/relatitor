@@ -269,7 +269,7 @@ fn the_frame_starts_on_graph_with_no_filter() {
 #[test]
 fn choosing_a_label_keeps_conditions_only_for_the_same_label() {
     let mut frame = ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens: Lens::Table,
         filter: Some(full_filter()),
     };
@@ -283,7 +283,7 @@ fn choosing_a_label_keeps_conditions_only_for_the_same_label() {
 #[test]
 fn removing_a_chip_removes_its_condition_and_clear_keeps_the_label() {
     let mut frame = ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(full_filter()),
     };
@@ -301,7 +301,7 @@ fn removing_a_chip_removes_its_condition_and_clear_keeps_the_label() {
     assert_eq!(frame.filter, Some(Filter::label("Event")));
 
     let mut frame = ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(full_filter()),
     };
@@ -398,7 +398,7 @@ fn distances_and_places_in_words() {
 fn show_cypher_is_the_compiled_filter_for_the_lens_showing() {
     for lens in LENSES {
         let frame = ExploreFrame {
-            brush: None,
+            brush: Brush::Off,
             lens,
             filter: Some(full_filter()),
         };
@@ -424,7 +424,7 @@ fn a_filter_that_does_not_compile_shows_its_words() {
         index: None,
     });
     let frame = ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens: Lens::Graph,
         filter: Some(filter),
     };
@@ -455,7 +455,7 @@ fn time_choice(grain: TimeGrain, year: Option<i32>) -> LensChoice {
 
 fn frame_on(lens: Lens, filter: Filter) -> ExploreFrame {
     ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens,
         filter: Some(filter),
     }
@@ -587,7 +587,7 @@ fn show_cypher_for_nodes_is_the_frame_s_nodes_statement() {
 #[test]
 fn show_cypher_for_any_choice_is_none_until_a_label_is_chosen() {
     let frame = ExploreFrame {
-        brush: None,
+        brush: Brush::Off,
         lens: Lens::Time,
         filter: None,
     };
@@ -637,7 +637,7 @@ fn direct_ranges_follow_the_property_and_keep_their_label_conditions() {
 
 #[test]
 fn a_related_date_keeps_the_place_and_requires_the_same_step_and_property() {
-    use crate::explore::dates::PathStep;
+    use crate::explore::path::PathStep;
     let mut filter = full_filter();
     filter.label = "Place".into();
     let mut frame = frame_on(Lens::Map, filter);
@@ -655,8 +655,17 @@ fn a_related_date_keeps_the_place_and_requires_the_same_step_and_property() {
         frame.filter.as_ref().unwrap().dates.is_none(),
         "a same-named direct date is different"
     );
-    let range = full_filter().dates.unwrap();
-    frame.select_dates(range.clone());
+    let chosen = (day(2024, 1, 1), day(2024, 4, 1));
+    let wrong_label = TimeProperty {
+        label: "Place".into(),
+        ..on.clone()
+    };
+    assert!(!frame.select_dates(&wrong_label, chosen));
+    assert!(frame.filter().unwrap().dates.is_none());
+    assert_eq!(path(false).caption("Place"), "Place <-AT- Event.on");
+    assert_eq!(path(true).caption("Place"), "Place -AT-> Event.on");
+    assert!(frame.select_dates(&on, chosen));
+    assert_eq!(frame.brush, Brush::Filtered);
     assert!(frame.uses_date(&on));
     assert!(!frame.uses_date(&TimeProperty {
         label: "Place".into(),
@@ -676,7 +685,7 @@ fn a_related_date_keeps_the_place_and_requires_the_same_step_and_property() {
     );
     frame.set_date_path(path(true));
     assert!(frame.filter.as_ref().unwrap().dates.is_none());
-    frame.select_dates(range);
+    assert!(frame.select_dates(&on, chosen));
     frame.remove_dates();
     assert_eq!(frame.date_path(), Some(path(true)));
     let next = TimeProperty {

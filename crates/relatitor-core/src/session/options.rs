@@ -213,6 +213,15 @@ impl RunOptions {
         }
     }
 
+    /// Schema and Explore bound the rows of each profile read themselves.
+    /// Keep the session's safe mode and use the default guardrails' timeout.
+    pub fn for_profile(defaults: &Guardrails) -> Self {
+        Self {
+            timeout: Some(defaults.timeout()),
+            ..Self::background()
+        }
+    }
+
     /// These options as a background read: a set timeout is kept and a
     /// missing one becomes [`DEFAULT_TIMEOUT`], so the timeout is always on
     /// (ADR-0048); safe mode is kept; the row limit and namespace are those
@@ -285,6 +294,27 @@ mod tests {
     fn the_default_timeout_is_thirty_seconds() {
         assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(30));
         assert_eq!(DEFAULT_TIMEOUT_SECS, 30);
+    }
+
+    #[test]
+    fn profiles_run_with_the_default_timeout_and_the_sessions_safe_mode() {
+        let options = RunOptions::for_profile(&Guardrails {
+            timeout_secs: 0,
+            safe_mode: false,
+            row_limit: 10,
+        });
+        assert_eq!(options.timeout, Some(DEFAULT_TIMEOUT));
+        assert_eq!(options.row_limit, None);
+        assert_eq!(options.safe_mode, None, "the session's own setting");
+        assert_eq!(options.namespace, Namespace::Data);
+
+        // A timeout set in Settings is kept.
+        let options = RunOptions::for_profile(&Guardrails {
+            timeout_secs: 60,
+            ..Guardrails::default()
+        });
+        assert_eq!(options.timeout, Some(std::time::Duration::from_secs(60)));
+        assert_eq!(options.row_limit, None);
     }
 
     #[test]

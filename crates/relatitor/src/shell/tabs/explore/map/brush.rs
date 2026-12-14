@@ -9,7 +9,6 @@ use gpui::{
 use relatitor_core::explore::calendar::{chosen_of, range_words, span};
 use relatitor_core::explore::filter::Filter;
 use relatitor_core::explore::frame::ChipKind;
-use relatitor_core::explore::lines::CandidatePath;
 use relatitor_core::explore::map::{DatePath, MAX_DATE_PATHS, date_paths};
 use relatitor_core::explore::time::{MonthCount, all_months, count_words};
 use relatitor_core::result::Date;
@@ -76,16 +75,7 @@ fn date_picker(
     };
     let trigger = chosen.map_or_else(|| "Choose a date path".to_owned(), |p| p.date.name());
     let rows = offered.into_iter().enumerate().map(|(at, path)| {
-        let label = match &path.step {
-            Some(step) => {
-                let route = CandidatePath {
-                    from: label.to_owned(),
-                    steps: vec![step.clone()],
-                };
-                format!("{}.{}", route.words(), path.date.property)
-            }
-            None => path.date.name(),
-        };
+        let label = path.caption(label);
         div()
             .debug_selector(move || format!("map-date-path-{at}"))
             .child(

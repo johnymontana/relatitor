@@ -23,8 +23,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use super::Runner;
 pub use super::dates::DatePath;
-use super::dates::{PathStep, TimeProperty};
+use super::dates::TimeProperty;
 use super::filter::{CompiledFilter, Filter, FilterError, MAP_SRIDS, Output, PlaceWeight, compile};
+use super::path::PathStep;
 use super::profile::TypeProfile;
 use crate::basemap::projection::{GeoBox, LonLat};
 use crate::catalog::{Catalog, Owner, SchemaPattern, base_types};

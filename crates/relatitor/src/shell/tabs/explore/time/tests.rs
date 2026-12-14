@@ -219,7 +219,8 @@ fn open_time(
         assert!(s.select_lens(id, Lens::Time, cx));
     });
     settle(shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+        s.time_lens(id)
+            .is_some_and(|l| l.state.property().is_some())
     });
     shell.update(cx, |s, cx| {
         s.set_time_property_named(id, "Event.on", cx)
@@ -243,7 +244,7 @@ fn dates_of(
 ) -> Option<(Value, Value)> {
     shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .and_then(|f| f.dates.as_ref())
             .map(|r| {
                 assert_eq!(r.property(), "on");
@@ -500,7 +501,9 @@ fn no_label_shows_why(cx: &mut TestAppContext) {
     assert!(drawn(cx, "explore-time".into()));
     assert!(drawn(cx, "explore-time-property".into()));
     assert!(!drawn(cx, "explore-time-heatmap".into()));
-    assert!(shell.read_with(cx, |s, _| s.time_lens(id).unwrap().state.property.is_none()));
+    assert!(shell.read_with(cx, |s, _| {
+        s.time_lens(id).unwrap().state.property().is_none()
+    }));
     // Picking a property from the picker sets the filter's label.
     shell.update(cx, |s, cx| {
         s.set_time_property_named(id, "Event.startsAt", cx).unwrap()
@@ -511,7 +514,7 @@ fn no_label_shows_why(cx: &mut TestAppContext) {
     });
     let label = shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .map(|f| f.label.clone())
     });
     assert_eq!(label.as_deref(), Some("Event"));
@@ -618,12 +621,12 @@ fn check_months_timeout(choice: ThemeChoice, cx: &mut TestAppContext) {
     let id = open_time(&shell, &path, 2024, cx);
     shell.update(cx, |s, cx| {
         let state = &mut s.time_lens_mut(id).unwrap().state;
-        let property = state.property.clone().unwrap();
+        let property = state.property().cloned().unwrap();
         let limit = Duration::from_secs(30);
-        super::take_count(
+        super::super::date_counts::take_count(
             state,
-            super::Ask::Months { property },
-            super::RunState::TimedOut { limit },
+            relatitor_core::explore::time::Ask::Months { property },
+            crate::query_runner::RunState::TimedOut { limit },
             None,
         );
         assert_eq!(
@@ -760,8 +763,8 @@ fn show_cypher_shows_the_day_statement_and_query_counts_the_same(cx: &mut TestAp
     let (property, frame_filter, days) = shell.read_with(cx, |s, _| {
         let state = &s.time_lens(id).unwrap().state;
         (
-            state.property.clone().unwrap(),
-            s.explore_frame(id).unwrap().filter.clone(),
+            state.property().cloned().unwrap(),
+            s.explore_frame(id).unwrap().filter().cloned(),
             state.days().unwrap().as_ref().clone(),
         )
     });
@@ -804,8 +807,8 @@ fn show_cypher_by_year_shows_the_years_statement(cx: &mut TestAppContext) {
     let (property, frame_filter, years) = shell.read_with(cx, |s, _| {
         let state = &s.time_lens(id).unwrap().state;
         (
-            state.property.clone().unwrap(),
-            s.explore_frame(id).unwrap().filter.clone(),
+            state.property().cloned().unwrap(),
+            s.explore_frame(id).unwrap().filter().cloned(),
             state.years().unwrap().as_ref().clone(),
         )
     });

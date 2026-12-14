@@ -19,7 +19,6 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::shell::tabs::profile_run_options;
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription};
 use relatitor_core::catalog::CatalogState;
 use relatitor_core::engine::{Engine, RelateEngine};
@@ -28,6 +27,7 @@ use relatitor_core::explore::frame::{
 };
 use relatitor_core::explore::map::{point_properties, resolve_property};
 use relatitor_core::explore::{ProfileKey, TypeProfile, profile_types};
+use relatitor_core::session::RunOptions;
 use relatitor_core::session::{SessionError, SessionKind};
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, PreferencesState};
@@ -245,7 +245,7 @@ pub(super) fn ensure_profile(shell: &mut Shell, id: DatabaseId, cx: &mut Context
     let Some(session) = db.session() else {
         return;
     };
-    let options = profile_run_options(&defaults);
+    let options = RunOptions::for_profile(&defaults);
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || profile_types(session, &catalog, options))
     });
@@ -314,7 +314,7 @@ pub(super) fn points(shell: &Shell, id: DatabaseId) -> Option<&[(String, String)
 /// Resolve the same point for the places read and the date reads, even
 /// while another lens is showing. Only Map needs to build a places filter.
 pub(super) fn point_choice(shell: &Shell, id: DatabaseId) -> Option<(String, String)> {
-    let filter = shell.explore_frame(id)?.filter.as_ref();
+    let filter = shell.explore_frame(id)?.filter();
     let state = &shell.explore.get(id)?.map.state;
     resolve_property(points(shell, id)?, filter.map(|f| f.label.as_str()), state)
 }

@@ -426,7 +426,7 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
     let mut frame = ExploreFrame::new();
     frame.set_label("Place");
     let places = |frame: &ExploreFrame| {
-        let f = frame.filter.as_ref().unwrap();
+        let f = frame.filter().unwrap();
         run(
             &session,
             &places_statement(f, "location", &PlaceWeight::Degree, 10).unwrap(),
@@ -457,7 +457,7 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
         },
     };
     frame.set_date_path(path("Place", "opened", PropertyKind::Date, None));
-    frame.select_dates(day_range("opened", dec, dec, &PropertyKind::Date));
+    assert!(frame.select_dates(&frame.date_path().unwrap().date, (dec, date(2025, 1, 1))));
     let direct = places(&frame);
     assert_eq!(direct.len(), 1);
     assert_eq!(
@@ -475,7 +475,7 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
             to: "Event".into(),
         }),
     ));
-    frame.select_dates(day_range("at", dec, dec, &ZONED));
+    assert!(frame.select_dates(&frame.date_path().unwrap().date, (dec, date(2025, 1, 1))));
     assert_eq!(places(&frame).len(), 2);
     assert_eq!(
         count(&frame).iter().map(|m| m.count).collect::<Vec<_>>(),
@@ -483,28 +483,28 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
     );
     let summary = source(&frame)
         .1
-        .summary_statement(
-            frame.filter.as_ref().unwrap().dates.as_ref().unwrap(),
-            "name",
-            5,
-        )
+        .summary_statement(frame.filter().unwrap().dates.as_ref().unwrap(), "name", 5)
         .unwrap();
     assert_eq!(
         run(&session, &summary).rows,
         [vec![Value::String("one".into()), Value::Integer(1)]]
     );
-    frame.filter.as_mut().unwrap().area = Some(AreaFilter::Box {
-        property: "location".into(),
-        west: 9.,
-        east: 11.,
-        south: 19.,
-        north: 21.,
-    });
-    frame.filter.as_mut().unwrap().text = Some(TextMatch {
-        property: Some("name".into()),
-        text: "Al".into(),
-        index: None,
-    });
+    frame
+        .set_area(AreaFilter::Box {
+            property: "location".into(),
+            west: 9.,
+            east: 11.,
+            south: 19.,
+            north: 21.,
+        })
+        .unwrap();
+    frame
+        .add_text(TextMatch {
+            property: Some("name".into()),
+            text: "Al".into(),
+            index: None,
+        })
+        .unwrap();
     assert_eq!(places(&frame), direct);
     let (property, basis) = source(&frame);
     let days = day_counts(
@@ -522,7 +522,13 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
     );
     assert_eq!(days.on(dec), 1);
     assert_eq!(days.total(), 1);
-    frame.filter.as_mut().unwrap().text.as_mut().unwrap().text = "Beta".into();
+    frame
+        .add_text(TextMatch {
+            property: Some("name".into()),
+            text: "Beta".into(),
+            index: None,
+        })
+        .unwrap();
     assert!(places(&frame).is_empty());
     assert!(count(&frame).is_empty());
 }

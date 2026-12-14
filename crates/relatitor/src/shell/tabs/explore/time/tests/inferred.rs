@@ -9,11 +9,12 @@ fn inferred_heatmap_and_unparsed(choice: ThemeChoice, cx: &mut TestAppContext) {
     let id = open_explore_on(&shell, &path, "Record", cx);
     shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
     settle(&shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+        s.time_lens(id)
+            .is_some_and(|l| l.state.property().is_some())
     });
     // The real date comes first; the text date is listed after it.
     let first = shell.read_with(cx, |s, _| {
-        s.time_lens(id).unwrap().state.property.clone().unwrap()
+        s.time_lens(id).unwrap().state.property().cloned().unwrap()
     });
     assert_eq!(first.name(), "Record.on");
     shell.update(cx, |s, cx| {
@@ -30,7 +31,7 @@ fn inferred_heatmap_and_unparsed(choice: ThemeChoice, cx: &mut TestAppContext) {
     let (property, counts, days) = shell.read_with(cx, |s, _| {
         let state = &s.time_lens(id).unwrap().state;
         (
-            state.property.clone().unwrap(),
+            state.property().cloned().unwrap(),
             state.inferred().unwrap().as_ref().clone(),
             state.days().unwrap().as_ref().clone(),
         )
@@ -74,7 +75,7 @@ fn inferred_heatmap_and_unparsed(choice: ThemeChoice, cx: &mut TestAppContext) {
     cx.run_until_parked();
     let dates = shell.read_with(cx, |s, _| {
         s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
+            .and_then(|f| f.filter())
             .and_then(|f| f.dates.clone())
     });
     assert_eq!(dates, None);
@@ -88,7 +89,7 @@ fn inferred_heatmap_and_unparsed(choice: ThemeChoice, cx: &mut TestAppContext) {
     );
 
     // Show Cypher shows the one statement the lens ran.
-    let frame_filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone());
+    let frame_filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter().cloned());
     let expected =
         inferred_statement(&lens_filter_of(frame_filter.as_ref(), &property), "noted").unwrap();
     let shown = shell
@@ -133,7 +134,8 @@ fn a_year_property_shows_the_year_grain_only(cx: &mut TestAppContext) {
         assert!(s.select_lens(id, Lens::Time, cx));
     });
     settle(&shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
+        s.time_lens(id)
+            .is_some_and(|l| l.state.property().is_some())
     });
     shell.update(cx, |s, cx| {
         s.set_time_property_named(id, "Record.year", cx)

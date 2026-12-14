@@ -19,31 +19,28 @@
 //! the property, else `CONTAINS` (provisional, issue #396).
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable, Subscription, Window, div, prelude::*,
     px,
 };
 use relatitor_core::catalog::CatalogState;
-use relatitor_core::explore::calendar::summary_rows;
 use relatitor_core::explore::conditions::{
-    self, ConditionError, ConditionProperty, EQUALS_CHOICES, condition_properties,
+    ConditionError, ConditionProperty, EQUALS_CHOICES, condition_properties,
     equals_choices_statement, equals_condition, equals_value, text_condition,
 };
-use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::frame::{CHECKING, availability_in};
 use relatitor_core::explore::{ProfileState, TypeProfile};
 use relatitor_core::query::param_row;
-use relatitor_core::result::{ResultSet, Value};
+use relatitor_core::result::Value;
+use relatitor_core::session::RunOptions;
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
 
 use super::state::ExplorePopover;
+use super::value_counts::{Request, ValueCounts};
 use crate::icons::{Icon, icon};
-use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind};
@@ -61,14 +58,6 @@ pub const ADD: &str = "Add";
 /// Why the Add control is disabled before a label is chosen.
 pub const NO_LABEL: &str = "Choose a label to add a condition.";
 
-/// The commonest values read for the value picker: their statement and
-/// snapshot, and the values with their counts, or why they failed.
-type Choices = (
-    CompiledFilter,
-    SystemTime,
-    Result<Vec<(Value, u64)>, String>,
-);
-
 /// The Add control's state for one database's Explore tab.
 pub struct AddCondition {
     /// The field for the text to match or the value to equal.
@@ -77,62 +66,48 @@ pub struct AddCondition {
     property: Option<String>,
     /// Why the last Add was refused.
     error: Option<String>,
-    runner: Entity<QueryRunner<ResultSet>>,
-    /// The choices statement running, and its snapshot.
-    running: Option<(CompiledFilter, SystemTime)>,
-    choices: Option<Choices>,
+    choices: ValueCounts,
     /// The step shown at the last frame.
     step: Option<ExplorePopover>,
-    _subscriptions: Vec<Subscription>,
+    _input: Subscription,
 }
 
 impl AddCondition {
     pub(super) fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
         let input = cx.new(TextInput::new);
-        let runner = cx.new(|_| QueryRunner::<ResultSet>::new());
-        let subscriptions = vec![
-            cx.subscribe(
-                &input,
-                move |shell, _, event: &InputEvent, cx| match event {
-                    InputEvent::Submitted => shell.submit_add_condition(id, cx),
-                    InputEvent::Changed => {
-                        if let Some(tab) = shell.explore.get_mut(id)
-                            && tab.add.error.take().is_some()
-                        {
-                            cx.notify();
-                        }
+        let subscription = cx.subscribe(
+            &input,
+            move |shell, _, event: &InputEvent, cx| match event {
+                InputEvent::Submitted => shell.submit_add_condition(id, cx),
+                InputEvent::Changed => {
+                    if let Some(tab) = shell.explore.get_mut(id)
+                        && tab.add.error.take().is_some()
+                    {
+                        cx.notify();
                     }
-                },
-            ),
-            cx.observe(&runner, |_, _, cx| cx.notify()),
-            cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
-                if *event == RunEvent::Done {
-                    choices_done(shell, id, cx);
                 }
-            }),
-        ];
+            },
+        );
         Self {
             input,
             property: None,
             error: None,
-            runner,
-            running: None,
-            choices: None,
+            choices: ValueCounts::new(id, |tab| &mut tab.add.choices, "values", cx),
             step: None,
-            _subscriptions: subscriptions,
+            _input: subscription,
         }
     }
 
     /// Whether the value choices are being read.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_busy(&self, cx: &gpui::App) -> bool {
-        self.runner.read(cx).is_busy()
+        self.choices.is_busy(cx)
     }
 
     /// The value choices read for the property picked, once read.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn choices(&self) -> Option<&Result<Vec<(Value, u64)>, String>> {
-        self.choices.as_ref().map(|(_, _, result)| result)
+        self.choices.latest()
     }
 
     /// Why the last Add was refused.
@@ -165,7 +140,7 @@ fn label_properties(
 ) -> Result<(String, Vec<ConditionProperty>), String> {
     let label = shell
         .explore_frame(id)
-        .and_then(|frame| frame.filter.as_ref())
+        .and_then(|frame| frame.filter())
         .map(|filter| filter.label.clone())
         .ok_or_else(|| NO_LABEL.to_owned())?;
     let db = shell
@@ -226,7 +201,7 @@ pub(super) fn add_control(
     let popover = shell.explore.get(id).and_then(|tab| tab.popover);
     let no_label = shell
         .explore_frame(id)
-        .is_none_or(|frame| frame.filter.is_none());
+        .is_none_or(|frame| frame.filter().is_none());
     let open = is_add_step(popover) && !no_label;
     let pill = Pill::new("explore-add-condition", ADD)
         .icon(Icon::Plus)
@@ -324,7 +299,7 @@ fn menu_body(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shel
         .reason()
         .map(str::to_owned)
         .or_else(|| {
-            let filter = shell.explore_frame(id)?.filter.as_ref()?;
+            let filter = shell.explore_frame(id)?.filter()?;
             super::state::point_choice(shell, id)
                 .is_none()
                 .then(|| format!("No point property on {}", filter.label))
@@ -495,74 +470,69 @@ fn choices_view(
 ) -> AnyElement {
     let caption = SectionCaption::new(format!("The {EQUALS_CHOICES} commonest values"));
     let wanted = choices_wanted(shell, id, &property.name);
-    let read = shell
-        .explore
-        .get(id)
-        .and_then(|tab| tab.add.choices.as_ref());
-    let body: AnyElement = match (&wanted, read) {
-        (Some((compiled, snapshot)), Some((ran, at, result)))
-            if ran == compiled && at == snapshot =>
-        {
-            match result {
-                Ok(rows) if rows.is_empty() => SMALL
-                    .apply(div())
-                    .text_color(theme.muted)
-                    .child("No node has a value here.")
-                    .into_any_element(),
-                Ok(rows) => div()
-                    .debug_selector(|| "explore-add-choices".into())
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(rows.iter().enumerate().map(|(at, (value, count))| {
-                        let text = match value {
-                            Value::Null => "(no value)".to_owned(),
-                            other => param_row("", other).text,
-                        };
-                        let name = property.name.clone();
-                        let picked = value.clone();
-                        div()
-                            .debug_selector(move || format!("explore-add-choice-{at}"))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    ListRow::new(("explore-add-choice", at), text)
-                                        .disabled(*value == Value::Null)
-                                        .on_click(cx.listener(move |shell, _, _, cx| {
-                                            if let Err(why) = shell.add_explore_equals_value(
-                                                id,
-                                                &name,
-                                                picked.clone(),
-                                                cx,
-                                            ) {
-                                                shell.set_add_condition_error(id, why, cx);
-                                            }
-                                        })),
-                                ),
-                            )
-                            .child(
-                                MONO.apply(div())
-                                    .flex_none()
-                                    .text_color(theme.muted)
-                                    .child(count.to_string()),
-                            )
-                    }))
-                    .into_any_element(),
-                Err(why) => SMALL
-                    .apply(div())
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_color(theme.warn)
-                            .child(icon(Icon::Warning).size(px(14.))),
-                    )
-                    .child(why.clone())
-                    .into_any_element(),
-            }
-        }
+    let read = wanted
+        .as_ref()
+        .and_then(|key| shell.explore.get(id)?.add.choices.result_for(key));
+    let body: AnyElement = match (wanted, read) {
+        (_, Some(result)) => match result {
+            Ok(rows) if rows.is_empty() => SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .child("No node has a value here.")
+                .into_any_element(),
+            Ok(rows) => div()
+                .debug_selector(|| "explore-add-choices".into())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(rows.iter().enumerate().map(|(at, (value, count))| {
+                    let text = match value {
+                        Value::Null => "(no value)".to_owned(),
+                        other => param_row("", other).text,
+                    };
+                    let name = property.name.clone();
+                    let picked = value.clone();
+                    div()
+                        .debug_selector(move || format!("explore-add-choice-{at}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                ListRow::new(("explore-add-choice", at), text)
+                                    .disabled(*value == Value::Null)
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        if let Err(why) = shell.add_explore_equals_value(
+                                            id,
+                                            &name,
+                                            picked.clone(),
+                                            cx,
+                                        ) {
+                                            shell.set_add_condition_error(id, why, cx);
+                                        }
+                                    })),
+                            ),
+                        )
+                        .child(
+                            MONO.apply(div())
+                                .flex_none()
+                                .text_color(theme.muted)
+                                .child(count.to_string()),
+                        )
+                }))
+                .into_any_element(),
+            Err(why) => SMALL
+                .apply(div())
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_color(theme.warn)
+                        .child(icon(Icon::Warning).size(px(14.))),
+                )
+                .child(why.clone())
+                .into_any_element(),
+        },
         (None, _) => div().into_any_element(),
         _ => InlineProgress::new("explore-add-choices-progress", "Counting…").into_any_element(),
     };
@@ -577,12 +547,8 @@ fn choices_view(
 
 /// The choices statement for `property` over the frame's filter, and the
 /// snapshot it is for.
-fn choices_wanted(
-    shell: &Shell,
-    id: DatabaseId,
-    property: &str,
-) -> Option<(CompiledFilter, SystemTime)> {
-    let filter = shell.explore_frame(id)?.filter.as_ref()?;
+fn choices_wanted(shell: &Shell, id: DatabaseId, property: &str) -> Option<Request> {
+    let filter = shell.explore_frame(id)?.filter()?;
     let compiled = equals_choices_statement(filter, property).ok()?;
     let snapshot = shell
         .route()
@@ -609,116 +575,43 @@ fn ensure(shell: &mut Shell, id: DatabaseId, window: &mut Window, cx: &mut Conte
     let step = tab.popover.filter(|p| is_add_step(Some(*p)));
     let opening = tab.add.step != step;
     tab.add.step = step;
-    if matches!(
-        step,
-        Some(ExplorePopover::AddText | ExplorePopover::AddEquals)
-    ) {
-        let input = tab.add.input.clone();
-        // The effective choice can also change when the catalog refreshes.
-        let placeholder = if step == Some(ExplorePopover::AddText) {
-            "Text to find"
-        } else {
+    let input = tab.add.input.clone();
+    // The effective choice can also change when the catalog refreshes.
+    let placeholder = match step {
+        Some(ExplorePopover::AddEquals) => {
+            ensure_choices(shell, id, cx);
             equals_placeholder(shell, id)
-        };
-        input.update(cx, |i, cx| {
-            if opening {
-                i.set_text("", cx);
-            }
-            i.set_placeholder(placeholder, cx);
-        });
-        if opening {
-            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
-    }
-    if step == Some(ExplorePopover::AddEquals) {
-        ensure_choices(shell, id, cx);
-    } else {
-        let runner = tab_runner(shell, id);
-        if let Some(runner) = runner
-            && runner.read(cx).is_busy()
-        {
-            runner.update(cx, |r, cx| r.stop(cx));
+        Some(ExplorePopover::AddText) => {
+            tab.add.choices.stop(cx);
+            "Text to find"
         }
-    }
-}
-
-fn tab_runner(shell: &Shell, id: DatabaseId) -> Option<Entity<QueryRunner<ResultSet>>> {
-    shell.explore.get(id).map(|tab| tab.add.runner.clone())
-}
-
-/// Reads the value choices of the property picked, when the statement they
-/// need changed. A read still running for something else is stopped first.
-fn ensure_choices(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let defaults = shell.default_guardrails();
-    let Some(property) = picked(shell, id, ExplorePopover::AddEquals) else {
-        return;
-    };
-    let Some(wanted) = choices_wanted(shell, id, &property.name) else {
-        return;
-    };
-    let Some(session) = shell
-        .route()
-        .workspace()
-        .get(id)
-        .and_then(|db| db.session())
-    else {
-        return;
-    };
-    let options = profile_run_options(&defaults);
-    let Some(tab) = shell.explore.get(id) else {
-        return;
-    };
-    let add = &tab.add;
-    let done = add
-        .choices
-        .as_ref()
-        .is_some_and(|(c, at, _)| (c, at) == (&wanted.0, &wanted.1));
-    if done || add.running.as_ref() == Some(&wanted) {
-        return;
-    }
-    let runner = add.runner.clone();
-    if runner.read(cx).is_busy() {
-        runner.update(cx, |r, cx| r.stop(cx));
-        return;
-    }
-    let (statement, params) = (wanted.0.statement.clone(), wanted.0.params.clone());
-    let started = runner.update(cx, |r, cx| {
-        run_statement(r, session, statement, params, options, cx)
-    });
-    if started.is_ok()
-        && let Some(tab) = shell.explore.get_mut(id)
-    {
-        tab.add.running = Some(wanted);
-        cx.notify();
-    }
-}
-
-/// The value choices ended: keep them, or why they failed.
-fn choices_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(tab) = shell.explore.get_mut(id) else {
-        return;
-    };
-    let add = &mut tab.add;
-    let (state, result) = add
-        .runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
-    let Some((compiled, at)) = add.running.take() else {
-        return;
-    };
-    let outcome = match (state, result) {
-        (RunState::Finished { .. }, Some(rows)) => Ok(summary_rows(&rows.rows)),
-        (RunState::Failed(err), _) => Err(format!("{err}.")),
-        (RunState::TimedOut { limit }, _) => Err(format!(
-            "The values ran past the statement timeout ({} s).",
-            limit.as_secs().max(1)
-        )),
         _ => {
-            cx.notify();
+            tab.add.choices.stop(cx);
             return;
         }
     };
-    add.choices = Some((compiled, at, outcome));
-    cx.notify();
+    input.update(cx, |i, cx| {
+        if opening {
+            i.set_text("", cx);
+        }
+        i.set_placeholder(placeholder, cx);
+    });
+    if opening {
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+    }
+}
+
+fn ensure_choices(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let wanted = picked(shell, id, ExplorePopover::AddEquals)
+        .and_then(|property| choices_wanted(shell, id, &property.name));
+    let options = RunOptions::for_profile(&shell.default_guardrails());
+    let Some(tab) = shell.explore.get_mut(id) else {
+        return;
+    };
+    let choices = &mut tab.add.choices;
+    let session = shell.route.workspace().get(id).and_then(|db| db.session());
+    choices.ensure(wanted, session, options, cx);
 }
 
 /// What the Add control does, for its rows, the start words and the tests.
@@ -728,7 +621,7 @@ impl Shell {
     pub(crate) fn toggle_add_condition(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         let no_label = self
             .explore_frame(id)
-            .is_none_or(|frame| frame.filter.is_none());
+            .is_none_or(|frame| frame.filter().is_none());
         if let Some(tab) = self.explore.get_mut(id) {
             tab.popover = if is_add_step(tab.popover) || no_label {
                 None
@@ -748,7 +641,7 @@ impl Shell {
     ) -> Result<(), &'static str> {
         if self
             .explore_frame(id)
-            .is_none_or(|frame| frame.filter.is_none())
+            .is_none_or(|frame| frame.filter().is_none())
         {
             return Err("no label is chosen in the Explore filter");
         }
@@ -839,7 +732,7 @@ impl Shell {
             text_condition(catalog, &label, property, text).map_err(|e| e.to_string())?
         };
         let frame = self.explore_frame_mut(id).ok_or(NO_LABEL)?;
-        conditions::add_text(frame, condition).map_err(|e| e.to_string())?;
+        frame.add_text(condition).map_err(|e| e.to_string())?;
         self.condition_added(id, cx);
         Ok(())
     }
@@ -856,7 +749,7 @@ impl Shell {
         let target = self.equals_target(id, property)?;
         let condition = equals_condition(&target, text).map_err(|e| e.to_string())?;
         let frame = self.explore_frame_mut(id).ok_or(NO_LABEL)?;
-        conditions::add_equals(frame, condition).map_err(|e| e.to_string())?;
+        frame.add_equals(condition).map_err(|e| e.to_string())?;
         self.condition_added(id, cx);
         Ok(())
     }
@@ -873,7 +766,7 @@ impl Shell {
         let target = self.equals_target(id, property)?;
         let condition = equals_value(&target, value).map_err(|e| e.to_string())?;
         let frame = self.explore_frame_mut(id).ok_or(NO_LABEL)?;
-        conditions::add_equals(frame, condition).map_err(|e| e.to_string())?;
+        frame.add_equals(condition).map_err(|e| e.to_string())?;
         self.condition_added(id, cx);
         Ok(())
     }

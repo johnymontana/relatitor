@@ -37,6 +37,7 @@ use relatitor_core::explore::graph::{
 use relatitor_core::graph::result_view::{graph_of, mirror_all};
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{self, group_thousands};
+use relatitor_core::session::RunOptions;
 use relatitor_core::settings::{LabelColours, Lens};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, PreferencesState, Selected};
 
@@ -46,7 +47,6 @@ use super::super::query::views::graph::{
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
-use crate::shell::tabs::profile_run_options;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::empty_state::EmptyState;
@@ -198,7 +198,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
-        let options = profile_run_options(&defaults);
+        let options = RunOptions::for_profile(&defaults);
         let query = key.0.clone();
         let started = runner.update(cx, |r, cx| {
             r.start(cx, || sample_graph(session, query, options))
@@ -451,7 +451,7 @@ pub(super) fn render(
     let Some(frame) = shell.explore_frame(id) else {
         return super::choose_a_label(Lens::Graph);
     };
-    let Some(filter) = frame.filter.as_ref() else {
+    let Some(filter) = frame.filter() else {
         return super::choose_a_label(Lens::Graph);
     };
     if let Err(err) = graph_query(filter) {

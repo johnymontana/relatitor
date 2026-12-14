@@ -60,8 +60,9 @@
 
 use std::fmt;
 
+use super::dates::DateRead;
 pub use super::dates::{DateBounds, DateRange, DateTarget};
-use super::dates::{DateRead, PathStep};
+use super::path::PathStep;
 use crate::catalog::{Catalog, EntityKind, IndexKind};
 use crate::cypher::quote_name;
 use crate::result::Value;
@@ -311,20 +312,67 @@ pub fn fulltext_index_for(
 /// Compiles `filter` into one statement returning `output`. See the module
 /// documentation for the statement's shape.
 pub fn compile(filter: &Filter, output: &Output) -> Result<CompiledFilter, FilterError> {
-    let dates = DateQuery::resolve(output, filter.dates.as_ref(), None);
+    let dates = match (output, filter.dates.as_ref()) {
+        (Output::CountsByGrain { .. } | Output::DateSummary { .. }, Some(range)) => {
+            DateQuery::Counts(DateSource::from(range), Some(&range.bounds))
+        }
+        (_, range) => DateQuery::Filter(range),
+    };
     assemble(filter, output, dates)
 }
 
-/// Time and the picker count over a different range from the active chip.
-/// They can follow a brush path even when no dates are selected.
+/// A count follows one date property, optionally starting at a mapped place.
+pub(super) struct DateSource<'a> {
+    property: &'a str,
+    step: Option<&'a PathStep>,
+    point: Option<&'a str>,
+}
+
+impl<'a> DateSource<'a> {
+    pub(super) fn direct(property: &'a str) -> Self {
+        Self {
+            property,
+            step: None,
+            point: None,
+        }
+    }
+}
+
+impl<'a> From<&'a DateRead> for DateSource<'a> {
+    fn from(read: &'a DateRead) -> Self {
+        Self {
+            property: &read.path.date.property,
+            step: read.path.step.as_ref(),
+            point: read.point.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a DateRange> for DateSource<'a> {
+    fn from(range: &'a DateRange) -> Self {
+        Self {
+            property: range.property(),
+            step: range.step(),
+            point: None,
+        }
+    }
+}
+
+/// Time counts over a different range from the active chip. The same
+/// source controls the join, the bounds and the date bucket.
 pub(super) fn compile_date_counts(
     filter: &Filter,
-    output: &Output,
-    range: Option<&DateRange>,
-    read: Option<&DateRead>,
+    source: DateSource<'_>,
+    grain: Grain,
+    limit: usize,
+    bounds: Option<&DateBounds>,
 ) -> Result<CompiledFilter, FilterError> {
-    let dates = DateQuery::resolve(output, range, read);
-    assemble(filter, output, dates)
+    let output = Output::CountsByGrain {
+        property: source.property.to_owned(),
+        grain,
+        limit,
+    };
+    assemble(filter, &output, DateQuery::Counts(source, bounds))
 }
 
 fn assemble(
@@ -368,70 +416,7 @@ fn assemble(
     lines.extend(dates.join);
     conditions.extend(dates.places);
 
-    // The area.
-    let mut second_step = None;
-    if let Some(area) = &filter.area {
-        match area {
-            AreaFilter::Box {
-                property,
-                west,
-                south,
-                east,
-                north,
-            } => {
-                check_box(*west, *south, *east, *north)?;
-                push_box(
-                    &mut params,
-                    &mut conditions,
-                    property,
-                    *west,
-                    *south,
-                    *east,
-                    *north,
-                )?;
-            }
-            AreaFilter::Radius {
-                property,
-                longitude,
-                latitude,
-                metres,
-            } => {
-                check_point(*longitude, *latitude)?;
-                if !metres.is_finite() {
-                    return Err(FilterError::NotFinite);
-                }
-                if *metres < 0.0 {
-                    return Err(FilterError::OutOfRange);
-                }
-                params.insert("areaProperty".into(), property_value(property)?);
-                params.insert("longitude".into(), Value::Float(*longitude));
-                params.insert("latitude".into(), Value::Float(*latitude));
-                params.insert("metres".into(), Value::Float(*metres));
-                conditions.push(
-                    "point.distance(n[$areaProperty], \
-                     point({longitude: $longitude, latitude: $latitude})) <= $metres"
-                        .into(),
-                );
-            }
-            AreaFilter::Polygon { property, ring } => {
-                if !matches!(output, Output::Nodes { .. } | Output::Page { .. }) {
-                    return Err(FilterError::PolygonNeedsNodes);
-                }
-                let (west, south, east, north) = ring_bounds(ring)?;
-                push_box(
-                    &mut params,
-                    &mut conditions,
-                    property,
-                    west,
-                    south,
-                    east,
-                    north,
-                )?;
-                second_step = Some(SecondStep::PointInPolygon { ring: ring.clone() });
-            }
-        }
-    }
-
+    let second_step = area_predicates(filter.area.as_ref(), output, &mut params, &mut conditions)?;
     conditions.extend(dates.predicates);
 
     // The text, when no index serves it.
@@ -470,6 +455,59 @@ fn assemble(
     })
 }
 
+fn area_predicates(
+    area: Option<&AreaFilter>,
+    output: &Output,
+    params: &mut Params,
+    conditions: &mut Vec<String>,
+) -> Result<Option<SecondStep>, FilterError> {
+    let Some(area) = area else { return Ok(None) };
+    match area {
+        AreaFilter::Box {
+            property,
+            west,
+            south,
+            east,
+            north,
+        } => {
+            check_box(*west, *south, *east, *north)?;
+            push_box(params, conditions, property, *west, *south, *east, *north)?;
+        }
+        AreaFilter::Radius {
+            property,
+            longitude,
+            latitude,
+            metres,
+        } => {
+            check_point(*longitude, *latitude)?;
+            if !metres.is_finite() {
+                return Err(FilterError::NotFinite);
+            }
+            if *metres < 0.0 {
+                return Err(FilterError::OutOfRange);
+            }
+            params.insert("areaProperty".into(), property_value(property)?);
+            params.insert("longitude".into(), Value::Float(*longitude));
+            params.insert("latitude".into(), Value::Float(*latitude));
+            params.insert("metres".into(), Value::Float(*metres));
+            conditions.push(
+                "point.distance(n[$areaProperty], \
+                     point({longitude: $longitude, latitude: $latitude})) <= $metres"
+                    .into(),
+            );
+        }
+        AreaFilter::Polygon { property, ring } => {
+            if !matches!(output, Output::Nodes { .. } | Output::Page { .. }) {
+                return Err(FilterError::PolygonNeedsNodes);
+            }
+            let (west, south, east, north) = ring_bounds(ring)?;
+            push_box(params, conditions, property, west, south, east, north)?;
+            return Ok(Some(SecondStep::PointInPolygon { ring: ring.clone() }));
+        }
+    }
+    Ok(None)
+}
+
 /// The clauses supplied by the date path, in statement order. Only a
 /// related-node aggregation changes the binding used by the output.
 struct DateClauses {
@@ -480,40 +518,14 @@ struct DateClauses {
     node: &'static str,
 }
 
-/// Choose once which node a date refers to and which node is returned.
 /// A place qualifies on any matching related date, while date charts
 /// count each dated node once across all qualifying places.
 enum DateQuery<'a> {
-    Direct {
-        range: Option<&'a DateRange>,
-        point: Option<&'a str>,
-    },
-    Exists {
-        step: &'a PathStep,
-        range: &'a DateRange,
-    },
-    Distinct {
-        step: &'a PathStep,
-        range: Option<&'a DateRange>,
-        point: Option<&'a str>,
-    },
+    Filter(Option<&'a DateRange>),
+    Counts(DateSource<'a>, Option<&'a DateBounds>),
 }
 
-impl<'a> DateQuery<'a> {
-    fn resolve(output: &Output, range: Option<&'a DateRange>, read: Option<&'a DateRead>) -> Self {
-        let step = read
-            .and_then(|r| r.path.step.as_ref())
-            .or_else(|| range.and_then(DateRange::step));
-        let point = read.and_then(|r| r.point.as_deref());
-        match (output, step, range) {
-            (Output::CountsByGrain { .. } | Output::DateSummary { .. }, Some(step), _) => {
-                Self::Distinct { step, range, point }
-            }
-            (_, Some(step), Some(range)) => Self::Exists { step, range },
-            _ => Self::Direct { range, point },
-        }
-    }
-
+impl DateQuery<'_> {
     fn clauses(self, params: &mut Params) -> Result<DateClauses, FilterError> {
         let mut clauses = DateClauses {
             join: None,
@@ -522,58 +534,62 @@ impl<'a> DateQuery<'a> {
             projection: None,
             node: "n",
         };
-        let (range, point) = match self {
-            Self::Direct { range, point } => (range, point),
-            Self::Exists { step, range } => {
-                let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
-                let [from, to] = range_predicates(range, "d", params)?;
-                clauses
-                    .predicates
-                    .push(format!("EXISTS {{ MATCH (n){end} WHERE {from} AND {to} }}"));
-                return Ok(clauses);
+        let (source, bounds) = match self {
+            Self::Filter(None) => return Ok(clauses),
+            Self::Filter(Some(range)) => {
+                if let Some(step) = range.step() {
+                    let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
+                    let [from, to] =
+                        range_predicates(range.property(), &range.bounds, "d", params)?;
+                    clauses
+                        .predicates
+                        .push(format!("EXISTS {{ MATCH (n){end} WHERE {from} AND {to} }}"));
+                    return Ok(clauses);
+                }
+                (DateSource::from(range), Some(&range.bounds))
             }
-            Self::Distinct { step, range, point } => {
-                let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
-                clauses.join = Some(format!("MATCH (n){end}"));
-                clauses.projection = Some("WITH DISTINCT d".into());
-                clauses.node = "d";
-                (range, point)
+            Self::Counts(source, bounds) => {
+                if let Some(step) = source.step {
+                    let end = step.pattern_end("d").ok_or(FilterError::NoLabel)?;
+                    clauses.join = Some(format!("MATCH (n){end}"));
+                    clauses.projection = Some("WITH DISTINCT d".into());
+                    clauses.node = "d";
+                }
+                (source, bounds)
             }
         };
-        if let Some(point) = point {
+        if let Some(point) = source.point {
             place_params(params, point)?;
             clauses.places =
                 Some("n[$placeProperty] IS NOT NULL AND n[$placeProperty].srid IN $srids".into());
         }
-        if let Some(range) = range {
-            clauses
-                .predicates
-                .extend(range_predicates(range, clauses.node, params)?);
+        if let Some(bounds) = bounds {
+            clauses.predicates.extend(range_predicates(
+                source.property,
+                bounds,
+                clauses.node,
+                params,
+            )?);
         }
         Ok(clauses)
     }
 }
 
 fn range_predicates(
-    range: &DateRange,
+    property: &str,
+    bounds: &DateBounds,
     node: &str,
     params: &mut Params,
 ) -> Result<[String; 2], FilterError> {
     let raw = format!("{node}[$dateProperty]");
-    let (expr, from, to) = match &range.bounds {
-        DateBounds::Dates(a, b) => (raw, Value::Date(*a), Value::Date(*b)),
-        DateBounds::Local(a, b) => (raw, Value::LocalDateTime(*a), Value::LocalDateTime(*b)),
-        DateBounds::Zoned(a, b) => (raw, Value::DateTime(a.clone()), Value::DateTime(b.clone())),
-        DateBounds::ZonedDays(a, b) => {
-            params.insert("dateGrain".into(), Value::String(Grain::Day.unit().into()));
-            (
-                format!("date.truncate($dateGrain, {raw})"),
-                Value::Date(*a),
-                Value::Date(*b),
-            )
-        }
+    let expr = if matches!(bounds, DateBounds::ZonedDays(..)) {
+        params.insert("dateGrain".into(), Value::String(Grain::Day.unit().into()));
+        format!("date.truncate($dateGrain, {raw})")
+    } else {
+        raw
     };
-    params.insert("dateProperty".into(), property_value(range.property())?);
+    let (from, to) = bounds.values();
+    params.insert("dateProperty".into(), property_value(property)?);
     params.insert("from".into(), from);
     params.insert("to".into(), to);
     Ok([format!("{expr} >= $from"), format!("{expr} < $to")])
@@ -656,19 +672,18 @@ fn append_output(
 
 pub(super) fn date_summary(
     filter: &Filter,
-    range: &DateRange,
+    source: DateSource<'_>,
+    bounds: &DateBounds,
     by: &str,
     limit: usize,
-    read: Option<&DateRead>,
 ) -> Result<CompiledFilter, FilterError> {
-    compile_date_counts(
+    assemble(
         filter,
         &Output::DateSummary {
             property: by.to_owned(),
             limit,
         },
-        Some(range),
-        read,
+        DateQuery::Counts(source, Some(bounds)),
     )
 }
 

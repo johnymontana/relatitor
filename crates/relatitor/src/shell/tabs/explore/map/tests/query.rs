@@ -90,21 +90,25 @@ fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppCo
         lens.fitted = None;
         lens.hovered = Some(0);
         let generation = lens.generation;
-        let original = lens.presentation.retained().unwrap().clone();
+        let original = lens.load.retained().unwrap().clone();
 
         let mut reread = (*original).clone();
         reread.took += std::time::Duration::from_millis(1);
         let updated = Presentation::Ready(std::rc::Rc::new(reread));
-        assert_ne!(updated, lens.presentation);
-        assert!(updated.same_dots(&lens.presentation));
+        assert_ne!(updated, lens.load.presentation());
+        assert!(updated.same_dots(&lens.load.presentation()));
 
         // Keep the same result through two filter changes in one turn,
         // including the time the first refresh takes to stop.
-        for text in ["lisbon", "tokyo"] {
+        for (text, waiting_for_stop) in [("lisbon", false), ("tokyo", true)] {
             s.set_explore_text(id, "name", text, cx).unwrap();
             super::super::prepare(s, id, cx);
             let lens = s.map_lens_mut(id).unwrap();
-            let current = lens.presentation.retained().unwrap();
+            assert_eq!(
+                matches!(lens.load, super::super::load::PlacesLoad::Starting { .. }),
+                waiting_for_stop
+            );
+            let current = lens.load.retained().unwrap();
             assert!(std::rc::Rc::ptr_eq(current, &original));
             assert!(lens.is_loading());
             assert_eq!(lens.generation, generation);
@@ -113,7 +117,7 @@ fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppCo
         s.set_map_weight(id, PlaceWeight::Property("id".into()), cx);
         super::super::prepare(s, id, cx);
         let lens = s.map_lens_mut(id).unwrap();
-        assert!(lens.presentation.retained().is_none());
+        assert!(lens.load.retained().is_none());
         assert_eq!(lens.generation, generation + 1);
         assert_eq!(lens.hovered, None);
     });
@@ -131,13 +135,13 @@ fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
         s.set_explore_text(id, "name", "lisbon", cx).unwrap();
         super::super::prepare(s, id, cx);
         assert!(matches!(
-            s.explore.get(id).unwrap().map.presentation,
+            s.explore.get(id).unwrap().map.load.presentation(),
             Presentation::Loading { previous: Some(_) }
         ));
         s.set_explore_text(id, "", "lisbon", cx).unwrap();
         super::super::prepare(s, id, cx);
         let lens = &s.explore.get(id).unwrap().map;
-        assert!(matches!(lens.presentation, Presentation::Failed(_)));
+        assert!(matches!(lens.load.presentation(), Presentation::Failed(_)));
         assert!(matches!(
             lens.runner.read(cx).state(),
             crate::query_runner::RunState::Stopping { .. }
@@ -157,7 +161,7 @@ fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
         s.set_explore_text(id, "name", "lisbon", cx).unwrap();
         super::super::prepare(s, id, cx);
         assert!(matches!(
-            s.explore.get(id).unwrap().map.presentation,
+            s.explore.get(id).unwrap().map.load.presentation(),
             Presentation::Loading { previous: None }
         ));
     });

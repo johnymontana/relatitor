@@ -79,10 +79,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, NaiveDate};
 
+use super::dates::DateBounds;
 pub use super::dates::TimeProperty;
-use super::dates::{DateBounds, DateRead};
 use super::filter::{
-    CompiledFilter, DateRange, Filter, FilterError, Grain, Output, compile, compile_date_counts,
+    CompiledFilter, DateRange, DateSource, Filter, FilterError, Grain, Output, compile,
+    compile_date_counts,
 };
 use super::profile::{PropertyKind, TypeProfile, YEAR_RANGE};
 use crate::catalog::{Catalog, Owner, base_types, reads_as_date};
@@ -343,7 +344,13 @@ pub fn lens_filter(frame: Option<&Filter>, property: &TimeProperty) -> Filter {
 /// The statement that counts `filter`'s nodes per year of `property`, at
 /// most [`YEAR_LIMIT`] years. The filter's date range is left out.
 pub fn years_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
-    grain_statement(filter, property, Grain::Year, YEAR_LIMIT, None, None)
+    compile_date_counts(
+        filter,
+        DateSource::direct(property),
+        Grain::Year,
+        YEAR_LIMIT,
+        None,
+    )
 }
 
 /// The statement that counts `filter`'s nodes per day of `property` in
@@ -355,33 +362,12 @@ pub fn year_statement(
     kind: &PropertyKind,
     year: i32,
 ) -> Result<CompiledFilter, FilterError> {
-    grain_statement(
-        filter,
-        property,
-        Grain::Day,
-        DAY_LIMIT,
-        Some(year_range(property, kind, year)),
-        None,
-    )
-}
-
-fn grain_statement(
-    filter: &Filter,
-    property: &str,
-    grain: Grain,
-    limit: usize,
-    range: Option<DateRange>,
-    read: Option<&DateRead>,
-) -> Result<CompiledFilter, FilterError> {
     compile_date_counts(
         filter,
-        &Output::CountsByGrain {
-            property: property.to_owned(),
-            grain,
-            limit,
-        },
-        range.as_ref(),
-        read,
+        DateSource::direct(property),
+        Grain::Day,
+        DAY_LIMIT,
+        Some(&year_bounds(kind, year)),
     )
 }
 
@@ -391,10 +377,14 @@ fn grain_statement(
 /// at midnight UTC, so that a value whose own day is in the year is inside
 /// whatever its offset.
 pub fn year_range(property: &str, kind: &PropertyKind, year: i32) -> DateRange {
+    DateRange::direct(property, year_bounds(kind, year))
+}
+
+fn year_bounds(kind: &PropertyKind, year: i32) -> DateBounds {
     let year = i64::from(year);
     let first = date(year, 1, 1);
     let after = date(year + 1, 1, 1);
-    let bounds = match kind {
+    match kind {
         PropertyKind::DateTime { zoned: true } => DateBounds::Zoned(
             utc_midnight(date(year - 1, 12, 31)),
             utc_midnight(date(year + 1, 1, 2)),
@@ -403,8 +393,7 @@ pub fn year_range(property: &str, kind: &PropertyKind, year: i32) -> DateRange {
             DateBounds::Local(local_midnight(first), local_midnight(after))
         }
         _ => DateBounds::Dates(first, after),
-    };
-    DateRange::direct(property, bounds)
+    }
 }
 
 /// A click or drag selects the days `from` to `to_inclusive` in either order.
@@ -413,14 +402,17 @@ pub fn year_range(property: &str, kind: &PropertyKind, year: i32) -> DateRange {
 pub fn day_range(property: &str, from: Date, to_inclusive: Date, kind: &PropertyKind) -> DateRange {
     let first = from.min(to_inclusive);
     let after = add_days(from.max(to_inclusive), 1);
-    let bounds = match kind {
+    DateRange::direct(property, day_bounds(kind, first, after))
+}
+
+pub(super) fn day_bounds(kind: &PropertyKind, first: Date, after: Date) -> DateBounds {
+    match kind {
         PropertyKind::DateTime { zoned: false } => {
             DateBounds::Local(local_midnight(first), local_midnight(after))
         }
         PropertyKind::DateTime { zoned: true } => DateBounds::ZonedDays(first, after),
         _ => DateBounds::Dates(first, after),
-    };
-    DateRange::direct(property, bounds)
+    }
 }
 
 /// The days a shared date range covers, first and last, when it is on
@@ -749,7 +741,13 @@ pub const MONTH_LIMIT: usize = YEAR_LIMIT * 12;
 /// the whole range, at most [`MONTH_LIMIT`] months, oldest first. The
 /// filter's date range is left out, as in [`years_statement`].
 pub fn months_statement(filter: &Filter, property: &str) -> Result<CompiledFilter, FilterError> {
-    grain_statement(filter, property, Grain::Month, MONTH_LIMIT, None, None)
+    compile_date_counts(
+        filter,
+        DateSource::direct(property),
+        Grain::Month,
+        MONTH_LIMIT,
+        None,
+    )
 }
 
 /// How many nodes fall in one month.
@@ -1122,6 +1120,21 @@ pub struct InferredCounts {
 }
 
 impl InferredCounts {
+    /// Split the dated entries once. The same gap years as the year bars
+    /// get an empty chart so the stepper can show them without another read.
+    fn by_year(&self) -> impl Iterator<Item = DayCounts> {
+        let mut grouped = HashMap::<i64, BTreeMap<Date, u64>>::new();
+        for (&day, &count) in &self.days {
+            grouped.entry(day.year).or_default().insert(day, count);
+        }
+        year_bars(&self.years)
+            .into_iter()
+            .map(move |(year, _)| DayCounts {
+                year,
+                by_day: grouped.remove(&i64::from(year)).unwrap_or_default(),
+            })
+    }
+
     /// Every node whose value was read.
     pub fn total(&self) -> u64 {
         self.years.iter().map(|(_, c)| c).sum()
@@ -1195,8 +1208,7 @@ pub fn day_counts_from(inferred: &InferredCounts, year: i32) -> DayCounts {
         year,
         by_day: inferred
             .days
-            .iter()
-            .filter(|(day, _)| day.year == i64::from(year))
+            .range(date(i64::from(year), 1, 1)..=date(i64::from(year), 12, 31))
             .map(|(day, count)| (*day, *count))
             .collect(),
     }
