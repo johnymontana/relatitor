@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 7
+export const BRIDGE_VERSION = 8
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -72,7 +72,7 @@ export type SelectionSource = 'click' | 'box' | 'canvas'
 // ---- Rust -> page ----------------------------------------------------------------
 
 export type ToPage =
-  | { cmd: 'setGraph'; nodes: GraphNode[]; relationships: GraphRelationship[]; selection: Selection }
+  | { cmd: 'setGraph'; layout: Layout; positions: NodePosition[]; nodes: GraphNode[]; relationships: GraphRelationship[]; selection: Selection }
   | { cmd: 'add'; nodes: GraphNode[]; relationships: GraphRelationship[] }
   | { cmd: 'update'; nodes: GraphNode[]; relationships: GraphRelationship[] }
   | { cmd: 'remove'; nodes: string[]; relationships: string[] }
@@ -115,7 +115,8 @@ export type FromPage =
   | { t: 'unhandledKey'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
   | { t: 'error'; message: string }
   | { t: 'resized'; width: number; height: number }
-  | { t: 'viewport'; zoom: number; panX: number; panY: number }
+  | { t: 'layoutPositions'; setGraph: number; positions: NodePosition[] }
+  | { t: 'viewport'; setGraph: number; zoom: number; panX: number; panY: number }
   | { t: 'ack'; cmd: string; reqId: number | null; ok: boolean; detail: unknown }
   | { t: 'resources'; origin: string; names: string[] }
 
@@ -171,7 +172,7 @@ type MessageBody<K extends FromPage['t']> = Body<FromPage, 't', K>
 
 /** The fields of each command, besides `cmd` and `reqId`. */
 export const TO_PAGE = {
-  setGraph: { nodes: 'GraphNode[]', relationships: 'GraphRelationship[]', selection: 'Selection' } satisfies Fields<CommandBody<'setGraph'>>,
+  setGraph: { layout: 'Layout', positions: 'NodePosition[]', nodes: 'GraphNode[]', relationships: 'GraphRelationship[]', selection: 'Selection' } satisfies Fields<CommandBody<'setGraph'>>,
   add: { nodes: 'GraphNode[]', relationships: 'GraphRelationship[]' } satisfies Fields<CommandBody<'add'>>,
   update: { nodes: 'GraphNode[]', relationships: 'GraphRelationship[]' } satisfies Fields<CommandBody<'update'>>,
   remove: { nodes: 'string[]', relationships: 'string[]' } satisfies Fields<CommandBody<'remove'>>,
@@ -213,7 +214,8 @@ export const FROM_PAGE = {
   unhandledKey: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'unhandledKey'>>,
   error: { message: 'string' } satisfies Fields<MessageBody<'error'>>,
   resized: { width: 'number', height: 'number' } satisfies Fields<MessageBody<'resized'>>,
-  viewport: { zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<MessageBody<'viewport'>>,
+  layoutPositions: { setGraph: 'number', positions: 'NodePosition[]' } satisfies Fields<MessageBody<'layoutPositions'>>,
+  viewport: { setGraph: 'number', zoom: 'number', panX: 'number', panY: 'number' } satisfies Fields<MessageBody<'viewport'>>,
   ack: { cmd: 'string', reqId: '?number', ok: 'boolean', detail: 'any' } satisfies Fields<MessageBody<'ack'>>,
   resources: { origin: 'string', names: 'string[]' } satisfies Fields<MessageBody<'resources'>>,
 } satisfies { [K in FromPage['t']]: object }

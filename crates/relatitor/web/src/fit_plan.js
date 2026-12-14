@@ -26,6 +26,9 @@
 // Nothing else arms it: an update or upsert, a restyle, a selection, a zoom, a Fit and
 // an ordinary resize keep the person's viewport.
 //
+// With settled positions (issue #408), setGraph already holds the full layout.
+// It skips the fit and shows the following setViewport immediately.
+//
 // A viewport in the fit's place (issue #165). When the person comes back to a graph tab,
 // Rust sends that tab's graph and then `setViewport` with the zoom and pan the tab was
 // left with. The page keeps it as the pending viewport, and at every moment the plan
@@ -147,14 +150,15 @@ export function armsFit(command) {
 
 /**
  * The fit state right after a command that arms it: a fit is pending when there is
- * something to fit, and the new layout has not settled yet.
+ * something to fit and the graph has no settled positions to restore.
  *
  * @param {object} graph
  * @param {number} graph.nodes - how many nodes the graph has
+ * @param {boolean} [graph.restored] - the tab already has a settled layout
  * @returns {{ pending: boolean, settled: boolean }}
  */
-export function armFit({ nodes }) {
-  return { pending: nodes > 0, settled: false }
+export function armFit({ nodes, restored = false }) {
+  return { pending: nodes > 0 && !restored, settled: restored }
 }
 
 /**
