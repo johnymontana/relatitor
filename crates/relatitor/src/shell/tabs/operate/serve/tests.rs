@@ -607,28 +607,6 @@ fn read_write_of_a_single_file_store_is_refused(cx: &mut TestAppContext) {
     assert!(fake.child_args().is_empty());
 }
 
-#[test]
-fn the_short_tail_folds_hints_before_counting_lines() {
-    let log = [
-        "serve: opened the store read-only",
-        "HTTP listening on 127.0.0.1:7474",
-        "hint: report failing or confusing commands before moving on",
-        "    draft one sentence each for --expected and --observed",
-        "    relate agent-feedback --command serve",
-        "Error: address already in use",
-        "hint: another hint",
-    ]
-    .map(str::to_owned)
-    .into();
-    assert_eq!(
-        super::log_tail(&log, 2),
-        [
-            "HTTP listening on 127.0.0.1:7474",
-            "Error: address already in use"
-        ]
-    );
-}
-
 #[gpui::test]
 fn show_full_log_restores_folded_lines_and_keeps_the_credential_masked(cx: &mut TestAppContext) {
     let Some((_scratch, store)) = copy_of("basic") else {
@@ -676,44 +654,38 @@ fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext
         return;
     };
     let fake = Arc::new(Fake::default());
-    let (shell, cx) = open_shell(
-        ThemeChoice::Dark,
-        &fake,
-        ready(),
-        Some(AppSecrets::memory()),
-        cx,
-    );
-    let id = open_operate(&shell, &store, cx);
-    let port = free_port(6);
-    shell
-        .update(cx, |s, cx| {
-            s.set_serve_port(id, Surface::Http, port, cx);
-            s.start_serving(id, ServeMode::ReadOnly, cx)
-        })
-        .unwrap();
-    running(&shell, id, cx);
-    let mut lines = vec!["Error: Failed to open Relate: storage locked: /x/.relate.writer"];
-    lines.extend(["hint: report failing or confusing commands"; super::SHOWN_LOG]);
-    fake.end_all(&lines);
-    settle(&shell, cx, "the failure", |s, _| {
-        s.serve
-            .get(id)
-            .is_some_and(|p| matches!(p.status, ServeStatus::Failed { .. }))
-    });
-    let ServeStatus::Failed { why, tail } = status(&shell, id, cx) else {
-        unreachable!()
-    };
-    assert!(
-        why.contains("ended on its own") && why.contains("writer lease"),
-        "{why}"
-    );
-    assert!(tail.iter().any(|l| l.contains("storage locked")));
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.serve.get(id).unwrap().shown_lines()),
-        tail
-    );
-    assert!(drawn("serve-failed", cx));
-    assert_eq!(fake.running(), 0, "it is never restarted");
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), cx);
+        let id = open_operate(&shell, &store, cx);
+        let port = free_port(6);
+        shell
+            .update(cx, |s, cx| {
+                s.set_serve_port(id, Surface::Http, port, cx);
+                s.start_serving(id, ServeMode::ReadOnly, cx)
+            })
+            .unwrap();
+        running(&shell, id, cx);
+        let mut lines = vec!["Error: Failed to open Relate: storage locked: /x/.relate.writer"];
+        lines.extend(["hint: report failing or confusing commands"; super::SHOWN_LOG]);
+        fake.end_all(&lines);
+        settle(&shell, cx, "the failure", |s, _| {
+            s.serve
+                .get(id)
+                .is_some_and(|p| matches!(p.status, ServeStatus::Failed { .. }))
+        });
+        let ServeStatus::Failed { why } = status(&shell, id, cx) else {
+            unreachable!()
+        };
+        // A read-only server never tries to take the writer lease. Misleading
+        // human output is still displayed, but cannot change the diagnosis.
+        assert!(why.contains("exited with code 1"), "{why}");
+        assert!(!why.contains("writer lease"), "{why}");
+        let tail = shell.read_with(cx, |s, _| s.serve.get(id).unwrap().shown_lines());
+        assert!(tail.iter().any(|line| line.contains("storage locked")));
+        assert!(!tail.iter().any(|line| line.contains("hint:")));
+        assert!(drawn("serve-failed", cx));
+        assert_eq!(fake.running(), 0, "it is never restarted");
+    }
 }
 
 #[gpui::test]
@@ -808,7 +780,6 @@ fn status_words_say_what_runs_and_when_it_does_not_answer() {
     let (_, tone, _) = status_words(
         &ServeStatus::Failed {
             why: "no".to_owned(),
-            tail: Vec::new(),
         },
         None,
         now,

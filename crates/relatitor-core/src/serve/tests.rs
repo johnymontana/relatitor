@@ -269,15 +269,35 @@ fn exits_and_failures_read_in_words() {
     assert_eq!(exit_words(Some(&code)), "exited with code 1");
     assert_eq!(exit_words(Some(&signal)), "ended by signal 15");
     assert_eq!(exit_words(None), "ended");
-    let locked = vec![
-        "Error: Failed to open Relate: storage locked: /data/movies/.relate.writer".to_owned(),
-    ];
-    assert!(failure_hint(&locked).unwrap().contains("writer lease"));
-    let taken = vec![
-        "Error: serve --http 7474: cannot bind 127.0.0.1:7474: Address already in use".to_owned(),
-    ];
-    assert!(failure_hint(&taken).unwrap().contains("port"));
-    assert_eq!(failure_hint(&["something else".to_owned()]), None);
+    let read = unexpected_exit(Some(&code), ServeMode::ReadOnly);
+    assert!(read.contains("exited with code 1"));
+    assert!(read.contains("ports"));
+    assert!(!read.contains("writer lease"));
+    assert!(unexpected_exit(Some(&code), ServeMode::ReadWrite).contains("writer lease"));
+    assert!(unexpected_exit(Some(&signal), ServeMode::ReadWrite).contains("signal 15"));
+    assert!(!unexpected_exit(None, ServeMode::ReadWrite).contains("writer lease"));
+}
+
+#[test]
+fn the_short_tail_folds_hints_before_counting_lines() {
+    let log = [
+        "serve: opened the store read-only",
+        "HTTP listening on 127.0.0.1:7474",
+        "hint: report failing or confusing commands before moving on",
+        "    draft one sentence each for --expected and --observed",
+        "    relate agent-feedback --command serve",
+        "Error: address already in use",
+        "hint: another hint",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(
+        short_log(&log, 2),
+        [
+            "HTTP listening on 127.0.0.1:7474",
+            "Error: address already in use"
+        ]
+    );
 }
 
 #[test]

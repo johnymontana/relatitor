@@ -44,7 +44,8 @@ use relatitor_core::cli::{ChildId, CliStatus, ExitInfo, SHORT_GRACE, Supervisor}
 use relatitor_core::serve::{
     CREDENTIAL_PLACEHOLDER, CliOffer, PROBE_TIMEOUT, READY_TIMEOUT, SERVE_USER, ServeAuth,
     ServeMode, ServePlan, ServeProcess, Surface, all_answer, cli_offer, cli_program, command,
-    exit_words, failure_hint, generate_credential, snippets, suggested_ports, validate,
+    exit_words, generate_credential, short_log, snippets, suggested_ports, unexpected_exit,
+    validate,
 };
 use relatitor_core::settings::{SecretKey, SecretValue, Secrets};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
@@ -68,9 +69,6 @@ pub const KEPT_LOG: usize = 200;
 
 /// How many lines the short log shows after folding CLI hints.
 const SHOWN_LOG: usize = 12;
-
-/// How many of the last lines a failure keeps.
-const FAILURE_TAIL: usize = 8;
 
 /// What the panel says when there is no secret store, as in tests.
 pub const NO_SECRET_STORE: &str =
@@ -104,10 +102,9 @@ pub enum ServeStatus {
         since: Instant,
     },
     Stopping,
-    /// It did not start, or it ended on its own: why, and its last lines.
+    /// It did not start, or it ended on its own. The log stays available.
     Failed {
         why: String,
-        tail: Vec<String>,
     },
 }
 
@@ -201,28 +198,12 @@ impl ServePanel {
     }
 
     fn shown_lines(&self) -> Vec<String> {
-        match &self.status {
-            ServeStatus::Failed { tail, .. } if self.log.is_empty() => tail.clone(),
-            _ if self.full_log => self.log.iter().cloned().collect(),
-            _ => log_tail(&self.log, SHOWN_LOG),
+        if self.full_log {
+            self.log.iter().cloned().collect()
+        } else {
+            short_log(&self.log, SHOWN_LOG)
         }
     }
-}
-
-/// Skip hints and their indented continuations before taking the last lines,
-/// so they cannot crowd a listening address or a failure out of either tail.
-fn log_tail(log: &VecDeque<String>, limit: usize) -> Vec<String> {
-    let mut in_hint = false;
-    let mut lines = Vec::new();
-    for line in log {
-        let text = line.trim_start();
-        in_hint = text.starts_with("hint:") || (in_hint && text != line);
-        if !in_hint {
-            lines.push(line);
-        }
-    }
-    let skip = lines.len().saturating_sub(limit);
-    lines.into_iter().skip(skip).cloned().collect()
 }
 
 /// The Serve panel of every open database, and what they share: the process
@@ -613,10 +594,7 @@ fn started(
         Err(why) => {
             if let Some(panel) = shell.serve.get_mut(id) {
                 panel.active = None;
-                panel.status = ServeStatus::Failed {
-                    why,
-                    tail: Vec::new(),
-                };
+                panel.status = ServeStatus::Failed { why };
             }
         }
     }
@@ -651,16 +629,9 @@ fn tick(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
     let mut changed = panel.push_lines(lines);
     if !running && ended_before {
         let exit = process.stop(child, Duration::ZERO);
-        let tail = log_tail(&panel.log, FAILURE_TAIL);
-        let mut why = format!(
-            "relate serve ended on its own: it {}.",
-            exit_words(exit.as_ref())
-        );
-        if let Some(hint) = failure_hint(&tail) {
-            why.push(' ');
-            why.push_str(hint);
-        }
-        panel.status = ServeStatus::Failed { why, tail };
+        panel.status = ServeStatus::Failed {
+            why: unexpected_exit(exit.as_ref(), plan.mode),
+        };
         panel.active = None;
         cx.notify();
         return false;
@@ -880,7 +851,7 @@ pub fn status_words(
             format!("Serving on 127.0.0.1 ({ports})."),
         ),
         ServeStatus::Stopping => (Icon::Clock, StatusTone::Muted, "Stopping…".to_owned()),
-        ServeStatus::Failed { why, .. } => (Icon::Error, StatusTone::Danger, why.clone()),
+        ServeStatus::Failed { why } => (Icon::Error, StatusTone::Danger, why.clone()),
     }
 }
 

@@ -29,6 +29,7 @@
 mod random;
 mod snippets;
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -529,22 +530,35 @@ pub fn exit_words(exit: Option<&ExitInfo>) -> String {
     }
 }
 
-/// What a failed start means, from the last lines the child wrote: a lease
-/// held by another writer (`storage locked`, as Relate 1.6.0 prints it), a
-/// port taken, or `None` when nothing is recognised. The child's own lines
-/// are shown beside it.
-pub fn failure_hint(tail: &[String]) -> Option<&'static str> {
-    let text = tail.join("\n").to_ascii_lowercase();
-    if text.contains("storage locked") {
-        Some(
-            "Another process holds this store's writer lease, so serve could not open it \
-             for writing. Stop that writer, or serve read-only.",
-        )
-    } else if text.contains("address already in use") || text.contains("addrinuse") {
-        Some("A port is taken by another program. Choose another port.")
-    } else {
-        None
+/// Relate 1.6.0 reports no machine-readable cause for a failed serve.
+/// Report the actual exit status and suggest checks without claiming a cause.
+pub fn unexpected_exit(exit: Option<&ExitInfo>, mode: ServeMode) -> String {
+    let mut why = format!("relate serve ended on its own. It {}.", exit_words(exit));
+    if exit.and_then(|e| e.code).is_some_and(|code| code != 0) {
+        why.push_str(" Check the log and whether the selected ports are free.");
+        if mode == ServeMode::ReadWrite {
+            why.push_str(" For read-write serving, also check whether another process holds the writer lease.");
+        }
     }
+    why
+}
+
+/// Skip hints and their indented continuations before taking the last lines,
+/// so they cannot crowd a listening address or a failure out of the short
+/// log. The original redacted log stays available for display. Never use
+/// its text to diagnose why the process exited (ADR-0046).
+pub fn short_log(log: &VecDeque<String>, limit: usize) -> Vec<String> {
+    let mut in_hint = false;
+    let mut lines = Vec::new();
+    for line in log {
+        let text = line.trim_start();
+        in_hint = text.starts_with("hint:") || (in_hint && text != line);
+        if !in_hint {
+            lines.push(line);
+        }
+    }
+    let skip = lines.len().saturating_sub(limit);
+    lines.into_iter().skip(skip).cloned().collect()
 }
 
 #[cfg(test)]
