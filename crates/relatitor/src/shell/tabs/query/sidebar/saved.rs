@@ -8,7 +8,7 @@ use relatitor_core::query::history::first_line;
 use relatitor_core::settings::SavedQuery;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
-use super::row_menu::{RowMenu, more_button};
+use super::row_menu::{RowMenu, row_with_menu};
 use super::{SavedEdit, SidebarState, saved_list};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -292,14 +292,7 @@ fn saved_row(
             theme,
         )
         .on_click(cx.listener(move |shell, _, _, cx| shell.open_saved_at(id, at, cx)));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .mx(px(4.))
-        .child(text)
-        .child(more_button(id, RowMenu::Saved(at), menu, cx))
-        .into_any_element()
+    row_with_menu(div().child(text), id, RowMenu::Saved(at), menu, cx)
 }
 
 /// A query's description, on one line, muted.

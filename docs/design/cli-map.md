@@ -91,6 +91,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `editor.show_completions` | Show completions: open the completion list at the cursor (in the Cypher editor) | Ctrl-Space; ⌥⎋ on macOS |
 | `query.pin_result` | Pin the result: move the current rows into a pinned tab, in a row under the result tabs, at most five; nothing runs again | none |
 | `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
+| `sidebar.open_row_menu` | Open the More menu on the focused saved or library row | Shift+F10 |
 | `saved_query.save` | Save the statement in the editor, with its parameter values and their types, or only their names when Keep parameter values is off, for this database in the settings store; asks for a name. The sidebar also renames, deletes (asks first) and loads a saved statement, which runs nothing | none |
 | `saved_query.copy_to_library` | Copy a saved statement (Copy to library in its row's More menu, or the one last loaded) to the library of saved queries kept for every database, with its description and its parameters as kept; a name the library has is refused | none |
 | `saved_query.move_to_library` | Move a saved statement to the library: copied, then removed from this database's list; a name the library has is refused and nothing moves | none |
