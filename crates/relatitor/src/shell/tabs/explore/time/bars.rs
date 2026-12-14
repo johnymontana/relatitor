@@ -12,7 +12,7 @@
 //! year in view, in the order of the system's week start. A weekday is not a
 //! period, so its bars are not clickable.
 
-use gpui::{AnyElement, BoxShadow, Context, Div, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Rgba, div, prelude::*, px};
 use relatitor_core::explore::time::{
     self as core, DayCounts, Weekday, add_days, count_words, day_words, month_name, months,
     weekday_counts, weeks,
@@ -20,7 +20,7 @@ use relatitor_core::explore::time::{
 use relatitor_core::result::Date;
 use relatitor_core::shell::DatabaseId;
 
-use super::heatmap::{CELL, GAP};
+use super::heatmap::{CELL, GAP, selection_halo};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::typography::MONO;
@@ -230,9 +230,7 @@ fn bar_mark(height: f32, selected: bool, theme: &Theme) -> Div {
             this.min_h(px(8.))
                 .border_2()
                 .border_color(theme.select)
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), theme.select_halo.into()).spread_radius(px(2.)),
-                ])
+                .shadow(selection_halo(theme))
         })
 }
 

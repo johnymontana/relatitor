@@ -64,7 +64,7 @@ fn is_selected(day: Date, selected: Option<(Date, Date)>) -> bool {
 }
 
 /// The selection ring and, in the light theme, the yellow band around it.
-fn selection_halo(theme: &Theme) -> Vec<BoxShadow> {
+pub(super) fn selection_halo(theme: &Theme) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: theme.select_halo.into(),
         offset: point(px(0.), px(0.)),
