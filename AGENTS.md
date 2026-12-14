@@ -8,7 +8,7 @@ Relatitor is a desktop and web workbench for [Relate](https://relatedb.ai), an e
 
 ## Where things stand
 
-The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 One database, read-only is built, and is verified on macOS only; what is left of it needs the owner at the Mac: #119 (the rest of the hands-on input pass) and #154 (the self-test's exit 12 with the screen really locked). M2 Lenses and operate is in progress, in the GitHub milestone M2. Feature work was paused on 13 Dec 2026 for the owner's testing and a design review. Version 0.1.0 is an alpha for macOS on Apple silicon; `docs/release.md` says how it is built and released. The Windows graph host is in M2 (#37, ADR-0050); the rest of the Windows work, packaging included, is in the Windows milestone. The build plan is in GitHub milestones M0 to M6, the Windows milestone, and their issues. `docs/architecture.md`, "What exists", says which parts are built, area by area.
+The design is finished and approved (Draft 6, 11 Dec 2026). M0 Foundations is built: the workspace, CI on three platforms, test fixtures, engine sessions and typed results, settings, the theme, fonts and icons, base components, the app shell, and the graph surface with its typed bridge and keyboard scoping. M1 One database, read-only is built, and is verified on macOS only; what is left of it needs the owner at the Mac: #119 (the rest of the hands-on input pass) and #154 (the self-test's exit 12 with the screen really locked). M2 Lenses and operate is in progress, in the GitHub milestone M2. Following the 13 Dec 2026 testing pause, work resumed on M3–M6. This checkout includes Ask, ontology, editing, Fleet, import, sync, new lenses, Linux and the read-only web viewer. The feature descriptions below apply to source builds. Version 0.1.0 is an alpha for macOS on Apple silicon; `docs/release.md` says how it is built and released. The Windows graph host is in M2 (#37, ADR-0050); the rest of the Windows work, packaging included, is in the Windows milestone. The build plan is in GitHub milestones M0 to M6, the Windows milestone, and their issues. `docs/architecture.md`, "What exists", says which parts are built, area by area.
 
 ### What the app does today
 
@@ -18,6 +18,8 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
 - Fleet home lists recent databases and watched folders with grouping, tags, sortable columns, selection and a checkpoint preview. Listing a database never opens it (#76, #77).
+- Compare shows two to eight databases side by side, starting from checkpoint metadata. Compare contents checks overlap in names, directed relationships and property values, and compares vectors (#79, #80).
+- Query across runs a guarded read on selected databases with at most three readers at once. It shows the source for each result and reports failures per database (#81).
 - Fleet actions preview timestamped backups, checkpoints and copying an ontology. After confirmation, writers run one at a time and each database gets its own result (#82).
 - Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
 - Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
@@ -101,6 +103,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Map lens draws the filter's label's WGS-84 points on the basemap as dots in the label's colour, sized by degree or a numeric property, at most 5,000 with the cap stated in words; it fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (#49). Show Cypher shows the side panel’s places statement with its parameters. Open in Query runs it (#417).
 - The map draws the Natural Earth basemap from tiers embedded in the app: land, lakes, rivers, borders, roads and labels by zoom, the labels on a halo, with the credit and a scale bar in the system's units. The gallery's `map` section shows it too (#333, #394, #393).
 - The Map lens searches by area (#50): its Box and Circle tools draw a box or a circle, moved and resized by handles, that becomes the shared filter's area, compiled to `point.withinBBox` or `point.distance` (a box across the antimeridian is split in two), and the side panel shows the count in the area, the time and which predicate ran.
+- Polygon search narrows candidates by bounding box, then checks the outline locally (#95). Shade counts points by country or state and lets a region become the shared filter (#96). Matched place names can use an outline and anchor for display. Filters still use stored coordinates (#97).
 - The Map lens's time brush counts by month on a real date property of the place or of a node one relationship away. Dragging a range sets the same date chip as the calendar and Time lens, keeping the place label and other conditions (#415).
 - The Map lens's Lines pill draws relationships between places as curved lines for a path the user picks from the schema (direct, or through up to two other labels), one line per pair of places, each bending to the right of its direction, its width following how many paths join the pair, at most 500 pairs with the cap stated; hover names both places and the count, and a click lists the paths behind a line (#51). Dots in the label's own colour, and lines and their ends in the first and second colours, are decided (ADR-0024).
 - The Vectors lens plots a label’s vectors using cached PCA, with pan, zoom, lasso, colour groups and counts. Selecting one point searches the full vector index for its neighbours. The lens states the variance kept and whether it sampled the label. A selection opens in Query as a graph or table (#91, #92).
@@ -121,15 +124,15 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Sync reviews Neo4j and Aura pulls and push plans. Push uses a private copy and requires confirmation. Connections live in settings and passwords in session memory or the keychain (#86).
 - Import maps CSV and Parquet files, checks the proposed schema and counts, then imports the reviewed copies into a new database through the installed CLI (#85).
 - Extensions builds argument forms from installed command manifests and runs the reviewed command into a new verified store (#87).
-- The Limits and durability panel shows the engine settings read-only: the checkpoint and format settings, the preview features that are on, and every setting from `SHOW SETTINGS` in the same searchable viewer as the namespace popover (#232).
+- Limits and durability shows engine settings and adjusts four opening limits for local readers (#232, #88). The status bar compares the installed CLI with the engine. Upgrade and skill status remain unknown because Relate 1.6.0 returns only human-readable output for those checks.
 
 **Settings and diagnostics**
 
 - AI provider (#57) lets the user store, test or remove a key for OpenAI or Anthropic in the system keychain, pick a model or type its ID, and opt into samples or result rows separately for the current database.
 
-- Everything the app keeps about itself is in one Relate store, `settings.rl` (ADR-0051). The settings page has the theme and the history switch, then the keyboard shortcuts, drawn from the action registry (#36), then About.
-- About, at the end of Settings and from the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
-- The notices the app prints to standard error, and any panic, are also kept in `relatitor.log` in the settings folder of the run, rotated to `relatitor.log.1` past 1 MiB at start (#462).
+- Durable preferences, layout, query and ontology history, and the library are in `settings.rl` (ADR-0051). Settings includes appearance, history, remote images, the AI provider, default limits, About and keyboard shortcuts from the action registry (#36).
+- About, in Settings and the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
+- The log records notices, plus a panic’s thread name and source location (#471). At startup the app rotates `relatitor.log` in the settings folder to `relatitor.log.1` past 1 MiB (#462).
 - The gallery (`--gallery`) shows every colour token and component, the typed values, the vector pictures (#32), the editor, the map and the date picker.
 - A debug build can open stores, run statements and put the window into other states from `RELATITOR_SHELL_START` (see the table below and `docs/start-words.md`). The Query tab shows a sample graph only when that variable asks for it.
 
@@ -140,7 +143,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Linux: WebKitGTK child on X11 or XWayland, automated graph checks, experimental tarball. No hands-on input pass yet (#75). See `docs/linux.md`.
 - Web (#89, #90). A GPUI viewer uses the NVL page and Relate in a worker. Build and test the static artifact as in `web/README.md`. Chrome on macOS has been tested with local JSON snapshots up to the 32 MiB input limit.
 
-Work left open by M0 is in issues #119 (what is left of the hands-on input pass on macOS) and #120 (copy, paste and undo in in-page text fields). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
+The macOS graph self-test covers copy, cut, paste, select all, undo and redo in page and GPUI fields using a private clipboard (#120). The external keyboard pass remains in the #119 checklist. See “Not yet confirmed” in `docs/architecture.md`.
 
 The graph surface prototype is still in `spikes/nvl-gpui-desktop`, as a record. The app's graph surface is in `crates/relatitor/src/graph/` and `crates/relatitor/web/`.
 
@@ -177,9 +180,13 @@ crates/
     build.rs, build/      embeds the web bundle, reads the NVL version and the build's commit (build/commit.rs)
     src/main.rs           arguments and the main window, the gallery or a debug mode
     src/window.rs         the main window
+    src/browser.rs, browser/  read-only GPUI web viewer and lens views (#90)
     src/shell/            the main window's frame and its tabs:
       chrome.rs, pages.rs, panel.rs     title bar, rail, header, side panels, the settings page
-      home.rs, open.rs                  the home screen, and opening stores (dialog, drop, command line, recents)
+      home.rs, home/                    Fleet home, compare, query across and actions
+      open.rs, remote.rs                opening stores, recents and loopback HTTP
+      edit.rs, edit/, graph_popup.rs    writer mode, review, validation, bulk and canvas edits
+      limits.rs, provider_settings.rs, images.rs    session limits, AI and image preferences
       database_menu.rs                  the menu of open databases
       registry.rs, shortcuts.rs         the action registry, and the shortcuts section of Settings
       palette/                          the command palette and its Nodes search
@@ -190,8 +197,8 @@ crates/
       inspector/                        the inspector, with Find similar (similar/)
       tabs/overview/, tabs/schema/      the Overview and Schema tabs
       tabs/query/                       the Query tab: toolbar, editor, params, namespace, sidebar (library, row menu), history and pins, views (graph, table, plan, raw)
-      tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
-      tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
+      tabs/explore/                     shared filters and lenses including map/, time/, vectors/ and reader/
+      tabs/operate/                     Serve, Back up and convert, Sync, Import, Extensions, Limits and durability
       tabs/ask.rs, tabs/ask/           Ask tab, trace, answer and global panel
       tabs/ontology.rs, tabs/ontology/   ontology studio, graph edits, review, history, drafting and drift
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
@@ -204,11 +211,12 @@ crates/
     src/gallery.rs, gallery/   the theme and component gallery (--gallery) and its sections
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
-    src/log_file.rs       the log file in the settings folder: notices and panics
+    src/log_file.rs       the log file in the settings folder: notices and panic locations
     src/services.rs       the secret store and the relate CLI check, as globals of the main window (RELATITOR_SECRETS)
     examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
     tests/                bridge schema, colour literals, guarded run options, and runs of the app binary: the settings folder and the graph self-test (ignored by default)
+  relatitor-web/          Wasm bindings for the browser worker (#89)
   relatitor-core/         logic with no UI dependency (library, ADR-0004)
     src/engine.rs, engine/   the Relate engine behind a trait; engine/convert.rs reads engine results
     src/session.rs, session/ open a store, run and explain statements on a session thread
@@ -219,7 +227,7 @@ crates/
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
     src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64), schema and model drafts (#65)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
-    src/fleet.rs, fleet/      registry of watched folders and recents, metadata cache, status and tags (#76)
+    src/fleet.rs, fleet/     discovery, metadata, watches, tags, comparison, cross-store reads and maintenance
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages
     src/model.rs, model/     streaming Anthropic and OpenAI clients, OpenAI embeddings and recorded replies (#58)
@@ -230,12 +238,16 @@ crates/
     src/shell.rs, shell/     the shell's route, workspace and layout, the command palette's ranking, the start words' parser, without UI
     src/search.rs, search/   node search for the command palette: fulltext indexes, or a bounded CONTAINS fallback
     src/explore/             the Explore lenses without UI: the type profiler and its cache (#40), the filter compiler and conditions (#41, #396), the frame (#42), the Graph and Table reads (#337), the Time lens (#43, #45, #336), the date picker's grid and ranges (#44), the Map lens's places, areas, lines and date paths (#49, #50, #51, #415)
+                             projections, vector plots and semantic search, document chains and Reader, polygon tests
     src/basemap/             the basemap without UI: the RBT1 tier reader (#357, ADR-0055), the Web Mercator projection and viewport (#48), and tiers by zoom, culling, simplifying, borders, labels and the scale bar (#333)
     src/cli/                 the installed relate CLI as a subprocess: find it (PATH, then install folders), check its version, run it, supervise long-running children, end them when the app dies (guard/) (ADR-0046, ADR-0053)
     src/serve.rs, serve/     serving a database with relate serve: the plan and its checks, the command with the credential in RELATE_AUTH, the credential, ports, readiness, snippets (#332)
-    src/operate/             the Operate panels without UI: back up and convert on the engine's clone
+    src/operate/             clone, import mappings, Neo4j sync and extension commands
+    src/images.rs, images/    opt-in thumbnail fetching and caching
+    src/viewer.rs, vault.rs   browser support and Markdown vault handling
     examples/build_fixtures.rs  builds fixtures/out with the embedded engine
     tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, one file per feature (catalog, query, inspector, explore lenses, map, time, search, serve, clone, …), the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/) and every committed tier
+web/                      static viewer, worker, packaging and browser tests (#89, #90)
 docs/
   architecture.md         crates, layers, the bridge, the Ask loop
   adr/                    decision records: a Relate markdown vault
@@ -294,7 +306,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - **Every action maps to Relate** (ADR-0007). If you add an action, add its row to `docs/design/cli-map.md`.
 - **Actions.** An issue that adds an action registers it in `crates/relatitor/src/shell/registry.rs` (its own provider function, one line in `PROVIDERS`) and adds its row to `docs/design/cli-map.md` in the same pull request (ADR-0050). An action that runs nothing in Relate goes in the app-only table at the end of that file; a test fails if a registered action has no row. Plain-key shortcuts need a key context, and registration rejects one without (ADR-0010). Key bindings come from the registry, not from a hand-written list.
 - **Engine crates.** `relate`, `relate-storage`, `relate-model`, `relate-ontology` and `relate-parser` are pinned to `=1.6.0` and move together. An engine upgrade is its own pull request: it updates `ENGINE_VERSION` by hand and re-runs the tests that match engine message text (ADR-0045).
-- **Features with no engine crate.** Serve, import, Neo4j pull and push, extensions, and the upgrade and skill checks run the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). Check `relate --version` against the engine version and report a mismatch. Read only machine output (`--json`, `--mode envelope`), never screen text. Pass values as arguments, never interpolated. Serve binds to loopback only.
+- **Features with no engine crate.** Serve, import, Neo4j pull and push, extensions and supported version checks run the installed `relate` CLI as a subprocess, behind a small trait in the core (ADR-0046). Check `relate --version` against the engine version and report a mismatch. Read only machine output (`--json`, `--mode envelope`), never screen text. Pass values as arguments, never interpolated. Serve binds to loopback only.
 - **Settings.** Everything the app keeps about itself is in one Relate store, `settings.rl` in the settings folder, through `relatitor_core::settings::SettingsStore` (ADR-0051). No JSON settings file is read or written. New settings data is added to its graph model and migration chain in `crates/relatitor-core/src/settings/`, with statements as constants and values as parameters. Never put a secret in it (ADR-0034).
 - **Guardrails.** The row limit is a display limit ("Show first N rows"); never present it as protection. A statement timeout is always on; the user can change its length, not remove it (ADR-0048).
 
@@ -303,7 +315,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 - Rust 1.100.1, pinned by `rust-toolchain.toml`. gpui 0.3.0 does not build on Rust 1.97.
 - gpui 0.3.0, wry 0.58.2, NVL 2.1.2. Do not upgrade these in passing (ADR-0003).
 - The Relate engine crates, `=1.6.0` (ADR-0045), in `crates/relatitor-core/Cargo.toml`.
-- Node and npm, only to build the graph surface web bundle and run its tests, and to rebuild the basemap tiers. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`, and mapshaper 0.8.22, pinned in `scripts/basemap/package.json` (install it with `npm ci --ignore-scripts`).
+- Node and npm build and test the graph bundle and browser viewer, and rebuild the basemap tiers. See `web/README.md` for the Wasm toolchain and Chrome checks. CI uses Node 22. npm fetches TypeScript and esbuild, pinned in `crates/relatitor/web/package.json`, and mapshaper 0.8.22, pinned in `scripts/basemap/package.json` (install it with `npm ci --ignore-scripts`).
 - The `relate` CLI, to query the ADR vault and for the fixture checks that compare with it. The fixtures themselves are built with the embedded engine. Check `relate --version` first. The design was verified against v1.6.0.
 
 ## Commands
@@ -313,7 +325,7 @@ The workspace, from the repository root:
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)  # required before building the desktop app
 (cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check: tsc, then node --test
-cargo build --workspace                                # build both crates
+cargo build --workspace                                # build the workspace
 cargo test --workspace                                 # unit tests, the bridge and colour checks, the UI-dependency check
 cargo clippy --workspace --all-targets -- -D warnings  # lint; any warning fails
 cargo fmt --all --check                                # formatting; `cargo fmt --all` to fix

@@ -12,13 +12,13 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 ## Status
 
-Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. M1 is built, and verified on macOS only: the Overview and Schema tabs, the inspector and the Query tab, with its editor, completion, guardrails, parameters and result views ([screens.md](screens.md) marks each part "Built"). M2 is in progress. Each tab and panel not built yet shows what it will hold and the milestone that builds it.
+Draft 6 is the approved design. M0 Foundations (issues #1 to #16) was built against it and is complete: the workspace and CI, engine sessions and typed results, settings and secrets, test fixtures, the theme, fonts and icons, base components, the app shell, and the graph surface on macOS with its typed bridge and keyboard scoping. M1 is built, and verified on macOS only: the Overview and Schema tabs, the inspector and the Query tab, with its editor, completion, guardrails, parameters and result views ([screens.md](screens.md) marks each part "Built"). M2 is in progress. The M3–M6 source builds also include Ask, ontology, editing, Fleet, import, sync, more lenses and the Linux and browser hosts. See [current implementation and verification](../architecture.md) for platform limits.
 
-Settled: the 51 accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
+The design follows the accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
 
 Settled by the owner on 11 Dec 2026, after M0:
 
-- Serve, import, Neo4j pull and push, extensions, and the upgrade and skill checks run through the `relate` CLI as a subprocess (ADR-0046).
+- Serve, import, Neo4j pull and push, extensions and version checks use the installed `relate` CLI (ADR-0046). Upgrade and skill status stay unknown on 1.6.0 because the commands lack machine output.
 - One graph surface per open database (ADR-0047).
 - The row limit is a display limit, default 1,000; a statement timeout is always on, default 30 s; safe mode is on by default (ADR-0048).
 - The shell has a status bar, and the engine version pill moves there (ADR-0049, [screens.md](screens.md), "Shell").
@@ -30,11 +30,11 @@ Settled by the owner on 11 Dec 2026, after M0:
 - Counts show as unknown for JSON and Markdown codec stores until opened (ADR-0037).
 - In M1 a point value shows a locator on a tiny world outline ([basemap.md](basemap.md)).
 
-Open, for the owner:
+Settings shows shortcuts from the action registry (#36). The map uses binary tiers (ADR-0055), a provisional 5 km near-miss rule for shading (#96) and bundled names for matching places to areas (#97).
 
-- The shortcut map. The M0 shell binds shortcuts for tabs, panels and settings; the full map is issue #36.
-- The checks with real input on macOS that still need a person: Escape on popups, a trackpad pinch, input methods beyond a dead key, and Cmd-Q (ADR-0010, ADR-0011, issue #119). Copy, paste and undo in text fields inside the graph page (issue #120).
-- Map work the ADRs leave for later: the binary tier format (issue #46), the near-miss rule for shading (ADR-0024), name matching for places that are areas (ADR-0025) and street-level detail (ADR-0022, issue #100).
+## Remaining decisions and checks
+- The checks with real input on macOS that still need a person: Escape on popups, a trackpad pinch, input methods beyond a dead key, and Cmd-Q (ADR-0010, ADR-0011, issue #119). Repeat the automated clipboard and undo checks with external keys in both the page and GPUI fields (#120).
+- Decide whether the basemap should extend beyond metropolitan scale and which data to use (ADR-0022, #100).
 
 ## Principles
 
