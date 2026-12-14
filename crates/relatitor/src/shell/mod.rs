@@ -621,12 +621,18 @@ impl Shell {
     /// The panels to draw and their widths in a window `window_width` wide.
     fn panel_widths(&self, window_width: f32) -> (Option<f32>, Option<(RightPanel, f32)>) {
         let panels = self.route.panels(&self.layout);
+        // Fleet has its own preview and filter, including on an empty
+        // workspace reached by a database-tab shortcut. Ask stays global.
+        let home = home::showing(&self.route);
+        let right_panel = panels
+            .right
+            .filter(|panel| !home || *panel == RightPanel::Ask);
         let (sidebar, right) = fit_panels(
             window_width,
-            panels.sidebar.then_some(self.layout.sidebar.width),
-            panels.right.map(|_| self.layout.inspector.width),
+            (panels.sidebar && !home).then_some(self.layout.sidebar.width),
+            right_panel.map(|_| self.layout.inspector.width),
         );
-        (sidebar, panels.right.zip(right))
+        (sidebar, right_panel.zip(right))
     }
 }
 
@@ -672,8 +678,6 @@ impl Render for Shell {
         tabs::prepare_query(self, window, cx);
         inspector::prepare(self, window, cx);
         home::prepare(self, cx);
-        let right =
-            right.filter(|(which, _)| !home::showing(&self.route) || *which == RightPanel::Ask);
         let centre = match self.route.scope() {
             Scope::Database if self.route.workspace().is_empty() => home::home(self, cx),
             Scope::Database => pages::database(self, window, cx).into_any_element(),
