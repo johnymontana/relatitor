@@ -60,7 +60,10 @@ fn every_fixture_matches_cli_metadata_and_stays_byte_identical() {
     let Some(first) = support::fixture("basic") else {
         return;
     };
-    let root = first.parent().unwrap();
+    // Discovery canonicalizes the stores. Match the platform's canonical
+    // prefix too, including verbatim paths on Windows.
+    let root = first.parent().unwrap().canonicalize().unwrap();
+    let root = root.as_path();
     let before = checksums(root);
     let fleet = Registry::default().scan(&watched(root));
     assert!(fleet.issues.is_empty(), "{:?}", fleet.issues);
