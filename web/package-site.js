@@ -1,7 +1,12 @@
 // A static artifact containing only the viewer and its own dependencies.
 // Test pages, databases, tools and debug/type files stay out of the site.
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, lstat, mkdir, rm } from "node:fs/promises";
 
+const output = new URL("./dist", import.meta.url);
+if (!(await lstat(output)).isDirectory()) throw new Error("Expected a local dist directory");
+// Never carry local files from an earlier build into a published artifact.
+// Omit the trailing slash so rm unlinks a site symlink without following it.
+await rm(new URL("./dist/site", import.meta.url), { recursive: true, force: true });
 const site = new URL("./dist/site/", import.meta.url);
 await mkdir(new URL("dist/", site), { recursive: true });
 for (const name of [
