@@ -31,11 +31,13 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+mod persistence;
+pub use persistence::prepare;
+
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, PathPromptOptions,
     SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use relatitor_core::query::history::first_line;
 use relatitor_core::query::library::{
     self as rules, CANNOT_CHECK_TEXT, CheckOutcome, MAX_IMPORT_BYTES, check_outcome, check_request,
     export_cypher, export_json, import_json,
@@ -51,18 +53,16 @@ use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use super::super::messages;
 use super::row_menu::{RowMenu, row_with_menu};
-use super::saved::{description_line, name_field};
+use super::saved::{name_field, query_row_text};
 use super::{LoadedFrom, SavedEdit, SidebarState, saved_list};
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_query};
 use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, MONO, SMALL};
-use crate::ui::Interaction;
 use crate::ui::button::{Button, ButtonKind};
 use crate::ui::context_menu::ContextMenu;
-use crate::ui::interaction::Interactive;
-use crate::ui::list_row::{format_count, row_look};
+use crate::ui::list_row::format_count;
 use crate::ui::section_caption::SectionCaption;
 
 actions!(
@@ -214,6 +214,7 @@ pub struct LibraryState {
     /// drop what the store holds.
     pub failed: Option<String>,
     loading: Option<Task<()>>,
+    saving: Option<persistence::PendingSave>,
     /// The check of a library query before it runs, if one is under way.
     pub check: Option<LibraryCheck>,
     /// How the last check ended, for the start word `library-run:`.
@@ -227,7 +228,7 @@ pub struct LibraryState {
 impl LibraryState {
     /// Whether the library can be changed: read, and read without a failure.
     pub fn ready(&self) -> bool {
-        self.loaded && self.failed.is_none()
+        self.loaded && self.failed.is_none() && self.saving.is_none()
     }
 
     /// Whether a check's `EXPLAIN` is running.
@@ -236,37 +237,6 @@ impl LibraryState {
             .as_ref()
             .is_some_and(|check| check.phase == CheckPhase::Checking)
     }
-}
-
-/// Starts reading the library, the first time a Query tab shows. Cheap every
-/// frame after.
-pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
-    if shell.library.loaded || shell.library.loading.is_some() {
-        return;
-    }
-    let Some(store) = shell.persist.store.clone() else {
-        shell.library.loaded = true;
-        return;
-    };
-    // The store opens a snapshot of settings.rl to read: never on the UI
-    // thread.
-    let reading = cx.background_spawn(async move { store.load_library() });
-    shell.library.loading = Some(cx.spawn(async move |this, cx| {
-        let read = reading.await;
-        this.update(cx, |shell, cx| {
-            shell.library.loading = None;
-            shell.library.loaded = true;
-            match read {
-                Ok(queries) => shell.library.queries = queries,
-                Err(err) => {
-                    crate::log_file::notice("library: the library could not be read");
-                    shell.library.failed = Some(format!("The library could not be read: {err}"));
-                }
-            }
-            cx.notify();
-        })
-        .ok();
-    }));
 }
 
 /// Handles the library's actions for database `id`.
@@ -406,30 +376,15 @@ impl Shell {
         cx.notify();
     }
 
-    /// Replaces the library, saves it, and clears what referred to a row.
-    fn change_library(&mut self, queries: Vec<SavedQuery>, cx: &mut Context<Shell>) {
-        if queries == self.library.queries {
-            return;
-        }
-        self.library.queries = queries;
-        self.library.confirm_delete = None;
-        // A row's More menu would name a row that may have moved (issue #385).
-        if let Some(id) = self.route.workspace().active().map(|db| db.id())
-            && matches!(self.open_row_menu_of(id), Some(RowMenu::Library(_)))
-        {
-            self.close_row_menu(id, cx);
-        }
-        if let Some(store) = &self.persist.store {
-            store.save_library(&self.library.queries);
-        }
-        cx.notify();
-    }
-
     /// Whether the library can be changed now; when not, the section says
     /// why.
     fn library_ready(&mut self, cx: &mut Context<Shell>) -> bool {
         if self.library.ready() {
             return true;
+        }
+        if self.library.saving.is_some() {
+            self.set_library_notice(Some(LibraryNotice::warning(persistence::SAVING)), cx);
+            return false;
         }
         let text = self
             .library
@@ -483,34 +438,20 @@ impl Shell {
         if !self.library_ready(cx) {
             return;
         }
-        let Some(saved) = self
-            .route
-            .workspace()
-            .get(id)
-            .and_then(saved_list)
-            .map(<[SavedQuery]>::to_vec)
-        else {
+        let Some(saved) = self.route.workspace().get(id).and_then(saved_list) else {
             return;
         };
         let mut library = self.library.queries.clone();
-        let mut remaining = saved.clone();
-        let copied = if remove {
-            rules::move_to_library(&mut remaining, &mut library, name)
-        } else {
-            rules::copy_to_library(&saved, &mut library, name)
-        };
-        match copied {
+        // Keep the source until the destination is validated. A move then
+        // queues both lists in one settings transaction.
+        match rules::copy_to_library(saved, &mut library, name) {
             Ok(at) => {
                 let words = if remove { "Moved" } else { "Copied" };
                 let notice = format!("{words} {} to the library.", library[at].name);
-                self.change_library(library, cx);
-                if remove {
-                    self.change_preferences(id, move |prefs| prefs.saved_queries = remaining, cx);
-                    if let Some(tab) = self.query.get_mut(id) {
-                        tab.sidebar.confirm_delete = None;
-                        tab.sidebar.editing = None;
-                    }
-                }
+                let source = find(saved, name)
+                    .filter(|_| remove)
+                    .map(|index| (id, index));
+                self.change_library(library, source, cx);
                 self.set_library_notice(Some(LibraryNotice::info(notice)), cx);
             }
             Err(err) => self.set_library_notice(Some(LibraryNotice::warning(err.to_string())), cx),
@@ -560,6 +501,9 @@ impl Shell {
         name: &str,
         cx: &mut Context<Shell>,
     ) {
+        if !self.saved_edit_ready(id, cx) {
+            return;
+        }
         let Some(mut saved) = self
             .route
             .workspace()
@@ -838,7 +782,7 @@ impl Shell {
             query.name = name;
             query.description = description;
         }
-        self.change_library(library, cx);
+        self.change_library(library, None, cx);
         self.update_query_tab(id, cx, |tab, _| {
             tab.sidebar.editing = None;
             tab.sidebar.name_error = None;
@@ -873,7 +817,7 @@ impl Shell {
         if at < library.len() {
             library.remove(at);
         }
-        self.change_library(library, cx);
+        self.change_library(library, None, cx);
         self.cancel_delete_library(cx);
     }
 
@@ -935,7 +879,7 @@ impl Shell {
             Ok(report) => {
                 let mut library = self.library.queries.clone();
                 library.extend(report.added.iter().cloned());
-                self.change_library(library, cx);
+                self.change_library(library, None, cx);
                 let notice = LibraryNotice {
                     text: report.words(),
                     warning: !report.skipped.is_empty(),
@@ -1311,44 +1255,8 @@ fn library_row(
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let text = div()
-        .id(("library-row", at))
-        .debug_selector(move || format!("library-row-{at}"))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .flex_1()
-        .min_w_0()
-        .min_h(px(40.))
-        .py(px(3.))
-        .px(px(8.))
-        .rounded(px(4.))
-        .border_1()
-        .child(
-            BODY.apply(div())
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(query.name.clone()),
-        )
-        .when(!query.description.trim().is_empty(), |this| {
-            this.child(description_line(&query.description, theme))
-        })
-        .child(
-            MONO.apply(div())
-                .debug_selector(move || format!("library-statement-{at}"))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(theme.muted)
-                .child(first_line(&query.statement)),
-        );
-    let text = Interactive::Live
-        .apply(
-            text,
-            |state: Interaction| row_look(false, state, theme),
-            theme,
-        )
+    let row = RowMenu::Library(at);
+    let text = query_row_text(row, query, theme)
         .on_click(cx.listener(move |shell, _, _, cx| shell.load_library_query_at(id, at, cx)));
     let content = div().child(text).child(
         div()
@@ -1364,5 +1272,5 @@ fn library_row(
                 ),
             ),
     );
-    row_with_menu(content, id, RowMenu::Library(at), menu, cx)
+    row_with_menu(content, id, row, menu, cx)
 }

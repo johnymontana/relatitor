@@ -134,7 +134,7 @@ pub use database::{
 pub use migrate::SCHEMA_VERSION;
 pub use notice::SettingsNotice;
 pub use secrets::{KeychainSecrets, MemorySecrets, SecretKey, SecretValue, Secrets, SecretsError};
-pub use store::{STORE_FILE, SettingsStore};
+pub use store::{LibrarySave, LibrarySaveError, STORE_FILE, SettingsStore};
 
 use crate::session::SessionError;
 

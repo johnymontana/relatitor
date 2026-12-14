@@ -3,7 +3,7 @@
 //! and Delete, and Copy to library and Move to library (issue #54), in the
 //! row's More menu (issue #385). A click on a row loads it; nothing runs.
 
-use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, SharedString, Stateful, div, prelude::*, px};
 use relatitor_core::query::history::first_line;
 use relatitor_core::settings::SavedQuery;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
@@ -253,9 +253,22 @@ fn saved_row(
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let row = RowMenu::Saved(at);
+    let text = query_row_text(row, query, theme)
+        .on_click(cx.listener(move |shell, _, _, cx| shell.open_saved_at(id, at, cx)));
+    row_with_menu(div().child(text), id, row, menu, cx)
+}
+
+/// The interactive text shared by a saved query and a Library entry.
+/// Each section supplies its own load action and trailing controls.
+pub(super) fn query_row_text(row: RowMenu, query: &SavedQuery, theme: &Theme) -> Stateful<Div> {
+    let (row_id, statement_id, at) = match row {
+        RowMenu::Saved(at) => ("saved-row", "saved-statement", at),
+        RowMenu::Library(at) => ("library-row", "library-statement", at),
+    };
     let text = div()
-        .id(("saved-row", at))
-        .debug_selector(move || format!("saved-row-{at}"))
+        .id((row_id, at))
+        .debug_selector(move || format!("{row_id}-{at}"))
         .flex()
         .flex_col()
         .justify_center()
@@ -278,25 +291,22 @@ fn saved_row(
         })
         .child(
             MONO.apply(div())
-                .debug_selector(move || format!("saved-statement-{at}"))
+                .debug_selector(move || format!("{statement_id}-{at}"))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .text_color(theme.muted)
                 .child(first_line(&query.statement)),
         );
-    let text = Interactive::Live
-        .apply(
-            text,
-            |state: Interaction| row_look(false, state, theme),
-            theme,
-        )
-        .on_click(cx.listener(move |shell, _, _, cx| shell.open_saved_at(id, at, cx)));
-    row_with_menu(div().child(text), id, RowMenu::Saved(at), menu, cx)
+    Interactive::Live.apply(
+        text,
+        |state: Interaction| row_look(false, state, theme),
+        theme,
+    )
 }
 
 /// A query's description, on one line, muted.
-pub(super) fn description_line(description: &str, theme: &Theme) -> AnyElement {
+fn description_line(description: &str, theme: &Theme) -> AnyElement {
     let line: String = description
         .lines()
         .map(str::trim)

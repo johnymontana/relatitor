@@ -362,7 +362,7 @@ mod tests {
         "shell/open.rs",
         "shell/style.rs",
         "shell/tabs/query/history/mod.rs",
-        "shell/tabs/query/sidebar/library.rs",
+        "shell/tabs/query/sidebar/library/persistence.rs",
         "ui/map/tiers.rs",
         "window.rs",
     ];

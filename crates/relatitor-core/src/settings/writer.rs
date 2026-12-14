@@ -8,6 +8,8 @@
 //! queued after it. The thread takes everything queued, opens the store with its
 //! writer lease, writes it in one transaction, and closes the store, which
 //! releases the lease. While it writes, new saves gather into the next batch.
+//! A full Library rejects that batch's Library edits and the source removals
+//! of its moves. The rest of the batch commits and saving continues.
 //!
 //! The app settings and each database's preferences are queued with the copy
 //! their handle started from, and written merged by field with what the store
@@ -17,7 +19,7 @@
 //! this handle never loaded, has nothing to merge with, and is written whole.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
 use super::database::{
@@ -29,7 +31,7 @@ use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
 use super::store::{Shared, lock, write_failure};
-use crate::query::library::{MAX_LIBRARY_QUERIES, TransferError};
+use crate::query::library::TransferError;
 use crate::session::SessionError;
 
 /// A queued change to the app settings: the copy its handle started from, and
@@ -46,6 +48,19 @@ pub(super) struct AppChange {
 pub(super) struct DatabaseChange {
     pub base: Option<DatabasePreferences>,
     pub new: DatabasePreferences,
+    /// Source rows removed only if this batch's Library edits fit.
+    pub moved: Vec<(usize, SavedQuery)>,
+}
+
+impl DatabaseChange {
+    pub fn undo_moves(&self, prefs: &mut DatabasePreferences) {
+        for (at, query) in self.moved.iter().rev() {
+            let list = &mut prefs.saved_queries;
+            if crate::query::saved::find(list, &query.name).is_none() {
+                list.insert((*at).min(list.len()), query.clone());
+            }
+        }
+    }
 }
 
 /// One handle's library before and after its queued changes.
@@ -53,6 +68,7 @@ pub(super) struct DatabaseChange {
 pub(super) struct LibraryChange {
     pub base: Arc<[SavedQuery]>,
     pub new: Arc<[SavedQuery]>,
+    pub replies: Vec<mpsc::Sender<Result<(), TransferError>>>,
 }
 
 /// Saves waiting to be written.
@@ -109,28 +125,37 @@ pub(super) fn run(shared: &Shared) {
         // The file lock first, then the queue: a read in this process that
         // finds the queue empty is sure the store holds what was taken.
         let file = lock(&shared.file);
-        let (batch, through) = {
+        let (mut batch, through) = {
             let mut state = lock(&shared.state);
             (std::mem::take(&mut state.pending), state.queued)
         };
-        let outcome = if batch.is_empty() {
-            Ok(())
-        } else {
-            write(shared, batch)
-        };
-        drop(file);
+        let outcome = write(shared, &mut batch);
         let mut state = lock(&shared.state);
-        if let Err(notice) = outcome {
-            state.set_notice(notice);
+        match outcome {
+            Err(notice) => state.set_notice(notice),
+            Ok(result) => {
+                if let Some(change) = batch.library.take() {
+                    if result.is_err() {
+                        state.reject_library(change.base, &batch);
+                    }
+                    for reply in change.replies {
+                        let _ = reply.send(result.clone());
+                    }
+                }
+            }
         }
         state.written = state.written.max(through);
         drop(state);
+        drop(file);
         shared.changed.notify_all();
     }
 }
 
 /// Writes one batch in one transaction under a brief writer lease.
-fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
+fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>, SettingsNotice> {
+    if batch.is_empty() {
+        return Ok(Ok(()));
+    }
     let path = shared.store_path();
     let failed = |err: SessionError| write_failure(&path, err);
     let session = shared.open_writer().map_err(failed)?;
@@ -154,14 +179,33 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
         };
         statements.extend(model::app_statements(&app));
     }
-    for (id, DatabaseChange { base, new }) in batch.databases.values() {
-        let prefs = match base {
+    let mut library_result = Ok(());
+    if let Some(change) = &batch.library {
+        let stored = model::read_library(&session).map_err(failed)?;
+        match merge_library(&stored, &change.base, &change.new) {
+            Ok(merged) => statements.extend(model::library_statements(&stored, &merged)),
+            Err(conflict) => library_result = Err(conflict),
+        }
+    }
+    for (id, change) in batch.databases.values_mut() {
+        let mut new = std::mem::take(&mut change.new);
+        // A move changes only the named row. Merge any other preferences
+        // first so a concurrent save of another row is not lost.
+        change.undo_moves(&mut new);
+        let mut prefs = match &change.base {
             Some(base) if current => {
                 let stored = model::read_database(&session, id).map_err(failed)?;
-                merge_database(&stored, base, new)
+                merge_database(&stored, base, &new)
             }
-            _ => new.clone(),
+            _ => new,
         };
+        if library_result.is_ok() {
+            // The same name may now refer to a different saved statement.
+            // Remove only the exact query that was copied.
+            for (_, query) in &change.moved {
+                prefs.saved_queries.retain(|q| q != query);
+            }
+        }
         statements.extend(model::database_statements(id, &prefs));
     }
     for (id, guardrails) in batch.guardrails.values() {
@@ -172,7 +216,7 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
         statements.push(model::clear_history(id));
     }
     let mut history: BTreeMap<String, (StoreIdentity, Vec<HistoryEntry>)> = BTreeMap::new();
-    for (id, entry) in batch.history {
+    for (id, entry) in std::mem::take(&mut batch.history) {
         history
             .entry(id.key())
             .or_insert_with(|| (id, Vec::new()))
@@ -188,23 +232,13 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
             MAX_HISTORY_PER_DATABASE,
         ));
     }
-    if let Some(LibraryChange { base, new }) = &batch.library {
-        let stored = model::read_library(&session).map_err(failed)?;
-        let merged = merge_library(&stored, base, new);
-        // Two handles can each fit their additions but together exceed the
-        // read limit. Never commit a library we cannot read back in full.
-        if merged.len() > MAX_LIBRARY_QUERIES {
-            return Err(SettingsNotice::Unavailable {
-                message: TransferError::LibraryFull.to_string(),
-            });
-        }
-        statements.extend(model::library_statements(&stored, &merged));
+    if !statements.is_empty() {
+        session
+            .run_in_transaction(statements, model::run_options())
+            .wait()
+            .map_err(failed)?;
     }
-    session
-        .run_in_transaction(statements, model::run_options())
-        .wait()
-        .map_err(failed)?;
     // Dropping the session releases the lease before the next save is taken.
     drop(session);
-    Ok(())
+    Ok(library_result)
 }

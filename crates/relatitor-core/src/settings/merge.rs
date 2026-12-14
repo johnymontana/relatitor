@@ -14,6 +14,7 @@
 
 use super::app::AppSettings;
 use super::database::{DatabasePreferences, SavedQuery};
+use crate::query::library::{MAX_LIBRARY_QUERIES, TransferError};
 use crate::query::saved::find;
 
 /// `new` where it differs from `base`, else `stored`.
@@ -114,11 +115,26 @@ pub(super) fn merge_library<'a>(
     stored: &'a [SavedQuery],
     base: &[SavedQuery],
     new: &'a [SavedQuery],
-) -> Vec<&'a SavedQuery> {
-    if stored == base {
+) -> Result<Vec<&'a SavedQuery>, TransferError> {
+    let merged = if stored == base {
         // Preserve the exact order, including a rename in place.
-        return new.iter().collect();
+        new.iter().collect()
+    } else {
+        merge_by_name(stored, base, new)
+    };
+    // Two handles can each fit their additions but together exceed the
+    // read limit. Reject the edit without truncating either handle's list.
+    if merged.len() > MAX_LIBRARY_QUERIES {
+        return Err(TransferError::LibraryFull);
     }
+    Ok(merged)
+}
+
+fn merge_by_name<'a>(
+    stored: &'a [SavedQuery],
+    base: &[SavedQuery],
+    new: &'a [SavedQuery],
+) -> Vec<&'a SavedQuery> {
     let mut merged = Vec::new();
     for query in stored {
         let before = find(base, &query.name).map(|i| &base[i]);
@@ -163,8 +179,8 @@ mod tests {
         let base = [old];
         let stored = [other];
         let new = [mine];
-        assert_eq!(merge_library(&stored, &base, &base), [&stored[0]]);
-        assert_eq!(merge_library(&stored, &base, &new), [&new[0]]);
+        assert_eq!(merge_library(&stored, &base, &base).unwrap(), [&stored[0]]);
+        assert_eq!(merge_library(&stored, &base, &new).unwrap(), [&new[0]]);
     }
 
     /// Changes one field of the app settings.

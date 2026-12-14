@@ -9,9 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{
-    Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
-};
+use gpui::{Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::{CatalogState, Count};
 use relatitor_core::query::history::store_identity;
 use relatitor_core::query::sample::{SAMPLE_LIMIT, label_sample, relationship_type_sample};
@@ -23,6 +21,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, PreferencesState, ResultSlot, ShellLayout,
 };
 
+pub(super) use super::super::tests::bounds;
 use super::catalog::{EntryRow, entry_rows};
 use super::row_menu::RowMenu;
 use super::saved::{KEEP_VALUES_LABEL, NAMES_ONLY_NOTE, VALUES_NOTE, confirm_words};
@@ -216,13 +215,6 @@ fn type_index(
 pub(super) fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-}
-
-/// Where the element with debug selector `selector` was drawn, if it was.
-pub(super) fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
-    // The test context takes a selector that lives for the whole test run.
-    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-    cx.debug_bounds(selector)
 }
 
 pub(super) fn click(selector: &str, modifiers: Modifiers, cx: &mut VisualTestContext) {
@@ -1610,50 +1602,4 @@ fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_dark(cx: &mut TestAppC
 #[gpui::test]
 fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time_in_light(cx: &mut TestAppContext) {
     a_saved_time_loads_as_a_time_row_and_runs_as_a_time(ThemeChoice::Light, cx);
-}
-
-/// The ten choices wrap at the narrowest width and stay on one line when
-/// there is room. Every choice is reachable without scrolling (#452).
-#[gpui::test]
-fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext) {
-    use relatitor_core::shell::{MIN_CENTRE_WIDTH, MIN_WINDOW};
-
-    let (_db_dir, path) = small_store();
-    let (shell, cx) = open_shell(None, cx);
-    let id = open_query(&shell, &path, cx);
-    set_editor(&shell, id, "RETURN $t AS t", cx);
-    shell.update(cx, |s, _| {
-        s.query.get_mut(id).unwrap().params.set_open(true)
-    });
-    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
-        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
-        for (width, height) in [MIN_WINDOW, (1600., 800.)] {
-            cx.simulate_resize(size(px(width), px(height)));
-            cx.run_until_parked();
-            redraw(&shell, cx);
-            let panel = bounds("query-params-panel", cx).expect("the Params panel");
-            let narrow = width == MIN_WINDOW.0;
-            if narrow {
-                assert_eq!(panel.size.width, px(MIN_CENTRE_WIDTH));
-            }
-            let first = bounds("param-kind-0-0", cx).expect("String");
-            let mut wraps = false;
-            for (index, kind) in ParamKind::ALL.into_iter().enumerate() {
-                let segment = bounds(&format!("param-kind-0-{index}"), cx)
-                    .unwrap_or_else(|| panic!("missing {kind:?} segment"));
-                assert!(
-                    panel.contains(&segment.origin) && panel.contains(&segment.bottom_right()),
-                    "{kind:?} at {segment:?} outside {panel:?}"
-                );
-                wraps |= segment.top() > first.top();
-                cx.simulate_click(segment.center(), Modifiers::none());
-                cx.run_until_parked();
-                assert_eq!(
-                    shell.read_with(cx, |s, _| s.query.get(id).unwrap().params.rows()[0].kind),
-                    kind
-                );
-            }
-            assert_eq!(wraps, narrow, "at window width {width}");
-        }
-    }
 }

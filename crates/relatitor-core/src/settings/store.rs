@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,7 @@ use super::notice::SettingsNotice;
 use super::writer::{self, AppChange, Batch, DatabaseChange, LibraryChange};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
+use crate::query::library::TransferError;
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
 
 /// The settings store's file name in the settings folder.
@@ -47,6 +48,29 @@ impl fmt::Debug for SettingsStore {
         f.debug_struct("SettingsStore")
             .field("root", &self.inner.shared.root)
             .finish_non_exhaustive()
+    }
+}
+
+/// Receipt for one queued Library edit. A capacity conflict affects only
+/// the Library and any paired moves. Store failures still use the notice.
+pub struct LibrarySave(mpsc::Receiver<Result<(), TransferError>>);
+
+/// Why one Library save did not commit.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LibrarySaveError {
+    /// A recoverable conflict with another handle's changes.
+    Conflict(TransferError),
+    /// The store's notice explains why saving stopped.
+    Unavailable,
+}
+
+impl LibrarySave {
+    /// Wait off the UI thread for the transaction containing this edit.
+    pub fn wait(self) -> Result<(), LibrarySaveError> {
+        self.0
+            .recv()
+            .map_err(|_| LibrarySaveError::Unavailable)?
+            .map_err(LibrarySaveError::Conflict)
     }
 }
 
@@ -117,6 +141,51 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Rebase any newer edits on the last accepted copy, so a rejected
+    /// addition is never mistaken for an unchanged query on a retry.
+    pub fn reject_library(&mut self, base: Arc<[SavedQuery]>, batch: &Batch) {
+        if let Some(pending) = &mut self.pending.library {
+            pending.base = base;
+        } else {
+            self.library = base;
+        }
+        for (key, (_, change)) in &batch.databases {
+            if let Some(known) = self.known.get_mut(key) {
+                change.undo_moves(known);
+            }
+            // A save queued while the writer held the lease was made
+            // against the optimistic copy, without the moved rows.
+            if let Some((_, pending)) = self.pending.databases.get_mut(key) {
+                if let Some(base) = &mut pending.base {
+                    change.undo_moves(base);
+                }
+                change.undo_moves(&mut pending.new);
+            }
+        }
+    }
+
+    fn queue_database(
+        &mut self,
+        id: &StoreIdentity,
+        prefs: &DatabasePreferences,
+    ) -> &mut DatabaseChange {
+        let key = id.key();
+        let base = self.known.insert(key.clone(), prefs.clone());
+        // Coalesced saves keep the original base and any paired moves.
+        let (_, change) = self.pending.databases.entry(key).or_insert_with(|| {
+            (
+                id.clone(),
+                DatabaseChange {
+                    base,
+                    new: DatabasePreferences::default(),
+                    moved: Vec::new(),
+                },
+            )
+        });
+        change.new = prefs.clone();
+        change
+    }
+
     fn saves_allowed(&self) -> bool {
         self.notice.as_ref().is_none_or(|n| !n.saves_disabled())
     }
@@ -361,18 +430,7 @@ impl SettingsStore {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            let key = id.key();
-            // A change already queued keeps the copy it started from.
-            let base = match state.pending.databases.remove(&key) {
-                Some((_, pending)) => pending.base,
-                None => state.known.get(&key).cloned(),
-            };
-            state.known.insert(key.clone(), prefs.clone());
-            let change = DatabaseChange {
-                base,
-                new: prefs.clone(),
-            };
-            state.pending.databases.insert(key, (id.clone(), change));
+            state.queue_database(id, prefs);
             self.queue(state);
         }
     }
@@ -537,23 +595,59 @@ impl SettingsStore {
     /// Queues changes since this handle last loaded or saved the library.
     /// Unchanged queries keep their stored values, including removals.
     /// Edits to the same query take the later save (issue #386).
-    pub fn save_library(&self, queries: &[SavedQuery]) {
+    /// The returned receipt reports capacity conflicts independently of
+    /// [`Self::flush`]. Reload the Library to see another handle's changes.
+    pub fn save_library(&self, queries: &[SavedQuery]) -> LibrarySave {
+        self.queue_library(queries, |_| {})
+    }
+
+    /// Queue both sides of a move under one lock. The source row stays in
+    /// its database if another handle filled the Library first.
+    pub fn save_library_move(
+        &self,
+        queries: &[SavedQuery],
+        id: &StoreIdentity,
+        source: &DatabasePreferences,
+        at: usize,
+    ) -> LibrarySave {
+        if source
+            .saved_queries
+            .get(at)
+            .is_none_or(|q| !queries.contains(q))
+        {
+            let (reply, result) = mpsc::channel();
+            let _ = reply.send(Err(TransferError::NotFound));
+            return LibrarySave(result);
+        }
+        self.queue_library(queries, |state| {
+            let mut remaining = source.clone();
+            let moved = remaining.saved_queries.remove(at);
+            state.queue_database(id, &remaining).moved.push((at, moved));
+        })
+    }
+
+    fn queue_library(
+        &self,
+        queries: &[SavedQuery],
+        paired: impl FnOnce(&mut State),
+    ) -> LibrarySave {
         self.ensure_loaded();
+        let (reply, result) = mpsc::channel();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            // Combined saves keep the base of the first queued change.
-            let base = state
-                .pending
-                .library
-                .take()
-                .map_or_else(|| Arc::clone(&state.library), |pending| pending.base);
-            state.library = queries.into();
-            state.pending.library = Some(LibraryChange {
+            paired(&mut state);
+            let new = Arc::from(queries);
+            let base = std::mem::replace(&mut state.library, Arc::clone(&new));
+            let change = state.pending.library.get_or_insert_with(|| LibraryChange {
                 base,
-                new: Arc::clone(&state.library),
+                new: Arc::clone(&new),
+                replies: Vec::new(),
             });
+            change.new = new;
+            change.replies.push(reply);
             self.queue(state);
         }
+        LibrarySave(result)
     }
 
     /// Waits until every save queued so far is written, or given up. For quit
@@ -798,6 +892,116 @@ mod tests {
             attempts: 2,
             pause: Duration::from_millis(10),
         }
+    }
+
+    #[test]
+    fn a_full_library_rejects_only_the_move_and_allows_a_retry() {
+        use crate::query::library::MAX_LIBRARY_QUERIES;
+        use crate::query::saved::new_saved_query;
+        use crate::session::Params;
+        use crate::settings::ThemeChoice;
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = SettingsStore::at(dir.path());
+        let second = SettingsStore::at(dir.path());
+        let id = StoreIdentity::new("/data/a.rl", None);
+        let query = |name: String| new_saved_query(name, "RETURN 1".into(), &Params::new(), true);
+        let mut original = (1..MAX_LIBRARY_QUERIES)
+            .map(|i| query(format!("Query {i}")))
+            .collect::<Vec<_>>();
+        let source = DatabasePreferences {
+            saved_queries: vec![query("Move me".into()), query("Keep me".into())],
+            ..DatabasePreferences::default()
+        };
+        first.save_database(&id, &source);
+        first.save_library(&original).wait().unwrap();
+        let mut stale = second.load_library().unwrap();
+        let mut prefs = second.load_database(&id).unwrap();
+        original.push(query("Last slot".into()));
+        first.save_library(&original).wait().unwrap();
+
+        // Prevent the writer taking part of this batch before the rest
+        // arrives. All three changes share one transaction.
+        let file = lock(&second.inner.shared.file);
+        second.update_app(|app| app.theme = ThemeChoice::Light);
+        prefs.ai_data.result_rows = true;
+        second.save_database(&id, &prefs);
+        stale.push(prefs.saved_queries[0].clone());
+        let moved = second.save_library_move(&stale, &id, &prefs, 0);
+        drop(file);
+        assert_eq!(
+            moved.wait(),
+            Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        );
+        second.flush().unwrap();
+        assert_eq!(second.notice(), None);
+        let observed = SettingsStore::at(dir.path());
+        assert_eq!(observed.load_app().theme, ThemeChoice::Light);
+        assert_eq!(observed.load_database(&id).unwrap(), prefs);
+        assert_eq!(observed.load_library().unwrap(), original);
+
+        // Even the same edit must be retried against the last accepted
+        // base, not mistaken for a no-op after the rejected save.
+        original.remove(0);
+        first.save_library(&original).wait().unwrap();
+        second
+            .save_library_move(&stale, &id, &prefs, 0)
+            .wait()
+            .unwrap();
+        second.update_app(|app| app.theme = ThemeChoice::Dark);
+        second.flush().unwrap();
+        original.push(prefs.saved_queries.remove(0));
+        let observed = SettingsStore::at(dir.path());
+        assert_eq!(observed.load_app().theme, ThemeChoice::Dark);
+        assert_eq!(observed.load_library().unwrap(), original);
+        assert_eq!(observed.load_database(&id).unwrap(), prefs);
+    }
+
+    #[test]
+    fn reloading_after_a_conflict_rebases_the_library_and_protects_a_changed_source() {
+        use crate::query::library::MAX_LIBRARY_QUERIES;
+        use crate::query::saved::new_saved_query;
+        use crate::session::Params;
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = SettingsStore::at(dir.path());
+        let second = SettingsStore::at(dir.path());
+        let id = StoreIdentity::new("/data/a.rl", None);
+        let query = |name: String| new_saved_query(name, "RETURN 1".into(), &Params::new(), true);
+        let mut source = DatabasePreferences {
+            saved_queries: vec![query("Saved".into())],
+            ..DatabasePreferences::default()
+        };
+        first.save_database(&id, &source);
+        first.flush().unwrap();
+        let stale = second.load_database(&id).unwrap();
+        assert!(second.load_library().unwrap().is_empty());
+
+        source.saved_queries[0].statement = "RETURN 2".into();
+        first.save_database(&id, &source);
+        let full = (0..MAX_LIBRARY_QUERIES)
+            .map(|i| query(format!("Query {i}")))
+            .collect::<Vec<_>>();
+        first.save_library(&full).wait().unwrap();
+        let save = second.save_library_move(&stale.saved_queries, &id, &stale, 0);
+        assert_eq!(
+            save.wait(),
+            Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        );
+        assert_eq!(first.load_database(&id).unwrap(), source);
+
+        // Without a refreshed merge base the deletion would be ignored
+        // and the retry would still exceed capacity.
+        let mut refreshed = second.load_library().unwrap();
+        assert_eq!(refreshed, full);
+        refreshed.pop();
+        refreshed.push(stale.saved_queries[0].clone());
+        second
+            .save_library_move(&refreshed, &id, &stale, 0)
+            .wait()
+            .unwrap();
+        assert_eq!(first.load_library().unwrap(), refreshed);
+        assert_eq!(first.load_database(&id).unwrap(), source);
     }
 
     #[test]

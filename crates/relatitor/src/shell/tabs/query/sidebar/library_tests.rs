@@ -66,6 +66,12 @@ fn library_loaded(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settle(shell, cx, "the library loaded", |s, _| s.library().loaded);
 }
 
+fn library_ready(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    settle(shell, cx, "the Library edit completed", |s, _| {
+        s.library().ready()
+    });
+}
+
 fn notice(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| {
         s.library().notice.as_ref().map(|n| n.text.clone())
@@ -341,6 +347,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
+    library_ready(&shell, cx);
     // Again: the library has the name, so nothing changes, and it says why.
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
     assert_eq!(library(&shell, cx).len(), 1);
@@ -365,6 +372,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
         Some("Moved One to the library.")
     );
 
+    library_ready(&shell, cx);
     // Copying People back is refused: the database has it.
     redraw(&shell, cx);
     pick_from_menu(&shell, "library-more-0", "library-copy-to-database-0", cx);
@@ -383,6 +391,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
     click("library-delete-confirm", Modifiers::none(), cx);
     assert_eq!(library(&shell, cx).len(), 1);
 
+    library_ready(&shell, cx);
     // Rename with a description, through the name field.
     redraw(&shell, cx);
     pick_from_menu(&shell, "library-more-0", "library-rename-0", cx);
@@ -584,6 +593,7 @@ fn a_library_row_shows_its_statement_at_the_default_width(
 
     // The keyboard: More takes the focus with a click, Escape closes the
     // menu, the focus is back on More and Enter opens it again.
+    library_ready(&shell, cx);
     click("library-more-0", Modifiers::none(), cx);
     assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
     redraw(&shell, cx);
@@ -711,6 +721,7 @@ fn a_library_change_closes_a_row_menu(cx: &mut TestAppContext) {
     library_loaded(&shell, cx);
     save_as(&shell, id, PEOPLE, "People", cx);
     pick_from_menu(&shell, "saved-more-0", "saved-copy-to-library-0", cx);
+    library_ready(&shell, cx);
     click("library-more-0", Modifiers::none(), cx);
     assert_eq!(open_menu(&shell, id, cx), Some(RowMenu::Library(0)));
     let file = export_json(&[SavedQuery {
@@ -724,4 +735,67 @@ fn a_library_change_closes_a_row_menu(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.import_library_bytes(file.as_bytes(), cx));
     assert_eq!(library(&shell, cx).len(), 2);
     assert_eq!(open_menu(&shell, id, cx), None);
+}
+
+fn concurrent_move(choice: ThemeChoice, cx: &mut TestAppContext) {
+    use relatitor_core::query::library::{MAX_LIBRARY_QUERIES, TransferError};
+
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("race");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell_in(choice, Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+    let before = saved_queries(&shell, id, cx);
+    let key = shell.read_with(cx, |s, _| {
+        crate::shell::style::identity(s.workspace().get(id).unwrap())
+    });
+    settings.flush().unwrap();
+
+    // Another window fills the Library after this window loaded it.
+    let other = SettingsStore::at(folder.path());
+    let full: Vec<_> = (0..MAX_LIBRARY_QUERIES)
+        .map(|i| SavedQuery {
+            name: format!("Other {i}"),
+            ..before[0].clone()
+        })
+        .collect();
+    other.save_library(&full).wait().unwrap();
+    pick_from_menu(&shell, "saved-more-0", "saved-move-to-library-0", cx);
+    library_ready(&shell, cx);
+    redraw(&shell, cx);
+    assert_eq!(
+        notice(&shell, cx),
+        Some(TransferError::LibraryFull.to_string())
+    );
+    assert!(cx.debug_bounds("library-notice").is_some());
+    assert_eq!(library(&shell, cx), full);
+    assert_eq!(saved_queries(&shell, id, cx), before);
+    assert_eq!(open_menu(&shell, id, cx), None);
+    assert!(settings.notice().is_none());
+    settings.flush().unwrap();
+    assert_eq!(other.load_database(&key).unwrap().saved_queries, before);
+
+    // Unrelated saves still work after the refusal.
+    save_as(&shell, id, "RETURN 2", "Two", cx);
+    settings.flush().unwrap();
+    assert_eq!(
+        SettingsStore::at(folder.path())
+            .load_database(&key)
+            .unwrap()
+            .saved_queries
+            .len(),
+        2
+    );
+}
+
+#[gpui::test]
+fn rejected_move_restores_source_dark(cx: &mut TestAppContext) {
+    concurrent_move(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn rejected_move_restores_source_light(cx: &mut TestAppContext) {
+    concurrent_move(ThemeChoice::Light, cx);
 }
