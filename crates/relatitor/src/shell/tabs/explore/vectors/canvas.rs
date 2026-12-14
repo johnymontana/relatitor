@@ -35,6 +35,12 @@ fn local(bounds: Bounds<Pixels>, position: Point<Pixels>) -> XY {
 }
 
 impl Surface {
+    pub(super) fn visible(&self, plot: &Plot) -> usize {
+        self.bounds.get().map_or(plot.dots.len(), |bounds| {
+            plot.in_view(dimensions(bounds), self.view)
+        })
+    }
+
     pub(super) fn fit(&mut self) {
         self.view = View::default();
         self.drag.clear();

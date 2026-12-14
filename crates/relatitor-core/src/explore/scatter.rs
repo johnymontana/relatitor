@@ -14,7 +14,7 @@ use crate::{
         LABEL_SLOTS,
         style::{GroupChip, colour_groups},
     },
-    result::{Value, table::cell_text},
+    result::{Value, group_thousands, table::cell_text},
     session::{Params, Pending, RunOptions, Session, SessionError},
 };
 
@@ -218,23 +218,36 @@ impl Plot {
         }
     }
 
-    pub fn note(&self) -> String {
+    pub fn in_view(&self, size: XY, view: View) -> usize {
+        if view.zoom <= 1. && view.pan == [0., 0.] {
+            return self.dots.len();
+        }
+        let screen = self.screen(size, view);
+        self.dots
+            .iter()
+            .filter(|dot| {
+                let [x, y] = screen.position(dot.point);
+                x >= 0. && y >= 0. && x < size[0] && y < size[1]
+            })
+            .count()
+    }
+
+    pub fn note(&self, visible: usize) -> String {
         let p = &self.projection;
-        let sample = if p.sampled() {
-            format!("Sample of {} of {} vectors. ", p.points.len(), p.eligible)
-        } else {
-            String::new()
-        };
+        let sample = sample_words(visible, p.points.len(), p.eligible);
         let skipped = p.skipped_zero + p.skipped_dimension + p.skipped_invalid;
         let excluded = if skipped > 0 {
-            format!(" {skipped} zero, invalid or mismatched vectors skipped.")
+            format!(
+                " {} zero, invalid or mismatched vectors skipped.",
+                group_thousands(skipped)
+            )
         } else {
             String::new()
         };
         format!(
-            "{sample}PCA keeps {:.1}% of variance. Positions are a rough guide. Neighbours use all {} dimensions.{excluded}",
+            "{sample} PCA keeps {:.1}% of variance. Positions are a rough guide. Neighbours use all {} dimensions.{excluded}",
             p.variance.iter().sum::<f64>() * 100.,
-            p.property.dimension
+            group_thousands(p.property.dimension)
         )
     }
 
@@ -250,6 +263,25 @@ impl Plot {
             centre: self.centre,
             scale,
         }
+    }
+}
+
+fn sample_words(visible: usize, projected: usize, eligible: usize) -> String {
+    let total = group_thousands(eligible);
+    let overview = if projected < eligible {
+        format!(
+            "Showing a sample of {} of {total} vectors.",
+            group_thousands(projected)
+        )
+    } else if eligible == 1 {
+        "1 vector.".to_owned()
+    } else {
+        format!("{total} vectors.")
+    };
+    if visible < projected {
+        format!("{} in view · {overview}", group_thousands(visible))
+    } else {
+        overview
     }
 }
 
@@ -333,6 +365,20 @@ impl Screen {
 mod tests {
     use super::*;
     #[test]
+    fn vector_counts_group_thousands_and_only_repeat_changed_totals() {
+        assert_eq!(
+            sample_words(20000, 20000, 45336),
+            "Showing a sample of 20,000 of 45,336 vectors."
+        );
+        assert_eq!(
+            sample_words(1453, 20000, 45336),
+            "1,453 in view · Showing a sample of 20,000 of 45,336 vectors."
+        );
+        assert_eq!(sample_words(2541, 2541, 2541), "2,541 vectors.");
+        assert_eq!(sample_words(2, 2541, 2541), "2 in view · 2,541 vectors.");
+    }
+
+    #[test]
     fn six_groups_collapse_and_interaction_obeys_the_view() {
         let p = Arc::new(Projection {
             property: Property {
@@ -373,13 +419,15 @@ mod tests {
         );
         assert_eq!(plot.legend[0].count, 2);
         assert_eq!(plot.legend[5].count, 2);
-        assert!(plot.note().contains("40.0%"));
-        assert!(plot.note().contains("Sample"));
+        assert!(plot.note(8).contains("40.0%"));
+        assert!(plot.note(8).contains("sample"));
         let mut view = View::default();
         let size = [540., 290.];
         let screen = plot.screen(size, view);
         let at = screen.position(plot.dots[2].point);
+        assert_eq!(plot.in_view(size, view), 8);
         view.zoom(at, size, 2.);
+        assert!(plot.in_view(size, view) < 8);
         let screen = plot.screen(size, view);
         assert_eq!(screen.pick(&plot.dots, at), Some(2));
         let [x, y] = at;

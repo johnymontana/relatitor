@@ -18,7 +18,10 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 use relatitor_core::{
-    explore::scatter, inspect::similar, result::table::cell_text, shell::DatabaseId,
+    explore::scatter,
+    inspect::similar,
+    result::{group_thousands, table::cell_text},
+    shell::DatabaseId,
 };
 
 fn row() -> Div {
@@ -265,7 +268,8 @@ pub(in crate::shell::tabs::explore) fn render(
         .py_2()
         .debug_selector(|| "vectors-legend".into());
     for chip in &plot.legend {
-        let text = format!("{}  {}", chip.value, chip.count);
+        let count = group_thousands(chip.count);
+        let text = format!("{}  {count}", chip.value);
         let colour = theme.label(chip.slot as usize).fill;
         let slot = chip.slot;
         legend = legend.child(
@@ -285,7 +289,7 @@ pub(in crate::shell::tabs::explore) fn render(
                 .bg(theme.raised)
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(colour))
                 .child(div().max_w(px(146.)).truncate().child(chip.value.clone()))
-                .child(div().flex_none().child(chip.count.to_string()))
+                .child(div().flex_none().child(count))
                 .tooltip(Tooltip::text(text, None))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(plot) = s.vector_view(id).and_then(|v| v.plot.as_ref()) {
@@ -315,7 +319,7 @@ pub(in crate::shell::tabs::explore) fn render(
             row()
                 .px_3()
                 .pb_1()
-                .child(format!("{} selected", v.selection.len()))
+                .child(format!("{} selected", group_thousands(v.selection.len())))
                 .child(action("vectors-graph", "Show as graph", Command::Graph, cx))
                 .child(action("vectors-table", "Show as table", Command::Table, cx)),
         );
@@ -339,7 +343,7 @@ pub(in crate::shell::tabs::explore) fn render(
                 .text_color(theme.muted)
                 .border_t_1()
                 .border_color(theme.line)
-                .child(format!("{} in view · {}", plot.dots.len(), plot.note())),
+                .child(plot.note(v.surface.visible(plot))),
         )
         .into_any_element()
 }
