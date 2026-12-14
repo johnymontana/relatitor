@@ -17,6 +17,19 @@ use crate::session::{Params, Pending, RunOptions, Session, SessionError};
 /// The statement that reads the schema's patterns.
 pub const SCHEMA_VISUALIZATION: &str = "CALL db.schema.visualization()";
 
+/// The default procedure combines every start label with every end label
+/// of a type. Drafts and Ask need only pairs that actually occur.
+pub(crate) const OBSERVED: &str = "CALL db.schema.visualization($synthesize)";
+
+pub(crate) fn observed_patterns(
+    engine: &mut dyn crate::engine::EngineSession,
+    options: &RunOptions,
+    cancel: &crate::session::CancelToken,
+) -> Result<Vec<SchemaPattern>, SessionError> {
+    let params = Params::from([("synthesize".into(), Value::Boolean(false))]);
+    schema_patterns(&engine.run(OBSERVED, &params, options, cancel)?)
+}
+
 /// Nodes with label `from` have relationships of type `rel_type` to nodes
 /// with label `to`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

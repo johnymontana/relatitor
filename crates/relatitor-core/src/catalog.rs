@@ -69,6 +69,9 @@ pub use profile::{
     vector_profile,
 };
 pub use scan::{FINDINGS_BUDGET, FINDINGS_SAMPLE, FindingGroup, FindingsReport, scan_findings};
+#[cfg(test)]
+pub(crate) use schema_graph::OBSERVED;
+pub(crate) use schema_graph::observed_patterns;
 pub use schema_graph::{
     SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,
 };

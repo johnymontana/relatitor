@@ -54,7 +54,7 @@ On a separate copy with the ontology removed, **Draft from data** sent the infer
 
 ![The unsaved OpenAI draft has Article selected. The inspector lists embedding as FLOAT and published as STRING.](screenshots/ontology-draft.png)
 
-**Check the property types before saving.** Compare the draft with [Schema](#schema). The draft describes `published` as a string and `embedding` as a single float. The data contains dates and lists of floats. A valid document can still misdescribe the data. Correct the YAML or type definitions, validate again and review the diff before confirming a save.
+**Check the draft before saving.** In 0.2.0 the model misclassified `published` as a string and `embedding` as a single float. Since [#537](https://github.com/johnymontana/relatitor/issues/537), Relatitor takes the types from the local catalog and uses the model for descriptions. Compare the draft with [Schema](#schema). On this archive you should see `DATE` and `LIST<FLOAT>`. Review the descriptions and diff before confirming a save.
 
 ## Query
 

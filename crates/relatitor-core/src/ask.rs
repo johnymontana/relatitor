@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::catalog::{
-    self, EntityKind, Owner, PropertyEntry, SCHEMA_VISUALIZATION, SchemaProperties,
+    self, ConstraintEntry, EntityKind, Owner, PropertyEntry, SchemaPattern, SchemaProperties,
 };
 use crate::engine::EngineSession;
 use crate::result::{Column, ResultSet, Value};
@@ -131,65 +131,7 @@ pub fn context(
     let options = options.as_background();
     let previous = previous.filter(|_| switches.result_rows);
     session.submit(move |engine, cancel| {
-        let ontology = crate::ontology::read(engine, &options, cancel)?;
-        let source = if ontology.is_some() {
-            ContextSource::Ontology
-        } else {
-            ContextSource::Schema
-        };
-        let mut output = AskContext::new(source);
-        let mut run = |statement: &str| {
-            check(cancel)?;
-            engine.run(statement, &Params::new(), &options, cancel)
-        };
-
-        if let Some(document) = ontology {
-            output.ontology(&document, budget);
-            if output.truncated {
-                return Ok(output);
-            }
-        }
-        for index in catalog::read_indexes(&mut run)? {
-            let entity = match index.entity {
-                EntityKind::Node => "node",
-                EntityKind::Relationship => "relationship",
-            };
-            if !output.push(
-                json!({
-                    "index": index.name, "kind": index.kind.to_string(), "entity": entity,
-                    "labelsOrTypes": index.labels_or_types, "properties": index.properties
-                }),
-                budget,
-            ) {
-                return Ok(output);
-            }
-        }
-        if source == ContextSource::Schema || switches.sample_values {
-            let properties = catalog::read_properties(&mut run)?;
-            if source == ContextSource::Schema {
-                for edge in catalog::schema_patterns(&run(SCHEMA_VISUALIZATION)?)? {
-                    if !output.push(
-                        json!({"from": edge.from, "via": edge.rel_type, "to": edge.to}),
-                        budget,
-                    ) {
-                        return Ok(output);
-                    }
-                }
-                for (owner, entries) in owners(&properties) {
-                    let properties: BTreeMap<_, _> =
-                        entries.iter().map(|p| (&p.name, &p.types)).collect();
-                    if !output.push(
-                        json!({ (key(&owner)): owner.name(), "properties": properties }),
-                        budget,
-                    ) {
-                        return Ok(output);
-                    }
-                }
-            }
-            if switches.sample_values {
-                output.add_samples(&properties, engine, &options, cancel, budget)?;
-            }
-        }
+        let (mut output, _, _) = metadata(engine, cancel, options, switches.sample_values, budget)?;
         if !output.truncated
             && let Some(answer) = previous
         {
@@ -210,6 +152,115 @@ pub fn context(
         check(cancel)?;
         Ok(output)
     })
+}
+
+/// Only the first member is sent to the provider. The catalog from the
+/// same read job stays local so a draft can preserve the observed types.
+pub(crate) type DraftContext = (
+    AskContext,
+    SchemaProperties,
+    Vec<SchemaPattern>,
+    Vec<ConstraintEntry>,
+);
+
+pub(crate) fn draft_context(
+    session: &Session,
+    options: RunOptions,
+    sample_values: bool,
+) -> Pending<DraftContext> {
+    let options = options.as_background();
+    session.submit(move |engine, cancel| {
+        let (context, mut properties, patterns) = metadata(
+            engine,
+            cancel,
+            options,
+            sample_values,
+            DEFAULT_CONTEXT_BYTES,
+        )?;
+        if context.source() != ContextSource::Schema || context.truncated() {
+            return Ok((context, SchemaProperties::default(), Vec::new(), Vec::new()));
+        }
+        check(cancel)?;
+        let constraints = catalog::read_constraints(
+            |statement| engine.run(statement, &Params::new(), &options, cancel),
+            &mut properties,
+        )?;
+        check(cancel)?;
+        Ok((context, properties, patterns, constraints))
+    })
+}
+
+fn metadata(
+    engine: &mut dyn EngineSession,
+    cancel: &CancelToken,
+    options: RunOptions,
+    sample_values: bool,
+    budget: usize,
+) -> Result<(AskContext, SchemaProperties, Vec<SchemaPattern>), SessionError> {
+    let ontology = crate::ontology::read(engine, &options, cancel)?;
+    let source = if ontology.is_some() {
+        ContextSource::Ontology
+    } else {
+        ContextSource::Schema
+    };
+    let mut output = AskContext::new(source);
+    let mut properties = SchemaProperties::default();
+    let mut patterns = Vec::new();
+    let mut run = |statement: &str| {
+        check(cancel)?;
+        engine.run(statement, &Params::new(), &options, cancel)
+    };
+
+    if let Some(document) = ontology {
+        output.ontology(&document, budget);
+        if output.truncated {
+            return Ok((output, properties, patterns));
+        }
+    }
+    for index in catalog::read_indexes(&mut run)? {
+        let entity = match index.entity {
+            EntityKind::Node => "node",
+            EntityKind::Relationship => "relationship",
+        };
+        if !output.push(
+            json!({
+                "index": index.name, "kind": index.kind.to_string(), "entity": entity,
+                "labelsOrTypes": index.labels_or_types, "properties": index.properties
+            }),
+            budget,
+        ) {
+            return Ok((output, properties, patterns));
+        }
+    }
+    if source == ContextSource::Schema || sample_values {
+        properties = catalog::read_properties(&mut run)?;
+        if source == ContextSource::Schema {
+            check(cancel)?;
+            patterns = catalog::observed_patterns(engine, &options, cancel)?;
+            for edge in &patterns {
+                if !output.push(
+                    json!({"from": edge.from, "via": edge.rel_type, "to": edge.to}),
+                    budget,
+                ) {
+                    return Ok((output, properties, patterns));
+                }
+            }
+            for (owner, entries) in owners(&properties) {
+                let types: BTreeMap<_, _> = entries.iter().map(|p| (&p.name, &p.types)).collect();
+                if !output.push(
+                    json!({ (key(&owner)): owner.name(), "properties": types }),
+                    budget,
+                ) {
+                    break;
+                }
+            }
+        }
+        if sample_values && !output.truncated {
+            output.add_samples(&properties, engine, &options, cancel, budget)?;
+        }
+    }
+    check(cancel)?;
+    Ok((output, properties, patterns))
 }
 
 fn check(cancel: &CancelToken) -> Result<(), SessionError> {
