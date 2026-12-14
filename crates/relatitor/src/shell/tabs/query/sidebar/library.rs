@@ -39,8 +39,8 @@ use gpui::{
     SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::query::library::{
-    self as rules, CANNOT_CHECK_TEXT, CheckOutcome, MAX_IMPORT_BYTES, check_outcome, check_request,
-    export_cypher, export_json, import_json,
+    self as rules, CANNOT_CHECK_TEXT, CheckOutcome, MAX_IMPORT_BYTES, Transfer, check_outcome,
+    check_request, export_cypher, export_json, import_json,
 };
 use relatitor_core::query::saved::{check_name, find, param_rows_of};
 use relatitor_core::query::{
@@ -260,12 +260,12 @@ pub fn on_actions<E: InteractiveElement>(el: E, id: DatabaseId, cx: &mut Context
         }))
         .on_action(cx.listener(move |shell, _: &CopySavedToLibrary, _, cx| {
             if let Some(name) = shell.loaded_saved_name(id) {
-                shell.copy_saved_to_library(id, &name, false, cx);
+                shell.copy_saved_to_library(id, &name, Transfer::Copy, cx);
             }
         }))
         .on_action(cx.listener(move |shell, _: &MoveSavedToLibrary, _, cx| {
             if let Some(name) = shell.loaded_saved_name(id) {
-                shell.copy_saved_to_library(id, &name, true, cx);
+                shell.copy_saved_to_library(id, &name, Transfer::Move, cx);
             }
         }))
 }
@@ -425,14 +425,14 @@ impl Shell {
         }
     }
 
-    /// Copies, or with `remove` moves, database `id`'s saved statement
+    /// Copies or moves database `id`'s saved statement
     /// `name` into the library. A name the library has is refused with the
     /// reason; nothing changes.
     pub(in crate::shell) fn copy_saved_to_library(
         &mut self,
         id: DatabaseId,
         name: &str,
-        remove: bool,
+        action: Transfer,
         cx: &mut Context<Shell>,
     ) {
         if !self.library_ready(cx) {
@@ -444,13 +444,14 @@ impl Shell {
         let mut library = self.library.queries.clone();
         // Keep the source until the destination is validated. A move then
         // queues both lists in one settings transaction.
-        match rules::copy_to_library(saved, &mut library, name) {
-            Ok(at) => {
-                let words = if remove { "Moved" } else { "Copied" };
-                let notice = format!("{words} {} to the library.", library[at].name);
-                let source = find(saved, name)
-                    .filter(|_| remove)
-                    .map(|index| (id, index));
+        match rules::transfer_to_library(saved, &mut library, name, action) {
+            Ok(rows) => {
+                let words = match action {
+                    Transfer::Copy => "Copied",
+                    Transfer::Move => "Moved",
+                };
+                let notice = format!("{words} {} to the library.", library[rows.added].name);
+                let source = rows.remove.map(|index| (id, index));
                 self.change_library(library, source, cx);
                 self.set_library_notice(Some(LibraryNotice::info(notice)), cx);
             }
@@ -465,7 +466,7 @@ impl Shell {
         cx: &mut Context<Shell>,
     ) {
         if let Some(name) = self.saved_name_at(id, at) {
-            self.copy_saved_to_library(id, &name, false, cx);
+            self.copy_saved_to_library(id, &name, Transfer::Copy, cx);
         }
     }
 
@@ -476,7 +477,7 @@ impl Shell {
         cx: &mut Context<Shell>,
     ) {
         if let Some(name) = self.saved_name_at(id, at) {
-            self.copy_saved_to_library(id, &name, true, cx);
+            self.copy_saved_to_library(id, &name, Transfer::Move, cx);
         }
     }
 

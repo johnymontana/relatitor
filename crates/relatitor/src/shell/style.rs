@@ -47,6 +47,11 @@ pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let id = db.id();
     match db.preferences() {
         PreferencesState::NotLoaded => {
+            // A reopened source must wait for both sides of a move to
+            // commit before it loads its saved rows.
+            if shell.library().moving_from(db) {
+                return;
+            }
             load(shell, id, cx);
             return;
         }

@@ -12,8 +12,11 @@
 //! saved last, whole: the recents, each database's saved queries and the
 //! label colours are each one field. The Library merges by query (issue #386).
 
+use std::sync::Arc;
+
 use super::app::AppSettings;
 use super::database::{DatabasePreferences, SavedQuery};
+use super::writer::{DatabaseChange, LibraryChange};
 use crate::query::library::{MAX_LIBRARY_QUERIES, TransferError};
 use crate::query::saved::find;
 
@@ -72,9 +75,78 @@ pub(super) fn merge_app(
     }
 }
 
+impl DatabaseChange {
+    /// Reconstruct the list before optimistic source removals. Indices
+    /// are relative to preceding moves, so undo them in reverse order.
+    fn restore_sources(&self, prefs: &mut DatabasePreferences) {
+        for moved in self.moved.iter().rev() {
+            let list = &mut prefs.saved_queries;
+            if find(list, &moved.query.name).is_none() {
+                list.insert(moved.at.min(list.len()), moved.query.clone());
+            }
+        }
+    }
+
+    fn remove_delivered(&self, prefs: &mut DatabasePreferences) {
+        for moved in &self.moved {
+            if moved.delivered {
+                // The same name may now refer to a different statement.
+                prefs.saved_queries.retain(|q| q != &moved.query);
+            }
+        }
+    }
+
+    /// Restore the rejected sources in a cached or pending copy, keeping
+    /// their order even if a later move of an earlier row succeeded.
+    pub fn reconcile_moves(&self, prefs: &mut DatabasePreferences) {
+        self.restore_sources(prefs);
+        self.remove_delivered(prefs);
+    }
+
+    /// A restored source can shift the indices of later moves. Undo
+    /// those moves first, restore the earlier sources in both copies,
+    /// then replay the later moves at their corrected positions.
+    pub fn rebase_moves(&mut self, earlier: &Self) {
+        if let Some(base) = &mut self.base {
+            earlier.reconcile_moves(base);
+        }
+        let mut new = std::mem::take(&mut self.new);
+        self.restore_sources(&mut new);
+        earlier.reconcile_moves(&mut new);
+        for moved in &mut self.moved {
+            if let Some(at) = new.saved_queries.iter().position(|q| q == &moved.query) {
+                moved.at = at;
+                new.saved_queries.remove(at);
+            }
+        }
+        self.new = new;
+    }
+}
+
+/// Merge ordinary preference edits first. A move removes its source only
+/// when its exact destination survived both coalescing and the Library
+/// merge under the writer lease.
+pub(super) fn merge_database_change(
+    stored: Option<&DatabasePreferences>,
+    change: &mut DatabaseChange,
+    library: Option<&[&SavedQuery]>,
+) -> DatabasePreferences {
+    let mut new = std::mem::take(&mut change.new);
+    change.restore_sources(&mut new);
+    let mut prefs = match (stored, &change.base) {
+        (Some(stored), Some(base)) => merge_database(stored, base, &new),
+        _ => new,
+    };
+    for moved in &mut change.moved {
+        moved.delivered = library.is_some_and(|rows| rows.contains(&&moved.query));
+    }
+    change.remove_delivered(&mut prefs);
+    prefs
+}
+
 /// One database's preferences to write: the fields this handle changed from
 /// `base` to `new`, and the others as `stored` holds them.
-pub(super) fn merge_database(
+fn merge_database(
     stored: &DatabasePreferences,
     base: &DatabasePreferences,
     new: &DatabasePreferences,
@@ -128,6 +200,19 @@ pub(super) fn merge_library<'a>(
         return Err(TransferError::LibraryFull);
     }
     Ok(merged)
+}
+
+impl LibraryChange {
+    /// A later snapshot was edited on top of a refused save. Replay only
+    /// the later changes against the handle's last accepted copy. The
+    /// writer checks capacity against the actual store on the next save.
+    pub fn rebase(&mut self, accepted: Arc<[SavedQuery]>) {
+        self.new = merge_by_name(&accepted, &self.base, &self.new)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.base = accepted;
+    }
 }
 
 fn merge_by_name<'a>(

@@ -799,3 +799,33 @@ fn rejected_move_restores_source_dark(cx: &mut TestAppContext) {
 fn rejected_move_restores_source_light(cx: &mut TestAppContext) {
     concurrent_move(ThemeChoice::Light, cx);
 }
+
+#[gpui::test]
+fn a_reopened_source_sees_the_committed_move(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("move-reopen");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let old = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, old, PEOPLE, "People", cx);
+    save_as(&shell, old, "RETURN 2", "Two", cx);
+    settings.flush().unwrap();
+
+    // Close in the same UI update so the receipt cannot have arrived.
+    shell.update(cx, |s, cx| {
+        s.move_saved_to_library_at(old, 0, cx);
+        assert!(s.library().moving_from(s.workspace().get(old).unwrap()));
+        s.close_database(old, cx);
+    });
+    settle(&shell, cx, "close the source", |s, _| {
+        s.workspace().get(old).is_none()
+    });
+    let new = open_query(&shell, &path, cx);
+    assert_ne!(old, new);
+    library_ready(&shell, cx);
+    let saved = saved_queries(&shell, new, cx);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Two");
+    assert_eq!(library(&shell, cx)[0].name, "People");
+}

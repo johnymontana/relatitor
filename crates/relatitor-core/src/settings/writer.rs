@@ -26,7 +26,7 @@ use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
     StoreIdentity,
 };
-use super::merge::{merge_app, merge_database, merge_library};
+use super::merge::{merge_app, merge_database_change, merge_library};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
@@ -48,19 +48,17 @@ pub(super) struct AppChange {
 pub(super) struct DatabaseChange {
     pub base: Option<DatabasePreferences>,
     pub new: DatabasePreferences,
-    /// Source rows removed only if this batch's Library edits fit.
-    pub moved: Vec<(usize, SavedQuery)>,
+    pub moved: Vec<LibraryMove>,
 }
 
-impl DatabaseChange {
-    pub fn undo_moves(&self, prefs: &mut DatabasePreferences) {
-        for (at, query) in self.moved.iter().rev() {
-            let list = &mut prefs.saved_queries;
-            if crate::query::saved::find(list, &query.name).is_none() {
-                list.insert((*at).min(list.len()), query.clone());
-            }
-        }
-    }
+/// A source row and its receipt travel together. Only the final merged
+/// Library can confirm that this exact query reached its destination.
+#[derive(Debug, Clone)]
+pub(super) struct LibraryMove {
+    pub at: usize,
+    pub query: SavedQuery,
+    pub reply: mpsc::Sender<Result<(), TransferError>>,
+    pub delivered: bool,
 }
 
 /// One handle's library before and after its queued changes.
@@ -125,30 +123,26 @@ pub(super) fn run(shared: &Shared) {
         // The file lock first, then the queue: a read in this process that
         // finds the queue empty is sure the store holds what was taken.
         let file = lock(&shared.file);
-        let (mut batch, through) = {
+        let (batch, through) = {
             let mut state = lock(&shared.state);
             (std::mem::take(&mut state.pending), state.queued)
         };
-        let outcome = write(shared, &mut batch);
-        let mut state = lock(&shared.state);
-        match outcome {
-            Err(notice) => state.set_notice(notice),
-            Ok(result) => {
-                if let Some(change) = batch.library.take() {
-                    if result.is_err() {
-                        state.reject_library(change.base, &batch);
-                    }
-                    for reply in change.replies {
-                        let _ = reply.send(result.clone());
-                    }
-                }
-            }
-        }
-        state.written = state.written.max(through);
-        drop(state);
+        commit(shared, batch, through);
         drop(file);
         shared.changed.notify_all();
     }
+}
+
+/// Commit a batch taken under the file lock and finish its receipts only
+/// once the transaction has succeeded. The next batch may already be queued.
+pub(super) fn commit(shared: &Shared, mut batch: Batch, through: u64) {
+    let outcome = write(shared, &mut batch);
+    let mut state = lock(&shared.state);
+    match outcome {
+        Err(notice) => state.set_notice(notice),
+        Ok(result) => state.finish_library(batch, result),
+    }
+    state.written = state.written.max(through);
 }
 
 /// Writes one batch in one transaction under a brief writer lease.
@@ -179,33 +173,24 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
         };
         statements.extend(model::app_statements(&app));
     }
-    let mut library_result = Ok(());
-    if let Some(change) = &batch.library {
-        let stored = model::read_library(&session).map_err(failed)?;
-        match merge_library(&stored, &change.base, &change.new) {
-            Ok(merged) => statements.extend(model::library_statements(&stored, &merged)),
-            Err(conflict) => library_result = Err(conflict),
+    let stored;
+    let library = if let Some(change) = &batch.library {
+        stored = model::read_library(&session).map_err(failed)?;
+        let merged = merge_library(&stored, &change.base, &change.new);
+        if let Ok(queries) = &merged {
+            statements.extend(model::library_statements(&stored, queries));
         }
-    }
+        merged
+    } else {
+        Ok(Vec::new())
+    };
     for (id, change) in batch.databases.values_mut() {
-        let mut new = std::mem::take(&mut change.new);
-        // A move changes only the named row. Merge any other preferences
-        // first so a concurrent save of another row is not lost.
-        change.undo_moves(&mut new);
-        let mut prefs = match &change.base {
-            Some(base) if current => {
-                let stored = model::read_database(&session, id).map_err(failed)?;
-                merge_database(&stored, base, &new)
-            }
-            _ => new,
+        let stored = if current && change.base.is_some() {
+            Some(model::read_database(&session, id).map_err(failed)?)
+        } else {
+            None
         };
-        if library_result.is_ok() {
-            // The same name may now refer to a different saved statement.
-            // Remove only the exact query that was copied.
-            for (_, query) in &change.moved {
-                prefs.saved_queries.retain(|q| q != query);
-            }
-        }
+        let prefs = merge_database_change(stored.as_ref(), change, library.as_deref().ok());
         statements.extend(model::database_statements(id, &prefs));
     }
     for (id, guardrails) in batch.guardrails.values() {
@@ -240,5 +225,5 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
     }
     // Dropping the session releases the lease before the next save is taken.
     drop(session);
-    Ok(library_result)
+    Ok(library.map(|_| ()))
 }

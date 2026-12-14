@@ -366,7 +366,12 @@ async fn run_word(
                 .unwrap_or(0);
             let outcome = update(this, cx, |shell, _, cx| {
                 let id = shell.open_showing().ok_or(NO_DATABASE)?;
-                shell.copy_saved_to_library(id, name, false, cx);
+                shell.copy_saved_to_library(
+                    id,
+                    name,
+                    relatitor_core::query::library::Transfer::Copy,
+                    cx,
+                );
                 Ok(())
             });
             let copied = this
