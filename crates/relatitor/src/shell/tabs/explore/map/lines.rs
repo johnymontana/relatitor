@@ -30,8 +30,8 @@ use gpui::{AnyElement, AppContext as _, Context, Entity, Subscription, div, prel
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::lines::{
     CandidatePath, LINE_PAIR_LIMIT, LinePairs, MAX_STEPS, PATHS_SHOWN, Pair, candidate_paths,
-    line_width, lines_statement, load_pairs, load_paths, pairs_words, paths_statement, paths_words,
-    point_labels,
+    line_width, lines_statement, load_pairs_with_areas, load_paths, pairs_words, paths_statement,
+    paths_words, point_labels,
 };
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::session::RunOptions;
@@ -233,7 +233,15 @@ pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
     let options = RunOptions::for_profile(&defaults);
     let job = wanted.0.clone();
     let started = runner.update(cx, |r, cx| {
-        r.start(cx, || load_pairs(session, job, LINE_PAIR_LIMIT, options))
+        r.start(cx, || {
+            load_pairs_with_areas(
+                session,
+                job,
+                LINE_PAIR_LIMIT,
+                options,
+                crate::ui::map::tiers::regions,
+            )
+        })
     });
     if started.is_err() {
         return;
@@ -299,7 +307,10 @@ fn paths_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 
 /// The layers of the lines: the arcs, drawn under the dots, and the markers
 /// of their starts and ends, drawn over them. Empty when no lines are drawn.
-pub(super) fn layers(lines: &LinesLens) -> (Vec<OverlayLayer>, Vec<OverlayLayer>) {
+pub(super) fn layers(
+    lines: &LinesLens,
+    matches: &super::matches::Matches,
+) -> (Vec<OverlayLayer>, Vec<OverlayLayer>) {
     let pairs = lines.pairs();
     if pairs.is_empty() {
         return (Vec::new(), Vec::new());
@@ -308,18 +319,18 @@ pub(super) fn layers(lines: &LinesLens) -> (Vec<OverlayLayer>, Vec<OverlayLayer>
     let arcs = pairs
         .iter()
         .map(|p| ArcLine {
-            from: p.from,
-            to: p.to,
+            from: matches.label(&p.from_id).unwrap_or(p.from),
+            to: matches.label(&p.to_id).unwrap_or(p.to),
             width: line_width(p.paths, most),
         })
         .collect();
     let mut starts = Vec::new();
     let mut ends = Vec::new();
     for pair in pairs {
-        if !starts.contains(&pair.from) {
+        if matches.label(&pair.from_id).is_none() && !starts.contains(&pair.from) {
             starts.push(pair.from);
         }
-        if !ends.contains(&pair.to) {
+        if matches.label(&pair.to_id).is_none() && !ends.contains(&pair.to) {
             ends.push(pair.to);
         }
     }
@@ -349,7 +360,9 @@ fn caption(lens: &MapLens, id: &str) -> String {
     lens.places()
         .iter()
         .find(|p| p.id == id)
-        .map_or_else(|| format!("#{id}"), |p| p.caption.clone())
+        .map(|p| p.caption.clone())
+        .or_else(|| lens.matches.hits.get(id).map(|hit| hit.caption.clone()))
+        .unwrap_or_else(|| format!("#{id}"))
 }
 
 /// "Porto → Coimbra".

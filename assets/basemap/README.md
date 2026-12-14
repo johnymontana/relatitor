@@ -22,6 +22,12 @@ Layers: `countries` (admin 0, `code` is `ADM0_A3`), `admin1` (polygons, `code` i
 - Natural Earth data is in the public domain. No permission or attribution is required. The app credits it with "Made with Natural Earth" (ADR-0021), in the About section.
 - The downloads are not in the repository. They go to `assets/basemap/source/`, which git ignores.
 
+## Place names
+
+`aliases.tsv` (#97) is derived from the same public-domain Natural Earth v5.1.2 data. Every row gives a layer, its zero-based tier C feature number, its primary name and any alternate names, separated by tabs. Only named countries and states or provinces are included. The reader checks the primary name against the indexed feature. The RBT1 format and tier files are unchanged.
+
+`scripts/basemap/aliases.mjs` verifies the SHA-256 of both source tables against `scripts/basemap/SHA256SUMS` and joins their records to the committed tier C features by `ADM0_A3` or `adm1_code`. Countries use the alternate, long, English, CIA World Factbook, formal, abbreviated, three-letter, postal and translated names. States use the alternate, local, English, WOE and GeoNames fields. The script splits vertical-bar aliases and removes blanks, repeats and missing codes. Regenerate only the name table with `node scripts/basemap/aliases.mjs` after fetching the sources.
+
 ## Rebuilding
 
 Needs Node (CI uses 22) and about 400 MB of disk: 168 MB of sources, 58 MB of intermediate TopoJSON in `scripts/basemap/out/`, and mapshaper in `scripts/basemap/node_modules/`.

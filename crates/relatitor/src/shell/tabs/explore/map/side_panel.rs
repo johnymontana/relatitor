@@ -6,7 +6,7 @@
 use gpui::{AnyElement, ClipboardItem, Context, div, prelude::*, px};
 use relatitor_core::explore::area::engine_words;
 use relatitor_core::explore::filter::AreaFilter;
-use relatitor_core::explore::map::{Place, TOP_PLACES, count_in, top_places, weight_words};
+use relatitor_core::explore::map::{Place, TOP_PLACES, top_places, weight_words};
 use relatitor_core::result::group_thousands;
 use relatitor_core::shell::DatabaseId;
 
@@ -73,7 +73,14 @@ pub fn side_panel(
     };
     let statement = points.statement.statement.clone();
     let lines = highlighted_lines(&statement, theme);
-    let in_view = count_in(&points.places, &visible_box(lens, cx));
+    let view = visible_box(lens, cx);
+    let in_view = points
+        .places
+        .iter()
+        .filter(|place| {
+            place.in_filter && view.contains(lens.matches.label(&place.id).unwrap_or(place.at))
+        })
+        .count();
     let whole = points.places.iter().all(|p| p.weight.fract() == 0.);
     let top: Vec<AnyElement> = top_places(&points.places, TOP_PLACES)
         .into_iter()
@@ -148,6 +155,7 @@ pub fn side_panel(
                     .child("Click a region to filter all lenses."),
             )
         })
+        .child(lens.matches.panel(id, theme, cx))
         .child(
             SectionCaption::new("Statement").end(
                 div().debug_selector(|| "explore-map-copy".into()).child(

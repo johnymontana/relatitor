@@ -22,6 +22,7 @@ pub mod cull;
 pub mod geometry;
 pub mod labels;
 pub mod model;
+pub mod names;
 pub mod outline;
 pub mod projection;
 pub mod rbt;

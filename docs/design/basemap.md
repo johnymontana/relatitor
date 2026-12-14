@@ -147,7 +147,6 @@ For country and state shading (ADR-0024), a self-crossing can put a point inside
 ## Not yet done
 
 - Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
-- Name matching for places that are areas.
 
 ## Drawing
 
@@ -168,6 +167,8 @@ For country and state shading (ADR-0024), a self-crossing can put a point inside
 ## Data on the map
 
 - **Dots.** One per place, sized by count. Faded outside a search area.
+- **Places that are areas (#97).** The map compares each caption with the bundled tier C names, after trimming surrounding whitespace. Case and accents matter. It tries exact names, then alternate names from [Natural Earth](../../assets/basemap/README.md). Within each round a country takes priority over a state or province. A tie at the same level uses the label nearest the original point, then source order. Cities have points only. A city sharing a name with an outline can therefore match that area.
+- **Review matches.** The panel lists the matching places and line destinations, including disabled matches. Switch off a match to keep its dot for this database. Only its node id is saved in the database preferences. The outline uses the label colour, with the same fading as dots outside a filter. Count shading takes precedence when Shade is on. The label anchor on the largest part of an outline is where lines end. Labels follow the map’s collision checks. Spatial queries still use the stored point.
 - **Search.** Box becomes `point.withinBBox`. Circle becomes `point.distance`. Polygon sends its bounding box to the engine and tests the returned points in the app.
 - **Shading (#96).** Dots hide. The map counts filtered points against tier C countries or states and provinces at every zoom, including points beyond the dot cap. This keeps membership stable as the basemap changes detail. Empty land uses h0. The four positive bands use h1 through h4 for 1–4, 5–19, 20–99 and 100 or more points. The legend uses the same scale.
 - **Coasts and borders.** Tier C outlines determine membership first. For a point outside every outline the map checks the nearest segment within 5 km, a provisional cutoff. It estimates the nearest position on the local tangent plane and checks the distance on the sphere. The map reports how many of these near misses were included and how many points remain unassigned. Exact ties go to the first outline in the file. A click filters with the same rule. If a live writer changes data between pages, totals can change during the read.

@@ -306,7 +306,7 @@ fn ordered_paths(paths: &[PathBuf]) -> Value {
 
 const READ_DATABASE: &str = "MATCH (d:Database {key: $key}) RETURN d.path, d.store_id, \
      d.embedding_model, d.document_label, d.chunk_label, d.chunk_to_document, d.next_chunk, \
-     d.chunk_to_entity, d.dismissed_findings, d.remote_images LIMIT 1";
+     d.chunk_to_entity, d.dismissed_findings, d.remote_images, d.place_dots LIMIT 1";
 const READ_LABEL_COLOURS: &str =
     "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR]->(c:LabelColour) RETURN c.label, c.slot";
 const READ_LABEL_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_STYLE]->(s:LabelStyle) \
@@ -331,7 +331,7 @@ const SET_DATABASE_FIELDS: &str = "MATCH (d:Database {key: $key}) SET \
      d.embedding_model = $embedding_model, d.document_label = $document_label, \
      d.chunk_label = $chunk_label, d.chunk_to_document = $chunk_to_document, \
      d.next_chunk = $next_chunk, d.chunk_to_entity = $chunk_to_entity, \
-     d.dismissed_findings = $dismissed_findings, d.remote_images = $remote_images";
+     d.dismissed_findings = $dismissed_findings, d.remote_images = $remote_images, d.place_dots = $place_dots";
 const DELETE_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
      (:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) DETACH DELETE p";
 // HAS_GUARDRAILS and HAS_HISTORY are left out on purpose: saving the
@@ -441,6 +441,10 @@ pub(super) fn read_database(
             _ => Default::default(),
         },
         embedding_model: text(at(2)),
+        place_dots: match at(10) {
+            Value::List(ids) => ids.iter().filter_map(text).collect(),
+            _ => Default::default(),
+        },
         ..DatabasePreferences::default()
     };
     if let (
@@ -575,6 +579,17 @@ pub(super) fn database_statements(
             ("chunk_to_document", mapping_field(|m| &m.chunk_to_document)),
             ("next_chunk", mapping_field(|m| &m.next_chunk)),
             ("chunk_to_entity", mapping_field(|m| &m.chunk_to_entity)),
+            (
+                "place_dots",
+                Value::List(
+                    prefs
+                        .place_dots
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
         ],
     ));
     statements.push(statement(DELETE_SAVED_PARAMETERS, [key()]));

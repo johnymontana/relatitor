@@ -181,10 +181,15 @@ fn dot_position(
     cx: &mut VisualTestContext,
 ) -> gpui::Point<gpui::Pixels> {
     let place = places(shell, id, cx)[at].clone();
+    let location = shell
+        .read_with(cx, |s, _| {
+            s.explore.get(id).unwrap().map.matches.label(&place.id)
+        })
+        .unwrap_or(place.at);
     let map = shell.read_with(cx, |s, _| s.map_view(id)).expect("a map");
     map.read_with(cx, |map, _| {
         let bounds = map.bounds().expect("the map is painted");
-        let s = map.viewport().lonlat_to_screen(place.at);
+        let s = map.viewport().lonlat_to_screen(location);
         bounds.origin + point(px(s.x as f32), px(s.y as f32))
     })
 }
@@ -209,6 +214,7 @@ fn the_words_of_the_bar_and_panel() {
         in_filter,
     };
     let points = |n: usize, total: u64| relatitor_core::explore::map::MapPoints {
+        matches: Default::default(),
         places: (0..n).map(|i| place(&i.to_string(), 1., true)).collect(),
         mappable_total: total,
         not_mappable: 0,
@@ -812,7 +818,15 @@ fn lens_road_lines_join_the_cities_and_bend_one_way(cx: &mut TestAppContext) {
     // Fourteen roads; Madrid to Gridtown ends on a Cartesian point.
     assert_eq!(pairs.len(), 13);
     let found = places(&shell, id, cx);
-    let at = |id: &str| found.iter().find(|p| p.id == id).map(|p| p.at);
+    let labels = shell.read_with(cx, |s, _| {
+        s.explore.get(id).unwrap().map.matches.hits.clone()
+    });
+    let at = |id: &str| {
+        labels
+            .get(id)
+            .map(|hit| hit.label)
+            .or_else(|| found.iter().find(|p| p.id == id).map(|p| p.at))
+    };
     let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
     settle(&shell, cx, "the lines layer", |_, cx| {
         map.read(cx)
@@ -1144,5 +1158,85 @@ fn country_and_state_shading_in_both_themes(cx: &mut TestAppContext) {
                 .iter()
                 .any(|l| matches!(l.shape, OverlayShape::Dots(_)))
         }));
+    }
+}
+
+#[gpui::test]
+fn matched_country_replaces_the_dot_and_anchors_its_roads(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let Some((_dir, path)) = copy_of("lens") else {
+            return;
+        };
+        {
+            let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+            db.connect().unwrap().query("MATCH (c:City) SET c.name = CASE WHEN c.id=2 THEN 'Portugal' ELSE 'Village ' + toString(c.id) END").unwrap();
+            db.checkpoint().unwrap();
+        }
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let id = open_lines(&shell, &path, cx);
+        let found = places(&shell, id, cx);
+        let (i, place) = found
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.caption == "Portugal")
+            .unwrap();
+        let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+        let label = shell.read_with(cx, |s, _| {
+            let matches = &s.explore.get(id).unwrap().map.matches;
+            assert_eq!(matches.hits.len(), 1);
+            matches.label(&place.id).unwrap()
+        });
+        assert_ne!(label, place.at);
+        settle(&shell, cx, "Portugal label", |_, cx| {
+            map.read(cx)
+                .painted_labels()
+                .iter()
+                .any(|l| l.name == "Portugal")
+        });
+        assert_eq!(
+            map.read_with(cx, |m, _| m.painted_points().len()),
+            found.len() - 1
+        );
+        pick_lines(&shell, id, "City -ROAD-> City", cx);
+        let pairs = shell.read_with(cx, |s, _| s.map_line_pairs(id));
+        let to = pairs
+            .iter()
+            .position(|pair| pair.to_id == place.id)
+            .expect("a road to Portugal");
+        let check = |on: bool, cx: &mut VisualTestContext| {
+            map.read_with(cx, |m, _| {
+                let at = if on { label } else { place.at };
+                let layers = m.overlays();
+                let OverlayShape::Arcs(arcs) = &layers[0].shape else {
+                    panic!("no roads")
+                };
+                let OverlayShape::Dots(markers) = &layers[1].shape else {
+                    panic!("no place markers")
+                };
+                let OverlayShape::Points(ends) = &layers[3].shape else {
+                    panic!("no endpoints")
+                };
+                assert_eq!(arcs[to].to, at);
+                assert_eq!(markers[i].area, on);
+                assert_eq!(markers[i].at, at);
+                assert_eq!(ends.contains(&place.at), !on);
+            });
+        };
+        check(true, cx);
+        assert!(drawn("explore-area-count", cx));
+        for selector in ["explore-area-matches", "explore-area-switch-0"] {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        }
+        check(false, cx);
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            let relatitor_core::shell::PreferencesState::Loaded(prefs) = db.preferences() else {
+                panic!("no preferences")
+            };
+            assert!(prefs.place_dots.contains(&place.id));
+        });
     }
 }

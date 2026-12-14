@@ -230,7 +230,8 @@ pub fn lines_statement(
         "WHERE fromPlace.srid IN $srids AND toPlace.srid IN $srids".to_owned(),
         "WITH a, b, fromPlace, toPlace, count(*) AS paths".to_owned(),
         "ORDER BY paths DESC, id(a), id(b) LIMIT $limit".to_owned(),
-        "RETURN id(a) AS fromId, fromPlace, id(b) AS toId, toPlace, paths".to_owned(),
+        "RETURN id(a) AS fromId, fromPlace, id(b) AS toId, toPlace, paths, coalesce(b.name,b.title,b.caption,b.label) AS toName"
+            .to_owned(),
     ]
     .join("\n");
     Ok(CompiledFilter {
@@ -323,6 +324,8 @@ pub fn pairs_of(result: &ResultSet) -> Vec<Pair> {
 /// What [`load_pairs`] read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinePairs {
+    /// Destinations can be from another label or beyond the places cap.
+    pub matches: crate::basemap::names::AreaMatches,
     /// The most paths first, at most the limit.
     pub pairs: Vec<Pair>,
     /// How many rows came back: one more than the limit when the cap applied.
@@ -340,6 +343,16 @@ pub fn load_pairs(
     limit: usize,
     options: RunOptions,
 ) -> Pending<LinePairs> {
+    load_pairs_with_areas(session, statement, limit, options, |_| None)
+}
+
+pub fn load_pairs_with_areas(
+    session: &Session,
+    statement: CompiledFilter,
+    limit: usize,
+    options: RunOptions,
+    index: crate::basemap::names::IndexFor,
+) -> Pending<LinePairs> {
     let options = options.as_background();
     session.submit(move |engine, cancel| {
         let mut runner = Runner::new(engine, &options, cancel);
@@ -348,7 +361,29 @@ pub fn load_pairs(
         let mut pairs = pairs_of(&read);
         let found = pairs.len();
         pairs.truncate(limit);
+        let mut matched = crate::basemap::names::AreaMatches::new();
+        if let (Some(name), Some(id)) = (read.column_index("toName"), read.column_index("toId")) {
+            let names: BTreeMap<_, _> = read
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let (Some(Value::Integer(id)), Some(Value::String(name))) =
+                        (row.get(id), row.get(name))
+                    else {
+                        return None;
+                    };
+                    Some((id.to_string(), name.as_str()))
+                })
+                .collect();
+            matched = crate::basemap::names::match_places(
+                pairs.iter().filter_map(|pair| {
+                    Some((pair.to_id.as_str(), *names.get(&pair.to_id)?, pair.to))
+                }),
+                index,
+            );
+        }
         Ok(LinePairs {
+            matches: matched,
             pairs,
             found,
             statement,

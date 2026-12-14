@@ -9,6 +9,7 @@
 # 2. build.mjs: mapshaper writes each tier's TopoJSON to scripts/basemap/out/
 # 3. convert.mjs (topo2rbt.mjs): each tier's RBT1 file, tier-a.rbt, tier-b.rbt, tier-c.rbt
 # 4. manifest.mjs: manifest.json, read back from the tier files
+# 5. aliases.mjs: alternate Natural Earth names by tier C feature
 #
 # Needs Node (CI uses 22) and `npm ci --ignore-scripts` in scripts/basemap.
 set -euo pipefail
@@ -29,4 +30,5 @@ node "$here/build.mjs"
 
 node "$here/convert.mjs" "$dest"
 node "$here/manifest.mjs" "$dest"
-echo "build-all: done; tiers and manifest.json in $dest"
+node "$here/aliases.mjs" "$dest" "$root/assets/basemap/source"
+echo "build-all: done; tiers, aliases.tsv and manifest.json in $dest"

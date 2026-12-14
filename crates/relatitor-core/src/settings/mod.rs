@@ -36,7 +36,8 @@
 //! (:Recent {path, order})                     most recent first, by order
 //! (:WatchedFolder {path, order})
 //! (:Database {key, path, store_id, embedding_model, tags,    tags added in version 7 (#76)
-//!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity})
+//!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity,
+//!             place_dots})  ids of places to keep as dots (#97)
 //!   -[:HAS_LABEL_COLOUR]->       (:LabelColour {label, slot})            slot 0 to 7
 //!   -[:HAS_LABEL_STYLE]->        (:LabelStyle {label, caption, size_by, colour_by,
 //!                                              size, neutral})        size, neutral: version 2

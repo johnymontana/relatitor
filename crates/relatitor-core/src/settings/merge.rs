@@ -181,6 +181,7 @@ pub(super) fn merge_database(
         ai_data,
         embedding_model,
         document_mapping,
+        place_dots,
     } = new;
     DatabasePreferences {
         label_colours: pick(&stored.label_colours, &base.label_colours, label_colours),
@@ -201,6 +202,14 @@ pub(super) fn merge_database(
             &base.embedding_model,
             embedding_model,
         ),
+        place_dots: {
+            let mut dots = stored.place_dots.clone();
+            for id in base.place_dots.difference(place_dots) {
+                dots.remove(id);
+            }
+            dots.extend(place_dots.difference(&base.place_dots).cloned());
+            dots
+        },
         document_mapping: pick(
             &stored.document_mapping,
             &base.document_mapping,
@@ -397,7 +406,7 @@ mod tests {
     type DatabaseEdit = fn(&mut DatabasePreferences);
 
     /// One edit per field, each to a value other than the default.
-    const DATABASE_EDITS: [(&str, DatabaseEdit); 9] = [
+    const DATABASE_EDITS: [(&str, DatabaseEdit); 10] = [
         ("label_colours", |p| {
             p.label_colours
                 .assign("Person", ColourSlot::new(1).unwrap())
@@ -432,6 +441,9 @@ mod tests {
         }),
         ("ai_data", |p| p.ai_data.result_rows = true),
         ("embedding_model", |p| p.embedding_model = Some("e".into())),
+        ("place_dots", |p| {
+            p.place_dots.insert("8".into());
+        }),
         ("document_mapping", |p| {
             p.document_mapping = Some(DocumentMapping {
                 document_label: "Document".into(),

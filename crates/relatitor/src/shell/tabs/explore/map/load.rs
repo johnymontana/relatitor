@@ -7,7 +7,7 @@ use gpui::Context;
 use relatitor_core::basemap::regions::Level;
 use relatitor_core::explore::filter::{Filter, PlaceWeight};
 use relatitor_core::explore::frame::filter_error_words;
-use relatitor_core::explore::map::{MapStatements, fit_box, load_with_regions};
+use relatitor_core::explore::map::{MapStatements, load_with_regions};
 use relatitor_core::session::RunOptions;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
@@ -242,7 +242,17 @@ impl MapLens {
         }
 
         // Keep the view while drawing an area. Fit only a new set of places.
-        let fit = fit_box(self.places());
+        // Keep the dot positions reachable when a match is turned off.
+        // Also fit the main part of each outline so a lone country is visible.
+        let points = self.places().iter().map(|place| place.at);
+        let corners = self
+            .load
+            .retained()
+            .into_iter()
+            .flat_map(|r| r.points.matches.iter())
+            .filter(|(id, _)| !self.matches.off.contains(*id))
+            .flat_map(|(_, hit)| hit.corners);
+        let fit = relatitor_core::basemap::projection::GeoBox::around(points.chain(corners));
         let camera = match self.load.ready() {
             Some(read) if self.fitted.as_ref() != Some(&read.source) => {
                 self.fitted = Some(read.source.clone());

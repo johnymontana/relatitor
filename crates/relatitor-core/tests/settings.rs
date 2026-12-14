@@ -171,6 +171,7 @@ fn sample_preferences() -> DatabasePreferences {
     prefs.lenses.vectors_colour_by = Some("topic".into());
     prefs.ai_data.sample_values = true;
     prefs.embedding_model = Some("text-embedding-3-small".into());
+    prefs.place_dots.insert("204".into());
     prefs.document_mapping = Some(DocumentMapping {
         document_label: "Document".into(),
         chunk_label: "Chunk".into(),
