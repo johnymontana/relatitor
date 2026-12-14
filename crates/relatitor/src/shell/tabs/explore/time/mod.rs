@@ -727,8 +727,13 @@ fn property_picker(
 }
 
 /// A small legend swatch.
-fn swatch(colour: gpui::Rgba) -> impl IntoElement {
-    div().size(px(11.)).rounded(px(2.)).bg(colour)
+fn swatch(index: u8, colour: gpui::Rgba) -> impl IntoElement {
+    div()
+        .debug_selector(move || format!("explore-time-swatch-{index}"))
+        .flex_none()
+        .size(px(11.))
+        .rounded(px(2.))
+        .bg(colour)
 }
 
 /// The legend of the amounts scale, from fewer to more.
@@ -736,15 +741,23 @@ fn legend(theme: &Theme, extra: impl IntoElement) -> AnyElement {
     MONO.apply(div())
         .debug_selector(|| "explore-time-legend".into())
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(4.))
+        .gap(px(8.))
         .mt(px(8.))
         .text_color(theme.muted)
-        .child("fewer")
-        .child(swatch(theme.h0))
-        .children((0..4).map(|band| swatch(heatmap::band_colour(theme, band))))
-        .child("more")
-        .child(div().ml(px(12.)).child(extra))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child("fewer")
+                .child(swatch(0, theme.h0))
+                .children((0..4).map(|band| swatch(band + 1, heatmap::band_colour(theme, band))))
+                .child("more"),
+        )
+        .child(div().min_w_0().max_w_full().child(extra))
         .into_any_element()
 }
 
