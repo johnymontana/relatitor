@@ -2,7 +2,7 @@
 //! drawn from the action registry and nothing else, so a shortcut registered
 //! later is listed with no change here.
 //!
-//! Every shortcut of every action is one row: the action's title and the keys.
+//! Each action has one row per context with all of its bindings.
 //! Rows are grouped by key context, those that work everywhere first, then each
 //! component's context by name; in a group they are sorted by title. Each group
 //! is headed in words, such as "In the Cypher editor", never by the context's
@@ -53,7 +53,9 @@ pub fn rows(registry: &ActionRegistry) -> Vec<ShortcutRow> {
         })
         .collect();
     // None sorts before Some: the shortcuts that work everywhere come first.
-    rows.sort_by(|a, b| (a.context, a.title, a.label).cmp(&(b.context, b.title, b.label)));
+    // Preserve registry order within one command, so the primary shortcut
+    // shown in the palette is also the first one shown here.
+    rows.sort_by_key(|r| (r.context, r.title, r.id));
     rows
 }
 
@@ -91,19 +93,17 @@ pub fn group_title(context: Option<&str>) -> String {
     }
 }
 
+fn commands(rows: &[ShortcutRow]) -> impl Iterator<Item = &[ShortcutRow]> {
+    rows.chunk_by(|a, b| a.context == b.context && a.id == b.id)
+}
+
 /// The section at the end of Settings.
 pub fn section(cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let rows = rows(registry());
-    let mut groups: Vec<(Option<&'static str>, Vec<ShortcutRow>)> = Vec::new();
-    for row in rows {
-        match groups.last_mut() {
-            Some((context, group)) if *context == row.context => group.push(row),
-            _ => groups.push((row.context, vec![row])),
-        }
-    }
     div()
         .id("shortcuts")
+        .max_w(px(640.))
         .debug_selector(|| "shortcuts".into())
         .flex()
         .flex_col()
@@ -116,24 +116,35 @@ pub fn section(cx: &App) -> impl IntoElement + use<> {
                 .text_color(theme.muted)
                 .child("Every action is also in the command palette."),
         )
-        .children(groups.into_iter().map(|(context, group)| {
+        .children(rows.chunk_by(|a, b| a.context == b.context).map(|group| {
             div()
                 .flex()
                 .flex_col()
-                .child(SectionCaption::new(group_title(context)))
-                .children(group.into_iter().map(|row| {
+                .child(SectionCaption::new(group_title(group[0].context)))
+                .children(commands(group).map(|command| {
                     BODY.apply(div())
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap(px(16.))
                         .py(px(3.))
-                        .child(div().min_w_0().child(row.title))
+                        .child(div().flex_1().min_w_0().child(command[0].title))
                         .child(
-                            MONO.apply(div())
-                                .flex_none()
-                                .text_color(theme.muted)
-                                .child(row.label),
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .children(command.iter().map(|row| {
+                                    MONO.apply(div())
+                                        .flex_none()
+                                        .border_1()
+                                        .border_color(theme.line)
+                                        .rounded(px(4.))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .child(row.label)
+                                })),
                         )
                 }))
         }))
@@ -203,6 +214,34 @@ mod tests {
             rows.iter()
                 .any(|row| row.id == "palette.open" && row.context.is_none())
         );
+    }
+
+    #[test]
+    fn alternatives_share_one_row_only_within_the_same_scope() {
+        let rows = rows(registry());
+        let groups = commands(&rows).collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        for command in &groups {
+            let first = command[0];
+            assert!(seen.insert((first.context, first.id)));
+            assert!(
+                command
+                    .iter()
+                    .all(|r| (r.context, r.id) == (first.context, first.id))
+            );
+        }
+        let next = groups.iter().find(|g| g[0].id == "shell.next_tab").unwrap();
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0].keys, "ctrl-tab");
+        let scoped = [
+            next[0],
+            ShortcutRow {
+                context: Some("CodeEditor"),
+                ..next[0]
+            },
+        ];
+        assert_eq!(commands(&scoped).count(), 2);
+        assert_eq!(groups.iter().map(|g| g.len()).sum::<usize>(), rows.len());
     }
 
     #[test]
