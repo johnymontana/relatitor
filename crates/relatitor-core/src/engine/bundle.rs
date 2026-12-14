@@ -229,7 +229,7 @@ mod tests {
 
     // Let the pinned native writer make the input, including its actual
     // catalog and A/B superblocks. Read it back through the browser path.
-    fn file() -> Vec<u8> {
+    fn file(close_writer: bool) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("snapshot.rl");
         let db = Database::open_with(path.to_str().unwrap(), json(OpenMode::Writable)).unwrap();
@@ -239,12 +239,24 @@ mod tests {
         conn.query("CREATE (:Item)").unwrap();
         // Capture an append after the last checkpoint. A dropped snapshot
         // can contain a WAL tail whose length is only in the superblock.
+        // Windows denies a second file handle access to the writer's locked
+        // bytes. Check the closed bundle there. Unix still exercises the live
+        // WAL tail before the writer has a chance to checkpoint on close.
+        if close_writer {
+            drop(conn);
+            drop(db);
+        }
         std::fs::read(path).unwrap()
     }
 
     #[test]
     fn browser_unpacks_an_original_snapshot_and_its_log() {
-        let bytes = file();
+        check_snapshot(file(true));
+        #[cfg(unix)]
+        check_snapshot(file(false));
+    }
+
+    fn check_snapshot(bytes: Vec<u8>) {
         check(&bytes).unwrap();
         let vfs = unpack(&bytes).unwrap();
         let db = Database::open_vfs(Arc::new(vfs), json(OpenMode::ReadOnly)).unwrap();
@@ -257,7 +269,7 @@ mod tests {
 
     #[test]
     fn bad_lengths_checksums_and_overlapping_pages_fail_before_open() {
-        let bytes = file();
+        let bytes = file(true);
         let h = header(&bytes).unwrap();
         for len in [0, 1, PAGE, 2 * PAGE, h.pages * PAGE - 1] {
             assert!(unpack(&bytes[..len]).is_err());
@@ -282,7 +294,7 @@ mod tests {
 
     #[test]
     fn browser_reports_unsupported_versions_and_oversize_input() {
-        let mut bytes = file();
+        let mut bytes = file(true);
         bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
         let sum = crc32fast::hash(&bytes[..48]);
         bytes[48..52].copy_from_slice(&sum.to_le_bytes());
