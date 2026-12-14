@@ -74,6 +74,9 @@ impl ProfileState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExploreState {
     profile: ProfileState,
+    /// The most recent plot for each vector property at this checkpoint.
+    projections:
+        std::collections::HashMap<super::projection::Property, Arc<super::projection::Projection>>,
     /// The lens showing and the shared filter. Dropped with the database.
     pub frame: ExploreFrame,
 }
@@ -97,6 +100,7 @@ impl ExploreState {
 
     /// A read for `key` has started. Any profile for another key is dropped.
     pub fn begin(&mut self, key: ProfileKey) {
+        self.projections.clear();
         self.profile = ProfileState::Loading(key);
     }
 
@@ -110,6 +114,30 @@ impl ExploreState {
             Ok(profile) => ProfileState::Loaded(key, Arc::new(profile)),
             Err(err) => ProfileState::Failed(key, err),
         };
+        true
+    }
+
+    /// A projection belongs to this open database and this exact profile.
+    pub fn projection(
+        &self,
+        key: &ProfileKey,
+        property: &super::projection::Property,
+    ) -> Option<&Arc<super::projection::Projection>> {
+        self.profile(key)?;
+        self.projections.get(property)
+    }
+
+    /// A delayed answer from an older checkpoint cannot replace a current plot.
+    pub fn keep_projection(
+        &mut self,
+        key: ProfileKey,
+        projection: Arc<super::projection::Projection>,
+    ) -> bool {
+        if self.profile(&key).is_none() {
+            return false;
+        }
+        self.projections
+            .insert(projection.property.clone(), projection);
         true
     }
 
