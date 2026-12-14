@@ -133,19 +133,48 @@ export function fitZoom({ bounds, radius = 0, width, height, margin = FIT_MARGIN
 }
 
 // A quarter turn swaps the spans, so swapping the view's dimensions gives
-// exactly the zoom after the turn. Keep the layout if both fits reach the
-// cap, or if the view or graph is square (issue #435).
-export function fitLayout({ positions, layout, fresh, pinned, ...frame }) {
+// exactly the zoom after the turn. Only turn when the zoom improves (#435).
+export function fitLayout({ positions, layout, fresh, pinned, captions = true, ...frame }) {
   const bounds = fitBounds(positions)
   const view = fitZoom({ ...frame, bounds })
-  if (fresh && layout === 'forceDirected' && !pinned && view && view.zoom < FIT_MAX_ZOOM &&
-      positions.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))) {
-    const turned = fitZoom({ ...frame, bounds, width: frame.height, height: frame.width })
-    if (turned.zoom > view.zoom) {
-      return { zoom: turned.zoom, positions: positions.map(({ id, x, y }) => ({ id, x: -y, y: x })) }
-    }
+  const fit = { zoom: view?.zoom, positions: null }
+  if (!fresh || layout !== 'forceDirected' || pinned || !view || view.zoom >= FIT_MAX_ZOOM ||
+      positions.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y))) return fit
+
+  const turned = fitZoom({ ...frame, bounds, width: frame.height, height: frame.width })
+  if (turned.zoom > view.zoom) {
+    fit.zoom = turned.zoom
+    fit.positions = positions.map(({ id, x, y }) => ({ id, x: -y, y: x }))
   }
-  return { zoom: view?.zoom, positions: null }
+
+  // A nearly square layout can still leave every caption hidden. Try the
+  // first whole pixel above NVL's caption threshold, keeping the whole graph.
+  const target = 16 / frame.radius
+  if (captions && fit.zoom < target && target <= FIT_MAX_ZOOM) {
+    const spaced = captionSpacing(fit.positions ?? positions, frame, target)
+    if (spaced) return { zoom: target, positions: spaced }
+  }
+  return fit
+}
+
+// Shrink only the spans that run out of room at the target zoom. Invert
+// fitZoom's screen-size formula and reserve the largest radius for every node.
+function captionSpacing(positions, { width, height, radius, pixelRatio = 1, margin = FIT_MARGIN }, zoom) {
+  const diameter = 2 * radius * pixelRatio
+  const roomX = (width - 2 * margin) * pixelRatio / zoom
+  const roomY = (height - 2 * margin) * pixelRatio / zoom
+  // Skip the pair checks when the discs alone would fill the view.
+  if (Math.min(roomX, roomY) <= diameter || positions.length * Math.PI * (diameter / 2) ** 2 > roomX * roomY) return null
+  const bounds = fitBounds(positions)
+  const sx = Math.min(1, (roomX - diameter) / (bounds.maxX - bounds.minX))
+  const sy = Math.min(1, (roomY - diameter) / (bounds.maxY - bounds.minY))
+  const spaced = []
+  for (const p of positions) {
+    const x = p.x * sx, y = p.y * sy
+    if (spaced.some((other) => Math.hypot(x - other.x, y - other.y) <= diameter)) return null
+    spaced.push({ id: p.id, x, y })
+  }
+  return spaced
 }
 
 /** The moments at which the page may fit. */

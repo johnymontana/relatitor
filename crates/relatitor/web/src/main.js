@@ -324,6 +324,7 @@ function fitNodes(ids, fresh = false) {
     positions,
     layout,
     fresh: fresh && positions.length === ids.length,
+    captions: style.nodeCaptions,
     // A drag pins in NVL before Rust gets the move.
     pinned: fresh && ids.some((id) => nodes.get(id)?.pinned || nvl.getNodeById(id)?.pinned),
     radius,
@@ -409,7 +410,7 @@ function fitIfPending(why) {
   if (step.action === 'focus' && !showFocus(focus)) step = fitOrRestore({ plan, viewport })
   if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), fresh)
   else if (step.action === 'restore') showViewport(viewport)
-  // Rust must restore the positions after any turn, including a fit deferred until resize.
+  // Rust must restore the positions after fitting, including a fit deferred until resize.
   if (justSettled || fresh) reportPositions()
 }
 
