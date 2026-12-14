@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
 use super::database::{
     AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
-    HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices, PropertyRef, RelationshipStyle,
-    RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
+    HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices, MAX_ONTOLOGY_VERSIONS,
+    OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit, SavedParameter,
+    SavedQuery, StoreIdentity, TimeGrain,
 };
 use crate::result::Value;
 use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
@@ -923,6 +924,77 @@ pub(super) fn read_history(
         });
     }
     Ok(entries)
+}
+
+// --- Local ontology versions (issue #64) ------------------------------------
+
+const READ_VERSIONS: &str = "MATCH (d:Database {key: $key})-[:HAS_ONTOLOGY_VERSION]->\
+     (v:OntologyVersion) RETURN d.path, d.store_id, v.at_ms, v.document \
+     ORDER BY v.seq DESC LIMIT $keep";
+const LAST_VERSION_SEQ: &str = "MATCH (:Database {key: $key})-[:HAS_ONTOLOGY_VERSION]->\
+     (v:OntologyVersion) RETURN max(v.seq)";
+const CREATE_VERSION: &str = "MATCH (d:Database {key: $key}) CREATE \
+     (d)-[:HAS_ONTOLOGY_VERSION]->(:OntologyVersion {seq: $seq, at_ms: $at, document: $document})";
+const TRIM_VERSIONS: &str = "MATCH (:Database {key: $key})-[:HAS_ONTOLOGY_VERSION]->\
+     (v:OntologyVersion) WITH v ORDER BY v.seq DESC SKIP $keep DETACH DELETE v";
+
+pub(super) fn read_versions(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+) -> Result<Vec<OntologyVersion>, SessionError> {
+    let mut params = key_params(id);
+    params.insert("keep".into(), Value::Integer(MAX_ONTOLOGY_VERSIONS as i64));
+    let rows = session.rows(READ_VERSIONS, params)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let [path, store_id, at, document] = row.as_slice() else {
+                return None;
+            };
+            if !same_store(id, path, store_id) {
+                return None;
+            }
+            Some(OntologyVersion {
+                at: time_from_millis(int(at)?),
+                document: text(document)?,
+            })
+        })
+        .collect())
+}
+
+/// Allocate sequence numbers under the writer lease. Wall clocks can move
+/// backwards and two edits can share the same timestamp.
+pub(super) fn version_statements(
+    session: &dyn Rows,
+    id: &StoreIdentity,
+    versions: &[OntologyVersion],
+) -> Result<Vec<Statement>, SessionError> {
+    let rows = session.rows(LAST_VERSION_SEQ, key_params(id))?;
+    let mut seq = rows.first().and_then(|row| int(row.first()?)).unwrap_or(0);
+    let mut statements = merge_database(id);
+    let key = || ("key", Value::String(id.key()));
+    for version in versions {
+        seq = seq.checked_add(1).ok_or_else(|| SessionError::Engine {
+            message: "ontology version sequence is full".into(),
+        })?;
+        statements.push(statement(
+            CREATE_VERSION,
+            [
+                key(),
+                ("seq", Value::Integer(seq)),
+                ("at", Value::Integer(millis_since_epoch(version.at))),
+                ("document", Value::String(version.document.clone())),
+            ],
+        ));
+    }
+    statements.push(statement(
+        TRIM_VERSIONS,
+        [
+            key(),
+            ("keep", Value::Integer(MAX_ONTOLOGY_VERSIONS as i64)),
+        ],
+    ));
+    Ok(statements)
 }
 
 // --- The query library (issue #54) ---------------------------------------------

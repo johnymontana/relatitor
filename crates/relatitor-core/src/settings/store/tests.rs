@@ -503,3 +503,49 @@ fn write_failures_map_to_notices() {
         SettingsNotice::Unavailable { .. }
     ));
 }
+
+#[test]
+fn ontology_versions_are_capped_by_commit_order_and_survive_preference_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::at(dir.path());
+    let id = StoreIdentity::new("/data/per-store.rl", None);
+    let other = StoreIdentity::new("/data/other.rl", None);
+    let version = |n| OntologyVersion {
+        at: UNIX_EPOCH + Duration::from_millis(42),
+        document: format!("# O'Brien\nid: graph-{n}\n"),
+    };
+    settings.archive_ontology(&other, version(0)).unwrap();
+    let count = MAX_ONTOLOGY_VERSIONS + 2;
+    for n in 0..count {
+        settings.archive_ontology(&id, version(n)).unwrap();
+    }
+    let prefs = DatabasePreferences {
+        saved_queries: vec![query("Saved")],
+        ..Default::default()
+    };
+    settings.save_database(&id, &prefs);
+    settings.clear_history(&id);
+    settings.flush().unwrap();
+    drop(settings);
+    let settings = SettingsStore::at(dir.path());
+    assert_eq!(
+        settings.ontology_versions(&id).unwrap(),
+        (2..count).rev().map(version).collect::<Vec<_>>()
+    );
+    assert_eq!(settings.ontology_versions(&other).unwrap(), [version(0)]);
+    assert_eq!(settings.load_database(&id).unwrap(), prefs);
+    let snapshot = settings.inner.shared.open_snapshot().unwrap();
+    let count = snapshot
+        .run(
+            "MATCH (n:OntologyVersion) RETURN count(n)",
+            Params::new(),
+            model::run_options(),
+        )
+        .wait()
+        .unwrap();
+    assert_eq!(
+        count.rows[0][0],
+        crate::result::Value::Integer((MAX_ONTOLOGY_VERSIONS + 1) as i64),
+        "old entries are deleted, not hidden"
+    );
+}

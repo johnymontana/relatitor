@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use relatitor_core::{ontology::studio::Type, shell::DatabaseId};
 
 use super::super::{graph_or, placeholder, placeholder_element, tab_icon};
-use super::{Slot, Studio, TAB, form::Mode};
+use super::{Slot, Studio, TAB, form::Mode, history};
 use crate::{
     icons::Icon,
     shell::Shell,
@@ -22,6 +22,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
     };
     let studio = match shell.ontology.0.get(&id) {
         Some(Slot::Ready(studio)) => studio,
+        Some(Slot::Panel(panel)) => return history::render(panel, id, cx),
         Some(Slot::Failed(error)) => {
             return placeholder(
                 EmptyState::new(Icon::Warning, "Could not load the ontology")
@@ -43,6 +44,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                             .debug_selector(|| "ontology-empty".into())
                             .flex()
                             .gap_2()
+                            .child(history::button(id, cx))
                             .child(Button::new("draft-ontology", "Draft from data").disabled(true))
                             .child(
                                 Button::new("schema-ontology", "Start from the schema")
@@ -165,6 +167,20 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             shell.validate_ontology(id, true, cx)
                         })),
+                )
+                .child(history::button(id, cx))
+                .child(
+                    div().debug_selector(|| "ontology-save".into()).child(
+                        Button::new("ontology-save", "Save…")
+                            .disabled(
+                                !studio.valid()
+                                    || studio.original.as_deref()
+                                        == Some(studio.editor.read(cx).text()),
+                            )
+                            .on_click(
+                                cx.listener(move |shell, _, _, cx| shell.review_ontology(id, cx)),
+                            ),
+                    ),
                 ),
         )
         .child(

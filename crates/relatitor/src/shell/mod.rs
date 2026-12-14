@@ -723,6 +723,8 @@ impl Render for Shell {
             cx.listener(|this, _: &ShowOperate, _, cx| this.select_tab(DatabaseTab::Operate, cx)),
         )
         .on_action(cx.listener(Self::on_validate_ontology))
+        .on_action(cx.listener(Self::on_save_ontology))
+        .on_action(cx.listener(Self::on_ontology_history))
         .on_action(cx.listener(|this, _: &NextTab, _, cx| this.navigate(cx, Route::next_tab)))
         .on_action(
             cx.listener(|this, _: &PreviousTab, _, cx| this.navigate(cx, Route::previous_tab)),

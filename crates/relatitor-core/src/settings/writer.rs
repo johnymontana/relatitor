@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
-use super::database::{DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
+use super::database::{
+    DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, OntologyVersion, StoreIdentity,
+};
 use super::merge::{
     DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_app, merge_library,
 };
@@ -71,6 +73,7 @@ pub(super) struct Batch {
     /// The latest guardrails per database, by [`StoreIdentity::key`]. Written
     /// after [`databases`](Self::databases), each as its own small replace.
     pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
+    pub versions: BTreeMap<String, (StoreIdentity, Vec<OntologyVersion>)>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -86,6 +89,7 @@ impl Batch {
             && self.databases.is_empty()
             && self.guardrails.is_empty()
             && self.history.is_empty()
+            && self.versions.is_empty()
             && self.cleared.is_empty()
             && self.library.is_none()
     }
@@ -203,6 +207,9 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
     }
     for (id, guardrails) in batch.guardrails.values() {
         statements.extend(model::guardrails_statements(id, guardrails));
+    }
+    for (id, versions) in batch.versions.values() {
+        statements.extend(model::version_statements(&session, id, versions).map_err(failed)?);
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {

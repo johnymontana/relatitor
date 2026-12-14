@@ -63,6 +63,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Ontology**
 
 - The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes. Draft from data and Start from the schema arrive in #65.
+- Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
 
 **Inspector**
 
@@ -196,7 +197,7 @@ crates/
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
     src/ask.rs, ask/         the Ask context and per-database switches (#59), then draft, explain, repair and run reads (#60)
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
-    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63)
+    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages

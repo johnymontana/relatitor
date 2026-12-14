@@ -55,6 +55,7 @@
 //!                                  version 3 (issue #276); each absent, and following the
 //!                                  defaults, until that pill is changed for the database
 //!                                  (version 4, issue #321); row_limit absent when all_rows
+//!   -[:HAS_ONTOLOGY_VERSION]->(:OntologyVersion {seq, at_ms, document})   version 6 (issue #64)
 //!   -[:HAS_HISTORY]->            (:HistoryEntry {seq, statement, at_ms, duration_ms, rows,
 //!                                                outcome, error, parameter_names,
 //!                                                parameter_values_json})
@@ -128,8 +129,8 @@ pub use app::{
 pub use database::{
     AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
     GraphStyle, HistoryEntry, HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens,
-    LensChoices, MAX_HISTORY_PER_DATABASE, PropertyRef, RelationshipStyle, RememberedRowLimit,
-    SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
+    LensChoices, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef,
+    RelationshipStyle, RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 pub use merge::{LibraryConflict, LibraryMove};
 pub use migrate::SCHEMA_VERSION;

@@ -159,6 +159,12 @@ fn state_view(db: &OpenDatabase, cx: &mut Context<Shell>) -> Option<AnyElement> 
     let name = db.database().name.clone();
     let view = match db.state() {
         OpenState::Open => return None,
+        OpenState::Opening if db.mode() == relatitor_core::shell::Mode::Editing => {
+            div().debug_selector(|| "ontology-writing".into()).child(
+                EmptyState::new(Icon::Edit, format!("Saving the ontology in {name}…"))
+                    .action(InlineProgress::new("ontology-saving", "Editing")),
+            )
+        }
         OpenState::Opening => div().debug_selector(|| "database-opening".into()).child(
             EmptyState::new(icon, opening_title(&name))
                 .message("The store opens read-only, as a snapshot.")

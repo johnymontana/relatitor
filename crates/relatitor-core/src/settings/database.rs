@@ -14,6 +14,26 @@ use crate::result::Value;
 /// when a new one is recorded.
 pub const MAX_HISTORY_PER_DATABASE: usize = 500;
 
+/// Keep the latest twenty previous documents for each database (issue #64).
+pub const MAX_ONTOLOGY_VERSIONS: usize = 20;
+
+/// An exact copy of the database's stored document just before replacement.
+/// The source belongs in the review screen, never in debug diagnostics.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OntologyVersion {
+    pub at: SystemTime,
+    pub document: String,
+}
+
+impl fmt::Debug for OntologyVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OntologyVersion")
+            .field("at", &self.at)
+            .field("bytes", &self.document.len())
+            .finish()
+    }
+}
+
 /// Identifies one store for its saved preferences: its path, plus an id read from
 /// the store's metadata where the store has one.
 ///
