@@ -157,7 +157,7 @@ impl ModelClient for ProviderClient {
     ) -> Result<Usage, ModelError> {
         http::run(cancel, async {
             let (path, body) = messages(self.provider, prompt);
-            let mut response = self.post(path, body).await?;
+            let mut response = self.post(path, body, cancel).await?;
             let mut decoder = stream::Decoder::new(self.provider);
             let mut remaining = http::MAX_BYTES;
             while let Some(chunk) = response.chunk().await.map_err(http::error)? {
@@ -181,7 +181,7 @@ impl ModelClient for ProviderClient {
         }
         http::run(cancel, async {
             let body = json!({"model": model, "input": text, "encoding_format": "float"});
-            let mut response = self.post("/embeddings", body).await?;
+            let mut response = self.post("/embeddings", body, cancel).await?;
             let mut bytes = Vec::new();
             let mut remaining = http::MAX_BYTES;
             while let Some(chunk) = response.chunk().await.map_err(http::error)? {

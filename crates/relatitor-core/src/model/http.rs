@@ -69,6 +69,7 @@ impl ProviderClient {
         &self,
         path: &'static str,
         body: serde_json::Value,
+        cancel: &CancelToken,
     ) -> Result<Response, ModelError> {
         let key = self
             .secrets
@@ -77,6 +78,11 @@ impl ProviderClient {
             .ok_or(ModelError::MissingKey)?;
         let client = provider::client(TIMEOUT).map_err(error)?;
         retry(Duration::from_secs(1), async || {
+            // Reading the key can block on a system prompt. Stop may have
+            // arrived during that prompt, before Tokio could poll again.
+            if cancel.is_cancelled() {
+                return Err(ModelError::Cancelled);
+            }
             let response = provider::request(&client, self.provider, &key, Method::POST, path)
                 .json(&body)
                 .send()

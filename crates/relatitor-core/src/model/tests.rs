@@ -275,3 +275,36 @@ fn embedding_includes_input_usage_and_rejects_missing_or_non_finite_vectors() {
         Err(ModelError::UnsupportedEmbedding)
     ));
 }
+
+#[test]
+fn stop_during_keychain_access_prevents_the_post() {
+    use crate::settings::{SecretKey, SecretValue, SecretsError};
+
+    struct PromptingKeychain(CancelToken);
+
+    impl Secrets for PromptingKeychain {
+        fn get(&self, _: SecretKey) -> Result<Option<SecretValue>, SecretsError> {
+            self.0.cancel();
+            // Invalid as an HTTP header so a regression cannot use the network.
+            Ok(Some(SecretValue::new("invalid\nkey")))
+        }
+
+        fn set(&self, _: SecretKey, _: &SecretValue) -> Result<(), SecretsError> {
+            unreachable!()
+        }
+
+        fn delete(&self, _: SecretKey) -> Result<(), SecretsError> {
+            unreachable!()
+        }
+    }
+
+    let cancel = CancelToken::new();
+    let client = ProviderClient::new(
+        ModelProvider::OpenAi,
+        Arc::new(PromptingKeychain(cancel.clone())),
+    );
+    assert_eq!(
+        client.stream(&prompt(), &cancel, &mut |_| panic!()),
+        Err(ModelError::Cancelled)
+    );
+}
