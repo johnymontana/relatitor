@@ -5,6 +5,9 @@
 //! [`commit`] enters edit mode, for one specific confirmed change. Saving a
 //! document and replacing the graph type are separate decisions.
 
+pub mod studio;
+pub mod yaml;
+
 use std::path::Path;
 
 use crate::engine::{EngineSession, RelateEngine};

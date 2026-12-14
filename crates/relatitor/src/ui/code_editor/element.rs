@@ -88,7 +88,7 @@ pub fn line_runs(
     tokens: &[Token],
     line: Range<usize>,
     marked: Option<Range<usize>>,
-    error: Option<Range<usize>>,
+    errors: &[Range<usize>],
     font: &Font,
     theme: &Theme,
 ) -> Vec<TextRun> {
@@ -100,7 +100,7 @@ pub fn line_runs(
     {
         let piece = token.range.start.max(line.start)..token.range.end.min(line.end);
         let mut cuts = vec![piece.start, piece.end];
-        for range in [&marked, &error].into_iter().flatten() {
+        for range in marked.iter().chain(errors) {
             for at in [range.start, range.end] {
                 if piece.start < at && at < piece.end {
                     cuts.push(at);
@@ -112,18 +112,14 @@ pub fn line_runs(
         let colour = token_colour(token.kind, theme);
         for pair in cuts.windows(2) {
             let (start, end) = (pair[0], pair[1]);
-            let inside = |range: &Option<Range<usize>>| {
-                range
-                    .as_ref()
-                    .is_some_and(|range| range.start <= start && end <= range.end)
-            };
-            let underline = if inside(&error) {
+            let inside = |range: &Range<usize>| range.start <= start && end <= range.end;
+            let underline = if errors.iter().any(inside) {
                 Some(UnderlineStyle {
                     thickness: px(1.5),
                     color: Some(theme.danger.into()),
                     wavy: true,
                 })
-            } else if inside(&marked) {
+            } else if marked.as_ref().is_some_and(inside) {
                 Some(UnderlineStyle {
                     thickness: px(1.),
                     color: Some(colour.into()),
@@ -236,10 +232,11 @@ impl Element for EditorElement {
         let text_left = gutter_right + px(GUTTER_GAP);
         let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
 
-        let error = editor
-            .syntax_error
-            .as_ref()
-            .map(|error| error_range(text, &editor.tokens, error.position.offset));
+        let errors: Vec<_> = editor
+            .syntax_errors
+            .iter()
+            .map(|error| error_range(text, &editor.tokens, error.position.offset))
+            .collect();
         let marked = buffer.marked();
         let mut lines = Vec::with_capacity(line_count);
         let mut numbers = Vec::with_capacity(line_count);
@@ -250,7 +247,7 @@ impl Element for EditorElement {
                 &editor.tokens,
                 range.clone(),
                 marked.clone(),
-                error.clone(),
+                &errors,
                 &font,
                 &theme,
             );

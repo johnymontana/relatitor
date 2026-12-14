@@ -284,7 +284,8 @@ pub struct CodeEditor {
     buffer: EditorBuffer,
     history: UndoStack,
     tokens: Vec<Token>,
-    syntax_error: Option<SyntaxError>,
+    syntax_errors: Vec<SyntaxError>,
+    yaml: bool,
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
@@ -321,7 +322,8 @@ impl CodeEditor {
             buffer: EditorBuffer::default(),
             history: UndoStack::default(),
             tokens: Vec::new(),
-            syntax_error: None,
+            syntax_errors: Vec::new(),
+            yaml: false,
             find: FindState::default(),
             find_input,
             layout: None,
@@ -336,10 +338,33 @@ impl CodeEditor {
         }
     }
 
+    /// Use YAML highlighting and line comments for the ontology document.
+    pub fn yaml(mut self) -> Self {
+        self.yaml = true;
+        self.retokenize();
+        self
+    }
+
+    fn retokenize(&mut self) {
+        self.tokens = if self.yaml {
+            relatitor_core::ontology::yaml::tokenize(self.text())
+        } else {
+            tokenize(self.text())
+        };
+    }
+
+    /// Select and scroll to a byte range in the current text.
+    pub fn reveal(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.buffer.set_selection(range);
+        self.history.seal();
+        self.scroll_to_cursor();
+        cx.notify();
+    }
+
     /// Starting text, with nothing to undo.
     pub fn with_text(mut self, text: &str) -> Self {
         self.buffer = EditorBuffer::new(text);
-        self.tokens = tokenize(self.buffer.text());
+        self.retokenize();
         self
     }
 
@@ -399,13 +424,19 @@ impl CodeEditor {
     /// Shows `error` underlined at its position, or clears it. Any edit clears
     /// it too, since the position no longer holds.
     pub fn set_syntax_error(&mut self, error: Option<SyntaxError>, cx: &mut Context<Self>) {
-        self.syntax_error = error;
+        self.set_syntax_errors(error.into_iter().collect(), cx);
+    }
+
+    /// Underline all located problems in a document. The ontology studio
+    /// supplies its own list, while Query shows the first error here.
+    pub fn set_syntax_errors(&mut self, errors: Vec<SyntaxError>, cx: &mut Context<Self>) {
+        self.syntax_errors = errors;
         cx.notify();
     }
 
     /// The syntax error shown, if any.
     pub fn syntax_error(&self) -> Option<&SyntaxError> {
-        self.syntax_error.as_ref()
+        self.syntax_errors.first()
     }
 
     /// The caret's bounds in the window as last drawn, for a popup placed at
@@ -521,8 +552,8 @@ impl CodeEditor {
     /// ([`Self::completion_after_typing`]).
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.completion.close();
-        self.tokens = tokenize(self.buffer.text());
-        self.syntax_error = None;
+        self.retokenize();
+        self.syntax_errors.clear();
         if self.find.open {
             let query = self.find_input.read(cx).text().to_owned();
             self.find.matches = find::find_all(self.buffer.text(), &query, false);
@@ -665,7 +696,9 @@ impl CodeEditor {
     }
 
     fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = comment::toggle_comment(&self.buffer) {
+        if let Some(edit) =
+            comment::toggle_comment(&self.buffer, if self.yaml { "# " } else { "// " })
+        {
             self.apply_line_edit(edit, cx);
             self.edited(window);
         }
@@ -1077,6 +1110,7 @@ impl Render for CodeEditor {
         };
         let text_area = div()
             .id("code-editor-text")
+            .when(self.yaml, |area| area.flex_1().min_h_0())
             .key_context(key_context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -1157,27 +1191,32 @@ impl Render for CodeEditor {
                 )
         });
 
-        let error_row = self.syntax_error.as_ref().map(|error| {
-            let first = error.message.lines().next().unwrap_or_default();
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .border_t_1()
-                .border_color(theme.line)
-                .text_color(theme.danger)
-                .child(icon(Icon::Warning).size(px(14.)))
-                .child(SMALL.apply(div()).child(format!(
-                    "Line {}, column {}: {first}",
-                    error.position.line, error.position.column
-                )))
-        });
+        let error_row = self
+            .syntax_errors
+            .first()
+            .filter(|_| !self.yaml)
+            .map(|error| {
+                let first = error.message.lines().next().unwrap_or_default();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(theme.line)
+                    .text_color(theme.danger)
+                    .child(icon(Icon::Warning).size(px(14.)))
+                    .child(SMALL.apply(div()).child(format!(
+                        "Line {}, column {}: {first}",
+                        error.position.line, error.position.column
+                    )))
+            });
 
         MONO.apply(div())
             .flex()
             .flex_col()
+            .when(self.yaml, |area| area.flex_1().min_h_0())
             .w_full()
             .bg(theme.ground)
             .text_color(theme.text)

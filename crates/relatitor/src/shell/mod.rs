@@ -183,6 +183,7 @@ pub struct Shell {
     /// The Overview tab of each open database (issue #18).
     overview: tabs::OverviewTabs,
     schema: tabs::SchemaTabs,
+    ontology: tabs::ontology::OntologyTabs,
     /// The Explore tab of each open database (issue #42).
     explore: tabs::ExploreTabs,
     /// The Back up and convert panel of each open database (issue #56).
@@ -258,6 +259,7 @@ impl Shell {
             surfaces: GraphSurfaces::new(surfaces),
             overview: tabs::OverviewTabs::new(),
             schema: tabs::SchemaTabs::new(),
+            ontology: Default::default(),
             explore: tabs::ExploreTabs::new(),
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
@@ -393,6 +395,7 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
+        self.ontology.drop_for(id);
         self.explore.drop_for(id);
         self.operate.drop_for(id);
         self.serve.drop_for(id);
@@ -634,6 +637,7 @@ impl Render for Shell {
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
+        tabs::ontology::prepare(self, cx);
         self.prepare_surface(window, cx);
         tabs::prepare_query(self, window, cx);
         inspector::prepare(self, window, cx);
@@ -668,6 +672,9 @@ impl Render for Shell {
             )
             .when_some(right, |this, (which, width)| {
                 let content = match which {
+                    RightPanel::Inspector if self.route.tab() == DatabaseTab::Ontology => {
+                        tabs::ontology::inspector(self, cx)
+                    }
                     RightPanel::Inspector => inspector::render(self, window, cx),
                     RightPanel::Ask => pages::ask_panel(cx).into_any_element(),
                 };
@@ -700,6 +707,7 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &ShowOperate, _, cx| this.select_tab(DatabaseTab::Operate, cx)),
         )
+        .on_action(cx.listener(Self::on_validate_ontology))
         .on_action(cx.listener(|this, _: &NextTab, _, cx| this.navigate(cx, Route::next_tab)))
         .on_action(
             cx.listener(|this, _: &PreviousTab, _, cx| this.navigate(cx, Route::previous_tab)),

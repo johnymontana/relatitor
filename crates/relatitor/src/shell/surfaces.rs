@@ -310,6 +310,10 @@ impl Shell {
         selection: Selection,
         cx: &mut Context<Self>,
     ) {
+        if tab == DatabaseTab::Ontology {
+            self.ontology_page_selection(id, selection, cx);
+            return;
+        }
         let Some(db) = self.route.workspace_mut().get_mut(id) else {
             return;
         };

@@ -17,7 +17,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Shell and windows**
 
 - One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
-- The tabs not built yet (Ask, Ontology), the Ask panel and fleet home show empty states that name the milestone each arrives in.
+- The Ask tab, the Ask panel and fleet home show empty states that name the milestone each arrives in.
 - Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
 - Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
 - A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (#315). A layout switch or Re-run layout fits again (#314).
@@ -55,6 +55,10 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - History per database in the settings store, listed in the Query sidebar with search and Clear; a result can be pinned into a tab of its own (#29). Parameter values are kept in the history only with the Settings switch "Keep parameter values in history", off by default.
 - The Query sidebar lists the labels and relationship types with counts (a click runs a bounded sample, Option-click inserts the name) and the saved queries (#34). Save has a Keep parameter values switch, which opens as it was at the last save (#273, #322).
 - The Library keeps saved queries for every database: a saved statement is copied or moved into it, a library query is copied into a database, imported from or exported to versioned JSON, or exported as Cypher, and it runs on the database showing only after an `EXPLAIN` check, whose warnings, or safe mode's refusal, wait for Run anyway (#54; the check and the import limits decided, #387). A row's other actions are in its More menu (#385).
+
+**Ontology**
+
+- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes. Draft from data and Start from the schema arrive in #65.
 
 **Inspector**
 
@@ -162,7 +166,8 @@ crates/
       tabs/query/                       the Query tab: toolbar, editor, params, namespace, sidebar (library, row menu), history and pins, views (graph, table, plan, raw)
       tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
       tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
-      tabs/ask.rs, tabs/ontology.rs     the empty states of tabs not built yet
+      tabs/ask.rs                       the Ask empty state
+      tabs/ontology.rs, tabs/ontology/   ontology studio, type inspector and graph edits
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
     src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
@@ -184,7 +189,7 @@ crates/
     src/result.rs, result/   the typed result model: values, result sets, plans, notifications, table sort and export
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
-    src/ontology.rs, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62)
+    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages

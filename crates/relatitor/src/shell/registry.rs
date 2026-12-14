@@ -398,6 +398,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::open::register_actions,
     super::tabs::query::namespace::register_actions,
     super::tabs::register_overview_actions,
+    super::tabs::ontology::register_actions,
     super::tabs::register_explore_actions,
     super::tabs::register_operate_actions,
     super::tabs::register_map_actions,

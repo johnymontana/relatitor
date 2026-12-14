@@ -10,7 +10,7 @@
 
 mod ask;
 mod explore;
-mod ontology;
+pub(super) mod ontology;
 mod operate;
 mod overview;
 pub(super) mod query;
