@@ -16,9 +16,10 @@ use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
     StoreIdentity,
 };
+use super::merge::{DatabaseChange, LibraryChange, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
-use super::writer::{self, AppChange, Batch, DatabaseChange, LibraryChange, LibraryMove};
+use super::writer::{self, AppChange, Batch, QueuedDatabase};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
 use crate::query::library::TransferError;
@@ -142,7 +143,7 @@ pub(super) struct State {
 
 impl State {
     /// A move has its own result even when several edits shared a batch.
-    /// Repair the cache and any pending saves before reporting a refusal.
+    /// Reconcile the cache and later saves before sending each receipt.
     pub fn finish_library(&mut self, batch: Batch, result: Result<(), TransferError>) {
         let Some(library) = batch.library else { return };
         if result.is_err() {
@@ -153,25 +154,26 @@ impl State {
                 library.base
             };
         }
-        for (key, (_, change)) in batch.databases {
-            if change.moved.iter().any(|m| !m.delivered) {
-                if let Some((_, pending)) = self.pending.databases.get_mut(&key) {
-                    pending.rebase_moves(&change);
-                    self.known.insert(key, pending.new.clone());
-                } else if let Some(known) = self.known.get_mut(&key) {
-                    change.reconcile_moves(known);
-                }
-            }
-            for moved in change.moved {
-                let outcome = if moved.delivered {
+        for (key, database) in batch.databases {
+            for (intent, reply) in database.moves {
+                let outcome = if intent.delivered {
+                    if let Some(known) = self.known.get_mut(&key) {
+                        intent.remove_source(known);
+                    }
+                    if let Some(pending) = self.pending.databases.get_mut(&key) {
+                        if let Some(base) = &mut pending.change.base {
+                            intent.remove_source(base);
+                        }
+                        intent.remove_source(&mut pending.change.new);
+                    }
                     Ok(())
                 } else {
                     result.clone().and(Err(TransferError::NotFound))
                 };
-                let _ = moved.reply.send(outcome);
+                let _ = reply.send(outcome);
             }
         }
-        for reply in library.replies {
+        for reply in batch.library_replies {
             let _ = reply.send(result.clone());
         }
     }
@@ -179,23 +181,19 @@ impl State {
     fn queue_database(
         &mut self,
         id: &StoreIdentity,
-        prefs: &DatabasePreferences,
-    ) -> &mut DatabaseChange {
+        new: DatabasePreferences,
+    ) -> &mut QueuedDatabase {
         let key = id.key();
-        let base = self.known.insert(key.clone(), prefs.clone());
-        // Coalesced saves keep the original base and any paired moves.
-        let (_, change) = self.pending.databases.entry(key).or_insert_with(|| {
-            (
-                id.clone(),
-                DatabaseChange {
-                    base,
-                    new: DatabasePreferences::default(),
-                    moved: Vec::new(),
-                },
-            )
-        });
-        change.new = prefs.clone();
-        change
+        let base = self.known.insert(key.clone(), new.clone());
+        self.pending
+            .databases
+            .entry(key)
+            .and_modify(|pending| pending.change.new.clone_from(&new))
+            .or_insert_with(|| QueuedDatabase {
+                id: id.clone(),
+                change: DatabaseChange { base, new },
+                moves: Vec::new(),
+            })
     }
 
     fn saves_allowed(&self) -> bool {
@@ -394,9 +392,9 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         {
             let state = lock(&shared.state);
-            if let Some((_, change)) = state.pending.databases.get(&id.key()) {
+            if let Some(pending) = state.pending.databases.get(&id.key()) {
                 // `save_database` recorded it as known when it was queued.
-                return Ok(change.new.clone());
+                return Ok(pending.change.new.clone());
             }
             if !state.readable {
                 return Ok(DatabasePreferences::default());
@@ -439,10 +437,34 @@ impl SettingsStore {
     /// meanwhile, such as a saved query, is kept (issue #245). Preferences
     /// this handle never loaded or saved are written whole.
     pub fn save_database(&self, id: &StoreIdentity, prefs: &DatabasePreferences) {
+        self.queue_preferences(id, None, prefs);
+    }
+
+    /// Save only fields actually edited in a view. An unrelated style edit
+    /// must not write stale saved rows back after a move has committed.
+    pub fn save_database_edit(
+        &self,
+        id: &StoreIdentity,
+        before: &DatabasePreferences,
+        after: &DatabasePreferences,
+    ) {
+        self.queue_preferences(id, Some(before), after);
+    }
+
+    fn queue_preferences(
+        &self,
+        id: &StoreIdentity,
+        before: Option<&DatabasePreferences>,
+        prefs: &DatabasePreferences,
+    ) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            state.queue_database(id, prefs);
+            let new = match (state.known.get(&id.key()), before) {
+                (Some(known), Some(old)) => merge_database(known, old, prefs),
+                _ => prefs.clone(),
+            };
+            state.queue_database(id, new);
             self.queue(state);
         }
     }
@@ -648,23 +670,19 @@ impl SettingsStore {
             let change = state.pending.library.get_or_insert_with(|| LibraryChange {
                 base,
                 new: Arc::clone(&new),
-                replies: Vec::new(),
             });
             change.new = new;
             if let Some((id, source, at)) = source {
-                let mut remaining = source.clone();
-                let query = remaining.saved_queries.remove(at);
-                state
-                    .queue_database(id, &remaining)
-                    .moved
-                    .push(LibraryMove {
-                        at,
-                        query,
-                        reply,
-                        delivered: false,
-                    });
+                // The move is a separate intent. A reopened database sees
+                // the original list until delivery, even across later saves.
+                let prefs = state.known.get(&id.key()).unwrap_or(source).clone();
+                let intent = LibraryMove {
+                    query: source.saved_queries[at].clone(),
+                    delivered: false,
+                };
+                state.queue_database(id, prefs).moves.push((intent, reply));
             } else {
-                change.replies.push(reply);
+                state.pending.library_replies.push(reply);
             }
             self.queue(state);
         }

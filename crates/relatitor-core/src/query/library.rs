@@ -131,6 +131,11 @@ pub enum Transfer {
     Move,
 }
 
+struct Inserted {
+    source: usize,
+    added: usize,
+}
+
 /// Validate both lists and append the destination. The caller can now
 /// apply the source removal in memory or pair it with a settings write.
 fn transfer_between(
@@ -138,8 +143,7 @@ fn transfer_between(
     to: &mut Vec<SavedQuery>,
     name: &str,
     destination: Destination,
-    action: Transfer,
-) -> Result<TransferRows, TransferError> {
+) -> Result<Inserted, TransferError> {
     let index = find(from, name).ok_or(TransferError::NotFound)?;
     if destination == Destination::Library && to.len() >= MAX_LIBRARY_QUERIES {
         return Err(TransferError::LibraryFull);
@@ -150,9 +154,9 @@ fn transfer_between(
         other => TransferError::BadName(other),
     })?;
     to.push(query);
-    Ok(TransferRows {
+    Ok(Inserted {
+        source: index,
         added: to.len() - 1,
-        remove: (action == Transfer::Move).then_some(index),
     })
 }
 
@@ -164,10 +168,8 @@ fn move_between(
     name: &str,
     destination: Destination,
 ) -> Result<usize, TransferError> {
-    let rows = transfer_between(from, to, name, destination, Transfer::Move)?;
-    if let Some(index) = rows.remove {
-        from.remove(index);
-    }
+    let rows = transfer_between(from, to, name, destination)?;
+    from.remove(rows.source);
     Ok(rows.added)
 }
 
@@ -178,7 +180,11 @@ pub fn transfer_to_library(
     name: &str,
     action: Transfer,
 ) -> Result<TransferRows, TransferError> {
-    transfer_between(saved, library, name, Destination::Library, action)
+    let rows = transfer_between(saved, library, name, Destination::Library)?;
+    Ok(TransferRows {
+        added: rows.added,
+        remove: (action == Transfer::Move).then_some(rows.source),
+    })
 }
 
 /// Copies the database's saved query `name` into the library. Its
@@ -188,7 +194,7 @@ pub fn copy_to_library(
     library: &mut Vec<SavedQuery>,
     name: &str,
 ) -> Result<usize, TransferError> {
-    transfer_to_library(saved, library, name, Transfer::Copy).map(|rows| rows.added)
+    transfer_between(saved, library, name, Destination::Library).map(|rows| rows.added)
 }
 
 /// Moves the database's saved query `name` into the library.
@@ -206,8 +212,7 @@ pub fn copy_to_database(
     saved: &mut Vec<SavedQuery>,
     name: &str,
 ) -> Result<usize, TransferError> {
-    transfer_between(library, saved, name, Destination::Database, Transfer::Copy)
-        .map(|rows| rows.added)
+    transfer_between(library, saved, name, Destination::Database).map(|rows| rows.added)
 }
 
 /// Moves library query `name` into a database's saved queries.

@@ -162,6 +162,34 @@ fn reloading_after_a_conflict_rebases_the_library_and_protects_a_changed_source(
 }
 
 #[test]
+fn a_move_keeps_the_loaded_source_until_commit_and_a_stale_style_edit_cannot_restore_it() {
+    let stores = library_stores(&[]);
+    let (store, source, id) = (&stores.second, &stores.source, &stores.id);
+    let shared = &store.inner.shared;
+    let file = lock(&shared.file);
+    let receipt = store.save_library_move(&source.saved_queries[..1], id, source, 0);
+    let (batch, through) = take_batch(shared);
+    assert_eq!(batch.databases[&id.key()].change.new, *source);
+    assert_eq!(lock(&shared.state).known[&id.key()], *source);
+    let mut edited = source.clone();
+    edited.ai_data.result_rows = true;
+    store.save_database_edit(id, source, &edited);
+    writer::commit(shared, batch, through);
+    drop(file);
+    receipt.wait().unwrap();
+    store.flush().unwrap();
+    let mut expected = edited.clone();
+    expected.saved_queries.remove(0);
+    assert_eq!(stores.first.load_database(id).unwrap(), expected);
+
+    // The GPUI callback has not applied the receipt to this view yet.
+    store.save_database_edit(id, &edited, source);
+    store.flush().unwrap();
+    expected.ai_data.result_rows = false;
+    assert_eq!(stores.first.load_database(id).unwrap(), expected);
+}
+
+#[test]
 fn coalesced_moves_remove_only_sources_with_surviving_destinations() {
     for replace in [false, true] {
         let stores = library_stores(&[]);

@@ -38,6 +38,7 @@ mod open;
 mod pages;
 mod palette;
 mod panel;
+mod preferences;
 mod registry;
 mod shortcuts;
 // Debug aid: the start words of `RELATITOR_SHELL_START` (issue #244).
@@ -629,6 +630,7 @@ impl Render for Shell {
         self.surfaces.begin_frame();
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
+        preferences::prepare(self, cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 

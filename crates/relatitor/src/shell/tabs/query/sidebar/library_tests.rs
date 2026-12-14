@@ -364,6 +364,7 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
 
     // Moving One takes it out of the database's list.
     pick_from_menu(&shell, "saved-more-1", "saved-move-to-library-1", cx);
+    library_ready(&shell, cx);
     assert_eq!(saved_queries(&shell, id, cx).len(), 1);
     assert_eq!(library(&shell, cx).len(), 2);
     assert_eq!(library(&shell, cx)[1].name, "One");
@@ -372,7 +373,6 @@ fn copy_and_move_refuse_a_name_the_other_list_has(cx: &mut TestAppContext) {
         Some("Moved One to the library.")
     );
 
-    library_ready(&shell, cx);
     // Copying People back is refused: the database has it.
     redraw(&shell, cx);
     pick_from_menu(&shell, "library-more-0", "library-copy-to-database-0", cx);
@@ -749,7 +749,7 @@ fn concurrent_move(choice: ThemeChoice, cx: &mut TestAppContext) {
     save_as(&shell, id, PEOPLE, "People", cx);
     let before = saved_queries(&shell, id, cx);
     let key = shell.read_with(cx, |s, _| {
-        crate::shell::style::identity(s.workspace().get(id).unwrap())
+        crate::shell::preferences::identity(s.workspace().get(id).unwrap())
     });
     settings.flush().unwrap();
 
@@ -816,6 +816,12 @@ fn a_reopened_source_sees_the_committed_move(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| {
         s.move_saved_to_library_at(old, 0, cx);
         assert!(s.library().moving_from(s.workspace().get(old).unwrap()));
+        let db = s.workspace().get(old).unwrap();
+        assert_eq!(
+            super::saved_list(db).unwrap().len(),
+            2,
+            "source stays until delivery"
+        );
         s.close_database(old, cx);
     });
     settle(&shell, cx, "close the source", |s, _| {

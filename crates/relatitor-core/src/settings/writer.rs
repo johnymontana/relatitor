@@ -19,14 +19,13 @@
 //! this handle never loaded, has nothing to merge with, and is written whole.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 
 use super::app::AppSettings;
-use super::database::{
-    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
-    StoreIdentity,
+use super::database::{DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
+use super::merge::{
+    DatabaseChange, LibraryChange, LibraryMove, merge_app, merge_database, merge_library,
 };
-use super::merge::{merge_app, merge_database_change, merge_library};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
@@ -42,31 +41,14 @@ pub(super) struct AppChange {
     pub new: AppSettings,
 }
 
-/// A queued change to one database's preferences: the copy its handle last
-/// loaded or saved, if it did, and the copy to save.
-#[derive(Debug, Clone)]
-pub(super) struct DatabaseChange {
-    pub base: Option<DatabasePreferences>,
-    pub new: DatabasePreferences,
-    pub moved: Vec<LibraryMove>,
-}
+pub(super) type Reply = mpsc::Sender<Result<(), TransferError>>;
 
-/// A source row and its receipt travel together. Only the final merged
-/// Library can confirm that this exact query reached its destination.
-#[derive(Debug, Clone)]
-pub(super) struct LibraryMove {
-    pub at: usize,
-    pub query: SavedQuery,
-    pub reply: mpsc::Sender<Result<(), TransferError>>,
-    pub delivered: bool,
-}
-
-/// One handle's library before and after its queued changes.
+/// Pair each receipt with its own move throughout the transaction.
 #[derive(Debug)]
-pub(super) struct LibraryChange {
-    pub base: Arc<[SavedQuery]>,
-    pub new: Arc<[SavedQuery]>,
-    pub replies: Vec<mpsc::Sender<Result<(), TransferError>>>,
+pub(super) struct QueuedDatabase {
+    pub id: StoreIdentity,
+    pub change: DatabaseChange,
+    pub moves: Vec<(LibraryMove, Reply)>,
 }
 
 /// Saves waiting to be written.
@@ -74,7 +56,7 @@ pub(super) struct LibraryChange {
 pub(super) struct Batch {
     pub app: Option<AppChange>,
     /// By [`StoreIdentity::key`].
-    pub databases: BTreeMap<String, (StoreIdentity, DatabaseChange)>,
+    pub databases: BTreeMap<String, QueuedDatabase>,
     /// The latest guardrails per database, by [`StoreIdentity::key`]. Written
     /// after [`databases`](Self::databases), each as its own small replace.
     pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
@@ -84,6 +66,7 @@ pub(super) struct Batch {
     pub cleared: BTreeMap<String, StoreIdentity>,
     /// Merged by query under the writer lease (issue #386).
     pub library: Option<LibraryChange>,
+    pub library_replies: Vec<Reply>,
 }
 
 impl Batch {
@@ -184,13 +167,16 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
     } else {
         Ok(Vec::new())
     };
-    for (id, change) in batch.databases.values_mut() {
-        let stored = if current && change.base.is_some() {
-            Some(model::read_database(&session, id).map_err(failed)?)
+    for QueuedDatabase { id, change, moves } in batch.databases.values_mut() {
+        let mut prefs = if current && let Some(base) = &change.base {
+            let stored = model::read_database(&session, id).map_err(failed)?;
+            merge_database(&stored, base, &change.new)
         } else {
-            None
+            std::mem::take(&mut change.new)
         };
-        let prefs = merge_database_change(stored.as_ref(), change, library.as_deref().ok());
+        for (intent, _) in moves {
+            intent.apply(library.as_deref().ok(), &mut prefs);
+        }
         statements.extend(model::database_statements(id, &prefs));
     }
     for (id, guardrails) in batch.guardrails.values() {

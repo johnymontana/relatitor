@@ -412,7 +412,7 @@ fn the_last_lens_comes_back_after_a_restart(cx: &mut TestAppContext) {
         });
         assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Time, cx)));
         let key = shell.read_with(cx, |s, _| {
-            crate::shell::style::identity(s.workspace().get(id).unwrap())
+            crate::shell::preferences::identity(s.workspace().get(id).unwrap())
         });
         store.flush().expect("the lens is saved");
         shell.update(cx, |s, cx| s.close_database(id, cx));

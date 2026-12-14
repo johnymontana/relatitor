@@ -1,13 +1,13 @@
 //! Reading the shared Library and committing edits without blocking GPUI.
-//! A move publishes both lists optimistically. A rejected move restores
-//! the source and reloads the destination before accepting the next edit.
+//! A move keeps the source visible until the writer confirms delivery.
+//! A rejected edit refreshes the destination before the next edit.
 
 use gpui::{AppContext as _, Context, Task};
-use relatitor_core::settings::{LibrarySaveError, SavedQuery, SettingsStore, StoreIdentity};
+use relatitor_core::settings::{LibrarySaveError, SavedQuery, StoreIdentity};
 use relatitor_core::shell::DatabaseId;
 
 use super::{LibraryNotice, LibraryState, RowMenu, SavedEdit, Shell};
-use crate::shell::style::identity;
+use crate::shell::preferences::identity;
 
 pub(super) const SAVING: &str = "Saving the library. Try again in a moment.";
 
@@ -16,38 +16,13 @@ pub(super) struct PendingSave {
     _task: Task<()>,
 }
 
-/// A window may close or reopen before the write completes. Keep the
-/// original list until this source has a committed replacement.
-struct MoveSource {
-    key: StoreIdentity,
-    before: Vec<SavedQuery>,
-}
-
-impl MoveSource {
-    fn committed_rows(
-        self,
-        store: &SettingsStore,
-        result: &Result<(), LibrarySaveError>,
-    ) -> Option<(StoreIdentity, Vec<SavedQuery>)> {
-        // An unavailable store may return empty default preferences.
-        // Never substitute those for the rows the person was editing.
-        if matches!(result, Err(LibrarySaveError::Unavailable)) {
-            return Some((self.key, self.before));
-        }
-        match store.load_database(&self.key) {
-            Ok(prefs) => Some((self.key, prefs.saved_queries)),
-            Err(_) => {
-                crate::log_file::notice("library: the move source could not be refreshed");
-                result.is_err().then_some((self.key, self.before))
-            }
-        }
-    }
-}
-
 impl LibraryState {
     /// A database can be closed and reopened with a new workspace id
     /// during a write. Its settings identity stays the same.
-    pub(in crate::shell) fn moving_from(&self, db: &relatitor_core::shell::OpenDatabase) -> bool {
+    pub(in crate::shell::tabs::query::sidebar) fn moving_from(
+        &self,
+        db: &relatitor_core::shell::OpenDatabase,
+    ) -> bool {
         self.saving
             .as_ref()
             .and_then(|s| s.source.as_ref())
@@ -154,12 +129,14 @@ impl Shell {
             let Some(prefs) = db.preferences_mut() else {
                 return;
             };
-            let save = store
-                .as_ref()
-                .map(|store| store.save_library_move(&queries, &key, prefs, index));
-            let before = prefs.saved_queries.clone();
-            prefs.saved_queries.remove(index);
-            (save, Some(MoveSource { key, before }))
+            let save = match &store {
+                Some(store) => Some(store.save_library_move(&queries, &key, prefs, index)),
+                None => {
+                    prefs.saved_queries.remove(index);
+                    None
+                }
+            };
+            (save, Some(key))
         } else {
             (
                 store.as_ref().map(|store| store.save_library(&queries)),
@@ -167,26 +144,34 @@ impl Shell {
             )
         };
         let previous = std::mem::replace(&mut self.library.queries, queries);
-        let key = source.as_ref().map(|source| source.key.clone());
+        let key = source.clone();
         self.library_rows_changed(key.as_ref(), cx);
         let (Some(save), Some(store)) = (save, store) else {
             return;
         };
         let waiting = cx.background_spawn(async move {
             let result = save.wait();
-            let rows = source.and_then(|source| source.committed_rows(&store, &result));
-            (result, rows)
+            let snapshot = match source {
+                Some(key) if result != Err(LibrarySaveError::Unavailable) => store
+                    .load_database(&key)
+                    .inspect_err(|_| {
+                        crate::log_file::notice("library: the move source could not be refreshed");
+                    })
+                    .ok(),
+                _ => None,
+            };
+            (result, snapshot)
         });
         let task = cx.spawn(async move |this, cx| {
-            let (result, rows) = waiting.await;
+            let (result, snapshot) = waiting.await;
             this.update(cx, |shell, cx| {
                 let source = shell
                     .library
                     .saving
                     .take()
                     .and_then(|pending| pending.source);
-                if let Some((key, rows)) = rows {
-                    shell.reconcile_saved_rows(&key, rows);
+                if let (Some(key), Some(prefs)) = (&source, snapshot) {
+                    shell.reconcile_saved_rows(key, &prefs, cx);
                 }
                 if result.is_err() || source.is_some() {
                     shell.library_rows_changed(source.as_ref(), cx);
@@ -203,23 +188,6 @@ impl Shell {
             source: key,
             _task: task,
         });
-    }
-
-    fn reconcile_saved_rows(&mut self, key: &StoreIdentity, rows: Vec<SavedQuery>) {
-        let matching: Vec<_> = self
-            .route
-            .workspace()
-            .iter()
-            .filter(|db| identity(db).key() == key.key())
-            .map(|db| db.id())
-            .collect();
-        for id in matching {
-            if let Some(db) = self.route.workspace_mut().get_mut(id)
-                && let Some(prefs) = db.preferences_mut()
-            {
-                prefs.saved_queries.clone_from(&rows);
-            }
-        }
     }
 
     fn library_rejected(&mut self, error: LibrarySaveError, cx: &mut Context<Self>) {
