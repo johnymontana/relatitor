@@ -1640,6 +1640,120 @@ fn show_more_during_a_check_reads_the_next_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+// ---- bounded live checks (issue #369) --------------------------------------
+
+#[gpui::test]
+fn live_rounds_share_a_limit_and_mark_deep_rows_out_of_date(cx: &mut TestAppContext) {
+    use super::state::LIVE_RELOAD_ROWS;
+
+    let (_dir, path) = hub_store();
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        write(
+            &db,
+            "MATCH (h:Hub) UNWIND range(501, 2000) AS i \
+             CREATE (h)-[:LINKS]->(:Leaf {name: 'leaf ' + toString(i)})",
+        );
+        write(
+            &db,
+            "MATCH (h:Hub) UNWIND range(1, 300) AS i \
+             CREATE (h)-[:M]->(:Leaf), (h)-[:N]->(:Leaf)",
+        );
+        db.checkpoint().unwrap();
+    }
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let hub = nodes(&shell, id, cx)
+        .into_iter()
+        .find(|n| n.labels == ["Hub"])
+        .unwrap();
+    follow_live(&shell, id, hub.id, cx);
+
+    // Load the same rows as 52 pages of Show more without advancing the
+    // test clock through dozens of reads before the first live round.
+    for (g, count) in [2000, 300, 300].into_iter().enumerate() {
+        let rows = shell
+            .read_with(cx, |s, _| {
+                let group = &s.inspector.get(id).unwrap().groups()[g].group;
+                let session = s.workspace().get(id).unwrap().session().unwrap();
+                relatitor_core::inspect::reload_neighbours(
+                    session,
+                    hub.id,
+                    group,
+                    count,
+                    RunOptions::default(),
+                )
+            })
+            .wait()
+            .unwrap();
+        assert_eq!(rows.len(), count);
+        shell.update(cx, |s, _| {
+            s.inspector.get_mut(id).unwrap().groups[g].loaded = rows
+        });
+    }
+    let before = groups(&shell, id, cx);
+    assert_eq!(ids_named(&before[0].loaded, &["leaf 1900"]).len(), 1);
+    let writer = relate::Database::open(path.to_str().unwrap()).unwrap();
+    write(
+        &writer,
+        "MATCH (:Hub)-[r:LINKS]->(:Leaf {name: 'leaf 1900'}) DELETE r \
+         WITH count(*) AS gone MATCH (h:Hub) CREATE (h)-[:LINKS]->(:Leaf {name: 'new'})",
+    );
+    // Wait for this reader to see the replacement. Its count and first page
+    // are unchanged.
+    let started = Instant::now();
+    while query(
+        &shell,
+        id,
+        "MATCH (l:Leaf {name: 'new'}) RETURN l LIMIT 1",
+        cx,
+    )
+    .is_empty()
+    {
+        assert!(started.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Only one of the two smaller groups fits. The next round retries the
+    // stale one first and still cannot reread all 2,000 rows.
+    for (choice, skipped) in [(ThemeChoice::Dark, 2), (ThemeChoice::Light, 1)] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.executor().advance_clock(LIVE_REFRESH);
+        cx.run_until_parked();
+        read(&shell, id, cx);
+        shell.read_with(cx, |s, _| {
+            let state = s.inspector.get(id).unwrap();
+            let groups = state.groups();
+            assert_eq!(LIVE_RELOAD_ROWS - state.reload_left, 300);
+            assert_eq!(groups[0].group.count, 2000);
+            assert_eq!(groups[0].loaded, before[0].loaded);
+            assert!(groups[0].stale);
+            assert!(groups[skipped].stale);
+            assert!(!groups[3 - skipped].stale);
+        });
+        redraw(&shell, cx);
+        assert!(drawn("inspector-stale-0".into(), cx));
+    }
+
+    // Even a fully loaded group with no Show more row can be refreshed.
+    // Stop the test clock from starting a third live round as we wait for
+    // this explicit read of all 2,000 rows to finish.
+    shell.update(cx, |s, _| s.inspector.get_mut(id).unwrap().refresh = None);
+    for _ in 0..2 {
+        shell.update(cx, |s, cx| s.inspector_toggle_group(id, 0, cx));
+    }
+    read(&shell, id, cx);
+    let after = groups(&shell, id, cx);
+    assert!(after[0].open);
+    assert!(!after[0].stale);
+    assert_eq!(after[0].loaded.len(), 2000);
+    assert!(ids_named(&after[0].loaded, &["leaf 1900"]).is_empty());
+    assert_eq!(ids_named(&after[0].loaded, &["new"]).len(), 1);
+    drop(writer);
+    shell.update(cx, |s, cx| s.close_database(id, cx));
+    cx.run_until_parked();
+}
+
 // ---- copy text made on the click (issue #242) ------------------------------
 
 fn node_with(id: i64, properties: &[(&str, Value)]) -> Node {

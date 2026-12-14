@@ -15,7 +15,9 @@
 //! round, such a group that is not out of date is also read again quietly,
 //! after the out-of-date ones, so rows that changed while the count and the
 //! first page stayed the same show too; that check draws nothing while it
-//! reads (issue #309).
+//! reads (issue #309). Both sorts of read share a limit each round. Rows
+//! that do not fit stay out of date until a later round or the group is
+//! reopened (issue #369).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
@@ -51,6 +53,10 @@ pub const VISIBLE_ROWS: usize = 12;
 /// How often the inspector reads the element it shows again while the
 /// database showing follows its writer live (issue #248).
 pub const LIVE_REFRESH: Duration = Duration::from_secs(2);
+
+/// Up to ten pages across all groups per live round, in addition to the
+/// first pages read with the node. Explicit reads do not spend this limit.
+pub(super) const LIVE_RELOAD_ROWS: usize = 10 * inspect::NEIGHBOUR_PAGE;
 
 /// The inspector of every open database, by id.
 #[derive(Default)]
@@ -131,9 +137,7 @@ pub struct GroupView {
     pub open: bool,
     /// The neighbours read so far, page by page.
     pub loaded: Vec<Neighbour>,
-    /// A live read again of the node changed what it read and did not cover
-    /// these rows: they may be out of date until they are read again (issue
-    /// #271).
+    /// The live round could not verify these rows (issues #271, #369).
     pub stale: bool,
 }
 
@@ -245,6 +249,8 @@ pub struct InspectorState {
     /// The out-of-date groups read again since the node was last read again:
     /// each is tried once a round, so a failure does not loop (issue #271).
     reload_tried: HashSet<usize>,
+    /// Rows still available for automatic reads this round (issue #369).
+    pub(super) reload_left: usize,
     /// The groups to read again quietly this live round, in order
     /// ([`groups_to_check`], issue #309).
     check_queue: Vec<usize>,
@@ -354,11 +360,33 @@ impl InspectorState {
         self.set_rows();
     }
 
+    /// Reserve the whole read before sending it. A partial read would
+    /// discard the rest of the loaded pages. Skipped groups keep their rows
+    /// and cannot bypass the limit via the out-of-date queue (issue #369).
+    fn reserve_reload(&mut self, g: usize) -> Option<usize> {
+        let view = &self.groups[g];
+        let count = reload_count(view.loaded.len(), view.group.count);
+        if let Some(left) = self.reload_left.checked_sub(count) {
+            self.reload_left = left;
+            Some(count)
+        } else {
+            self.unverified(g);
+            None
+        }
+    }
+
+    fn unverified(&mut self, g: usize) {
+        self.reload_tried.insert(g);
+        if !self.groups[g].stale {
+            self.groups[g].stale = true;
+            self.set_rows();
+        }
+    }
+
     /// Records how the quiet check of group `g` ended (issue #309): its rows
     /// are replaced by the page read, cut to its count, so identical rows
-    /// change nothing seen. A failure is logged once and the rows stay; it
-    /// says nothing in the panel. A group marked out of date meanwhile is
-    /// left to its read again.
+    /// change nothing seen. A failure is logged once and the rows stay
+    /// marked out of date until they can be checked.
     fn check_ended(&mut self, g: usize, run: &RunState, page: Option<Vec<Neighbour>>) {
         match page_outcome(run, page) {
             PageOutcome::Loaded(page) => {
@@ -374,6 +402,7 @@ impl InspectorState {
                 }
             }
             PageOutcome::Failed(why) => {
+                self.unverified(g);
                 if !self.check_warned {
                     log::warn!("inspector: reading a group's rows again failed: {why}");
                     self.check_warned = true;
@@ -569,6 +598,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             loading_group: None,
             reloading: false,
             reload_tried: HashSet::new(),
+            reload_left: 0,
             check_queue: Vec::new(),
             checking: None,
             page_after_check: None,
@@ -753,6 +783,7 @@ fn node_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             // A new round: each out-of-date group is tried again, and the
             // groups the node's read does not cover are checked (issue #309).
             state.reload_tried.clear();
+            state.reload_left = LIVE_RELOAD_ROWS;
             state.queue_checks();
             reload = true;
         }
@@ -843,8 +874,10 @@ fn reload_next_stale(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         else {
             break;
         };
-        state.reload_tried.insert(g);
-        start_reload(state, session, g, cx);
+        if let Some(count) = state.reserve_reload(g) {
+            state.reload_tried.insert(g);
+            start_reload(state, session, g, count, cx);
+        }
     }
     while state.loading_group.is_none() && !state.more.read(cx).is_busy() {
         if state.check_queue.is_empty() {
@@ -857,26 +890,27 @@ fn reload_next_stale(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             .groups
             .get(g)
             .is_some_and(|view| !view.stale && !view.loaded.is_empty())
+            && let Some(count) = state.reserve_reload(g)
         {
-            start_check(state, session, g, cx);
+            start_check(state, session, g, count, cx);
         }
     }
 }
 
 /// Reads group `g`'s rows again quietly, as many as [`reload_count`] says, in
 /// one read (issue #309). Nothing seen changes while it reads.
-fn start_check(state: &mut InspectorState, session: &Session, g: usize, cx: &mut Context<Shell>) {
+fn start_check(
+    state: &mut InspectorState,
+    session: &Session,
+    g: usize,
+    count: usize,
+    cx: &mut Context<Shell>,
+) {
     let Details::Node(details) = &state.details else {
         return;
     };
-    let Some(view) = state.groups.get(g) else {
-        return;
-    };
-    let (node, count, group) = (
-        details.node.id,
-        reload_count(view.loaded.len(), view.group.count),
-        view.group.clone(),
-    );
+    let node = details.node.id;
+    let group = state.groups[g].group.clone();
     let options = RunOptions::background();
     let started = state.more.update(cx, |runner, cx| {
         runner.start(cx, || {
@@ -900,18 +934,18 @@ pub fn reload_count(loaded: usize, count: u64) -> usize {
 
 /// Reads group `g`'s rows again, as many as [`reload_count`] says, in one
 /// read.
-fn start_reload(state: &mut InspectorState, session: &Session, g: usize, cx: &mut Context<Shell>) {
+fn start_reload(
+    state: &mut InspectorState,
+    session: &Session,
+    g: usize,
+    count: usize,
+    cx: &mut Context<Shell>,
+) {
     let Details::Node(details) = &state.details else {
         return;
     };
-    let Some(view) = state.groups.get(g) else {
-        return;
-    };
-    let (node, count, group) = (
-        details.node.id,
-        reload_count(view.loaded.len(), view.group.count),
-        view.group.clone(),
-    );
+    let node = details.node.id;
+    let group = state.groups[g].group.clone();
     if state.page_error.as_ref().is_some_and(|(f, _)| *f == g) {
         state.page_error = None;
     }
@@ -967,7 +1001,8 @@ impl Shell {
         // Out of date: the next page would count from rows that may have
         // moved, so its rows are read again first (issue #271).
         if group.stale {
-            start_reload(state, session, g, cx);
+            let count = reload_count(group.loaded.len(), group.group.count);
+            start_reload(state, session, g, count, cx);
             cx.notify();
             return;
         }
@@ -1003,8 +1038,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens or closes group `g`. Opening one that has read nothing reads its
-    /// first page.
+    /// Opens or closes group `g`. Opening reads its first page or refreshes
+    /// stale rows, even when the whole group exceeds the live limit.
     pub(super) fn inspector_toggle_group(
         &mut self,
         id: DatabaseId,
@@ -1018,9 +1053,9 @@ impl Shell {
             return;
         };
         group.open = !group.open;
-        let read_first = group.open && group.loaded.is_empty();
+        let read = group.open && (group.loaded.is_empty() || group.stale);
         state.set_rows();
-        if read_first {
+        if read {
             self.inspector_show_more(id, g, cx);
         }
         cx.notify();
