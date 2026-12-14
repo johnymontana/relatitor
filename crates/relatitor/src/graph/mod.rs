@@ -198,7 +198,7 @@ fn allowed(options: SurfaceOptions, cmd: &ToPage) -> bool {
 pub struct GraphSurface {
     #[cfg(target_os = "macos")]
     host: Option<host::NativeHost>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     file_hover: bool,
     /// Shared with the slot's canvas, which places the child window after each paint.
     #[cfg(target_os = "windows")]
@@ -259,7 +259,7 @@ impl GraphSurface {
         let mut surface = Self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             host: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             file_hover: false,
             error: None,
             model,
@@ -330,7 +330,7 @@ impl GraphSurface {
         cx: &mut Context<Self>,
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
-        let (drops_tx, drops) = futures::channel::mpsc::unbounded::<Vec<std::path::PathBuf>>();
+        let (drops_tx, drops) = futures::channel::mpsc::unbounded();
         match child_host::ChildHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window) {
             Ok(host) => {
                 self.host = Some(std::rc::Rc::new(host));
@@ -378,18 +378,14 @@ impl GraphSurface {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn on_drag(&mut self, drag: web_view::Drag, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        let event = {
-            let before = self.file_hover;
-            let paths = host::file_drag(&mut self.file_hover, drag);
-            if self.file_hover != before {
-                cx.notify();
-            }
-            paths.and_then(dropped)
-        };
-        #[cfg(target_os = "windows")]
-        let event = dropped(drag);
-        if let Some(event) = event {
+        let hover = matches!(drag, web_view::Drag::Hover(true));
+        if self.file_hover != hover {
+            self.file_hover = hover;
+            cx.notify();
+        }
+        if let web_view::Drag::Drop(paths) = drag
+            && let Some(event) = dropped(paths)
+        {
             cx.emit(event);
         }
     }

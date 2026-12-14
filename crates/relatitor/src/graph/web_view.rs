@@ -9,11 +9,23 @@ use futures::channel::mpsc::UnboundedSender;
 
 use super::assets::{self, AssetLog};
 
-/// The macOS slot also follows enter and leave. Windows only needs the paths.
-#[cfg(target_os = "macos")]
-pub type Drag = wry::DragDropEvent;
-#[cfg(target_os = "windows")]
-pub type Drag = Vec<std::path::PathBuf>;
+/// The native slot can show a file hover. Both hosts deliver drops,
+/// including empty ones so a lost pasteboard still ends the hover.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Drag {
+    Hover(bool),
+    Drop(Vec<std::path::PathBuf>),
+}
+
+fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<Drag> {
+    use wry::DragDropEvent::{Drop, Enter, Leave};
+    match event {
+        Drop { paths, .. } => Some(Drag::Drop(paths)),
+        Enter { paths, .. } if track_hover => Some(Drag::Hover(!paths.is_empty())),
+        Leave if track_hover => Some(Drag::Hover(false)),
+        _ => None,
+    }
+}
 
 /// Installed with `with_initialization_script`, so it runs before any page markup is
 /// parsed: errors and policy violations caused by `index.html` itself are reported
@@ -65,13 +77,8 @@ pub fn builder(
         // Runs on the main thread, for every stage of a drag over the view.
         .with_drag_drop_handler(move |event| {
             let handled = drop_handled(&event);
-            #[cfg(target_os = "macos")]
-            if !matches!(event, wry::DragDropEvent::Over { .. }) {
-                drops.unbounded_send(event).ok();
-            }
-            #[cfg(target_os = "windows")]
-            if let wry::DragDropEvent::Drop { paths, .. } = event {
-                drops.unbounded_send(paths).ok();
+            if let Some(drag) = file_drag(event, cfg!(target_os = "macos")) {
+                drops.unbounded_send(drag).ok();
             }
             handled
         })
@@ -106,6 +113,34 @@ mod tests {
         ];
         for event in &events {
             assert!(drop_handled(event), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn native_hover_and_drop_only_hosts_translate_the_same_file_drag() {
+        use wry::DragDropEvent::{Drop, Enter, Leave, Over};
+        let paths = vec![PathBuf::from("/data/basic")];
+        let position = (10, 20);
+        for hover in [true, false] {
+            let enter = Enter {
+                position,
+                paths: paths.clone(),
+            };
+            assert_eq!(file_drag(enter, hover), hover.then_some(Drag::Hover(true)));
+            assert_eq!(file_drag(Over { position }, hover), None);
+            assert_eq!(file_drag(Leave, hover), hover.then_some(Drag::Hover(false)));
+            let text = Enter {
+                position,
+                paths: Vec::new(),
+            };
+            assert_eq!(file_drag(text, hover), hover.then_some(Drag::Hover(false)));
+            for paths in [paths.clone(), Vec::new()] {
+                let drop = Drop {
+                    position,
+                    paths: paths.clone(),
+                };
+                assert_eq!(file_drag(drop, hover), Some(Drag::Drop(paths)));
+            }
         }
     }
 }

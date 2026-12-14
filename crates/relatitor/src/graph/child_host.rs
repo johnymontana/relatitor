@@ -18,7 +18,6 @@
 //! #330.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -43,7 +42,7 @@ impl ChildHost {
         init_script: &str,
         background: (u8, u8, u8, u8),
         tx: UnboundedSender<String>,
-        drops: UnboundedSender<Vec<PathBuf>>,
+        drops: UnboundedSender<web_view::Drag>,
         window: &mut Window,
     ) -> Result<Self, String> {
         use wry::WebViewBuilderExtWindows as _;

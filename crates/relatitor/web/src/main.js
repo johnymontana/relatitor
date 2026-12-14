@@ -374,15 +374,11 @@ function showViewport(v) {
   nvl.setZoomAndPan(v.zoom, v.panX, v.panY)
   reportViewport()
 }
-// Centres a node at NVL's natural size (issue #436), from where the layout has it now,
-// and reports the viewport so Rust keeps it for the tab (issue #165). False when the
-// page does not hold the node or has no position for it yet.
-function showFocus(id) {
-  if (!nodes.has(id)) return false
-  const view = focusView({ position: nvl.getNodePositions().find((p) => p.id === id) })
-  if (!view) return false
-  showViewport(view)
-  return true
+// Recompute the viewport on every fit because the node can move between
+// the timer, layout completion and the first nonzero resize (issue #436).
+function focusViewport(id) {
+  if (!nodes.has(id)) return null
+  return focusView({ position: nvl.getNodePositions().find((p) => p.id === id) })
 }
 
 // A new graph is fitted whole once its first layout settles, without pressing Fit, and
@@ -400,18 +396,16 @@ function fitIfPending(why) {
   fitPending = plan.pending
   // A viewport Rust sent for this graph is shown in the fit's place (issue #165), and a
   // node Rust asked to focus is centred in it, before any viewport (issue #436).
-  const viewport = pendingViewport
-  const focus = pendingFocus
-  let step = fitOrRestore({ plan, viewport, focus })
-  pendingViewport = step.viewport
-  pendingFocus = step.focus
-  const fresh = step.action === 'fit' && !plan.pending
-  // A node the page does not hold is ignored: the page does what it would have done.
-  if (step.action === 'focus' && !showFocus(focus)) step = fitOrRestore({ plan, viewport })
-  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), fresh)
-  else if (step.action === 'restore') showViewport(viewport)
-  // Rust must restore the positions after fitting, including a fit deferred until resize.
-  if (justSettled || fresh) reportPositions()
+  const focus = plan.fit ? focusViewport(pendingFocus) : null
+  const step = fitOrRestore({ plan, viewport: pendingViewport, focus })
+  if (!plan.pending) {
+    pendingViewport = null
+    pendingFocus = null
+  }
+  if (step.action === 'fit') fitNodes(nvl.getNodes().map((n) => n.id), step.fresh)
+  else if (step.view) showViewport(step.view)
+  // A deferred final fit can move nodes after the initial position report.
+  if (justSettled || step.fresh) reportPositions()
 }
 
 // Arms the fit for a layout that is about to start. Called before NVL is told to lay
@@ -685,14 +679,15 @@ const handlers = {
     return { shown: arrival.show, scale: nvl.getScale() }
   },
   // Centres a node in the fit's place (issue #436): kept for the fit that is waiting,
-  // in place of any viewport waiting there, or shown now when none is.
+  // with any saved viewport as a fallback, or shown now if no fit is waiting.
   focus: (m) => {
     if (fitPending) {
       pendingFocus = m.node
-      pendingViewport = null
       return { shown: false, held: nodes.has(m.node) }
     }
-    return { shown: showFocus(m.node), held: nodes.has(m.node), scale: nvl.getScale() }
+    const view = focusViewport(m.node)
+    if (view) showViewport(view)
+    return { shown: view !== null, held: nodes.has(m.node), scale: nvl.getScale() }
   },
   setMode: (m) => { setMode(m.mode); return { mode: m.mode } },
   setTheme: (m) => setTheme(m.theme),

@@ -53,7 +53,7 @@
 // that node at FIT_MAX_ZOOM (NVL's natural size, where captions show) instead of fitting
 // or showing a pending viewport (`fitOrRestore` with `focus`, `focusView`); the node
 // moves while the layout runs, so the timer's early step centres it and `layoutDone`
-// centres it again, as the fit does. A focus replaces a pending viewport. When no fit
+// centres it again, as the fit does. A pending viewport remains a fallback until the focus resolves. When no fit
 // is waiting, the page centres the node at once. The next `setGraph` drops a pending
 // focus, and a node the page does not hold (no position) is not focused: the page does
 // what it would have done without the focus.
@@ -265,20 +265,13 @@ export function focusView({ position, zoom = FIT_MAX_ZOOM }) {
  * @param {object} state
  * @param {{ fit: boolean, pending: boolean }} state.plan - what `fitPlan` said
  * @param {object | null} state.viewport - the pending viewport, if Rust sent one
- * @param {string | null} [state.focus] - the pending focus (a node id), if Rust sent one
- *   (issue #436); left out, the result has no `focus`
- * @returns {{ action: 'fit' | 'restore' | 'focus' | 'none', viewport: object | null,
- *   focus?: string | null }} what to do now, and the pending viewport and focus
- *   afterwards: kept while a fit is still pending, so a later moment that fits again
- *   shows them again. A focus wins over a viewport.
+ * @param {object | null} [state.focus] - the viewport of the node at its current position
+ * @returns {{ action: 'fit' | 'restore' | 'focus' | 'none', view: object | null,
+ *   fresh: boolean }} Only a final whole-graph fit can change settled positions.
  */
 export function fitOrRestore({ plan, viewport, focus }) {
-  if (focus !== undefined) {
-    const keepFocus = plan.pending ? focus : null
-    if (plan.fit && focus) return { action: 'focus', viewport: plan.pending ? viewport : null, focus: keepFocus }
-    return { ...fitOrRestore({ plan, viewport }), focus: keepFocus }
-  }
-  const keep = plan.pending ? viewport : null
-  if (!plan.fit) return { action: 'none', viewport: keep }
-  return viewport ? { action: 'restore', viewport: keep } : { action: 'fit', viewport: null }
+  if (!plan.fit) return { action: 'none', view: null, fresh: false }
+  if (focus) return { action: 'focus', view: focus, fresh: false }
+  if (viewport) return { action: 'restore', view: viewport, fresh: false }
+  return { action: 'fit', view: null, fresh: !plan.pending }
 }
