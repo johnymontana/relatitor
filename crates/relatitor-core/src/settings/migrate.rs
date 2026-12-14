@@ -22,6 +22,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_3,
     to_version_4,
     to_version_5,
+    to_version_6,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -73,6 +74,12 @@ fn to_version_5() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 5 to 6 (issue #64). A database without HAS_ONTOLOGY_VERSION
+/// edges has no archived documents. No backfill is needed.
+fn to_version_6() -> Vec<Statement> {
+    Vec::new()
+}
+
 /// The statements that take a store at `from` to the end of `steps`, ending
 /// with the version, or nothing if it is already there.
 pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
@@ -97,14 +104,15 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_five() {
-        assert_eq!(SCHEMA_VERSION, 5);
+    fn the_schema_is_at_six() {
+        assert_eq!(SCHEMA_VERSION, 6);
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(2, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(3, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(4, MIGRATIONS).len(), 1, "only the version");
+        assert_eq!(statements(5, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain
@@ -206,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_4_store_migrates_to_5_keeping_saved_queries() {
+    fn a_version_4_store_migrates_keeping_saved_queries() {
         use crate::settings::{
             DatabaseGuardrails, STORE_FILE, SavedParameter, SavedQuery, SettingsStore,
             StoreIdentity,
@@ -224,9 +232,10 @@ mod tests {
         let store = SettingsStore::at(dir.path());
         assert_eq!(store.notice(), None);
         let snapshot = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
-        assert_eq!(read_version(&snapshot).unwrap(), 5, "migrated");
+        assert_eq!(read_version(&snapshot).unwrap(), SCHEMA_VERSION, "migrated");
         drop(snapshot);
 
+        assert!(store.ontology_versions(&id).unwrap().is_empty());
         let prefs = store.load_database(&id).unwrap();
         assert_eq!(
             prefs.saved_queries,
@@ -290,7 +299,7 @@ mod tests {
         writer
             .run_in_transaction(
                 vec![(
-                    "CREATE (:SettingsSchema {version: 6})".to_owned(),
+                    "CREATE (:SettingsSchema {version: 7})".to_owned(),
                     Params::new(),
                 )],
                 run_options(),
@@ -304,8 +313,8 @@ mod tests {
         assert!(matches!(
             store.notice(),
             Some(SettingsNotice::NewerApp {
-                found: 6,
-                supported: 5
+                found: 7,
+                supported: 6
             })
         ));
         assert!(store.load_library().unwrap().is_empty());

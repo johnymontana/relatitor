@@ -22,6 +22,8 @@ relate-model = "=1.6.0"
 relate-ontology = "=1.6.0"
 # The same YAML parser as Relate, for positions in the editor.
 saphyr = { version = "0.4.1", default-features = false }
+# Unified line diffs for reviewed ontology saves (#64).
+similar = "=2.7.0"
 # The date and time types inside `relate::Value`. The engine already depends on it.
 # `clock` reads the local time zone, for the clock times of the query history.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

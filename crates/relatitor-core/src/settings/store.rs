@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
-    StoreIdentity,
+    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE,
+    MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery, StoreIdentity,
 };
 use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
@@ -554,6 +554,54 @@ impl SettingsStore {
                 .insert(id.key(), (id.clone(), guardrails));
             self.queue(state);
         }
+    }
+
+    /// Earlier ontology documents, newest first. Call off the UI thread.
+    /// Include older path-only versions when this store now reports an id.
+    pub fn ontology_versions(
+        &self,
+        id: &StoreIdentity,
+    ) -> Result<Vec<OntologyVersion>, SettingsError> {
+        self.ensure_loaded();
+        self.flush()?;
+        let shared = &self.inner.shared;
+        let _file = lock(&shared.file);
+        if !shared.store_path().exists() {
+            return Ok(Vec::new());
+        }
+        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+        let mut versions = model::read_versions(&session, id).map_err(SettingsError::Engine)?;
+        if versions.len() < MAX_ONTOLOGY_VERSIONS
+            && let Some(old) = id.path_only()
+        {
+            versions.extend(model::read_versions(&session, &old).map_err(SettingsError::Engine)?);
+            versions.truncate(MAX_ONTOLOGY_VERSIONS);
+        }
+        Ok(versions)
+    }
+
+    /// Archive the exact previous document after a confirmed change and
+    /// wait for the settings transaction before reporting success.
+    pub(crate) fn archive_ontology(
+        &self,
+        id: &StoreIdentity,
+        version: OntologyVersion,
+    ) -> Result<(), SettingsError> {
+        self.ensure_loaded();
+        {
+            let mut state = lock(&self.inner.shared.state);
+            if state.saves_allowed() {
+                state
+                    .pending
+                    .versions
+                    .entry(id.key())
+                    .or_insert_with(|| (id.clone(), Vec::new()))
+                    .1
+                    .push(version);
+                self.queue(state);
+            }
+        }
+        self.flush()
     }
 
     /// Queues one statement for a store's history. Its parameter values are
