@@ -491,7 +491,7 @@ fn grain_body(
     let first = lens.first_weekday();
     match lens.state.grain {
         TimeGrain::Year => match lens.state.years() {
-            Some(years) => bars::year_bars(id, years, selected, theme, cx),
+            Some(years) => bars::year_bars(id, years, selected, width, theme, cx),
             None => progress("Counting…"),
         },
         grain => match lens.state.days() {

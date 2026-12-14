@@ -173,12 +173,47 @@ pub fn year_bars(
     id: DatabaseId,
     years: &[(i32, u64)],
     selected: Option<(Date, Date)>,
+    available: f32,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let bars = year_list(years);
-    let size = (grain_width(bars.len()), BAR_HEIGHT);
-    bar_chart(id, "year", bars, size, selected, theme, cx)
+    let mut bars = year_list(years);
+    let (width, inset) = year_ticks(&mut bars, available);
+    div()
+        .px(px(inset))
+        .child(bar_chart(
+            id,
+            "year",
+            bars,
+            (width, BAR_HEIGHT),
+            selected,
+            theme,
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// The year axis needs complete labels at both ends even when a bar fits
+/// only one digit. In 10px Fira Code each digit takes just over 6px.
+/// Leave space around the widest tick and remove only intermediate labels,
+/// keeping every bar, tooltip and date target.
+fn year_ticks(bars: &mut [Bar], available: f32) -> (f32, f32) {
+    const DIGIT: f32 = 7.;
+    let widest = bars.iter().map(|bar| bar.label.len()).max().unwrap_or(0);
+    let tick = widest as f32 * DIGIT + 6.;
+    let width = (available - tick)
+        .max(bars.len() as f32 * (GAP + 4.))
+        .max(2. * tick);
+    let pitch = (width + GAP) / bars.len().max(1) as f32;
+    let stride = (tick / pitch).ceil() as usize;
+    let last = bars.len().saturating_sub(1);
+    for (index, bar) in bars.iter_mut().enumerate() {
+        if index != 0 && index != last && (index % stride != 0 || last - index < stride) {
+            bar.label.clear();
+        }
+        bar.show_count = bar.count.to_string().len() as f32 * DIGIT + GAP <= pitch;
+    }
+    (width, tick / 2.)
 }
 
 /// The counts by weekday over the year in view: seven bars, not clickable.
@@ -281,23 +316,28 @@ fn bar_chart(
                             }
                         }))
                 })
-                .child(div().h(px(16.)).child(if bar.show_count {
-                    bar.count.to_string()
-                } else {
-                    String::new()
-                }))
                 .child(
                     div()
                         .w_full()
-                        .h(px(tallest))
+                        .h(px(tallest + 18.))
                         .flex()
                         .flex_col()
+                        .items_center()
+                        .gap(px(2.))
                         .justify_end()
                         .border_b_1()
                         .border_color(theme.line)
+                        .when(bar.show_count, |column| {
+                            column.child(
+                                div()
+                                    .h(px(16.))
+                                    .whitespace_nowrap()
+                                    .child(bar.count.to_string()),
+                            )
+                        })
                         .child(bar_mark(height, selected, theme)),
                 )
-                .child(div().h(px(16.)).overflow_hidden().child(bar.label))
+                .child(div().h(px(16.)).whitespace_nowrap().child(bar.label))
         }))
         .into_any_element()
 }
@@ -320,4 +360,34 @@ fn selection_marks_empty_and_filled_bars_in_both_themes() {
         assert!(empty.style().min_size.height.is_none());
         assert!(empty.style().box_shadow.is_none());
     }
+}
+
+#[test]
+fn dense_years_keep_complete_spaced_ticks_and_each_hover_value() {
+    let mut bars = year_list(&[(1900, 100), (2025, 500)]);
+    let (width, inset) = year_ticks(&mut bars, 850.);
+    let pitch = (width + GAP) / bars.len() as f32;
+    assert!(inset >= 14.);
+    assert_eq!(bars.first().unwrap().label, "1900");
+    assert_eq!(bars.last().unwrap().label, "2025");
+    let mut previous = None;
+    for (index, bar) in bars.iter().enumerate() {
+        let year = (1900 + index).to_string();
+        assert_eq!(bar.words, format!("{year} · {}", count_words(bar.count)));
+        assert!(!bar.show_count);
+        if !bar.label.is_empty() {
+            assert_eq!(bar.label, year);
+            if let Some(at) = previous {
+                assert!((index - at) as f32 * pitch >= 28.);
+            }
+            previous = Some(index);
+        }
+    }
+    let mut sparse = year_list(&[(2020, 12345), (2025, 300)]);
+    year_ticks(&mut sparse, 500.);
+    assert!(
+        sparse
+            .iter()
+            .all(|bar| bar.show_count && bar.label.len() == 4)
+    );
 }
