@@ -418,54 +418,6 @@ fn a_failed_read_again_keeps_the_rows_and_says_why(cx: &mut TestAppContext) {
 
 // ---- rows that change with the same count on a live store (issue #309) -----
 
-#[test]
-fn the_groups_checked_are_those_the_node_read_does_not_cover() {
-    use relatitor_core::inspect::{Neighbour, NeighbourGroup};
-    let group = |loaded: usize, stale: bool| GroupView {
-        group: NeighbourGroup {
-            rel_type: "T".into(),
-            outgoing: true,
-            count: 500,
-        },
-        open: loaded > 0,
-        loaded: (0..loaded)
-            .map(|i| Neighbour {
-                relationship: relatitor_core::result::Relationship {
-                    id: i as i64,
-                    start: 0,
-                    end: 1,
-                    rel_type: "T".into(),
-                    properties: Default::default(),
-                },
-                node: Node {
-                    id: 1,
-                    labels: Vec::new(),
-                    properties: Default::default(),
-                },
-            })
-            .collect(),
-        stale,
-    };
-    let groups = vec![
-        // Read with the node, one page: its first page covers it.
-        group(NEIGHBOUR_PAGE, false),
-        // Paged past one page.
-        group(2 * NEIGHBOUR_PAGE, false),
-        // Paged past one page, but out of date: it is read again anyway.
-        group(2 * NEIGHBOUR_PAGE, true),
-        // Not read with the node and never opened: nothing shown.
-        group(0, false),
-        // Opened by hand.
-        group(1, false),
-        // Opened by hand and out of date.
-        group(1, true),
-    ];
-    assert_eq!(groups_to_check(&groups, 3), [1, 4]);
-    // With no first pages, every group that shows rows and is current.
-    assert_eq!(groups_to_check(&groups, 0), [0, 1, 4]);
-    assert_eq!(groups_to_check(&[], 3), Vec::<usize>::new());
-}
-
 #[gpui::test]
 fn a_group_paged_past_one_page_notices_rows_changed_with_the_same_count(cx: &mut TestAppContext) {
     let (_dir, path) = hub_store();

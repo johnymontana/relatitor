@@ -621,7 +621,7 @@ fn show_full_log_restores_folded_lines_and_keeps_the_credential_masked(cx: &mut 
             let cmd = super::command(&super::ServePlan::new(&store), &credential);
             s.serve.credential = Some(credential);
             // The supervisor redacts every line before handing it to the panel.
-            s.serve.get_mut(id).unwrap().push_lines(vec![
+            s.serve.get_mut(id).unwrap().log.push_lines(vec![
                 "hint: report failing or confusing commands".to_owned(),
                 cmd.redact("    auth relatitor:test-password"),
             ]);
@@ -636,7 +636,7 @@ fn show_full_log_restores_folded_lines_and_keeps_the_credential_masked(cx: &mut 
             let panel = s.serve.get(id).unwrap();
             assert!(!panel.reveal);
             assert_eq!(
-                panel.shown_lines(),
+                panel.log.shown_lines(),
                 [
                     "hint: report failing or confusing commands",
                     "    auth <redacted>"
@@ -666,7 +666,7 @@ fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext
             .unwrap();
         running(&shell, id, cx);
         let mut lines = vec!["Error: Failed to open Relate: storage locked: /x/.relate.writer"];
-        lines.extend(["hint: report failing or confusing commands"; super::SHOWN_LOG]);
+        lines.extend(["hint: report failing or confusing commands"; super::log::SHOWN_LOG]);
         fake.end_all(&lines);
         settle(&shell, cx, "the failure", |s, _| {
             s.serve
@@ -680,7 +680,7 @@ fn a_child_that_ends_on_its_own_is_shown_failed_with_why(cx: &mut TestAppContext
         // human output is still displayed, but cannot change the diagnosis.
         assert!(why.contains("exited with code 1"), "{why}");
         assert!(!why.contains("writer lease"), "{why}");
-        let tail = shell.read_with(cx, |s, _| s.serve.get(id).unwrap().shown_lines());
+        let tail = shell.read_with(cx, |s, _| s.serve.get(id).unwrap().log.shown_lines());
         assert!(tail.iter().any(|line| line.contains("storage locked")));
         assert!(!tail.iter().any(|line| line.contains("hint:")));
         assert!(drawn("serve-failed", cx));

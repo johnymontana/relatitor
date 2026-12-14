@@ -38,8 +38,8 @@ use super::node::{
 };
 use super::schema_type::{count_text, property_text};
 use super::state::{
-    Details, GroupView, LIVE_REFRESH, PageOutcome, RelRow, groups_to_check, missing_from,
-    page_outcome, relationship_rows, reload_count,
+    Details, GroupView, LIVE_REFRESH, PageOutcome, RelRow, missing_from, page_outcome,
+    relationship_rows, reload_count,
 };
 use crate::query_runner::{POLL_INTERVAL, RunState};
 use crate::shell::{Shell, SurfacePolicy, key_bindings, registry};

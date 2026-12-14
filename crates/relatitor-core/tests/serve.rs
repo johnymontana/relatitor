@@ -121,23 +121,23 @@ fn read_reply(mut stream: impl Read) -> io::Result<()> {
             format!("reading HTTP reply after {} bytes: {error}", reply.len()),
         ));
     }
-    if reply != EXPECTED {
-        if EXPECTED.starts_with(&reply) {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                format!(
-                    "incomplete HTTP reply: {} of {} bytes",
-                    reply.len(),
-                    EXPECTED.len()
-                ),
-            ));
-        }
+    if reply == EXPECTED {
+        return Ok(());
+    }
+    if EXPECTED.starts_with(&reply) {
         return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("unexpected HTTP reply: {reply:?}"),
+            ErrorKind::UnexpectedEof,
+            format!(
+                "incomplete HTTP reply: {} of {} bytes",
+                reply.len(),
+                EXPECTED.len()
+            ),
         ));
     }
-    Ok(())
+    Err(io::Error::new(
+        ErrorKind::InvalidData,
+        format!("unexpected HTTP reply: {reply:?}"),
+    ))
 }
 
 #[test]

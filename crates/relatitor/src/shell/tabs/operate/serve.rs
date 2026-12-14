@@ -18,7 +18,7 @@
 //!   panel shows it masked, with Show and Copy, and New credential replaces it.
 //!   With no secret store, as in tests, nothing starts.
 //! - **Running.** While a child runs, a timer every [`TICK`] takes its output
-//!   (redacted by the supervisor) into the log, the last [`KEPT_LOG`] lines,
+//!   (redacted by the supervisor) into the log, the last [`log::KEPT_LOG`] lines,
 //!   and checks it still runs. Readiness is a TCP connect to every port, on
 //!   the background executor. Past [`READY_TIMEOUT`] the panel says it is not
 //!   answering yet and keeps waiting. A child that ends on its own is shown as
@@ -31,7 +31,9 @@
 //! - **Stopping.** Stop, closing the database ([`ServePanels::drop_for`]) and
 //!   quitting the app ([`ServePanels::stop_all`]) all end the child.
 
-use std::collections::{HashMap, VecDeque};
+mod log;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,8 +46,7 @@ use relatitor_core::cli::{ChildId, CliStatus, ExitInfo, SHORT_GRACE, Supervisor}
 use relatitor_core::serve::{
     CREDENTIAL_PLACEHOLDER, CliOffer, PROBE_TIMEOUT, READY_TIMEOUT, SERVE_USER, ServeAuth,
     ServeMode, ServePlan, ServeProcess, Surface, all_answer, cli_offer, cli_program, command,
-    exit_words, generate_credential, short_log, snippets, suggested_ports, unexpected_exit,
-    validate,
+    exit_words, generate_credential, snippets, suggested_ports, unexpected_exit, validate,
 };
 use relatitor_core::settings::{SecretKey, SecretValue, Secrets};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
@@ -63,12 +64,6 @@ use crate::ui::text_input::{InputEvent, TextInput};
 
 /// How often a running child's output and state are read.
 pub const TICK: Duration = Duration::from_millis(250);
-
-/// How many log lines the panel keeps.
-pub const KEPT_LOG: usize = 200;
-
-/// How many lines the short log shows after folding CLI hints.
-const SHOWN_LOG: usize = 12;
 
 /// What the panel says when there is no secret store, as in tests.
 pub const NO_SECRET_STORE: &str =
@@ -141,10 +136,7 @@ pub struct ServePanel {
     pub mode: ServeMode,
     pub status: ServeStatus,
     pub active: Option<Active>,
-    /// The child's output, redacted, the last [`KEPT_LOG`] lines.
-    pub log: VecDeque<String>,
-    /// Show every retained line, including the CLI's hints.
-    full_log: bool,
+    log: log::ServeLog,
     /// Why the last Start did nothing.
     pub notice: Option<String>,
     /// Read-write Start was pressed and waits for confirmation.
@@ -184,25 +176,6 @@ impl ServePanel {
                 .active
                 .as_ref()
                 .is_some_and(|a| a.plan.mode == ServeMode::ReadWrite)
-    }
-
-    fn push_lines(&mut self, lines: Vec<String>) -> bool {
-        let any = !lines.is_empty();
-        for line in lines {
-            if self.log.len() == KEPT_LOG {
-                self.log.pop_front();
-            }
-            self.log.push_back(line);
-        }
-        any
-    }
-
-    fn shown_lines(&self) -> Vec<String> {
-        if self.full_log {
-            self.log.iter().cloned().collect()
-        } else {
-            short_log(&self.log, SHOWN_LOG)
-        }
     }
 }
 
@@ -323,8 +296,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             mode: ServeMode::ReadOnly,
             status: ServeStatus::Stopped { last: None },
             active: None,
-            log: VecDeque::new(),
-            full_log: false,
+            log: log::ServeLog::default(),
             notice: None,
             confirming: false,
             reveal: false,
@@ -510,8 +482,7 @@ pub(super) fn start(
     };
     panel.confirming = false;
     panel.notice = None;
-    panel.log.clear();
-    panel.full_log = false;
+    panel.log = log::ServeLog::default();
     panel.status = ServeStatus::Starting {
         since: Instant::now(),
     };
@@ -626,7 +597,7 @@ fn tick(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
     if probe {
         active.probing = true;
     }
-    let mut changed = panel.push_lines(lines);
+    let mut changed = panel.log.push_lines(lines);
     if !running && ended_before {
         let exit = process.stop(child, Duration::ZERO);
         panel.status = ServeStatus::Failed {
@@ -708,7 +679,7 @@ pub(super) fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) -
         let (lines, exit) = stopping.await;
         this.update(cx, |shell, cx| {
             if let Some(panel) = shell.serve.get_mut(id) {
-                panel.push_lines(lines);
+                panel.log.push_lines(lines);
                 panel.active = None;
                 panel.status = ServeStatus::Stopped { last: exit };
                 cx.notify();
@@ -1162,22 +1133,7 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
 
     let can_stop = panel.active.as_ref().is_some_and(|a| a.child.is_some())
         && !matches!(panel.status, ServeStatus::Stopping);
-    let shown_lines = panel.shown_lines();
-    let log_toggle = (panel.full_log || shown_lines.len() < panel.log.len()).then(|| {
-        let label = if panel.full_log {
-            "Show log tail"
-        } else {
-            "Show full log"
-        };
-        div().debug_selector(|| "serve-log-toggle".into()).child(
-            Button::new("serve-log-toggle", label).on_click(cx.listener(move |shell, _, _, cx| {
-                if let Some(panel) = shell.serve.get_mut(id) {
-                    panel.full_log = !panel.full_log;
-                    cx.notify();
-                }
-            })),
-        )
-    });
+    let (log_toggle, log) = panel.log.render(id, cx);
     let buttons = div()
         .flex()
         .flex_wrap()
@@ -1229,21 +1185,6 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
         .gap(px(8.))
         .child(div().text_color(colour).child(icon(mark).size(px(14.))))
         .child(div().flex_1().child(words));
-
-    let log = (!shown_lines.is_empty()).then(|| {
-        MONO.apply(div())
-            .debug_selector(|| "serve-log".into())
-            .flex()
-            .flex_col()
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(4.))
-            .bg(theme.deep)
-            .border_1()
-            .border_color(theme.line)
-            .text_color(theme.muted)
-            .children(shown_lines.into_iter().map(|line| div().child(line)))
-    });
 
     // The snippets show while it serves, for the plan that runs.
     let snippet_rows = panel.active.as_ref().map(|active| {
