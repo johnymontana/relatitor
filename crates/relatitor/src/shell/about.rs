@@ -47,6 +47,8 @@ pub fn section() -> impl IntoElement + use<> {
     let versions = versions()
         .into_iter()
         .map(|(what, version)| KeyValueRow::new(what, version).mono());
+    #[cfg(target_os = "linux")]
+    let versions = versions.chain([KeyValueRow::new("Display", crate::graph::linux::backend())]);
     let credits = CREDITS
         .iter()
         .map(|credit| KeyValueRow::new(credit.name, credit.what).note(credit.licence));

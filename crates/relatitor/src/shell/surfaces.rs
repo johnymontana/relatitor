@@ -6,7 +6,7 @@
 //! `OpenDatabase::draws_graph`) and kept while the user moves between tabs
 //! and databases, so each web view keeps its own viewport and layout. Only the
 //! database showing has its surface rendered. On macOS GPUI hides the others'
-//! web views. On Windows the web view is a child window GPUI knows nothing of,
+//! web views. On Windows and Linux the web view is a child window GPUI knows nothing of,
 //! so each frame the shell records which surface it drew and tells the others
 //! ([`GraphSurfaces::end_frame`]), and they hide their child windows.
 //! When the tab changes, the surface is reloaded from that tab's model in the
@@ -19,9 +19,8 @@
 //! surface reports it as [`DroppedPaths`], and it opens as a drop on the window
 //! does (issue #181).
 //!
-//! Headless tests and Windows and Linux CI make no surface
-//! ([`SurfacePolicy::Never`]). On Linux a surface draws its labelled
-//! placeholder (ADR-0050).
+//! Headless GPUI tests use [`SurfacePolicy::Never`]. Linux graph smoke tests
+//! use virtual displays to run the real child host.
 //!
 //! This module also registers the actions that move between open databases.
 
@@ -103,12 +102,12 @@ impl GraphSurfaces {
 
     /// The shell has built its frame: every surface it left out is told so
     /// ([`GraphSurface::not_drawn`]). On macOS GPUI hides those web views
-    /// itself; on Windows nothing else would hide the child window.
+    /// itself; on Windows and Linux nothing else would hide the child window.
     pub fn end_frame(&self, cx: &mut gpui::App) {
         let left = left_out(self.by_database.keys().copied(), &self.drawn.borrow());
         for id in left {
             if let Some(held) = self.by_database.get(&id) {
-                held.surface.update(cx, |surface, _| surface.not_drawn());
+                held.surface.read(cx).not_drawn();
             }
         }
     }

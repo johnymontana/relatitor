@@ -22,21 +22,16 @@
 //! drop handler, which blocks WebKit's default (navigating to the file), and comes to
 //! the owner as [`DroppedPaths`]. The page also refuses `dragover` and `drop`.
 //!
-//! Hosts: macOS hosts the web view in a GPUI `NativeView` (`host.rs`). Windows hosts
-//! a WebView2 as a child window of the GPUI window, placed on the surface's slot after
-//! each paint and hidden when the shell draws a frame without it (`child_host.rs`,
-//! [`GraphSurface::not_drawn`]); it is built and tested in CI and has not been run.
-//! On Windows there is no keyboard guard yet (#329) and the self-test does not run.
-//! On Linux the surface draws a labelled placeholder (ADR-0008 lists that host as not
-//! built). The model and the bridge compile and are unit-tested everywhere.
+//! Hosts: macOS attaches a WKWebView through a GPUI NativeView. Windows
+//! (WebView2) and Linux (WebKitGTK on X11 or XWayland) use a child window,
+//! placed by the slot's canvas and hidden by GraphSurface::not_drawn.
+//! Linux routes native keys in linux/keyboard.rs. The key probes are macOS only.
 
-// Off macOS the keyboard guard, the self-test and the probes go unused, and on Linux
-// most of the surface does.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod drag;
 pub use drag::DroppedPaths;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use drag::FileDrag;
 pub mod bridge;
 mod child_frame;
@@ -46,17 +41,19 @@ pub mod page;
 pub mod preflight;
 pub mod probe;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod assets;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod child_host;
 #[cfg(target_os = "macos")]
 mod field;
 #[cfg(target_os = "macos")]
 mod host;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod selftest;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod web_view;
 
 use gpui::{Context, EventEmitter, IntoElement, Render, Window, div, prelude::*};
@@ -87,7 +84,19 @@ pub struct SurfaceOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedKey(pub String);
 
-/// The options of the self-test, `relatitor --selftest` (see [`selftest`] on macOS).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// The web view's frame as the host reports it, in window-relative logical pixels with
+/// a top-left origin, and whether it is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewFrame {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub visible: bool,
+}
+
+/// The options of the self-test, `relatitor --selftest` (see [`selftest`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfTestOptions {
     /// The page drops one acknowledgement, so the run must time out (exit 2).
@@ -110,7 +119,7 @@ impl Default for SelfTestOptions {
 
 impl SelfTestOptions {
     /// Command-line help for the self-test flags.
-    pub const USAGE: &str = "  --selftest              run the graph surface self-test and exit (macOS, needs a GUI session)
+    pub const USAGE: &str = "  --selftest              run the graph surface self-test and exit (macOS or Linux, needs a GUI session)
   --selftest-timeout N    fail the self-test after N seconds (default 60)
   --selftest-sabotage     drop one page acknowledgement; the self-test must time out (exit 2)
   --selftest-allow-drag-fallback
@@ -142,22 +151,21 @@ impl SelfTestOptions {
 }
 
 /// Runs the self-test. It opens its own window and ends the process.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn run_selftest(options: SelfTestOptions, cx: &mut gpui::App) {
     selftest::open_window(options, cx);
 }
 
-/// Runs the self-test. It drives the macOS host only, so elsewhere it fails at once.
-#[cfg(not(target_os = "macos"))]
+/// Explain why the self-test is unavailable.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn run_selftest(_: SelfTestOptions, _: &mut gpui::App) {
     println!("SELFTEST FAIL {}", SELFTEST_UNSUPPORTED);
     std::process::exit(1);
 }
 
-/// Why the self-test does not run off macOS.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const SELFTEST_UNSUPPORTED: &str = if cfg!(target_os = "windows") {
-    "the self-test runs on macOS only; its Windows input path is issue #329"
+    "the Windows self-test input path is issue #329"
 } else {
     "the graph surface is not hosted on this platform yet (ADR-0008)"
 };
@@ -170,6 +178,7 @@ fn init_script(options: SurfaceOptions, theme: &ThemeColours) -> String {
     let config = json!({
         "selftest": options.selftest,
         "sabotage": options.sabotage,
+        "cpuLayout": cfg!(target_os = "linux"),
         "keyProbe": options.key_probe,
         "hostFieldEdits": cfg!(target_os = "macos"),
         "version": BRIDGE_VERSION,
@@ -195,10 +204,10 @@ pub struct GraphSurface {
     host: Option<host::NativeHost>,
     #[cfg(target_os = "macos")]
     field: field::Field,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     file_hover: bool,
     /// Shared with the slot's canvas, which places the child window after each paint.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     host: Option<std::rc::Rc<child_host::ChildHost>>,
     /// Why the web view could not be created, shown in its place.
     error: Option<String>,
@@ -254,11 +263,11 @@ impl GraphSurface {
         });
 
         let mut surface = Self {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             host: None,
             #[cfg(target_os = "macos")]
             field: field::Field::default(),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             file_hover: false,
             error: None,
             model,
@@ -318,9 +327,9 @@ impl GraphSurface {
         }
     }
 
-    /// The Windows host: a WebView2 child window with the same bridge, drops and
-    /// page as macOS. No keyboard guard yet (#329).
-    #[cfg(target_os = "windows")]
+    /// The Windows and Linux hosts: a child window with the same bridge, drops and
+    /// page as macOS. Windows keyboard scoping remains open (#329).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn create_host(
         &mut self,
         script: &str,
@@ -330,7 +339,15 @@ impl GraphSurface {
     ) {
         let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
         let (drops_tx, drops) = futures::channel::mpsc::unbounded();
-        match child_host::ChildHost::new(script, page::rgba8(theme.deep), tx, drops_tx, window) {
+        match child_host::ChildHost::new(
+            script,
+            page::rgba8(theme.deep),
+            tx,
+            drops_tx,
+            window,
+            #[cfg(target_os = "linux")]
+            cx,
+        ) {
             Ok(host) => {
                 self.host = Some(std::rc::Rc::new(host));
                 self.start_pumps(rx, drops, cx);
@@ -342,12 +359,12 @@ impl GraphSurface {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn create_host(&mut self, _: &str, _: &Theme, _: &mut Window, _: &mut Context<Self>) {}
 
     /// Turns page messages into [`Self::on_message`] calls and drops on the web view
     /// into [`DroppedPaths`] events, until the surface is dropped.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn start_pumps(
         &mut self,
         mut rx: futures::channel::mpsc::UnboundedReceiver<String>,
@@ -375,7 +392,7 @@ impl GraphSurface {
         }));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn on_drag(&mut self, drag: FileDrag, cx: &mut Context<Self>) {
         let before = self.file_hover;
         let drop = drag.apply(&mut self.file_hover);
@@ -388,10 +405,10 @@ impl GraphSurface {
     }
 
     /// The shell drew a frame without this surface, as when its tab or its database
-    /// is not showing. On Windows this hides the child window, which nothing else
+    /// is not showing. On Windows and Linux this hides the child window, which nothing else
     /// would; on macOS GPUI has hidden the `NativeView` already, so nothing changes.
-    pub fn not_drawn(&mut self) {
-        #[cfg(target_os = "windows")]
+    pub fn not_drawn(&self) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         if let Some(host) = &self.host {
             host.hide();
         }
@@ -427,13 +444,19 @@ impl GraphSurface {
         req_id
     }
 
-    /// Runs a command's script in the page. On Linux there is no page, so nothing is
-    /// ever ready and nothing gets here.
+    /// Runs a command's script in the page.
     fn deliver(&mut self, cmd: &Command) {
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &self.host
+            && let ToPage::SetPopup { popup: Some(popup) } = &cmd.body
+            && popup.kind != relatitor_core::graph::bridge::PopupKind::Tooltip
+        {
+            host.keyboard.take();
+        }
         if let ToPage::SetGraph { .. } = &cmd.body {
             self.graph_request = cmd.req_id.expect("the link numbers every command");
         }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(host) = &self.host
             && let Err(err) = host.post(&bridge::script(cmd))
         {
@@ -565,7 +588,7 @@ impl GraphSurface {
         if let Some(host) = &self.host {
             host.set_background(theme.deep, cx);
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         if let Some(host) = &self.host {
             host.set_background(page::rgba8(theme.deep));
         }
@@ -602,14 +625,14 @@ impl GraphSurface {
         self.page_size
     }
 
-    /// The web view's actual frame, read back from AppKit.
-    #[cfg(target_os = "macos")]
-    pub fn view_frame(&self) -> Option<host::ViewFrame> {
+    /// The web view's actual frame, read back from the platform.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn view_frame(&self) -> Option<ViewFrame> {
         self.host.as_ref().and_then(|host| host.frame())
     }
 
     /// What the page has asked the app for.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn assets(&self) -> Option<&assets::AssetLog> {
         self.host.as_ref().map(|host| host.assets())
     }
@@ -622,7 +645,12 @@ impl GraphSurface {
             use gpui::Focusable as _;
             self.host.as_ref().map(|host| host.view().focus_handle(cx))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = cx;
+            self.host.as_ref().map(|host| host.keyboard.focus.clone())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = cx;
             None
@@ -765,7 +793,7 @@ impl Render for GraphSurface {
     /// The slot, with a canvas that places the child window on it after each paint
     /// and shows it. The shell hides it when a frame leaves the surface out
     /// ([`GraphSurface::not_drawn`]).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(host) = self.host.clone() else {
             return placeholder(
@@ -777,8 +805,12 @@ impl Render for GraphSurface {
             .into_any_element();
         };
         let slot = self.slot.clone();
-        div()
-            .id("graph-surface")
+        #[cfg(target_os = "linux")]
+        let input = std::rc::Rc::downgrade(&host);
+        let surface = div().id("graph-surface");
+        #[cfg(target_os = "linux")]
+        let surface = surface.track_focus(&host.keyboard.focus);
+        surface
             .key_context(keys::PAGE_CONTEXT)
             .size_full()
             .relative()
@@ -789,7 +821,18 @@ impl Render for GraphSurface {
                         slot.set(Some(bounds));
                         host.painted(bounds, window.scale_factor());
                     },
-                    |_, _, _, _| {},
+                    |_, _, _window, _| {
+                        #[cfg(target_os = "linux")]
+                        // GPUI receives clicks outside the X child. Hand the
+                        // keyboard back before the clicked control takes focus.
+                        _window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, _| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && let Some(host) = input.upgrade()
+                            {
+                                host.keyboard.release()
+                            }
+                        });
+                    },
                 )
                 .absolute()
                 .top_0()
@@ -799,13 +842,11 @@ impl Render for GraphSurface {
             .into_any_element()
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = (&self.error, &self.model);
         placeholder(
-            "Graph surface placeholder: the NVL web view is hosted on macOS and Windows \
-             only so far. The Linux host is not built yet (ADR-0008)."
-                .into(),
+            "The graph surface is not available on this platform.".into(),
             cx,
         )
     }
@@ -881,6 +922,7 @@ mod tests {
         assert_eq!(config["sabotage"], false);
         assert_eq!(config["keyProbe"], true);
         assert_eq!(config["hostFieldEdits"], cfg!(target_os = "macos"));
+        assert_eq!(config["cpuLayout"], cfg!(target_os = "linux"));
         assert_eq!(config["version"], BRIDGE_VERSION);
         assert_eq!(config["theme"]["canvas"], theme.canvas);
         assert_eq!(config["theme"]["appearance"], "dark");

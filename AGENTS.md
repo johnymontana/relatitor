@@ -137,7 +137,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - macOS: built and run, with the graph surface in a WKWebView. Verified on macOS only.
 - Windows: builds and passes the tests in CI, with the graph surface in a WebView2 child window; never run (#37).
-- Linux: builds and passes the tests in CI, and draws a labelled placeholder where the graph goes; never run.
+- Linux: WebKitGTK child on X11 or XWayland, automated graph checks, experimental tarball. No hands-on input pass yet (#75). See `docs/linux.md`.
 - Web (#89, #90). A GPUI viewer uses the NVL page and Relate in a worker. Build and test the static artifact as in `web/README.md`. Chrome on macOS has been tested with local JSON snapshots up to the 32 MiB input limit.
 
 Work left open by M0 is in issues #119 (what is left of the hands-on input pass on macOS) and #120 (copy, paste and undo in in-page text fields). `docs/architecture.md`, "Not yet confirmed", lists what is still unproven.
@@ -195,7 +195,7 @@ crates/
       tabs/ask.rs, tabs/ask/           Ask tab, trace, answer and global panel
       tabs/ontology.rs, tabs/ontology/   ontology studio, graph edits, review, history, drafting and drift
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
-    src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
+    src/graph/            the graph surface: web view host (macOS, Windows and Linux), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
     src/typography.rs, typography/, icons.rs, assets.rs   fonts, text styles, icons and embedded assets
     src/query_runner.rs, query_runner/   one pending statement polled as a GPUI task
@@ -311,7 +311,7 @@ The spike is not a workspace member. It keeps its own `Cargo.toml`, `Cargo.lock`
 The workspace, from the repository root:
 
 ```sh
-(cd crates/relatitor/web && npm ci && npm run build)  # the graph surface web bundle; needed before any cargo build on macOS and Windows
+(cd crates/relatitor/web && npm ci && npm run build)  # required before building the desktop app
 (cd crates/relatitor/web && npm test)                  # the page's half of the bridge schema check: tsc, then node --test
 cargo build --workspace                                # build both crates
 cargo test --workspace                                 # unit tests, the bridge and colour checks, the UI-dependency check
@@ -326,13 +326,14 @@ cargo run -p relatitor -- --gallery buttons            # one gallery section; an
 scripts/basemap/fetch.sh --verify                      # check the Natural Earth sources in assets/basemap/source/ against their SHA-256; downloads nothing
 scripts/basemap/build-all.sh                           # rebuild assets/basemap/ (tiers and manifest) from those sources; needs `npm ci --ignore-scripts` in scripts/basemap; no network
 (cd scripts/basemap && npm test)                       # the pipeline's own tests: the converter against the spike's bytes, fetch.sh --verify; no data needed
+scripts/package-linux.sh                               # Linux tarball and runtime dependencies in docs/linux.md
 scripts/package-macos.sh                               # macOS: dist/Relatitor.app and its zip, signed ad-hoc unless the signing variables are set (docs/release.md)
 cargo run -p relatitor -- --settings-dir /tmp/rt-settings   # keep settings in a temporary folder; manual checks and agent runs always do this
 ```
 
 Manual checks and agent runs always pass `--settings-dir` with a temporary folder, so that they never change the real settings. The self-test, `--key-probe`, `--popup-probe` and `--gallery` accept it too. The folder is created if it is missing, a relative path is taken from the current folder, and the app prints the folder it uses once to standard error at start.
 
-Debug modes. Each needs a macOS GUI session with the screen unlocked; off macOS the self-test and the popup probe print a FAIL line and exit 1.
+The macOS probes need an unlocked GUI session. The graph self-test also runs on Linux, including in the virtual displays set up by `scripts/linux-graph-smoke.sh`. Only the macOS host runs the AppKit keyboard stages.
 
 ```sh
 cargo run -p relatitor -- --selftest                   # graph surface self-test: prints SELFTEST lines, then SELFTEST PASS, exits 0
@@ -362,7 +363,7 @@ Environment variables:
 
 Two more variables are set by `crates/relatitor/build.rs` for the compiler and are not for the user to set: `RELATITOR_BUILD_COMMIT` (the commit About's Build row shows) and `RELATITOR_NVL_VERSION`.
 
-The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on macOS and Windows. The bundle, `dist/` and `node_modules/` are never committed. On macOS and Windows, `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. Linux does not host the graph surface yet: it builds a labelled placeholder and needs no bundle. The self-test opens a window, so it does not run in CI. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
+The graph surface page lives in `crates/relatitor/web/`. npm fetches the pinned NVL packages and esbuild, and `npm run build` writes `web/dist/index.html` and `web/dist/nvl-bundle.js`, which `build.rs` embeds on every desktop platform. The bundle, `dist/` and `node_modules/` are never committed. `build.rs` stops the build with a message if the bundle is missing; rebuild it after changing `web/src/`. The Linux job runs the graph self-test on virtual displays. The macOS self-test still needs a desktop session. Its exit codes are listed in `crates/relatitor/src/graph/selftest.rs`.
 
 Running the app writes `settings.rl`, a single-file Relate store, in the settings folder. By default that is the platform config folder: `~/Library/Application Support/Relatitor/` on macOS, `$XDG_CONFIG_HOME/relatitor/` (by default `~/.config/relatitor/`) on Linux, `%APPDATA%\Relatitor\config\` on Windows. `--settings-dir <folder>` or `RELATITOR_SETTINGS_DIR` moves it to another folder for the run; both name a folder, never a file, and the keychain is not affected. The folder is chosen once at start (`crates/relatitor/src/settings_dir.rs`), and every path that reads or writes settings takes its store from there. The main window saves its position and panel sizes there when they change and on quit, and a theme chosen in Settings or the gallery is saved too. `--theme` is not saved. The store is read once before the first window opens; saves are queued and written on the store's own thread, which takes the writer lease only for each save. At start the app prints to standard error how long after launch the layout was known, and the store's notice if it could not be used: held by another process, written by a newer app or engine (left untouched, nothing saved), or damaged (moved aside as `settings.rl.corrupt-<seconds>`). The `relate` CLI can read the store with `--read-only` while the app is not saving. Tests do not write to the real folder: core tests use `SettingsStore::at` or `SettingsStore::open_with` on a temporary folder, and app tests use `theme::init_for_tests` and a shell with no settings store or one in a temporary folder. The ignored self-test runs the app binary, which reads the saved theme but saves nothing; `cargo test -p relatitor --test settings_dir -- --ignored --test-threads=1` runs it with the override and checks that the real folder is unchanged. If you run the main window without `--settings-dir`, it changes your own settings store. Every run, the self-test and the probes included, appends a start line (time, version, build commit, OS, architecture) and each `relatitor:` notice to `relatitor.log` in the settings folder of the run. A panic adds only the thread and source location (#471). Keep secrets, statement text and parameter values out of the log. A test in `crates/relatitor/src/log_file.rs` lists the files allowed to write notices.
 
@@ -372,7 +373,7 @@ The bridge messages between Rust and the page are defined twice, as serde types 
 
 Colours come only from `crates/relatitor/src/theme/`. `crates/relatitor/tests/colour_literals.rs` fails if any of these appears anywhere else in the app crate (ADR-0016): a hex colour (`#` and six or eight digits, a `0x` integer of six or eight digits, or a whole string literal such as `"#fff"` or `"#0a6f"`); a `rgb(`, `rgba(` or `hsla(` call; or a call to one of gpui's named colours, such as `black()`, `white()`, `red()` or `transparent_black()`, outside comments and strings. Issue numbers such as #121 are not colours.
 
-CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. On macOS and Windows it first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. Before the tests it builds the fixtures with the embedded engine (`cargo run -p relatitor-core --example build_fixtures`), and the tests run with `RELATITOR_REQUIRE_FIXTURES=1`, so fixture tests run on all three platforms and a missing fixture fails. The `relate` CLI is not installed there, so a check that needs the CLI must skip with a clear message when it is missing; anything else that must be covered builds its own store with the embedded engine. Nothing that opens a window runs in CI, and the app is never started on Windows or Linux.
+CI (`.github/workflows/ci.yml`) runs for every pull request and every push to `main`. Each desktop job first builds the web bundle and runs `npm test`. Then, on macOS, Windows and Linux, it runs the format, clippy, build and test commands, with `--locked` and the toolchain from `rust-toolchain.toml`. Before the tests it builds the fixtures with the embedded engine (`cargo run -p relatitor-core --example build_fixtures`), and the tests run with `RELATITOR_REQUIRE_FIXTURES=1`, so fixture tests run on all three platforms and a missing fixture fails. The `relate` CLI is not installed there, so a check that needs the CLI must skip with a clear message when it is missing; anything else that must be covered builds its own store with the embedded engine. The Linux job also unpacks a debug tarball and runs the graph self-test on Xvfb and on Weston with XWayland.
 
 `cargo test` includes `crates/relatitor-core/tests/no_ui_dependencies.rs`. It runs `cargo tree` on the core crate and fails if gpui, wry or a windowing crate appears in its dependency tree (ADR-0004).
 

@@ -6,7 +6,7 @@
 //! request of its own.
 //!
 //! The origin differs by platform (see [`super::origin`]): `relatitor://localhost/`
-//! on macOS, `https://relatitor.localhost/` on Windows. Requests are served by path,
+//! on macOS and Linux, `https://relatitor.localhost/` on Windows. Requests are served by path,
 //! so both forms reach the same files.
 
 use std::borrow::Cow;
@@ -29,7 +29,7 @@ pub use super::origin::SCHEME;
 /// This build's platform. The module is compiled only where the page is hosted.
 const PLATFORM: PagePlatform = match PagePlatform::CURRENT {
     Some(platform) => platform,
-    None => panic!("the graph page is hosted on macOS and Windows only"),
+    None => panic!("the graph page is hosted on macOS, Linux and Windows only"),
 };
 
 /// Where the page starts, as this platform's web view sees it.
@@ -167,7 +167,11 @@ mod tests {
     fn both_platforms_request_forms_reach_the_same_files() {
         // wry undoes its Windows rewrite before the handler sees a request, but
         // serving by path makes either form safe.
-        for platform in [PagePlatform::MacOs, PagePlatform::Windows] {
+        for platform in [
+            PagePlatform::MacOs,
+            PagePlatform::Linux,
+            PagePlatform::Windows,
+        ] {
             let log = AssetLog::default();
             let prefix = platform.origin_prefix();
             assert_eq!(get(&log, &platform.start_url()).status(), StatusCode::OK);

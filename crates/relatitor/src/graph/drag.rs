@@ -36,7 +36,7 @@ fn dropped(paths: Vec<std::path::PathBuf>) -> Option<DroppedPaths> {
     (!paths.is_empty()).then_some(DroppedPaths(paths))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(super) fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<FileDrag> {
     use wry::DragDropEvent::{Drop, Enter, Leave};
     match event {
@@ -50,7 +50,7 @@ pub(super) fn file_drag(event: wry::DragDropEvent, track_hover: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     use std::path::PathBuf;
     #[test]
     fn a_file_drop_finishes_the_hover_even_without_paths() {
@@ -79,7 +79,7 @@ mod tests {
         assert_eq!(dropped(paths.clone()), Some(DroppedPaths(paths)));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     #[test]
     fn native_hover_and_drop_only_hosts_translate_the_same_file_drag() {
         use wry::DragDropEvent::{Drop, Enter, Leave, Over};

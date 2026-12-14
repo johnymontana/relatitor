@@ -3,8 +3,9 @@
 //! A port of the spike's self-test (`spikes/nvl-gpui-desktop`), extended for the typed
 //! bridge. It opens a window with a side panel and a [`GraphSurface`] holding 500
 //! nodes and 1,000 relationships, drives the page through the bridge, prints one
-//! `SELFTEST` line per stage and exits. It needs a GUI session: the window must be on
-//! screen, so it cannot run headless or in CI.
+//! `SELFTEST` line per stage and exits. It needs a GUI session. On Linux the CI
+//! smoke uses Xvfb and Weston with XWayland. The native keyboard probes
+//! and activation checks run on macOS only.
 //!
 //! The stages, in order: the page is ready and draws the whole graph; Rust selects a
 //! node and the page reports that selection back; a click on another node, made of
@@ -14,7 +15,7 @@
 //! switched both ways; the surface is hidden and shown; the page reloads and Rust
 //! sends the same graph and selection again; a deliberate error inside a command and
 //! another outside any command each come back as an error message while the app
-//! carries on; the page made no request outside the app; and the keyboard stages
+//! carries on; the page made no request outside the app. On macOS the keyboard stages
 //! (ADR-0010): with the page focused Backspace fires no GPUI action and Cmd-J does,
 //! with a GPUI element focused both fire, plus findings for the open items
 //! (`preventDefault`, typing and Cmd-Z, Cmd-C, Cmd-V in an in-page text field, a
@@ -56,6 +57,7 @@
 //! The spike's inspector and draw-mode stages are not ported: the app has no inspector
 //! yet, and drawing relationships belongs to editing.
 
+#[cfg(target_os = "macos")]
 mod keys;
 
 use std::io::Write as _;
@@ -71,7 +73,9 @@ use relatitor_core::graph::{
 use serde_json::Value;
 
 use super::bridge::{FromPage, ToPage};
-use super::preflight::{self, Recovery, Verdict};
+#[cfg(target_os = "macos")]
+use super::preflight::Recovery;
+use super::preflight::{self, Verdict};
 use super::{GraphSurface, SelfTestOptions as Options, SurfaceOptions, page};
 use crate::theme::{ActiveTheme, Appearance, Theme};
 
@@ -184,11 +188,11 @@ pub fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= TOLERANCE
 }
 
-/// Whether the page's size and the web view's AppKit frame match the slot, and the
+/// Whether the page's size and the web view's native frame match the slot, and the
 /// view is shown.
 fn matches_slot(
     page: (f64, f64),
-    frame: Option<super::host::ViewFrame>,
+    frame: Option<super::ViewFrame>,
     slot: Bounds<gpui::Pixels>,
 ) -> bool {
     let (sx, sy) = (f64::from(slot.origin.x), f64::from(slot.origin.y));
@@ -272,6 +276,7 @@ struct SelfTest {
     /// When the "shown" stage made the surface visible again.
     shown_at: Option<Instant>,
     _events: Subscription,
+    #[cfg(target_os = "macos")]
     _activation: Subscription,
     _blocked: Subscription,
     _dispatched: Subscription,
@@ -302,6 +307,7 @@ impl SelfTest {
         // Another app taking the front mid-run occludes the window: GPUI stops drawing
         // it and the page's animation frames stop, so stages wait on frames that never
         // come. The run takes the front back, a bounded number of times.
+        #[cfg(target_os = "macos")]
         let activation =
             cx.observe_window_activation(window, |this, window, cx| this.on_activation(window, cx));
         let dispatched = cx.observe_keystrokes(|this, event, _, _| {
@@ -326,6 +332,7 @@ impl SelfTest {
 
         // Preflight: activate the app and wait for the window to become the key
         // window before the stages proceed.
+        #[cfg(target_os = "macos")]
         Self::take_key_window("start", window, cx);
 
         Self {
@@ -344,13 +351,17 @@ impl SelfTest {
                 .new(|cx| crate::ui::text_input::TextInput::new(cx).placeholder("GPUI text field")),
             keys: KeyCounts::default(),
             waiting: Vec::new(),
+            #[cfg(target_os = "macos")]
             key_gate: KeyGate::Waiting {
                 waiter: None,
                 held: Vec::new(),
             },
+            #[cfg(target_os = "linux")]
+            key_gate: KeyGate::Ready,
             taken_back: 0,
             shown_at: None,
             _events: events,
+            #[cfg(target_os = "macos")]
             _activation: activation,
             _blocked: blocked,
             _dispatched: dispatched,
@@ -382,6 +393,7 @@ impl SelfTest {
     /// Activates the app and waits up to [`KEY_WAIT`] for the window to become the key
     /// window. The run stops with [`exit::NOT_KEY`], or [`exit::LOCKED`] if the screen
     /// was locked meanwhile, when it does not.
+    #[cfg(target_os = "macos")]
     fn take_key_window(why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         cx.activate(true);
         window.activate_window();
@@ -418,6 +430,7 @@ impl SelfTest {
 
     /// The window is the key window: the stages may proceed with the page messages
     /// that came meanwhile.
+    #[cfg(target_os = "macos")]
     fn on_key(
         &mut self,
         why: &'static str,
@@ -445,6 +458,7 @@ impl SelfTest {
     /// During deactivation isKeyWindow can be false while NSApp.keyWindow still
     /// names the self-test window (#454). Log both sides of the transition and
     /// check again at the next poll. Further notifications belong to the same loss.
+    #[cfg(target_os = "macos")]
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active()
             || matches!(self.key_gate, KeyGate::Waiting { .. })
@@ -457,6 +471,7 @@ impl SelfTest {
 
     /// The keyboard probe joins any recovery already in flight. AppKit may
     /// have lost key status before GPUI delivers the activation change.
+    #[cfg(target_os = "macos")]
     fn before_key_probes(
         &mut self,
         window: &mut Window,
@@ -473,6 +488,7 @@ impl SelfTest {
         rx
     }
 
+    #[cfg(target_os = "macos")]
     fn recover_key(
         &mut self,
         window: &mut Window,
@@ -497,6 +513,7 @@ impl SelfTest {
         .detach();
     }
 
+    #[cfg(target_os = "macos")]
     fn recheck_key(&mut self, noticed: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let is_key = self.host_check(cx, |h| h.window_is_key());
         let report = preflight::key_window_report();
@@ -1093,8 +1110,17 @@ impl SelfTest {
         st(format!(
             "offline ok origin={origin} served={served:?} asset404=0 blockedNav=0 cspViolations=0 perfResources(uninformative in WKWebView)={names:?}"
         ));
-        self.stage = Stage::Keys;
-        self.run_key_stages(window, cx);
+        #[cfg(target_os = "macos")]
+        {
+            self.stage = Stage::Keys;
+            self.run_key_stages(window, cx);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = window;
+            st("Linux child host: skipping the AppKit keyboard probes");
+            self.finish();
+        }
     }
 
     fn finish(&mut self) {
@@ -1105,7 +1131,12 @@ impl SelfTest {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         st(format!(
-            "stats host=native total_ms={} rss_kb={rss}",
+            "stats host={} total_ms={} rss_kb={rss}",
+            if cfg!(target_os = "linux") {
+                "webkitgtk"
+            } else {
+                "native"
+            },
             self.ms()
         ));
         st("PASS");
@@ -1115,6 +1146,7 @@ impl SelfTest {
 
 impl SelfTest {
     /// Asks the macOS host something; false when there is no web view.
+    #[cfg(target_os = "macos")]
     fn host_check(&self, cx: &App, f: impl FnOnce(&super::host::NativeHost) -> bool) -> bool {
         self.surface.read(cx).host().is_some_and(f)
     }
@@ -1152,6 +1184,7 @@ impl Render for SelfTest {
         let slot = if self.graph_shown {
             slot.child(self.surface.clone())
         } else {
+            self.surface.read(cx).not_drawn();
             slot.bg(theme.deep)
                 .text_color(theme.muted)
                 .p_4()
@@ -1198,7 +1231,7 @@ mod tests {
 
     #[test]
     fn a_shown_view_matches_its_slot_within_the_tolerance() {
-        use super::super::host::ViewFrame;
+        use super::super::ViewFrame;
         let slot = Bounds::new(gpui::point(px(340.), px(0.)), size(px(600.), px(600.)));
         let frame = |x, w, visible| ViewFrame {
             x,

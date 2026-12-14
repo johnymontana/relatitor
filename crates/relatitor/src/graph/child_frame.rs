@@ -1,9 +1,9 @@
 //! Where a child web view goes and whether it is shown: the decisions of the
-//! Windows host ([`super::child_host`]), with no platform code, so they are
+//! Windows and Linux hosts ([`super::child_host`]), with no platform code, so they are
 //! unit-tested on every platform.
 //!
 //! On macOS GPUI owns the web view's frame through `NativeView` and hides it when it
-//! is not painted. gpui 0.3.0 has no `NativeView` on Windows, so the WebView2 there
+//! is not painted. gpui 0.3.0 has no `NativeView` on Windows or Linux, so the web view there
 //! is a child window of the GPUI window, and the host does both by hand:
 //!
 //! - Each frame the surface is painted, its slot's bounds and the window's scale
@@ -14,7 +14,7 @@
 //!   ([`ChildFrame::hide`]), as when its tab or its database is not showing. A
 //!   child window stays on screen until it is hidden, unlike a `NativeView`.
 
-// Only the Windows host uses it; it is compiled everywhere for its tests.
+// The child hosts use it; it is compiled everywhere for its tests.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use gpui::{Bounds, Pixels};
@@ -66,6 +66,11 @@ pub struct ChildFrame {
 }
 
 impl ChildFrame {
+    #[cfg(target_os = "linux")]
+    pub fn scale(&self) -> Option<f32> {
+        self.last.map(|(_, scale)| scale)
+    }
+
     /// The surface was painted in `bounds` at `scale`: what to apply.
     pub fn paint(&mut self, bounds: Bounds<Pixels>, scale: f32) -> Change {
         let key = (bounds, scale);

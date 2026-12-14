@@ -10,7 +10,7 @@ The pictures in this README were taken on a real database, the New York Times po
 
 ## Status
 
-**Version 0.1.0, an alpha for macOS on Apple silicon.** The app is verified on macOS only. Windows and Linux build and pass the tests in CI, and the app has never been run on them. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
+**Version 0.1.0, an alpha for macOS on Apple silicon.** Hands-on verification is on macOS only. Windows builds in CI. [Linux](docs/linux.md) has an experimental tarball and automated graph checks on X11 and XWayland. The [read-only browser viewer](web/README.md) has been tested locally in Chrome on macOS.
 
 M0 Foundations and M1 One database, read-only are built. M2 Lenses and operate is in progress; feature work is paused while the owner tests the alpha and reviews the design. The design was approved on 11 Dec 2026. This repository also holds the decisions, the written and illustrated design, and the graph surface prototype.
 
@@ -55,10 +55,10 @@ The Serve panel needs the `relate` CLI, version 1.6.0, installed. Nothing else n
 
 ## Build and run from source
 
-You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and on macOS and Windows Node and npm for the graph surface page. From the repository root:
+You need Rust 1.100.1 through rustup, which reads `rust-toolchain.toml`, and Node and npm for the graph surface page. On Linux also install the [system dependencies](docs/linux.md). From the repository root:
 
 ```sh
-(cd crates/relatitor/web && npm ci && npm run build)  # macOS and Windows: the graph surface page
+(cd crates/relatitor/web && npm ci && npm run build)  # the graph surface page on every desktop platform
 cargo run -p relatitor                                 # open the app
 cargo run -p relatitor -- PATH                         # open the store at PATH (a folder or a .rl file)
 cargo run -p relatitor -- --settings-dir /tmp/rt-try   # try it without touching your own settings

@@ -13,11 +13,10 @@
 //! re-runs when the checked-out commit changes, watching the files git names, so
 //! that a git worktree, where `.git` is a file, is followed too.
 //!
-//! On macOS and Windows the app embeds `web/dist/index.html` and
+//! On macOS, Linux and Windows the app embeds `web/dist/index.html` and
 //! `web/dist/nvl-bundle.js` with `include_bytes!` (see `src/graph/assets.rs`). They
 //! are built by npm and are not in the repository, because the NVL packages are
-//! fetched at build time (ADR-0008). Linux does not host the graph surface yet and
-//! needs no bundle.
+//! fetched at build time (ADR-0008).
 
 use std::path::Path;
 
@@ -68,7 +67,7 @@ fn main() {
 /// Whether the app embeds the graph page on `target_os`: the platforms with a graph
 /// surface host (`src/graph/mod.rs`).
 fn hosts_graph_page(target_os: &str) -> bool {
-    matches!(target_os, "macos" | "windows")
+    matches!(target_os, "macos" | "windows" | "linux")
 }
 
 /// The NVL version pinned in `web/package.json`. Panics if the file cannot be
