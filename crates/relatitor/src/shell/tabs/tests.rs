@@ -555,3 +555,41 @@ fn the_state_titles_name_the_database() {
     );
     assert_eq!(state_icon(&OpenState::Open), None);
 }
+
+#[test]
+fn snapshot_progress_waits_one_second_then_reports_elapsed_time() {
+    assert_eq!(snapshot_progress(0), "Opening");
+    assert_eq!(snapshot_progress(7), "Opening · 7 s");
+    assert_eq!(snapshot_progress(65), "Opening · 1 min 5 s");
+}
+
+#[gpui::test]
+fn cancel_open_discards_the_pending_snapshot_only(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, &mut app);
+        let (other, id) = shell.update(cx, |s, _| {
+            let other = s
+                .route
+                .workspace_mut()
+                .begin_open(DatabaseRef::from_path("/data/other.rl"));
+            let id = s
+                .route
+                .workspace_mut()
+                .begin_open(DatabaseRef::from_path("/data/large.rl"));
+            s.snapshot_starts.insert(id, std::time::Instant::now());
+            (other, id)
+        });
+        redraw(&shell, cx);
+        let cancel = cx
+            .debug_bounds("cancel-open")
+            .expect("Cancel is drawn")
+            .center();
+        cx.simulate_click(cancel, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(state(&shell, id, cx), None);
+        assert_eq!(state(&shell, other, cx), Some(OpenState::Opening));
+        assert!(!shell.read_with(cx, |s, _| s.snapshot_starts.contains_key(&id)));
+        assert!(!drawn("cancel-open", cx));
+    }
+}
