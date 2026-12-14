@@ -201,6 +201,7 @@ pub struct Shell {
     status: status_bar::StatusBar,
     /// Recently opened stores, most recent first (`open.rs`, ADR-0037).
     recents: Vec<PathBuf>,
+    fleet: home::Fleet,
     /// The library of saved queries, kept for every database (issue #54).
     library: tabs::query::sidebar::library::LibraryState,
     /// The Query tab of each open database (issue #23).
@@ -286,6 +287,7 @@ impl Shell {
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
+            fleet: home::Fleet::new(cx),
             library: tabs::query::sidebar::library::LibraryState::default(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
@@ -619,12 +621,18 @@ impl Shell {
     /// The panels to draw and their widths in a window `window_width` wide.
     fn panel_widths(&self, window_width: f32) -> (Option<f32>, Option<(RightPanel, f32)>) {
         let panels = self.route.panels(&self.layout);
+        // Fleet has its own preview and filter, including on an empty
+        // workspace reached by a database-tab shortcut. Ask stays global.
+        let home = home::showing(&self.route);
+        let right_panel = panels
+            .right
+            .filter(|panel| !home || *panel == RightPanel::Ask);
         let (sidebar, right) = fit_panels(
             window_width,
-            panels.sidebar.then_some(self.layout.sidebar.width),
-            panels.right.map(|_| self.layout.inspector.width),
+            (panels.sidebar && !home).then_some(self.layout.sidebar.width),
+            right_panel.map(|_| self.layout.inspector.width),
         );
-        (sidebar, panels.right.zip(right))
+        (sidebar, right_panel.zip(right))
     }
 }
 
@@ -669,7 +677,9 @@ impl Render for Shell {
         self.prepare_surface(window, cx);
         tabs::prepare_query(self, window, cx);
         inspector::prepare(self, window, cx);
+        home::prepare(self, cx);
         let centre = match self.route.scope() {
+            Scope::Database if self.route.workspace().is_empty() => home::home(self, cx),
             Scope::Database => pages::database(self, window, cx).into_any_element(),
             Scope::Fleet => pages::fleet(self, cx).into_any_element(),
             Scope::Settings => pages::settings(self, cx).into_any_element(),
@@ -787,6 +797,7 @@ impl Render for Shell {
                 this.show_model_settings(cx)
             }),
         )
+        .map(|this| home::on_actions(this, cx))
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).

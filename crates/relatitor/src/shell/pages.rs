@@ -223,32 +223,9 @@ pub(super) fn placeholder(state: EmptyState) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// Fleet home, until M5 builds it: the simple home screen, to open a database
-/// or a recent one, with what M5 brings below it.
+/// The same home as an empty workspace, with any open databases kept.
 pub fn fleet(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
-    div()
-        .flex()
-        .flex_col()
-        .size_full()
-        .child(
-            page_head(&theme).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Fleet")),
-        )
-        .child(
-            div()
-                .id("fleet-body")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(super::home::home(shell, cx))
-                .child(
-                    EmptyState::new(Icon::Home, arrives("Fleet home", Milestone::M5)).message(
-                        "Every Relate database on this device, found through watched folders and recents.",
-                    ),
-                ),
-        )
+    super::home::home(shell, cx)
 }
 
 /// The theme choices in the order the switch shows them.

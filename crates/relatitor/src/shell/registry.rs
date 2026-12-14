@@ -64,6 +64,8 @@ pub struct Shortcut {
 pub enum ActionScope {
     /// Everywhere.
     Always,
+    /// Fleet home, including the first launch with no open databases.
+    Fleet,
     /// While a database is showing.
     Database,
     /// While the left sidebar belongs to what is showing (the Query tab).
@@ -77,6 +79,7 @@ impl ActionScope {
     pub fn applies(self, route: &Route) -> bool {
         match self {
             ActionScope::Always => true,
+            ActionScope::Fleet => super::home::showing(route),
             ActionScope::Database => route.scope() == Scope::Database,
             ActionScope::Sidebar => route.has_sidebar(),
             ActionScope::Inspector => route.has_inspector(),
@@ -401,6 +404,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::open::register_actions,
     super::edit::register_actions,
     super::edit::bulk::register_actions,
+    super::home::register_actions,
     super::tabs::query::namespace::register_actions,
     super::tabs::register_overview_actions,
     super::tabs::ontology::register_actions,

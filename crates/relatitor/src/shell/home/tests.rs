@@ -1,0 +1,192 @@
+//! Run the same virtualized table in both palettes. One test injects a large
+//! snapshot, the other reads real fixture copies and the settings store.
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use relatitor_core::session::StoreForm;
+use relatitor_core::settings::{SettingsStore, ThemeChoice};
+use relatitor_core::shell::ShellLayout;
+use std::fs;
+
+use super::*;
+use crate::shell::{SurfacePolicy, key_bindings};
+use crate::{theme, ui};
+
+fn window(
+    choice: ThemeChoice,
+    store: Option<SettingsStore>,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = Shell::new(
+            ShellLayout::default(),
+            store,
+            SurfacePolicy::Never,
+            window,
+            cx,
+        );
+        shell.load_recents(cx);
+        shell
+    });
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
+    let at = cx
+        .debug_bounds(target)
+        .unwrap_or_else(|| panic!("{target} missing"))
+        .center();
+    cx.simulate_click(
+        at,
+        Modifiers {
+            shift,
+            ..Modifiers::none()
+        },
+    );
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_recent_is_named_after_its_file_or_folder() {
+    assert_eq!(recent_name(Path::new("/data/movies.rl")), "movies.rl");
+    assert_eq!(recent_name(Path::new("/data/movies")), "movies");
+    assert_eq!(recent_name(Path::new("/")), "/");
+}
+
+#[gpui::test]
+fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let rows = (0..500)
+            .map(|i| {
+                let group = format!("store-{i:03}");
+                Row {
+                    path: PathBuf::from(format!("{group}.rl")),
+                    form: StoreForm::Bundle,
+                    group,
+                    status: if i == 0 {
+                        Status::WriterActive
+                    } else {
+                        Status::Idle
+                    },
+                    tags: Vec::new(),
+                    metadata: None,
+                    cached_while_locked: false,
+                }
+            })
+            .collect();
+        shell.update(cx, |shell, cx| {
+            shell.fleet.replace(
+                Snapshot {
+                    rows,
+                    issues: Vec::new(),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("fleet-preview").is_some());
+        assert!(cx.debug_bounds("fleet-check-499").is_none());
+        click(cx, "fleet-open", false);
+        assert!(cx.debug_bounds("fleet-notice").is_some());
+        shell.read_with(cx, |s, _| {
+            assert!(s.workspace().is_empty());
+            assert!(s.fleet.notice.as_deref().unwrap().contains("locked"));
+        });
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-cell-4-1", true);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.fleet.table.selected().len()),
+            5
+        );
+        shell.update(cx, |s, cx| {
+            s.fleet.list.scroll_to(499);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("fleet-check-499").is_some());
+        assert!(cx.debug_bounds("fleet-check-0").is_none());
+        click(cx, "fleet-compare", false);
+        assert!(cx.debug_bounds("fleet-targets").is_some());
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.fleet.tool.as_ref().unwrap().1.len()),
+            5
+        );
+    }
+}
+
+#[gpui::test]
+fn watch_group_preview_and_tag_fixture_copies(cx: &mut TestAppContext) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
+    if !fixture.is_file() {
+        assert!(
+            !std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1"),
+            "build fixtures first"
+        );
+        eprintln!("SKIPPED: basic.rl fixture missing");
+        return;
+    }
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let root = std::env::temp_dir().join(format!(
+            "relatitor-fleet-ui-{choice:?}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let watched = root.join("stores");
+        fs::create_dir_all(&watched).unwrap();
+        for name in ["basic.rl", "basic-backup.rl", "other.rl"] {
+            fs::copy(&fixture, watched.join(name)).unwrap();
+        }
+        let store = SettingsStore::at(root.join("settings"));
+        store.update_app(|a| {
+            a.watch_folder(&watched);
+        });
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, Some(store.clone()), &mut app);
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            if shell.read_with(cx, |s, _| s.fleet.list.count() == 4) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shell.read_with(cx, |s, _| {
+            assert!(s.workspace().is_empty());
+            assert_eq!(s.fleet.list.count(), 4, "{:?}", s.fleet.table.snapshot());
+            let catalog = s.fleet.table.preview().unwrap().catalog().unwrap();
+            assert_eq!((catalog.nodes, catalog.relationships), (50, 120));
+            assert_eq!((catalog.indexes.len(), catalog.constraints.len()), (2, 1));
+        });
+        click(cx, "fleet-cell-0-1", false);
+        assert_eq!(shell.read_with(cx, |s, _| s.fleet.list.count()), 2);
+        click(cx, "fleet-check-0", false);
+        shell.update(cx, |s, cx| {
+            assert_eq!(s.fleet.table.selected().len(), 2);
+            s.fleet.tag.update(cx, |t, cx| t.set_text("test tag", cx));
+            s.change_tag(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(store.fleet_tags().unwrap().len(), 2);
+        click(cx, "fleet-filter-tag-0", false);
+        assert_eq!(shell.read_with(cx, |s, _| s.fleet.list.count()), 1);
+        click(cx, "fleet-filter-tag-0", false);
+        shell.update(cx, |s, cx| {
+            s.fleet.tag.update(cx, |t, cx| t.set_text("test tag", cx));
+            s.change_tag(true, cx);
+            s.change_folders(vec![watched], true, cx);
+        });
+        assert!(store.fleet_tags().unwrap().is_empty());
+        assert!(store.load_app().watched_folders.is_empty());
+        drop(store);
+        drop(shell);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

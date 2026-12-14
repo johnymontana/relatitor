@@ -1,31 +1,82 @@
-//! The simple home screen (issue #17), until fleet home (M5) and Overview's own
-//! empty state (issue #18) replace it: how to open a database, and the recently
-//! opened ones. It shows in the database scope while nothing is open, and at the
-//! top of the fleet scope.
-//!
-//! Listing the recents never opens a store (ADR-0037): each row shows the path
-//! as it was recorded, and a click opens it read-only.
+//! Fleet home (#77). The GPUI thread handles interaction and the current
+//! snapshot. A single background watcher owns discovery while Fleet is visible.
 
-use std::path::Path;
+mod table;
+mod view;
 
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use gpui::{
+    Context, Entity, Focusable, PathPromptOptions, Subscription, Task, actions, prelude::*, px,
+};
+use relatitor_core::fleet::{Row, Snapshot, Sources, Status, Watcher, table::Table};
+use relatitor_core::settings::StoreIdentity;
+use relatitor_core::shell::{Route, Scope};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::Shell;
-use crate::icons::{Icon, icon};
-use crate::theme::ActiveTheme;
-use crate::typography::{HEADING, SMALL};
-use crate::ui::button::{Button, ButtonKind};
-use crate::ui::interaction::Interactive;
-use crate::ui::list_row::row_look;
-use crate::ui::section_caption::SectionCaption;
+use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::ui::text_input::{InputEvent, TextInput};
+use crate::ui::virtual_list::VirtualListState;
+pub use view::home;
 
-/// The line under the Open button.
-pub const DROP_HINT: &str = "or drop a folder or a .rl file on the window";
+actions!(fleet, [WatchFolder, Reveal, Compare, QueryAcross, Tag]);
 
-/// What the recents list says while it is empty.
-pub const NO_RECENTS: &str = "The databases you open are listed here.";
+pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Fleet;
+    use MapsTo::AppOnly;
+    r.register(ActionEntry::new::<WatchFolder>(
+        "fleet.watch_folder",
+        "Watch a folder…",
+        Fleet,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<Reveal>(
+        "fleet.reveal",
+        "Reveal the previewed database",
+        Fleet,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<Compare>(
+        "fleet.compare",
+        "Compare selected databases",
+        Fleet,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<QueryAcross>(
+        "fleet.query_across",
+        "Query across selected databases",
+        Fleet,
+        AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<Tag>(
+        "fleet.tag",
+        "Tag selected databases",
+        Fleet,
+        AppOnly,
+    ))
+}
 
-/// The name a recent row shows: the store's file or folder name.
+pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
+        .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
+        .on_action(
+            cx.listener(|shell, _: &Compare, _, cx| shell.fleet.choose(Destination::Compare, cx)),
+        )
+        .on_action(cx.listener(|shell, _: &QueryAcross, _, cx| {
+            shell.fleet.choose(Destination::QueryAcross, cx)
+        }))
+        .on_action(cx.listener(|shell, _: &Tag, window, cx| {
+            if shell.fleet.tool.is_none() {
+                window.focus(&shell.fleet.tag.read(cx).focus_handle(cx), cx);
+            }
+        }))
+}
+
+pub fn showing(route: &Route) -> bool {
+    route.scope() == Scope::Fleet
+        || (route.scope() == Scope::Database && route.workspace().is_empty())
+}
+
 pub fn recent_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -33,117 +84,307 @@ pub fn recent_name(path: &Path) -> String {
     )
 }
 
-/// The home screen. See the module documentation.
-pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let recents = shell.recents().to_vec();
-    let rows = recents.into_iter().enumerate().map(|(index, path)| {
-        let name = recent_name(&path);
-        let shown = SharedString::from(path.display().to_string());
-        let element = div()
-            .id(("recent", index))
-            .debug_selector(move || format!("recent-{index}"))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(4.))
-            .rounded(px(4.))
-            .border_1()
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme.muted)
-                    .child(icon(Icon::Database).size(px(14.))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(div().whitespace_nowrap().child(name))
-                    .child(
-                        SMALL
-                            .apply(div())
-                            .text_color(theme.muted)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(shown),
-                    ),
-            );
-        Interactive::Live
-            .apply(element, |state| row_look(false, state, &theme), &theme)
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.open_recent(&path, cx);
-            }))
-    });
-    let list = div().flex().flex_col().gap(px(2.)).children(rows).when(
-        shell.recents().is_empty(),
-        |this| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .px(px(12.))
-                    .text_color(theme.muted)
-                    .child(NO_RECENTS),
-            )
-        },
-    );
-    div()
-        .id("home")
-        .debug_selector(|| "home".into())
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(560.))
-                .p(px(24.))
-                .gap(px(12.))
-                .child(HEADING.text("Open a database"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            Button::new("open-database", "Open…")
-                                .kind(ButtonKind::Primary)
-                                .icon(Icon::Database)
-                                .on_click(cx.listener(|shell, _, _, cx| shell.open_dialog(cx))),
-                        )
-                        .child(SMALL.apply(div()).text_color(theme.muted).child(DROP_HINT)),
-                )
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.muted)
-                        .child("Every database opens read-only, as a snapshot."),
-                )
-                .child(
-                    div()
-                        .pt(px(12.))
-                        .child(SectionCaption::new("Recent").rule()),
-                )
-                .child(list),
-        )
-        .into_any_element()
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Destination {
+    Compare,
+    QueryAcross,
+}
+
+pub struct Fleet {
+    table: Table,
+    list: VirtualListState,
+    filter: Entity<TextInput>,
+    tag: Entity<TextInput>,
+    _subscriptions: Vec<Subscription>,
+    sources: Sources,
+    ready: bool,
+    loading: bool,
+    scanning: bool,
+    watcher: Option<Watcher>,
+    poll: Option<Task<()>>,
+    folders_open: bool,
+    notice: Option<String>,
+    /// A frozen target list for the chosen tool (#79, #81). Discovery
+    /// refreshes must never add databases to an action in progress.
+    tool: Option<(Destination, Vec<Row>)>,
+}
+
+impl Fleet {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        let filter = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder("Filter by name, path, tag or status")
+                .clearable(true)
+        });
+        let tag = cx.new(|cx| TextInput::new(cx).placeholder("Tag").clearable(true));
+        let changed = cx.subscribe(&filter, |shell, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                shell.fleet.table.filter(field.read(cx).text());
+                shell.fleet.sync_list(true, cx);
+            }
+        });
+        let submitted = cx.subscribe(&tag, |shell, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submitted) {
+                shell.change_tag(false, cx);
+            }
+        });
+        Self {
+            table: Table::default(),
+            list: VirtualListState::fixed(0, px(40.)),
+            filter,
+            tag,
+            _subscriptions: vec![changed, submitted],
+            sources: Sources::default(),
+            ready: false,
+            loading: false,
+            scanning: false,
+            watcher: None,
+            poll: None,
+            folders_open: false,
+            notice: None,
+            tool: None,
+        }
+    }
+
+    fn sync_list(&mut self, reset: bool, cx: &mut Context<Shell>) {
+        self.list.set_count(self.table.entries().len());
+        if reset && self.list.count() > 0 {
+            self.list.scroll_to(0);
+        }
+        cx.notify();
+    }
+
+    fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Shell>) {
+        // A snapshot in flight can still have the previous tags.
+        for row in &mut snapshot.rows {
+            row.tags = self
+                .sources
+                .tags
+                .get(&StoreIdentity::new(&row.path, None))
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.table.replace(snapshot);
+        self.scanning = false;
+        self.sync_list(false, cx);
+    }
+
+    fn choose(&mut self, destination: Destination, cx: &mut Context<Shell>) {
+        let targets = self.table.targets();
+        self.notice = if destination == Destination::Compare && !(2..=8).contains(&targets.len()) {
+            Some("Check two to eight databases to compare.".into())
+        } else if targets.is_empty() {
+            Some("Check the databases to query.".into())
+        } else {
+            self.tool = Some((destination, targets));
+            None
+        };
+        cx.notify();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Shell>) {
+        if self.sources.recents.is_empty() && self.sources.watched_folders.is_empty() {
+            self.watcher = None;
+            self.poll = None;
+            self.replace(Snapshot::default(), cx);
+            return;
+        }
+        if let Some(watcher) = &self.watcher
+            && watcher.update(self.sources.clone())
+        {
+            return;
+        }
+        match Watcher::start(self.sources.clone()) {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(e) => {
+                self.notice = Some(format!("Could not watch folders. {e}"));
+                return;
+            }
+        }
+        self.scanning = true;
+        self.poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                if this
+                    .update(cx, |shell, cx| {
+                        let fleet = &mut shell.fleet;
+                        if let Some(next) = fleet.watcher.as_ref().and_then(Watcher::take_changed) {
+                            fleet.replace(next, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
+pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let fleet = &mut shell.fleet;
+    if !showing(&shell.route) {
+        fleet.watcher = None;
+        fleet.poll = None;
+        return;
+    }
+    if !fleet.ready {
+        if fleet.loading {
+            return;
+        }
+        if let Some(store) = shell.persist.store.clone() {
+            fleet.loading = true;
+            let read = cx.background_spawn(async move { Sources::load(&store) });
+            cx.spawn(async move |this, cx| {
+                let result = read.await;
+                this.update(cx, |shell, cx| {
+                    let fleet = &mut shell.fleet;
+                    match result {
+                        Ok(sources) => fleet.sources = sources,
+                        Err(e) => {
+                            if let Some(store) = &shell.persist.store {
+                                fleet.sources.settings_path = Some(store.store_path());
+                                fleet.sources.watched_folders = store.load_app().watched_folders;
+                            }
+                            fleet.notice = Some(format!("Could not load Fleet tags. {e}"));
+                        }
+                    }
+                    fleet.loading = false;
+                    fleet.ready = true;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        fleet.ready = true;
+    }
+    let served = shell.serve.fleet_ports();
+    if fleet.sources.served != served
+        || fleet.sources.recents != shell.recents
+        || (fleet.watcher.is_none()
+            && (!fleet.sources.watched_folders.is_empty() || !shell.recents.is_empty()))
+    {
+        fleet.sources.recents = shell.recents.clone();
+        fleet.sources.served = served;
+        fleet.refresh(cx);
+    }
+}
+
+impl Shell {
+    fn watch_dialog(&mut self, cx: &mut Context<Shell>) {
+        if !self.fleet.ready {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Watch".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = chosen.await else {
+                return;
+            };
+            this.update(cx, |shell, cx| match result {
+                Ok(Some(paths)) => shell.change_folders(paths, false, cx),
+                Ok(None) => (),
+                Err(e) => {
+                    shell.fleet.notice = Some(format!("Could not choose folders. {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn change_folders(&mut self, paths: Vec<PathBuf>, remove: bool, cx: &mut Context<Shell>) {
+        let folders = &mut self.fleet.sources.watched_folders;
+        for path in &paths {
+            if remove {
+                folders.retain(|p| p != path);
+            } else if !folders.contains(path) {
+                folders.push(path.clone());
+            }
+        }
+        if let Some(store) = &self.persist.store {
+            store.update_app(|app| app.watched_folders = folders.clone());
+        }
+        self.fleet.notice = None;
+        self.fleet.refresh(cx);
+        cx.notify();
+    }
+
+    fn change_tag(&mut self, remove: bool, cx: &mut Context<Shell>) {
+        let fleet = &mut self.fleet;
+        let tag = fleet.tag.read(cx).text().trim().to_owned();
+        let mut paths = fleet.table.selected().clone();
+        if paths.is_empty()
+            && let Some(row) = fleet.table.preview()
+        {
+            paths.insert(row.path.clone());
+        }
+        if tag.is_empty() || paths.is_empty() {
+            fleet.notice = Some("Select a database and enter a tag.".into());
+            cx.notify();
+            return;
+        }
+        for path in paths {
+            let id = StoreIdentity::new(&path, None);
+            let tags = fleet.sources.tags.entry(id.clone()).or_default();
+            if remove {
+                tags.retain(|t| t != &tag);
+            } else if !tags.contains(&tag) {
+                tags.push(tag.clone());
+            }
+            if let Some(store) = &self.persist.store {
+                store.save_fleet_tags(&id, tags);
+            }
+        }
+        fleet.tag.update(cx, |field, cx| field.set_text("", cx));
+        fleet.notice = None;
+        fleet.replace(fleet.table.snapshot().clone(), cx);
+        if let Some(watcher) = &fleet.watcher {
+            watcher.update(fleet.sources.clone());
+        }
+    }
+
+    fn reveal_preview(&self, cx: &mut Context<Shell>) {
+        if let Some(row) = self.fleet.table.preview() {
+            cx.reveal_path(&row.path);
+        }
+    }
+
+    fn fleet_is_open(&self, path: &Path) -> bool {
+        self.workspace()
+            .find(path)
+            .and_then(|id| self.workspace().get(id))
+            .is_some_and(|db| !db.state().is_failed())
+    }
+
+    fn open_preview(&mut self, cx: &mut Context<Shell>) {
+        let Some(row) = self.fleet.table.preview() else {
+            return;
+        };
+        // An editor in this window can itself be the writer. Reuse its
+        // existing session without attempting a second open.
+        if row.status == Status::WriterActive && !self.fleet_is_open(&row.path) {
+            self.fleet.notice = Some(format!(
+                "{} is locked by an active writer. Only checkpoint data is available. Close the writer to open the store.",
+                row.name()
+            ));
+            cx.notify();
+            return;
+        }
+        let path = row.path.clone();
+        self.fleet.notice = None;
+        self.open_recent(&path, cx);
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_recent_is_named_after_its_file_or_folder() {
-        assert_eq!(recent_name(Path::new("/data/movies.rl")), "movies.rl");
-        assert_eq!(recent_name(Path::new("/data/movies")), "movies");
-        assert_eq!(recent_name(Path::new("/")), "/");
-    }
-}
+mod tests;

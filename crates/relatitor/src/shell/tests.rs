@@ -287,8 +287,24 @@ fn the_rail_switches_scope(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn fleet_home_uses_its_own_preview_and_keeps_ask_available(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (_shell, cx) = open(choice, &mut app);
+        press(cmd("2"), cx);
+        assert!(bounds("home", cx).is_some());
+        assert!(bounds("sidebar", cx).is_none());
+        assert!(bounds("right-panel", cx).is_none());
+        click("rail-ask", cx);
+        assert!(bounds("right-panel", cx).is_some());
+        click("rail-ask", cx);
+        assert!(bounds("right-panel", cx).is_none());
+    }
+}
+
+#[gpui::test]
 fn panels_collapse_and_restore(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Dark, cx);
     // No sidebar outside Query, and its shortcut does nothing there.
     assert!(bounds("sidebar", cx).is_none());
     press(cmd("b"), cx);
@@ -314,7 +330,7 @@ fn panels_collapse_and_restore(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn dragging_an_edge_resizes_its_panel(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Light, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Light, cx);
     press(cmd("2"), cx);
     let drag = |selector: &'static str, by: f32, cx: &mut VisualTestContext| {
         let start = bounds(selector, cx).expect("an edge").center();
@@ -360,7 +376,7 @@ fn dragging_an_edge_resizes_its_panel(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn edges_move_by_keyboard(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Dark, cx);
     press(cmd("2"), cx);
     // Walk the focus until the arrow keys move the sidebar's edge, which comes
     // after the search field and the rail. No other stop answers the arrows.
@@ -467,7 +483,7 @@ fn every_scope_draws_in_both_themes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_graph_selection_fills_the_inspector(cx: &mut TestAppContext) {
-    let (shell, cx) = open(ThemeChoice::Dark, cx);
+    let (shell, cx) = open_with_a_database(ThemeChoice::Dark, cx);
     shell.update(cx, |s, cx| {
         s.navigate(cx, |route| {
             route.select(Some(relatitor_core::shell::Selected::Node("c1".into())))
