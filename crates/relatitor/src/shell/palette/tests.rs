@@ -344,8 +344,18 @@ fn the_palette_lists_every_action_the_registry_enables(cx: &mut TestAppContext) 
             .collect()
     });
     assert_eq!(listed, enabled);
-    // On Query every action is enabled (registry::tests).
-    assert_eq!(listed.len(), registry().all().len() - 1);
+    // A successful open cannot offer the locked database recovery action.
+    assert!(!listed.contains("database.connect_served"));
+    let omitted: HashSet<_> = registry()
+        .all()
+        .iter()
+        .map(|entry| entry.id)
+        .filter(|id| !listed.contains(id))
+        .collect();
+    assert_eq!(
+        omitted,
+        HashSet::from([items::OPEN_ID, "database.connect_served"])
+    );
     for id in [
         "shell.show_overview",
         "shell.show_query",

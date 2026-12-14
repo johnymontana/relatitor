@@ -234,7 +234,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     let id = db.id();
     if db.mode() == relatitor_core::shell::Mode::Remote {
         return div().debug_selector(||"remote-operate".into()).p(px(18.))
-            .child("Back up, convert and serve need direct access to the local files. Close the remote connection and reopen locally after the writer exits.")
+            .child("Operate needs a local database. Close the remote connection and reopen locally after the writer exits.")
             .into_any_element();
     }
     // The panel is made on the first frame that shows it, outside the draw.
