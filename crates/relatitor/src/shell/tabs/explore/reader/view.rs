@@ -192,10 +192,7 @@ pub(in crate::shell::tabs::explore) fn render(
                 Button::new(("reader-doc", i), d.title.clone())
                     .disabled(i == v.source)
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(v) = s.reader_mut(id) {
-                            v.turn(i, 0);
-                            cx.notify();
-                        }
+                        s.turn_reader(id, i, 0, cx);
                     })),
             );
         }
@@ -283,10 +280,7 @@ pub(in crate::shell::tabs::explore) fn render(
                         .child(score),
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(v) = s.reader_mut(id) {
-                        v.turn(source, i);
-                        cx.notify();
-                    }
+                    s.turn_reader(id, source, i, cx);
                 })),
         );
     }
@@ -481,17 +475,49 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         .child(
             row()
                 .px_3()
-                .child(div().debug_selector(|| "reader-compare".into()).child(
-                    Button::new("reader-compare", "By position").on_click(
-                        cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Position, cx)),
-                    ),
-                ))
                 .child(
-                    Button::new("reader-by-text", "By text")
-                        .on_click(cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Text, cx))),
+                    div().debug_selector(|| "reader-compare".into()).child(
+                        Button::new("reader-compare", "By position")
+                            .kind(if v.comparing == Some(MatchBy::Position) {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Default
+                            })
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Position, cx)),
+                            ),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "reader-by-text".into()).child(
+                        Button::new("reader-by-text", "By text")
+                            .kind(if v.comparing == Some(MatchBy::Text) {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Default
+                            })
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Text, cx)),
+                            ),
+                    ),
                 ),
         );
     if let Some(by) = v.comparing {
+        panel = panel.child(
+            div()
+                .px_3()
+                .debug_selector(|| "reader-stop-comparison".into())
+                .child(
+                    Button::new("reader-stop-comparison", "Stop comparing").on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            if let Some(v) = s.reader_mut(id) {
+                                v.stop_comparison();
+                                cx.notify();
+                            }
+                        },
+                    )),
+                ),
+        );
         if v.results.is_empty() {
             panel = panel.child(
                 SMALL

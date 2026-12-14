@@ -163,12 +163,9 @@ impl Reader {
         let doc = self.library.as_ref()?.documents.get(self.source)?;
         Some((doc, doc.chunks.get(self.at)?))
     }
-    fn turn(&mut self, source: usize, at: usize) {
-        self.source = source;
-        self.at = at;
+    fn stop_comparison(&mut self) {
         self.results.clear();
         self.comparing = None;
-        self.clear_correction();
     }
 
     fn clear_correction(&mut self) {
@@ -378,13 +375,32 @@ impl Shell {
         let Some(id) = self.active_reader() else {
             return;
         };
-        if let Some(v) = self.reader_mut(id)
+        if let Some(v) = self.reader(id)
             && let Some(at) = v.at.checked_add_signed(direction)
             && v.page().is_some_and(|(doc, _)| at < doc.chunks.len())
         {
-            v.turn(v.source, at);
-            cx.notify();
+            self.turn_reader(id, v.source, at, cx);
         }
+    }
+
+    /// Direct clicks, the document list and keyboard navigation all
+    /// retire old reads before submitting the next chunk's comparison.
+    fn turn_reader(&mut self, id: DatabaseId, source: usize, at: usize, cx: &mut Context<Self>) {
+        let Some(v) = self.reader_mut(id) else {
+            return;
+        };
+        if (v.source, v.at) == (source, at) {
+            return;
+        }
+        v.source = source;
+        v.at = at;
+        v.clear_correction();
+        // Dropping a comparison also cancels its session job.
+        v.results.clear();
+        if let Some(by) = v.comparing {
+            self.compare_reader(by, cx);
+        }
+        cx.notify();
     }
 
     fn compare_reader(&mut self, by: MatchBy, cx: &mut Context<Self>) {
@@ -395,6 +411,7 @@ impl Shell {
             return;
         };
         let anchor = doc.anchor(chunk);
+        let chunk_id = chunk.id;
         let Some(fallback) = mapping(self, id) else {
             return;
         };
@@ -416,7 +433,14 @@ impl Shell {
                 );
                 let anchor = anchor.clone();
                 row.job = Some(Job::start(pending, cx, move |s, outcome, _| {
-                    let Some(r) = s.reader_mut(id).and_then(|v| v.results.get_mut(index)) else {
+                    let Some(r) = s
+                        .reader_mut(id)
+                        .filter(|v| {
+                            v.comparing == Some(by)
+                                && v.page().is_some_and(|(_, c)| c.id == chunk_id)
+                        })
+                        .and_then(|v| v.results.get_mut(index))
+                    else {
                         return;
                     };
                     r.job = None;
