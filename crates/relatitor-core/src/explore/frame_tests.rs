@@ -231,6 +231,7 @@ fn every_lens_names_the_issue_that_builds_it() {
 fn full_filter() -> Filter {
     Filter {
         label: "Event".into(),
+        date_path: None,
         area: Some(AreaFilter::Radius {
             property: "location".into(),
             longitude: -0.1278,

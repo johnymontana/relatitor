@@ -202,12 +202,14 @@ fn frame_filter(shell: &Shell, id: DatabaseId) -> Option<&Filter> {
     shell.explore_frame(id)?.filter.as_ref()
 }
 
-/// The property the filter bar's control works on: the shared range's
-/// property when it is a date property of the filter's label, else the
-/// label's first. Else why there is none.
+/// The brush's property when a path is selected, otherwise the range's
+/// property on the filter label or that label's first real date.
 pub(crate) fn control_property(shell: &Shell, id: DatabaseId) -> Result<TimeProperty, String> {
     let filter = frame_filter(shell, id).ok_or_else(|| NO_LABEL.to_owned())?;
     let profile = profile_of(shell, id).ok_or_else(|| CHECKING.to_owned())?;
+    if let Some(path) = &filter.date_path {
+        return Ok(path.date.clone());
+    }
     let own: Vec<TimeProperty> = time_properties(&profile, Some(&filter.label))
         .into_iter()
         .filter(|p| p.label == filter.label)
@@ -237,7 +239,7 @@ fn surface_property(shell: &Shell, id: DatabaseId, surface: Surface) -> Option<T
 /// The days of the shared range, half-open, when it is on `property` and the
 /// filter is on its label.
 fn chosen_on(shell: &Shell, id: DatabaseId, property: &TimeProperty) -> Option<(Date, Date)> {
-    let filter = frame_filter(shell, id).filter(|f| f.label == property.label)?;
+    let filter = frame_filter(shell, id).filter(|f| f.uses_date(property))?;
     chosen_of(filter.dates.as_ref()?, &property.property)
 }
 
@@ -331,13 +333,13 @@ pub(super) fn time_panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(tab) = shell.explore.get(id) else {
         return div().into_any_element();
     };
-    let label = frame_filter(shell, id).map(|f| f.label.clone());
+    let filter = frame_filter(shell, id);
     let showing = tab
         .time
         .state
         .property
         .as_ref()
-        .is_some_and(|p| Some(&p.label) == label.as_ref());
+        .is_some_and(|p| filter.is_some_and(|f| f.uses_date(p)));
     if !showing {
         return div().into_any_element();
     }
@@ -560,7 +562,7 @@ fn summary_wanted(
     surface: Surface,
 ) -> Option<(CompiledFilter, SystemTime)> {
     let property = surface_property(shell, id, surface)?;
-    let filter = frame_filter(shell, id).filter(|f| f.label == property.label)?;
+    let filter = frame_filter(shell, id).filter(|f| f.uses_date(&property))?;
     let range = filter
         .dates
         .as_ref()
@@ -934,15 +936,36 @@ impl Shell {
     ) -> Result<(), &'static str> {
         let property =
             surface_property(self, id, surface).ok_or("the picker has no date property")?;
+        self.select_date_range(id, &property, chosen, cx)
+    }
+
+    /// The picker and brush both select a half-open range.
+    pub(super) fn select_date_range(
+        &mut self,
+        id: DatabaseId,
+        property: &TimeProperty,
+        chosen: (Date, Date),
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if property.is_inferred() {
+            return Err("inferred dates cannot be filtered in the engine");
+        }
         let range = calendar::date_range(&property.property, &property.kind, chosen);
         let filter = self
             .route
             .workspace_mut()
             .get_mut(id)
             .and_then(|db| db.explore_mut().frame.filter.as_mut())
-            .filter(|f| f.label == property.label)
+            .filter(|f| f.uses_date(property))
             .ok_or("the filter is not on the property's label")?;
         filter.dates = Some(range);
+        // A brush or popover choice may be outside the year now in view.
+        if filter.date_path.is_some()
+            && let Some(tab) = self.explore.get_mut(id)
+        {
+            tab.time.state.year = i32::try_from(chosen.0.year).ok();
+            tab.dates.panel.update(cx, |p, cx| p.move_to(chosen.0, cx));
+        }
         cx.notify();
         Ok(())
     }

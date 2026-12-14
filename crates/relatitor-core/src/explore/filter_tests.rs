@@ -497,6 +497,7 @@ const ALL_CONDITIONS: &str = "WHERE point.withinBBox(n[$areaProperty], \
 fn everything() -> Filter {
     Filter {
         label: "Event".into(),
+        date_path: None,
         area: Some(a_box()),
         dates: Some(a_range()),
         text: Some(contains("meeting")),
@@ -612,6 +613,7 @@ fn no_value_appears_in_the_statement() {
     let distinctive = [
         Filter {
             label: "Event".into(),
+            date_path: None,
             area: Some(AreaFilter::Box {
                 property: "zebra-7731-area".into(),
                 west: 12.3456,
@@ -637,6 +639,7 @@ fn no_value_appears_in_the_statement() {
         },
         Filter {
             label: "Event".into(),
+            date_path: None,
             area: Some(AreaFilter::Radius {
                 property: "zebra-7731-area".into(),
                 longitude: 12.3456,

@@ -395,3 +395,116 @@ fn lens_sparkline_reads_a_citys_roads() {
     );
     assert_eq!(points.iter().map(|(_, v)| *v).collect::<Vec<_>>(), [5.0]);
 }
+
+/// #415: a date on a place or on a neighbour. Parallel edges and an event
+/// held in two places must multiply neither the places nor the events.
+#[test]
+fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
+    use relatitor_core::explore::calendar::summary_statement;
+    use relatitor_core::explore::filter::{AreaFilter, PlaceWeight, TextMatch};
+    use relatitor_core::explore::lines::PathStep;
+    use relatitor_core::explore::map::{DatePath, places_statement};
+    use relatitor_core::explore::time::{TimeProperty, month_counts, months_statement};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("brush");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(
+            "CREATE (a:Place {name:'Alpha', opened:date('2024-12-31'), location:point({longitude:10.0,latitude:20.0})}),
+                    (b:Place {name:'Beta', opened:date('2025-01-01'), location:point({longitude:15.0,latitude:20.0})}),
+                    (c:Place {name:'No point', opened:date('2024-12-31')}),
+                    (e:Event {name:'one', at:datetime('2024-12-31T23:55:00-10:00')}),
+                    (f:Event {name:'two', at:datetime('2025-01-01T00:05:00+14:00')}),
+                    (g:Event {name:'three', at:datetime('2024-12-31T10:00:00Z')}),
+                    (e)-[:HELD_IN]->(a), (e)-[:HELD_IN]->(a), (e)-[:HELD_IN]->(b),
+                    (f)-[:HELD_IN]->(a), (g)-[:HELD_IN]->(c)",
+        ).unwrap();
+        db.checkpoint().unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    let dec = date(2024, 12, 31);
+    let mut filter = Filter::label("Place");
+    let places = |f: &Filter| {
+        run(
+            &session,
+            &places_statement(f, "location", &PlaceWeight::Degree, 10).unwrap(),
+        )
+        .rows
+    };
+    let count = |f: &Filter, property: &str| {
+        month_counts(&run(&session, &months_statement(f, property).unwrap()).rows)
+    };
+    let path = |label: &str, name: &str, kind, step| {
+        Some(DatePath {
+            point_property: "location".into(),
+            step,
+            date: TimeProperty {
+                label: label.into(),
+                property: name.into(),
+                kind,
+            },
+        })
+    };
+    filter.date_path = path("Place", "opened", PropertyKind::Date, None);
+    filter.dates = Some(day_range("opened", dec, dec, &PropertyKind::Date));
+    let direct = places(&filter);
+    assert_eq!(direct.len(), 1);
+    assert_eq!(
+        count(&filter, "opened")
+            .iter()
+            .map(|m| m.count)
+            .collect::<Vec<_>>(),
+        [1, 1]
+    );
+
+    filter.date_path = path(
+        "Event",
+        "at",
+        ZONED,
+        Some(PathStep {
+            rel_type: "HELD_IN".into(),
+            forward: false,
+            to: "Event".into(),
+        }),
+    );
+    filter.dates = Some(day_range("at", dec, dec, &ZONED));
+    assert_eq!(places(&filter).len(), 2);
+    assert_eq!(
+        count(&filter, "at")
+            .iter()
+            .map(|m| m.count)
+            .collect::<Vec<_>>(),
+        [1, 1]
+    );
+    let summary = summary_statement(&filter, filter.dates.as_ref().unwrap(), "name", 5).unwrap();
+    assert_eq!(
+        run(&session, &summary).rows,
+        [vec![Value::String("one".into()), Value::Integer(1)]]
+    );
+    filter.area = Some(AreaFilter::Box {
+        property: "location".into(),
+        west: 9.,
+        east: 11.,
+        south: 19.,
+        north: 21.,
+    });
+    filter.text = Some(TextMatch {
+        property: Some("name".into()),
+        text: "Al".into(),
+        index: None,
+    });
+    assert_eq!(places(&filter), direct);
+    let days = day_counts(
+        2024,
+        &run(
+            &session,
+            &year_statement(&filter, "at", &ZONED, 2024).unwrap(),
+        )
+        .rows,
+    );
+    assert_eq!(days.on(dec), 1);
+    assert_eq!(days.total(), 1);
+    filter.text.as_mut().unwrap().text = "Beta".into();
+    assert!(places(&filter).is_empty());
+    assert!(count(&filter, "at").is_empty());
+}

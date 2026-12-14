@@ -32,11 +32,10 @@
 //! Re-run rule (shared by the lenses): the lens keeps the statements it last
 //! ran and the session's snapshot time, and runs again when either differs.
 //!
-//! The time brush the design puts under the map is not built here: until the
-//! Time lens (issue #43) is built, a date range set on the shared filter
-//! already fades the dots outside it.
+//! The brush (#415) uses the Time lens's month counts and shared date range.
 
 mod bar;
+mod brush;
 mod lines;
 mod side_panel;
 
@@ -143,6 +142,7 @@ pub enum MapPopover {
     Property,
     Weight,
     Lines,
+    Dates,
 }
 
 /// The Map lens of one database.
@@ -162,6 +162,7 @@ pub struct MapLens {
     /// The index of the place under the pointer.
     pub(super) hovered: Option<usize>,
     pub(super) popover: Option<MapPopover>,
+    brush_drag: Option<brush::Drag>,
     /// How long the last load took.
     pub(super) took: Option<Duration>,
     /// The label's places statement the view was last fitted for: a new area
@@ -197,6 +198,7 @@ impl MapLens {
             drawn: None,
             hovered: None,
             popover: None,
+            brush_drag: None,
             took: None,
             fitted: None,
             lines: lines::LinesLens::new(id, cx),
@@ -277,6 +279,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         lens.view.update(cx, |map, cx| map.set_area(shape, cx));
     }
     lines::prepare(shell, id, cx);
+    brush::prepare(shell, id, &filter, &property, cx);
 }
 
 /// Starts reading the places unless the same statements were last sent for
@@ -583,7 +586,16 @@ pub(super) fn render(
         div()
             .size_full()
             .flex()
-            .child(div().flex_1().min_w_0().h_full().child(map))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(map))
+                    .children(brush::render(shell, id, &filter, &property, &theme, cx)),
+            )
             .child(side)
             .into_any_element(),
     )

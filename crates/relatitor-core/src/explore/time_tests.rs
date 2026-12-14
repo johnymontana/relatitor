@@ -1441,3 +1441,64 @@ fn spark_points_are_oldest_first_and_have_words() {
     // One point sits in the middle.
     assert_eq!(spark_positions(&points[..1]), [(0.5, 0.5)]);
 }
+
+#[test]
+fn brush_paths_remember_the_step_without_the_bounds() {
+    use crate::catalog::SchemaPattern;
+    use crate::explore::filter::PlaceWeight;
+    use crate::explore::map::{MapStatements, date_paths};
+    let point = Owner::Label("Place".into());
+    let event = Owner::Label("Event".into());
+    let profile = TypeProfile {
+        properties: vec![
+            typed_entry(point.clone(), "on", PropertyKind::Date),
+            typed_entry(point, "year", PropertyKind::YearInteger),
+            typed_entry(event.clone(), "on", ZONED),
+            typed_entry(event, "reported", TEXT_DATE),
+            typed_entry(Owner::Label("Unrelated".into()), "day", PropertyKind::Date),
+        ],
+        ..Default::default()
+    };
+    let paths = date_paths(
+        &profile,
+        &[
+            SchemaPattern::new("Place", "A", "Event"),
+            SchemaPattern::new("Place", "A", "Event"),
+            SchemaPattern::new("Event", "B", "Place"),
+        ],
+        "Place",
+        "point",
+    );
+    assert_eq!(paths.len(), 3);
+    assert_eq!(paths[0].date.name(), "Place.on");
+    assert!(paths[0].step.is_none());
+    assert!(paths[1].step.as_ref().unwrap().forward);
+    assert!(!paths[2].step.as_ref().unwrap().forward);
+    let mut filter = Filter::label("Place");
+    filter.date_path = Some(paths[1].clone());
+    assert!(!filter.has_conditions());
+    assert!(
+        MapStatements::new(&filter, "point", &PlaceWeight::Degree, 10)
+            .unwrap()
+            .filtered
+            .is_none()
+    );
+    filter.dates = Some(day_range("on", d(2024, 1, 1), d(2024, 3, 31), &ZONED));
+    assert!(!filter.uses_date(&paths[0].date));
+    let basis = lens_filter(Some(&filter), &paths[1].date);
+    assert_eq!(basis.label, "Place");
+    assert!(basis.dates.is_none());
+    assert_eq!(basis.date_path, filter.date_path);
+    let mut cache = TimeLensState::new();
+    let first = Basis {
+        snapshot: SystemTime::UNIX_EPOCH,
+        filter: basis,
+    };
+    assert!(cache.rebase(first.clone()));
+    filter.date_path = Some(paths[2].clone());
+    let other = Basis {
+        filter: lens_filter(Some(&filter), &paths[2].date),
+        ..first
+    };
+    assert!(cache.rebase(other));
+}

@@ -19,13 +19,15 @@
 //! - [`hit`] finds the dot under the pointer, in screen space, for hover and
 //!   click.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::Runner;
 use super::filter::{CompiledFilter, Filter, FilterError, MAP_SRIDS, Output, PlaceWeight, compile};
+use super::lines::PathStep;
 use super::profile::TypeProfile;
+use super::time::{TimeProperty, time_properties};
 use crate::basemap::projection::{GeoBox, LonLat};
-use crate::catalog::{Catalog, Owner, base_types};
+use crate::catalog::{Catalog, Owner, SchemaPattern, base_types};
 use crate::graph::result_view::caption_keys;
 use crate::result::{Graph, Node, ResultSet, Value, group_thousands};
 use crate::session::{Pending, RunOptions, Session};
@@ -137,10 +139,10 @@ impl MapStatements {
             },
         )?;
         let places = places_statement(&base, property, weight, limit)?;
-        let filtered = if *filter == base {
-            None
-        } else {
+        let filtered = if filter.has_conditions() {
             Some(places_statement(filter, property, weight, limit)?)
+        } else {
+            None
         };
         Ok(Self {
             srids,
@@ -299,6 +301,43 @@ pub fn resolve_property(
         Some(label) => points.iter().find(|(l, _)| l == label).cloned(),
         None => points.first().cloned(),
     })
+}
+
+/// What the map brush and the Time lens count (#415). A date can be
+/// on the place itself or one directed relationship away. The frame keeps
+/// this choice even when the user clears the range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatePath {
+    pub point_property: String,
+    pub step: Option<PathStep>,
+    pub date: TimeProperty,
+}
+
+/// Real date properties only. Keep distinct directions and types to the
+/// same label, and never offer a path absent from the schema.
+pub fn date_paths(
+    profile: &TypeProfile,
+    patterns: &[SchemaPattern],
+    label: &str,
+    point_property: &str,
+) -> Vec<DatePath> {
+    let dates = time_properties(profile, Some(label));
+    let steps: BTreeSet<_> = patterns
+        .iter()
+        .flat_map(|p| PathStep::from_pattern(p, label))
+        .collect();
+    let mut paths = Vec::new();
+    for step in std::iter::once(None).chain(steps.into_iter().map(Some)) {
+        let to = step.as_ref().map_or(label, |s| s.to.as_str());
+        for date in dates.iter().filter(|p| p.label == to) {
+            paths.push(DatePath {
+                point_property: point_property.to_owned(),
+                step: step.clone(),
+                date: date.clone(),
+            });
+        }
+    }
+    paths
 }
 
 /// The numeric properties of `label` in the catalog: those whose every value
