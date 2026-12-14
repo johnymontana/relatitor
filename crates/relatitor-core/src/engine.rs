@@ -18,6 +18,8 @@
 
 pub mod convert;
 mod embedded;
+#[cfg(test)]
+pub(crate) mod recording;
 
 pub use embedded::RelateEngine;
 

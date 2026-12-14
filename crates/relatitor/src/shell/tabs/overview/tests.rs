@@ -544,6 +544,16 @@ fn a_safe_mode_reopen_reloads_the_overview(cx: &mut TestAppContext) {
         "the runner restarted"
     );
     settle(&shell, cx, "the reload", checked);
+    assert!(
+        shell.read_with(cx, |s, _| !s
+            .workspace()
+            .get(id)
+            .unwrap()
+            .session()
+            .unwrap()
+            .safe_mode()),
+        "the Overview reads must preserve the session's new safe mode"
+    );
     assert_eq!(
         finding_kinds(&shell, id, cx),
         [
@@ -714,14 +724,6 @@ fn catalog_lines_name_what_they_cover() {
     assert_eq!(kind_heading(&IndexKind::Range), "Range");
     assert_eq!(kind_heading(&IndexKind::Fulltext), "Fulltext");
     assert_eq!(kind_heading(&IndexKind::Other("HNSW".into())), "HNSW");
-}
-
-#[test]
-fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
-    let options = RunOptions::background();
-    assert_eq!(options.safe_mode, None);
-    assert_eq!(options.row_limit, None);
-    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 }
 
 #[test]
