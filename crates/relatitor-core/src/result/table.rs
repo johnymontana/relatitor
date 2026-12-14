@@ -22,12 +22,13 @@ use std::collections::BTreeMap;
 
 use super::display::{
     collection_summary, format_float, group_thousands, node_caption, path_caption, point_text,
-    readable_date, readable_datetime, readable_local_datetime, readable_local_time, readable_time,
+    readable_date, readable_local_datetime, readable_local_time, readable_time,
     relationship_caption,
 };
 use super::set::{Column, ColumnType, ResultSet};
 use super::temporal::{Date, DateTime, LocalDateTime, LocalTime, Time};
 use super::value::{Map, Node, Path, Point, Relationship, Value, Vector, VectorCoordinates};
+use super::zoned::{Tz, readable_datetime_in};
 use crate::graph::{LABEL_SLOTS, LabelSlots};
 
 /// Which way a sorted column runs.
@@ -580,7 +581,7 @@ pub fn header_width(name: &str, column_type: &ColumnType) -> f32 {
 
 /// About how many characters a value takes in a table cell, as the cell draws
 /// it (the readable date, the chip's label and caption, a list's summary).
-fn display_chars(value: &Value) -> usize {
+fn display_chars(value: &Value, zone: Option<Tz>) -> usize {
     let chars = |s: &str| s.chars().take(MAX_COUNTED_CHARS + 1).count();
     match value {
         Value::Null => 4,
@@ -602,7 +603,7 @@ fn display_chars(value: &Value) -> usize {
         Value::Time(t) => chars(&readable_time(t)),
         Value::LocalTime(t) => chars(&readable_local_time(t)),
         Value::LocalDateTime(dt) => chars(&readable_local_datetime(dt)),
-        Value::DateTime(dt) => chars(&readable_datetime(dt)),
+        Value::DateTime(dt) => chars(&readable_datetime_in(dt, zone)),
         Value::Duration(_) => 16,
     }
 }
@@ -610,12 +611,14 @@ fn display_chars(value: &Value) -> usize {
 /// The width `column`, the column at `index` in each row, starts at: from its
 /// header ([`header_width`]) and its cells in the first [`WIDTH_SAMPLE_ROWS`]
 /// of `rows`, between [`MIN_COLUMN_WIDTH`] and [`MAX_COLUMN_WIDTH`].
-pub fn default_width(column: &Column, index: usize, rows: &[Vec<Value>]) -> f32 {
+/// Zoned date-times use the same device `zone` as the cells, or their stored
+/// values when the zone is unknown.
+pub fn default_width(column: &Column, index: usize, rows: &[Vec<Value>], zone: Option<Tz>) -> f32 {
     let widest = rows
         .iter()
         .take(WIDTH_SAMPLE_ROWS)
         .filter_map(|row| row.get(index))
-        .map(display_chars)
+        .map(|value| display_chars(value, zone))
         .fold(0, usize::max)
         .min(MAX_COUNTED_CHARS);
     let cells = widest as f32 * CHAR_WIDTH + CELL_EXTRA;
@@ -625,12 +628,12 @@ pub fn default_width(column: &Column, index: usize, rows: &[Vec<Value>]) -> f32 
 }
 
 /// The width each column of `result` starts at: see [`default_width`].
-pub fn default_widths(result: &ResultSet) -> Vec<f32> {
+pub fn default_widths(result: &ResultSet, zone: Option<Tz>) -> Vec<f32> {
     result
         .columns
         .iter()
         .enumerate()
-        .map(|(index, column)| default_width(column, index, &result.rows))
+        .map(|(index, column)| default_width(column, index, &result.rows, zone))
         .collect()
 }
 
