@@ -17,7 +17,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Shell and windows**
 
 - One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
-- The Ontology tab and fleet home show empty states that name the milestone each arrives in.
+- Fleet home shows an empty state until M5.
 - Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
 - Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
 - A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (#315). A layout switch or Re-run layout fits again (#314).
@@ -59,6 +59,10 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Ask**
 
 - The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device, plans and repairs drafts, shows the trace and the answer as rows or a graph, and can load the final statement in Query. Writes stop at a disabled approval prompt until #72.
+
+**Ontology**
+
+- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes. Draft from data and Start from the schema arrive in #65.
 
 **Inspector**
 
@@ -169,7 +173,7 @@ crates/
       tabs/explore/                     the Explore tab: lens row, filter bar, conditions, dates, the Graph and Table lenses, map/ and time/
       tabs/operate/                     the Operate tab: Serve, Back up and convert, Limits and durability
       tabs/ask.rs, tabs/ask/           Ask tab, trace, answer and global panel
-      tabs/ontology.rs                  the Ontology empty state
+      tabs/ontology.rs, tabs/ontology/   ontology studio, type inspector and graph edits
     src/ui/               shared components (buttons, pills, tabs, inputs, rows, popovers, context menu, virtual list and table, the code editor, typed value views, the map element, the date picker)
     src/graph/            the graph surface: web view host (macOS, and the Windows child window), bridge, keys, self-test, key probe
     src/theme/            role tokens, dark and light; the only place colours are written
@@ -192,7 +196,7 @@ crates/
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
     src/ask.rs, ask/         the Ask context and per-database switches (#59), then draft, explain, repair and run reads (#60)
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
-    src/ontology.rs, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62)
+    src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages

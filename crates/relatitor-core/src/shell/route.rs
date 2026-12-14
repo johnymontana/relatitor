@@ -127,13 +127,17 @@ impl DatabaseTab {
     }
 
     /// Whether the tab draws a graph on its database's graph surface: the Query
-    /// and Ask results, the Overview schema graph and the Explore Graph lens (ADR-0047).
+    /// and Ask results, Overview schema, Ontology and Explore Graph lens (ADR-0047).
     /// The Explore tab draws it only while its Graph lens shows
     /// (`OpenDatabase::draws_graph`).
     pub fn shows_graph(self) -> bool {
         matches!(
             self,
-            DatabaseTab::Overview | DatabaseTab::Query | DatabaseTab::Explore | DatabaseTab::Ask
+            DatabaseTab::Overview
+                | DatabaseTab::Query
+                | DatabaseTab::Ask
+                | DatabaseTab::Explore
+                | DatabaseTab::Ontology
         )
     }
 
@@ -653,7 +657,8 @@ mod tests {
                 DatabaseTab::Overview,
                 DatabaseTab::Query,
                 DatabaseTab::Ask,
-                DatabaseTab::Explore
+                DatabaseTab::Explore,
+                DatabaseTab::Ontology
             ]
         );
     }

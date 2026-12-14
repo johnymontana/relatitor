@@ -97,6 +97,8 @@ pub struct OpenDatabase {
     /// The graph of the Explore tab's Graph lens: a sample of the filter's
     /// nodes and the relationships among them (issue #337 fills it).
     explore_graph: GraphModel,
+    /// The last valid ontology draft, independent of the data selection.
+    ontology_graph: GraphModel,
     /// What the Overview read of this store (issue #18).
     catalog: CatalogState,
     /// This store's saved preferences: label colours and graph style (issue #30).
@@ -120,6 +122,7 @@ impl OpenDatabase {
             query_graph: GraphModel::new(),
             ask_graph: GraphModel::new(),
             explore_graph: GraphModel::new(),
+            ontology_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
             preferences: PreferencesState::NotLoaded,
             explore: ExploreState::new(),
@@ -208,6 +211,7 @@ impl OpenDatabase {
             DatabaseTab::Query => Some(&self.query_graph),
             DatabaseTab::Ask => Some(&self.ask_graph),
             DatabaseTab::Explore => Some(&self.explore_graph),
+            DatabaseTab::Ontology => Some(&self.ontology_graph),
             _ => None,
         }
     }
@@ -218,6 +222,7 @@ impl OpenDatabase {
             DatabaseTab::Query => Some(&mut self.query_graph),
             DatabaseTab::Ask => Some(&mut self.ask_graph),
             DatabaseTab::Explore => Some(&mut self.explore_graph),
+            DatabaseTab::Ontology => Some(&mut self.ontology_graph),
             _ => None,
         }
     }

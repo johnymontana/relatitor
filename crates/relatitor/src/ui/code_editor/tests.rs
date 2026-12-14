@@ -354,24 +354,27 @@ fn a_selection_ending_at_a_line_start_leaves_that_line() {
 fn comments_toggle_on_every_selected_line() {
     let mut buffer = EditorBuffer::new("  MATCH (n)\n\n    RETURN n");
     buffer.select_all();
-    let edit = comment::toggle_comment(&buffer).unwrap();
+    let edit = comment::toggle_comment(&buffer, "// ").unwrap();
     buffer.replace(Some(edit.range), &edit.text);
     assert_eq!(buffer.text(), "  // MATCH (n)\n\n  //   RETURN n");
     buffer.select_all();
-    let edit = comment::toggle_comment(&buffer).unwrap();
+    let edit = comment::toggle_comment(&buffer, "// ").unwrap();
     buffer.replace(Some(edit.range), &edit.text);
     assert_eq!(buffer.text(), "  MATCH (n)\n\n    RETURN n");
     // A line commented without a space loses just the marker.
     let mut buffer = EditorBuffer::new("//RETURN 1");
-    let edit = comment::toggle_comment(&buffer).unwrap();
+    let edit = comment::toggle_comment(&buffer, "// ").unwrap();
     buffer.replace(Some(edit.range), &edit.text);
     assert_eq!(buffer.text(), "RETURN 1");
     // The cursor moves with its text.
     let mut buffer = EditorBuffer::new("RETURN 1");
     buffer.move_to(3);
-    let edit = comment::toggle_comment(&buffer).unwrap();
+    let edit = comment::toggle_comment(&buffer, "// ").unwrap();
     assert_eq!(edit.selection, 6..6);
-    assert_eq!(comment::toggle_comment(&EditorBuffer::new("\n  \n")), None);
+    assert_eq!(
+        comment::toggle_comment(&EditorBuffer::new("\n  \n"), "// "),
+        None
+    );
 }
 
 // ----- Highlighting ---------------------------------------------------------------
@@ -384,7 +387,7 @@ fn coloured(text: &str, theme: &Theme) -> Vec<(String, gpui::Hsla)> {
     for line in 0..buffer.line_count() {
         let range = buffer.line_range(line);
         let mut at = range.start;
-        for run in line_runs(text, &tokens, range, None, None, &font(MONO_FAMILY), theme) {
+        for run in line_runs(text, &tokens, range, None, &[], &font(MONO_FAMILY), theme) {
             out.push((text[at..at + run.len].to_owned(), run.color));
             at += run.len;
         }
@@ -450,7 +453,7 @@ fn the_error_is_underlined_under_its_token() {
         &tokens,
         0..text.len(),
         None,
-        Some(error),
+        &[error],
         &font(MONO_FAMILY),
         &theme,
     );
@@ -482,7 +485,7 @@ fn runs_cut_at_the_composing_text() {
         &tokens,
         0..text.len(),
         Some(8..9),
-        None,
+        &[],
         &font(MONO_FAMILY),
         &theme,
     );
