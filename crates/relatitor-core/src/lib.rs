@@ -6,6 +6,7 @@
 //! "Layers" section of `docs/architecture.md`.
 
 pub mod about;
+pub mod ask;
 pub mod basemap;
 pub mod catalog;
 pub mod cli;
