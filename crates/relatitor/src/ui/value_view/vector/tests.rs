@@ -1,14 +1,10 @@
 //! Tests for vector pictures: the colour scale, the stripe's runs and hit
-//! testing, the quilt's grid, and, in a headless window, drawing, timing,
-//! opening the quilt and Copy.
+//! testing, the quilt's grid, and, in a headless window, the stripe's paint
+//! budget, opening the quilt and Copy.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyView, Context, Modifiers, Render, TestAppContext, VisualTestContext, Window, div, point, px,
-    size,
-};
+use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, Window, div, point, px};
 use relatitor_core::result::{Value, Vector};
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::vectors::{VectorBadge, VectorData};
@@ -225,40 +221,33 @@ fn a_1536_value_stripe_lays_out_and_paints(cx: &mut TestAppContext) {
     }
 }
 
+const STRIPE_WIDTH: usize = 600;
+
 /// A stripe of 1,536 values alone.
 struct StripeOnly(Rc<Picture>);
 
 impl Render for StripeOnly {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(600.))
-            .child(VectorStripe::new("timed", self.0.clone()))
+            .w(px(STRIPE_WIDTH as f32))
+            .child(VectorStripe::new("stripe", self.0.clone()))
     }
 }
 
-/// The mean time to lay out and paint a 1,536-value stripe, over 100 frames,
-/// is inside a 60 Hz frame. Debug builds on shared CI machines are slower
-/// than the app, so this is a ceiling, not a measure.
+/// Count the work in a frame so a busy CI runner cannot skew the result
+/// (#432). Each colour run needs one quad, at most one per pixel column,
+/// and GPUI can split the hairline border into four strips.
 #[gpui::test]
 fn a_1536_value_stripe_paints_inside_a_frame(cx: &mut TestAppContext) {
     cx.update(|cx| theme::init_for_tests(ThemeChoice::Dark, cx));
     let picture = Picture::new(VectorData::from_value(&vector_1536()).unwrap());
-    let (view, cx) = cx.add_window_view(|_, _| StripeOnly(picture));
-    cx.run_until_parked();
-    let view = AnyView::from(view);
-    const FRAMES: u32 = 100;
-    let started = Instant::now();
-    for _ in 0..FRAMES {
-        let view = view.clone();
-        cx.draw(point(px(0.), px(0.)), size(px(600.), px(40.)), |_, _| {
-            view.into_any_element()
-        });
-    }
-    let mean = started.elapsed() / FRAMES;
-    eprintln!("vector stripe: mean layout and paint {mean:?} over {FRAMES} frames");
+    let runs = stripe_runs(&picture.data.values, picture.summary.clip, STRIPE_WIDTH);
+    let (_, cx) = cx.add_window_view(|_, _| StripeOnly(picture));
+    let quads = cx.update(|window, _| window.painted_quads().len());
     assert!(
-        mean < Duration::from_millis(16),
-        "mean {mean:?} is over a frame"
+        (runs.len() + 1..=STRIPE_WIDTH + 4).contains(&quads),
+        "painted {quads} quads for {} colour runs and the border",
+        runs.len()
     );
 }
 
