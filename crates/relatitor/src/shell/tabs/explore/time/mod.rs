@@ -295,9 +295,10 @@ fn right_panel(
         .flex_col()
         .border_l_1()
         .border_color(theme.line)
-        .when(!picker_shown, |this| {
-            this.gap(px(16.)).p(px(16.)).overflow_y_scroll()
-        })
+        // The calendar, summary and sparkline scroll together. A separate
+        // calendar viewport would let the divider cut through the summary.
+        .overflow_y_scroll()
+        .when(!picker_shown, |this| this.gap(px(16.)).p(px(16.)))
         .children(top)
         .children(spark.map(|spark| {
             div()

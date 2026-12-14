@@ -112,6 +112,24 @@ fn choose_series(choice: ThemeChoice, cx: &mut TestAppContext) {
     }
     let (shell, cx) = open_shell(choice, cx);
     let id = open_city_sparkline(&shell, &path, cx);
+    // #564: the divider follows the full picker instruction, including
+    // months with six weeks. The right panel scrolls as a single unit.
+    read_sparkline(&shell, id, cx);
+    let panel = shell.read_with(cx, |s, _| s.explore_dates(id).unwrap().panel.clone());
+    cx.simulate_resize(size(px(1172.), px(762.)));
+    for month in [1, 2] {
+        panel.update(cx, |p, cx| p.move_to(d(2000, month, 1), cx));
+        cx.run_until_parked();
+        let hint = bounds(cx, "explore-time-picker-summary-empty".into());
+        let picker = bounds(cx, "explore-time-panel".into());
+        let right = bounds(cx, "explore-time-right".into());
+        let spark = bounds(cx, "explore-time-spark".into());
+        assert!(hint.bottom() + px(12.) <= picker.bottom());
+        assert!(hint.bottom() <= right.bottom());
+        assert!(picker.bottom() < spark.top());
+    }
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
     let km = [(d(2010, 1, 1), 10.), (d(2020, 1, 1), 20.)];
     let toll = [(d(2010, 1, 1), 4.5), (d(2020, 1, 1), 1.5)];
     for (pick, caption, expected) in [
