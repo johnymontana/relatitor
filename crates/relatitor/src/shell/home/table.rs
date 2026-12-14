@@ -88,6 +88,8 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
             return div()
                 .when(column == Column::Name, |d| {
                     d.flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .gap(px(6.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -99,7 +101,24 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
                             })
                             .size(px(14.)),
                         )
-                        .child(format!("{} · {}", key, members.len()))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("fleet-group-name-{i}"))
+                                .min_w_0()
+                                .truncate()
+                                .child(key.clone()),
+                        )
+                        .child(
+                            SMALL
+                                .apply(div())
+                                .debug_selector(move || format!("fleet-group-count-{i}"))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .px(px(5.))
+                                .rounded(px(5.))
+                                .bg(theme.raised)
+                                .child(group_thousands(members.len())),
+                        )
                 })
                 .into_any_element();
         }
@@ -190,14 +209,20 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                         _ => None,
                     }
                 }
-                Entry::Group { .. } => Some(
-                    if col == 0 {
-                        "Select group"
+                Entry::Group {
+                    key,
+                    members,
+                    collapsed,
+                } => {
+                    let action = if col == 0 {
+                        "Select"
+                    } else if *collapsed {
+                        "Expand"
                     } else {
-                        "Fold or expand group"
-                    }
-                    .into(),
-                ),
+                        "Collapse"
+                    };
+                    Some(format!("{action} {key} · {} databases", members.len()))
+                }
             };
             div()
                 .id(("fleet-cell", i * (COLUMNS.len() + 1) + col))
