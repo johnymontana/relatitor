@@ -73,10 +73,10 @@
 //! guardrails. The guardrails are saved on their own, a small write that
 //! replaces only the `QueryGuardrails` node (issue #276); it holds only the
 //! pills changed for that database (issue #321). The library of saved queries
-//! is saved whole, one replace of every `LibraryQuery` node, and the last
-//! save wins (issue #54). History
-//! is capped at [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept;
-//! parameter values are stored only when
+//! merges by name under the writer lease. Only edits to the same query take
+//! the last save (issue #386). History is capped at
+//! [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept.
+//! Parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when
 //! it was saved with Keep parameter values on. A typed parameter value is kept
 //! as the JSON of [`crate::result::Value`], which names its type. Paths are

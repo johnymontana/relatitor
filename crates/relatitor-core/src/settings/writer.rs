@@ -17,17 +17,19 @@
 //! this handle never loaded, has nothing to merge with, and is written whole.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::app::AppSettings;
 use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
     StoreIdentity,
 };
-use super::merge::{merge_app, merge_database};
+use super::merge::{merge_app, merge_database, merge_library};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
 use super::store::{Shared, lock, write_failure};
+use crate::query::library::{MAX_LIBRARY_QUERIES, TransferError};
 use crate::session::SessionError;
 
 /// A queued change to the app settings: the copy its handle started from, and
@@ -46,6 +48,13 @@ pub(super) struct DatabaseChange {
     pub new: DatabasePreferences,
 }
 
+/// One handle's library before and after its queued changes.
+#[derive(Debug)]
+pub(super) struct LibraryChange {
+    pub base: Arc<[SavedQuery]>,
+    pub new: Arc<[SavedQuery]>,
+}
+
 /// Saves waiting to be written.
 #[derive(Debug, Default)]
 pub(super) struct Batch {
@@ -59,9 +68,8 @@ pub(super) struct Batch {
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
     pub cleared: BTreeMap<String, StoreIdentity>,
-    /// The whole library of saved queries, latest wins (issue #54). Written
-    /// as one replace.
-    pub library: Option<Vec<SavedQuery>>,
+    /// Merged by query under the writer lease (issue #386).
+    pub library: Option<LibraryChange>,
 }
 
 impl Batch {
@@ -180,8 +188,17 @@ fn write(shared: &Shared, batch: Batch) -> Result<(), SettingsNotice> {
             MAX_HISTORY_PER_DATABASE,
         ));
     }
-    if let Some(library) = &batch.library {
-        statements.extend(model::replace_library(library));
+    if let Some(LibraryChange { base, new }) = &batch.library {
+        let stored = model::read_library(&session).map_err(failed)?;
+        let merged = merge_library(&stored, base, new);
+        // Two handles can each fit their additions but together exceed the
+        // read limit. Never commit a library we cannot read back in full.
+        if merged.len() > MAX_LIBRARY_QUERIES {
+            return Err(SettingsNotice::Unavailable {
+                message: TransferError::LibraryFull.to_string(),
+            });
+        }
+        statements.extend(model::library_statements(&stored, &merged));
     }
     session
         .run_in_transaction(statements, model::run_options())

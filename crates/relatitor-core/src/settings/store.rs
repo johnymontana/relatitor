@@ -18,7 +18,7 @@ use super::database::{
 };
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
-use super::writer::{self, AppChange, Batch, DatabaseChange};
+use super::writer::{self, AppChange, Batch, DatabaseChange, LibraryChange};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
@@ -107,6 +107,8 @@ pub(super) struct State {
     /// by [`StoreIdentity::key`]: what a later save of them is merged from
     /// (issue #245).
     known: BTreeMap<String, DatabasePreferences>,
+    /// The library as last loaded or queued by this handle (issue #386).
+    library: Arc<[SavedQuery]>,
     pub pending: Batch,
     /// Counts of saves queued and written, for `flush`.
     pub queued: u64,
@@ -511,29 +513,45 @@ impl SettingsStore {
         let _file = lock(&shared.file);
         {
             let state = lock(&shared.state);
-            if let Some(library) = &state.pending.library {
-                return Ok(library.clone());
+            if let Some(change) = &state.pending.library {
+                return Ok(change.new.to_vec());
             }
             if !state.readable {
                 return Ok(Vec::new());
             }
         }
-        if !shared.store_path().exists() {
-            return Ok(Vec::new());
+        let queries = if shared.store_path().exists() {
+            let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
+            model::read_library(&session).map_err(SettingsError::Engine)?
+        } else {
+            Vec::new()
+        };
+        let mut state = lock(&shared.state);
+        // A save queued during this read already recorded a newer copy.
+        if state.pending.library.is_none() {
+            state.library = queries.as_slice().into();
         }
-        let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        model::read_library(&session).map_err(SettingsError::Engine)
+        Ok(queries)
     }
 
-    /// Queues a save of the whole library, which replaces the one saved. The
-    /// library is one field and the last save wins: two windows that change
-    /// it each save their own list (issue #54). A query's parameter values
-    /// are written only when it keeps them, as a database's saved queries'.
+    /// Queues changes since this handle last loaded or saved the library.
+    /// Unchanged queries keep their stored values, including removals.
+    /// Edits to the same query take the later save (issue #386).
     pub fn save_library(&self, queries: &[SavedQuery]) {
         self.ensure_loaded();
         let mut state = lock(&self.inner.shared.state);
         if state.saves_allowed() {
-            state.pending.library = Some(queries.to_vec());
+            // Combined saves keep the base of the first queued change.
+            let base = state
+                .pending
+                .library
+                .take()
+                .map_or_else(|| Arc::clone(&state.library), |pending| pending.base);
+            state.library = queries.into();
+            state.pending.library = Some(LibraryChange {
+                base,
+                new: Arc::clone(&state.library),
+            });
             self.queue(state);
         }
     }
