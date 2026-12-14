@@ -254,6 +254,23 @@ fn the_form_and_format_choices_change_the_path_and_the_command(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn only_markdown_shows_the_copy_time_note(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        for format in backup::FORMATS.into_iter().rev() {
+            let markdown = format == Some(SnapshotFormat::Markdown);
+            shell.update(cx, |s, cx| backup::set_format(s, id, format, cx));
+            cx.run_until_parked();
+            assert_eq!(drawn("backup-markdown-note", cx), markdown);
+        }
+    }
+}
+
+#[gpui::test]
 fn an_existing_target_shows_its_notice_and_starts_nothing(cx: &mut TestAppContext) {
     let Some((scratch, store)) = copy_of("basic") else {
         return;
