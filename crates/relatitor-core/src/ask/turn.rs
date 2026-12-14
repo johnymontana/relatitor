@@ -402,10 +402,10 @@ impl Turn {
         // then but is off now. Only the current context may supply graph data.
         let previous =
             serde_json::to_string(&self.conversation.history).expect("questions serialize");
-        let context = self.trace.context.as_ref().unwrap().as_str();
+        let context = self.trace.context.as_ref().unwrap().as_str().to_owned();
+        let question = self.question.text.clone();
         let mut messages = vec![Message::User(format!(
-            "Previous questions: {previous}\nDatabase context (JSON lines):\n{context}\nQuestion: {}",
-            self.question.text
+            "Previous questions: {previous}\nDatabase context (JSON lines):\n{context}\nQuestion: {question}"
         ))];
         if let Some(reason) = correction {
             let last = self.trace.attempts.last().unwrap();
@@ -429,13 +429,16 @@ impl Turn {
                 let now = Instant::now();
                 let mut reply = String::new();
                 let result = client.stream(&prompt, &cancel, &mut |chunk| reply.push_str(chunk));
-                let _ = sender.send(result.map(|usage| Attempt {
-                    draft: draft::parse(&reply),
-                    reply,
-                    usage,
-                    generation_time: now.elapsed(),
-                    explain: None,
-                    explain_time: None,
+                let _ = sender.send(result.map(|usage| {
+                    Attempt {
+                        draft: draft::parse(&reply)
+                            .and_then(|draft| super::category::check(draft, &question, &context)),
+                        reply,
+                        usage,
+                        generation_time: now.elapsed(),
+                        explain: None,
+                        explain_time: None,
+                    }
                 }));
             })
             .map_err(|_| AskError::WorkerUnavailable)?;

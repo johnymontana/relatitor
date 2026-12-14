@@ -71,14 +71,14 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
-- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). Both views show the trace and rows. The tab also shows a graph. Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
+- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). A named category such as “Mystery books” favors an exact category filter. A conflicting direct title search can trigger repair before planning (#538). Both views show the trace and rows. The tab also shows a graph. Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
 
 **Ontology**
 
 - The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
 - Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
 - Drift compares a validated draft with the current data. The Overview summary uses the stored ontology. Open in Query loads evidence and parameters without running it (#83).
-- When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both produce unsaved drafts and use the same Validate and Save steps (#65).
+- When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both use the local schema for property types and relationship endpoints. The provider supplies descriptions. Both produce unsaved drafts and use the same Validate and Save steps (#65, #537).
 
 **Inspector**
 

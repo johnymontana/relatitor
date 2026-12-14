@@ -1,4 +1,4 @@
-//! Turn a planner-accepted Ask write into the same typed changes as
+//! Inspect Ask drafts and turn a planner-accepted write into the same typed changes as
 //! inspector edits. Never execute model text on a writer connection.
 //! A derived MATCH must parse with the original, unchanged read clauses
 //! followed only by our own projection, and must plan as a read.
@@ -17,6 +17,118 @@ use crate::{
     result::{Map, QueryKind, Value},
     session::{CancelToken, Namespace, Params, RunOptions, SessionError},
 };
+
+/// Identify direct title filters for Ask's intent check. Keep the spelling
+/// of the supplied value. Only descend through positive conjunctions, never
+/// through a projection, optional match, negation, disjunction or subquery.
+pub(crate) fn title_filters(draft: &Draft) -> Vec<(String, String)> {
+    let Ok(ast) = parse(&draft.statement) else {
+        return Vec::new();
+    };
+    if ast.next.is_some()
+        || ast.union.is_some()
+        || !ast.definitions.is_empty()
+        || ast.preamble != PreambleMode::Execute
+        || ast.brace_wrapped
+        || !matches!(ast.clauses.last(), Some(Clause::Return(_)))
+    {
+        return Vec::new();
+    }
+    let mut filters = Vec::new();
+    for clause in &ast.clauses {
+        let matched = match clause {
+            Clause::Match(m) if !m.optional => m,
+            Clause::With(_) | Clause::Return(_) => continue,
+            _ => return Vec::new(),
+        };
+        let nodes: Vec<_> = matched
+            .pattern
+            .iter()
+            .flat_map(|p| &p.elements)
+            .filter_map(|e| match e {
+                PatternElement::Node(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let unique = |var| {
+            let mut bindings = nodes.iter().filter(|n| n.variable.as_ref() == Some(var));
+            let node = bindings.next()?;
+            bindings.next().is_none().then_some(*node)
+        };
+        let mut pending: Vec<_> = matched.where_expr.iter().collect();
+        for node in &nodes {
+            let Some(LabelExpr::Label(label)) = &node.label_expr else {
+                continue;
+            };
+            if node.variable.as_ref().is_some_and(|v| unique(v).is_none()) {
+                continue;
+            }
+            for (name, expr) in &node.properties {
+                if name == "title"
+                    && let ExprKind::Parameter(key) = title_operand(expr)
+                    && let Some(Value::String(value)) = draft.params.get(key)
+                {
+                    filters.push((label.to_string(), value.clone()));
+                }
+            }
+            pending.extend(node.where_expr.iter());
+        }
+        while let Some(expr) = pending.pop() {
+            let (left, right) = match &expr.unparen().kind {
+                ExprKind::Binary(b) if b.op == "AND" => {
+                    pending.extend([&b.right, &b.left]);
+                    continue;
+                }
+                ExprKind::StringMatch(m)
+                    if matches!(m.op, "CONTAINS" | "STARTS WITH" | "ENDS WITH") =>
+                {
+                    (title_operand(&m.left), title_operand(&m.right))
+                }
+                ExprKind::Comparison(c) if c.op == "=" => {
+                    let pair = (title_operand(&c.left), title_operand(&c.right));
+                    if matches!(pair.0, ExprKind::Parameter(_)) {
+                        (pair.1, pair.0)
+                    } else {
+                        pair
+                    }
+                }
+                _ => continue,
+            };
+            let (ExprKind::Property(field), ExprKind::Parameter(key)) = (left, right) else {
+                continue;
+            };
+            if field.property != "title" || field.key_expr.is_some() {
+                continue;
+            }
+            let ExprKind::Variable(var) = &field.expr.unparen().kind else {
+                continue;
+            };
+            if let Some(node) = unique(var)
+                && let Some(LabelExpr::Label(label)) = &node.label_expr
+                && let Some(Value::String(value)) = draft.params.get(key)
+            {
+                filters.push((label.to_string(), value.clone()));
+            }
+        }
+    }
+    filters
+}
+
+fn title_operand(expr: &Expr) -> &ExprKind {
+    let kind = &expr.unparen().kind;
+    if let ExprKind::FunctionCall(call) = kind
+        && !call.distinct
+        && let [arg] = call.args.as_slice()
+        && call.name.with_str(|name| {
+            ["lower", "upper", "toLower", "toUpper"]
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(name))
+        })
+    {
+        return &arg.unparen().kind;
+    }
+    kind
+}
 
 fn unsupported() -> SessionError {
     SessionError::Unsupported { message: "Ask can stage one CREATE, SET, REMOVE or DELETE with static names and parameter values. This statement cannot be translated safely. Nothing was staged.".into() }
@@ -400,4 +512,80 @@ pub(crate) fn prepare(
         });
     }
     Ok(stage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filters(statement: &str) -> Vec<(String, String)> {
+        title_filters(&Draft {
+            statement: statement.into(),
+            params: Params::from([
+                ("keyword".into(), Value::String("Climate".into())),
+                ("other".into(), Value::String("Books".into())),
+                ("count".into(), Value::Integer(5)),
+            ]),
+        })
+    }
+
+    #[test]
+    fn title_filters_resolve_only_the_bound_nodes_and_string_values_in_order() {
+        let query = "MATCH (a:Article)-[:HAS_TOPIC]->(t:Topic)
+                     WHERE (toLower((a.title)) CONTAINS $keyword)
+                       AND (t.name = $other AND (UPPER($other) = toUpper(t.title)))
+                     RETURN t.name, count(a) AS articles ORDER BY articles DESC LIMIT $count";
+        assert_eq!(
+            filters(query),
+            [
+                ("Article".into(), "Climate".into()),
+                ("Topic".into(), "Books".into())
+            ]
+        );
+        for statement in [
+            "MATCH (a:Article {title: $keyword}) RETURN a",
+            "MATCH (a:Article WHERE a.title = $keyword) RETURN a",
+        ] {
+            assert_eq!(filters(statement), [("Article".into(), "Climate".into())]);
+        }
+        for predicate in [
+            "a.title = ($keyword)",
+            "LOWER(a.title) CONTAINS toLower($keyword)",
+            "a.`title` STARTS WITH $keyword",
+            "a.title ENDS WITH $keyword",
+        ] {
+            assert_eq!(
+                filters(&format!("MATCH (a:Article) WHERE {predicate} RETURN a")),
+                [("Article".into(), "Climate".into())]
+            );
+        }
+    }
+
+    #[test]
+    fn title_filters_skip_ambiguous_predicates_and_unrelated_bindings() {
+        for statement in [
+            "MATCH (a:Article) RETURN a.title CONTAINS $keyword",
+            "MATCH (a:Article {title: $keyword}), (a:Book) RETURN a",
+            "MATCH (a:Article {section: $keyword}) RETURN a.title",
+            "MATCH (a:Article) WHERE a.section = $keyword RETURN a.title",
+            "MATCH (a:Article) WHERE NOT (a.title CONTAINS $keyword) RETURN a",
+            "MATCH (a:Article) WHERE a.title <> $keyword RETURN a",
+            "MATCH (a:Article) WHERE a.title = $keyword OR a.section = $keyword RETURN a",
+            "MATCH (a:Article) WHERE $keyword CONTAINS a.title RETURN a",
+            "MATCH (a:Article) WHERE a.title = $count RETURN a",
+            "MATCH (a:Article) WHERE a.title = $missing RETURN a",
+            "MATCH (a:Article) WHERE trim(a.title) = $keyword RETURN a",
+            "MATCH (a:Article)-[r:T]->(b) WHERE r.title = $keyword RETURN b",
+            "MATCH (a:Article)-[:T]->(b) WHERE b.title = $keyword RETURN b",
+            "MATCH (a:Article) MATCH (t:Topic) WHERE a.title = $keyword RETURN t",
+            "MATCH (a:Article:Book) WHERE a.title = $keyword RETURN a",
+            "MATCH (a:Article), (a:Book) WHERE a.title = $keyword RETURN a",
+            "OPTIONAL MATCH (a:Article) WHERE a.title = $keyword RETURN a",
+            "MATCH (a:Article) WHERE a.title = $keyword DELETE a RETURN a",
+            "MATCH (a:Article) WHERE a.title = $keyword RETURN a UNION RETURN $keyword AS a",
+            "MATCH (a:Article) WHERE a.title = $keyword RETURN",
+        ] {
+            assert!(filters(statement).is_empty(), "{statement}");
+        }
+    }
 }
