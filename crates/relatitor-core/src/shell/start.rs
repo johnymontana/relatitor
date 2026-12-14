@@ -117,6 +117,8 @@ pub enum StartWord {
     /// `safe-mode:on` or `safe-mode:off`: safe mode for the Query tab of the
     /// database showing, as its Safe mode popover sets it.
     SafeMode(bool),
+    /// `about`: Settings, at the About section.
+    About,
     /// `shortcuts`: Settings, at the keyboard shortcuts.
     Shortcuts,
     /// `live`: follows the writer, for a directory store.
@@ -433,6 +435,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "pin" => Some(StartWord::Pin),
         "viewport" => Some(StartWord::Viewport),
         "save-field" => Some(StartWord::SaveField),
+        "about" => Some(StartWord::About),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
         "database-menu" => Some(StartWord::DatabaseMenu),
@@ -865,6 +868,7 @@ impl fmt::Display for StartWord {
                 StartPopover::RowLimit => "popover:rows",
             }),
             Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
+            Self::About => f.write_str("about"),
             Self::Shortcuts => f.write_str("shortcuts"),
             Self::Live => f.write_str("live"),
             Self::DatabaseMenu => f.write_str("database-menu"),

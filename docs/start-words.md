@@ -95,6 +95,7 @@ Each word has a line below, under its area; words the text describes together sh
 ## Elsewhere
 
 - `open-palette`
+- `about` (Settings, at the About section)
 - `shortcuts` (Settings, at the shortcuts)
 - `theme:dark`, `theme:light`, `theme:auto` (this run only)
 - `wait:<seconds>` (decimals allowed, up to 60)
