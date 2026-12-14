@@ -17,6 +17,12 @@ use gpui::{AnyElement, App, Context, Task, div, prelude::*, px};
 use relatitor_core::fleet::Row;
 use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
 
+/// Both comparisons retain the captured target order. A stable letter
+/// disambiguates identical basenames and filenames that differ in the middle.
+pub(super) fn identity(index: usize, name: &str) -> String {
+    format!("{} · {name}", char::from(b'A' + index as u8))
+}
+
 pub(super) struct CompareTab {
     pub comparison: Comparison,
     pub targets: Vec<Row>,
@@ -101,7 +107,11 @@ impl CompareTab {
             } else if column.state != State::Ready {
                 state.push_str(" · Checkpoint only");
             }
-            headers.push(Column::new(column.name.clone(), px(210.)).subtitle(state));
+            headers.push(
+                Column::new(identity(i, &column.name), px(238.))
+                    .filename(column.path.display().to_string())
+                    .subtitle(state),
+            );
         }
         let this = cx.entity().downgrade();
         let table = VirtualTable::new(
@@ -261,6 +271,7 @@ impl CompareTab {
                 "comparison-cell",
                 row * (self.comparison.columns().len() + 1) + col,
             ))
+            .debug_selector(move || format!("comparison-cell-{row}-{col}"))
             .flex()
             .flex_col()
             .min_w_0();

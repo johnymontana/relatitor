@@ -72,6 +72,9 @@ pub struct Column {
     pub align_end: bool,
     /// A second, muted line under the title, such as the column's type.
     pub subtitle: Option<SharedString>,
+    /// A variable-width filename column. The title keeps its two ends,
+    /// and the full path is available on keyboard focus and pointer hover.
+    filename: Option<SharedString>,
 }
 
 impl Column {
@@ -81,6 +84,7 @@ impl Column {
             width,
             align_end: false,
             subtitle: None,
+            filename: None,
         }
     }
 
@@ -93,6 +97,13 @@ impl Column {
     /// Draws `text` under the title, muted, in the mono face.
     pub fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
         self.subtitle = Some(text.into());
+        self
+    }
+
+    /// Share spare table width with other filename columns, keeping
+    /// the supplied width as the minimum before scrolling sideways.
+    pub fn filename(mut self, path: impl Into<SharedString>) -> Self {
+        self.filename = Some(path.into());
         self
     }
 }
@@ -282,6 +293,8 @@ fn header_cell(
     column: &Column,
     parts: HeaderParts,
     theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     // The title is letter-spaced, one box per character (see
     // `TypeStyle::text`), so it cannot end in an ellipsis: it keeps its whole
@@ -289,10 +302,20 @@ fn header_cell(
     // for it (`relatitor_core::result::table::header_width`). The type is one
     // run of text and ends in an ellipsis when it does not fit.
     let title = div()
-        .flex_none()
         .debug_selector(move || format!("table-header-title-{col}"))
         .when(parts.sorted.is_some(), |this| this.text_color(theme.text))
-        .child(CAPTION.text(column.title.clone()));
+        .map(|title| {
+            if column.filename.is_some() {
+                MONO.apply(title)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .child(column.title.clone())
+            } else {
+                title.flex_none().child(CAPTION.text(column.title.clone()))
+            }
+        });
     let titles = div()
         .flex()
         .flex_col()
@@ -315,6 +338,7 @@ fn header_cell(
             )
         });
     let body = cell(column)
+        .when(column.filename.is_some(), |d| d.w_full())
         .h_full()
         .gap(px(SORT_MARK_GAP))
         .child(titles)
@@ -329,6 +353,20 @@ fn header_cell(
         .relative()
         .flex_none()
         .w(column.width)
+        .when_some(column.filename.clone(), |d, path| {
+            let header = d
+                .flex_grow_1()
+                .role(gpui::Role::ColumnHeader)
+                .aria_label(column.title.clone());
+            super::tooltip::Tooltip::on_focus_and_hover(
+                header,
+                format!("{table}-header-{col}"),
+                path,
+                46.,
+                window,
+                cx,
+            )
+        })
         .child(body)
         .when_some(parts.on_click, |this, on_click| {
             this.cursor_pointer()
@@ -376,6 +414,7 @@ fn cell(column: &Column) -> Div {
     div()
         .w(column.width)
         .flex_none()
+        .when(column.filename.is_some(), |d| d.flex_grow_1())
         .flex()
         .items_center()
         .px(px(CELL_PADDING))
@@ -384,7 +423,7 @@ fn cell(column: &Column) -> Div {
 }
 
 impl RenderOnce for VirtualTable {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let width = column_offsets(&self.columns)
             .last()
@@ -408,7 +447,7 @@ impl RenderOnce for VirtualTable {
                     on_click: self.on_header_click.clone(),
                     on_resize: self.on_resize.clone(),
                 };
-                header_cell(&self.id, col, column, parts, &theme)
+                header_cell(&self.id, col, column, parts, &theme, window, cx)
             }));
 
         let fixed = matches!(self.state.row_height(), RowHeight::Fixed(_));

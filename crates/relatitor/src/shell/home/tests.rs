@@ -54,6 +54,18 @@ fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
 }
 
 #[test]
+fn compare_keeps_distinct_identities_for_shared_names_and_prefixes() {
+    let a = compare::identity(0, "simon-willison-2.0-bolt-extracted.rl");
+    let b = compare::identity(1, "simon-willison-2.0-bolt-fixed.rl");
+    assert_eq!(a, "A · simon-willison-2.0-bolt-extracted.rl");
+    assert_eq!(b, "B · simon-willison-2.0-bolt-fixed.rl");
+    assert_ne!(
+        compare::identity(0, "book.rl"),
+        compare::identity(1, "book.rl")
+    );
+}
+
+#[test]
 fn a_recent_is_named_after_its_file_or_folder() {
     assert_eq!(recent_name(Path::new("/data/movies.rl")), "movies.rl");
     assert_eq!(recent_name(Path::new("/data/movies")), "movies");
@@ -417,6 +429,18 @@ fn schema_counts_and_words_in_both_themes(cx: &mut TestAppContext) {
             cx.debug_bounds("compare-mark-0-2").is_some(),
             "different count"
         );
+        for width in [1172., 1814.] {
+            cx.simulate_resize(size(px(width), px(762.)));
+            cx.run_until_parked();
+            let table = cx.debug_bounds("fleet-targets").unwrap();
+            let left = cx.debug_bounds("table-header-1").unwrap();
+            let right = cx.debug_bounds("table-header-2").unwrap();
+            assert!(left.size.width > px(300.));
+            assert!((left.size.width - right.size.width).abs() <= px(1.));
+            assert!((table.right() - right.right()).abs() <= px(3.));
+            let cell = cx.debug_bounds("comparison-cell-0-2").unwrap();
+            assert!((cell.left() - right.left() - px(8.)).abs() <= px(1.));
+        }
         click(cx, "compare-labels", false);
         click(cx, "compare-differences", false);
         shell.read_with(cx, |s, _| {
@@ -642,6 +666,13 @@ fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext
         click(cx, "content-run", false);
         assert!(cx.debug_bounds("content-row-0-0").is_some());
         assert!(cx.debug_bounds("content-pair-2-1").is_some());
+        let column = cx.debug_bounds("content-column-1").unwrap();
+        let row = cx.debug_bounds("content-row-2").unwrap();
+        let pair = cx.debug_bounds("content-pair-2-1").unwrap();
+        assert!(column.size.width > px(190.));
+        assert!((column.size.width - row.size.width).abs() <= px(1.));
+        assert!(pair.left() >= column.left() && pair.right() <= column.right());
+        assert!(row.top() >= pair.top() && row.bottom() <= pair.bottom());
         click(cx, "content-pair-0-0", false);
         click(cx, "content-group-1", false);
         assert!(cx.debug_bounds("content-row-0-0").is_some());
