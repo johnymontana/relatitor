@@ -46,8 +46,8 @@ use crate::catalog::{
 };
 use crate::result::ResultSet;
 use crate::session::{
-    CancelToken, Explained, Location, Namespace, OpenConfig, Params, Rejection, RunOptions,
-    SessionError, SessionKind, SnapshotFormat, Store, StoreForm,
+    CancelToken, Explained, Location, Namespace, OpenConfig, OpenLimit, OpenLimits, Params,
+    Rejection, RunOptions, SessionError, SessionKind, SnapshotFormat, Store, StoreForm,
 };
 
 /// The Relate engine compiled into this build.
@@ -272,6 +272,7 @@ fn entity(relationship: bool) -> EntityKind {
 /// declared first so it is dropped before the database.
 struct Handle {
     conn: relate::Connection,
+    limits: OpenLimits,
     /// Only held: dropping it stops the store's background threads (the
     /// follower, the checkpoint timer) and releases the store.
     _db: Database,
@@ -310,17 +311,61 @@ impl Handle {
         } else {
             PreviewFeatures::none()
         };
+        // Resolve the same environment settings as Relate, once per open,
+        // and pass those very values to the engine. Do not read the current
+        // environment later when the panel is drawn.
         let options = OpenOptions {
             safe_mode: config.safe_mode,
             preview,
+            logical_graph_size_limit: relate::logical_graph_size_limit_from_setting(std::env::var(
+                "RELATE_LOGICAL_GRAPH_SIZE_LIMIT",
+            ))
+            .map_err(|err| session_error(&err, path))?,
+            max_traversal_depth: relate::max_traversal_depth_from_setting(std::env::var(
+                "RELATE_MAX_TRAVERSAL_DEPTH",
+            ))
+            .map_err(|err| session_error(&err, path))?,
+            expression_memory_limit: relate::expression_limit_from_setting(std::env::var(
+                "RELATE_EXPRESSION_MEMORY_LIMIT",
+            ))
+            .map_err(|err| session_error(&err, path))?,
+            concurrent_logical_workspace_limit: relate::workspace_limit_from_setting(
+                std::env::var("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT"),
+            )
+            .map_err(|err| session_error(&err, path))?,
             ..OpenOptions::with_mode(mode)
         };
+        let limits = open_limits(&options);
         let db = Database::open_with(uri, options).map_err(|err| session_error(&err, path))?;
         let mut conn = db.connect().map_err(|err| session_error(&err, path))?;
         if config.kind.is_read_only() {
             conn.set_access_mode(AccessMode::Read);
         }
-        Ok(Self { conn, _db: db })
+        Ok(Self {
+            conn,
+            limits,
+            _db: db,
+        })
+    }
+}
+
+/// Relate 1.6.0 leaves the graph uncapped and workspace admission off
+/// by default. Its traversal and expression defaults are exported constants.
+fn open_limits(options: &OpenOptions) -> OpenLimits {
+    fn limit<T>(setting: Option<T>, default: T) -> OpenLimit<T> {
+        OpenLimit {
+            from_environment: setting.is_some(),
+            value: setting.unwrap_or(default),
+        }
+    }
+    OpenLimits {
+        graph_bytes: limit(options.logical_graph_size_limit, 0),
+        traversal_depth: limit(options.max_traversal_depth, relate::MAX_TRAVERSAL_DEPTH),
+        expression_bytes: limit(
+            options.expression_memory_limit,
+            relate::EXPRESSION_BUDGET_BYTES,
+        ),
+        workspace_bytes: limit(options.concurrent_logical_workspace_limit, 0),
     }
 }
 
@@ -391,6 +436,10 @@ impl RelateSession {
 }
 
 impl EngineSession for RelateSession {
+    fn open_limits(&self) -> Option<OpenLimits> {
+        self.handle.as_ref().map(|handle| handle.limits)
+    }
+
     fn safe_mode(&self) -> bool {
         self.config.safe_mode
     }
@@ -746,6 +795,30 @@ const NO_STORE_MESSAGES: [&str; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_distinguish_engine_defaults_from_explicit_settings() {
+        let options = OpenOptions::with_mode(OpenMode::ReadOnly);
+        let defaults = open_limits(&options);
+        assert_eq!(defaults.graph_bytes.value, 0);
+        assert_eq!(defaults.traversal_depth.value, 500);
+        assert_eq!(defaults.expression_bytes.value, 256 << 20);
+        assert_eq!(defaults.workspace_bytes.value, 0);
+        assert!(!defaults.expression_bytes.from_environment);
+
+        let configured = open_limits(&OpenOptions {
+            logical_graph_size_limit: Some(1024),
+            max_traversal_depth: Some(500),
+            expression_memory_limit: Some(0),
+            concurrent_logical_workspace_limit: Some(8192),
+            ..options
+        });
+        assert_eq!(configured.graph_bytes.value, 1024);
+        assert!(configured.traversal_depth.from_environment);
+        assert_eq!(configured.expression_bytes.value, 0);
+        assert!(configured.expression_bytes.from_environment);
+        assert_eq!(configured.workspace_bytes.value, 8192);
+    }
 
     #[test]
     fn a_newer_snapshot_names_both_versions() {

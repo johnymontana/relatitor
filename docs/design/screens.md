@@ -171,7 +171,11 @@ The rest of the CLI as panels. Each names the command it runs. ADR-0040.
 - **Import.** CSV and Parquet, with a dry run that reports counts and the resolved schema.
 - **Extensions.** Installed `relate run` packages, with a runner.
 - **Limits.** The engine's size and memory limits, shown and adjustable per session.
-  Built in M2 (issue #232), read-only: a Limits and durability panel, last in the tab, naming `SHOW SETTINGS`. It lists the settings Relate reports for checkpoints and the store format, each with its value in a pill and its default when different, then Preview features with the preview icon and the names of those on (`ontology`), then every engine setting in the viewer the namespace popover holds, with a search field, each value and its default when different, and "preview on" with its icon beside a preview feature that is on. Relate 1.6.0 reports no graph size, traversal depth or memory limit in `SHOW SETTINGS`, so none is shown. Changing a limit is later.
+  Built in M2 (issues #232, #391). The last panel, Limits and durability, is read-only. Opening options shows how the app opened this session, including access (snapshot or live), safe mode and whether the app requested the ontology preview. Reopening the store refreshes the values.
+
+  Each limit says whether it came from the environment or an engine default. The core uses Relate 1.6.0’s own parsers when opening the store. The logical graph and index size limit defaults to none (`RELATE_LOGICAL_GRAPH_SIZE_LIMIT`). The maximum explicit traversal depth defaults to 500 hops (`RELATE_MAX_TRAVERSAL_DEPTH`). One value built by an expression defaults to a 256 MiB cap (`RELATE_EXPRESSION_MEMORY_LIMIT`, with `none` or zero disabling it). The concurrent logical workspace limit defaults to none (`RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT`). Relate reports no total process memory limit. The panel marks it “not reported”.
+
+  The separate `SHOW SETTINGS` section lists checkpoints and store format, each with its value in a pill and its default when different, then Preview features with the preview icon and the names of those on (`ontology`), then every engine setting in the viewer the namespace popover holds, with a search field, each value and its default when different, and "preview on" with its icon beside a preview feature that is on. The search filters only this list. Changing a limit is later.
 
 ## I. Map lens
 

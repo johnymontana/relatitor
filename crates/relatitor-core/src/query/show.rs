@@ -215,7 +215,8 @@ pub fn preview_on(settings: &[EngineSetting], setting: &str) -> bool {
 /// 1.6.0 reports in `SHOW SETTINGS` are here (pinned by `tests/show.rs`):
 /// how the store checkpoints, which is what makes a write durable, and its
 /// format. Relate 1.6.0 reports no graph size limit, traversal depth or
-/// memory limit in `SHOW SETTINGS`, so the panel shows none.
+/// memory limit in `SHOW SETTINGS`. The panel reads those separately from
+/// [`Session::open_limits`].
 pub const HEADLINE_SETTINGS: &[(&str, &str)] = &[
     ("db.checkpoint", "Checkpoints"),
     ("db.checkpoint.interval.time", "Checkpoint after time"),

@@ -1,8 +1,8 @@
-//! The Limits and durability panel (issue #232): the engine's settings as
-//! `SHOW SETTINGS` reports them, read-only (`docs/design/screens.md`,
+//! The Limits and durability panel (issues #232, #391): opening options
+//! and `SHOW SETTINGS`, read-only (`docs/design/screens.md`,
 //! "H. Operate"; ADR-0040).
 //!
-//! First the headline settings, as key and value
+//! First the current session's opening options, then the headline settings
 //! ([`relatitor_core::query::show::HEADLINE_SETTINGS`]: how the store
 //! checkpoints, and its format), then the preview features that are on, then
 //! every setting in the viewer the namespace popover also draws
@@ -22,8 +22,8 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
 };
 use relatitor_core::query::show::{self, EngineSetting, ShowCommand};
-use relatitor_core::session::{RunOptions, Session, SessionError};
-use relatitor_core::shell::DatabaseId;
+use relatitor_core::session::{OpenLimit, RunOptions, Session, SessionError, SessionKind};
+use relatitor_core::shell::{DatabaseId, Mode};
 
 use super::super::query::namespace::settings_viewer::{self, SettingsViewer};
 use crate::icons::{Icon, icon};
@@ -228,34 +228,94 @@ pub fn preview_words(settings: &[EngineSetting]) -> String {
     }
 }
 
-/// One headline line: the words, then the value in a pill, with the default
-/// under it when the value differs.
-fn headline_line(at: usize, words: &str, setting: &EngineSetting, theme: &Theme) -> AnyElement {
-    let value = if setting.value.is_empty() {
-        "(empty)".to_owned()
-    } else {
-        setting.value.clone()
-    };
+/// A read-only value with its source or a differing default beside it.
+fn value_line(
+    selector: String,
+    words: &'static str,
+    value: String,
+    note: Option<String>,
+    theme: &Theme,
+) -> AnyElement {
     div()
-        .debug_selector({
-            let name = setting.name.clone();
-            move || format!("limits-{name}")
-        })
+        .debug_selector(move || selector.clone())
         .flex()
         .items_center()
         .gap(px(8.))
         .py(px(2.))
-        .child(div().flex_1().min_w_0().child(words.to_owned()))
-        .when(setting.is_changed(), |this| {
-            this.child(
-                SMALL
-                    .apply(div())
-                    .text_color(theme.muted)
-                    .child(format!("default {}", setting.default_value)),
-            )
+        .child(div().flex_1().min_w_0().child(words))
+        .when_some(note, |this, note| {
+            this.child(SMALL.apply(div()).text_color(theme.muted).child(note))
         })
-        .child(Pill::new(("limits-value", at), value))
+        .child(Pill::new(words, value))
         .into_any_element()
+}
+
+/// Keep the limit exact even when a byte count is not a whole MiB.
+pub(super) fn byte_limit(bytes: u64) -> String {
+    match bytes {
+        0 => "none".into(),
+        n if n.is_multiple_of(1 << 20) => format!("{} MiB", n >> 20),
+        n => format!("{n} B"),
+    }
+}
+
+/// Draw from the current handle even if SHOW SETTINGS has not returned.
+fn opening_lines(session: &Session, theme: &Theme) -> Vec<AnyElement> {
+    let line = |words, value: String, from_environment: Option<bool>| {
+        let source = from_environment.map(|supplied| {
+            if supplied {
+                "Environment"
+            } else {
+                "Engine default"
+            }
+            .to_owned()
+        });
+        value_line(
+            format!("opening-{words}-{value}"),
+            words,
+            value,
+            source,
+            theme,
+        )
+    };
+    let mode = match session.kind() {
+        SessionKind::Snapshot => Mode::ReadOnlySnapshot,
+        SessionKind::Live => Mode::ReadOnlyLive,
+        SessionKind::Writer => Mode::Editing,
+    };
+    let on_off = |on| if on { "on" } else { "off" }.to_owned();
+    let mut lines = vec![
+        line("Access", mode.label().into(), None),
+        line("Safe mode", on_off(session.safe_mode()), None),
+        line(
+            "Ontology preview requested",
+            on_off(session.ontology_preview()),
+            None,
+        ),
+    ];
+    if let Some(limits) = session.open_limits() {
+        let bytes = |words, limit: OpenLimit<u64>| {
+            line(words, byte_limit(limit.value), Some(limit.from_environment))
+        };
+        lines.extend([
+            bytes("Graph size limit", limits.graph_bytes),
+            line(
+                "Max traversal depth",
+                limits.traversal_depth.value.to_string(),
+                Some(limits.traversal_depth.from_environment),
+            ),
+            bytes("Memory per expression value", limits.expression_bytes),
+            bytes("Concurrent workspace limit", limits.workspace_bytes),
+        ]);
+    } else {
+        lines.push(line("Opening limits", "unavailable".into(), None));
+    }
+    lines.push(line(
+        "Total process memory limit",
+        "not reported".into(),
+        None,
+    ));
+    lines
 }
 
 /// The panel of database `id`.
@@ -298,10 +358,22 @@ pub fn panel(
             .into_any_element();
     };
     let headline = show::headline_settings(&panel.settings);
-    let lines = headline
-        .iter()
-        .enumerate()
-        .map(|(at, (words, setting))| headline_line(at, words, setting, &theme));
+    let lines = headline.into_iter().map(|(words, setting)| {
+        let value = if setting.value.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            setting.value.clone()
+        };
+        value_line(
+            format!("limits-{}", setting.name),
+            words,
+            value,
+            setting
+                .is_changed()
+                .then(|| format!("default {}", setting.default_value)),
+            &theme,
+        )
+    });
     let previews_on = !show::preview_features_on(&panel.settings).is_empty();
     let preview_pill = Pill::new("limits-preview", preview_words(&panel.settings));
     let preview_pill = if previews_on {
@@ -337,10 +409,25 @@ pub fn panel(
         )
         .child(preview_pill);
     let loaded = !panel.settings.is_empty();
-    card.child(
-        SMALL.apply(div()).text_color(theme.muted).child(
-            "What the engine reports for this database, read-only: the app changes no setting.",
-        ),
+    let session = shell
+        .route()
+        .workspace()
+        .get(id)
+        .and_then(|db| db.session());
+    card.when_some(session, |card, session| {
+        card.child(
+            SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .child("Opening options for this session"),
+        )
+        .children(opening_lines(session, &theme))
+    })
+    .child(
+        SMALL
+            .apply(div())
+            .text_color(theme.muted)
+            .child("Engine settings · read-only"),
     )
     .when(loaded, |this| this.children(lines).child(previews))
     .child(div().h(px(4.)))
