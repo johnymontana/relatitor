@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Runner;
 use super::filter::{CompiledFilter, FilterError, MAP_SRIDS};
 use crate::basemap::projection::LonLat;
+use crate::basemap::viewport::{ScreenPoint, Viewport};
 use crate::catalog::SchemaPattern;
 use crate::cypher::quote_name;
 use crate::graph::result_view::caption_keys;
@@ -539,6 +540,20 @@ pub fn arc_points(from: (f64, f64), to: (f64, f64), segments: usize) -> Vec<(f64
                 u * u * from.1 + 2. * u * t * c.1 + t * t * to.1,
             )
         })
+        .collect()
+}
+
+/// Project the two places as a continuous path before bending the chord.
+/// Across the date line the end may be just outside the current world.
+/// Paint and hit-test the same curve at each [`Viewport::copy_offsets`] shift.
+pub fn arc_on_screen(viewport: &Viewport, from: LonLat, to: LonLat) -> Vec<ScreenPoint> {
+    let ends = viewport.path_to_screen(&[from, to]);
+    let [from, to] = ends.as_slice() else {
+        return Vec::new();
+    };
+    arc_points((from.x, from.y), (to.x, to.y), ARC_SEGMENTS)
+        .into_iter()
+        .map(|(x, y)| ScreenPoint::new(x, y))
         .collect()
 }
 

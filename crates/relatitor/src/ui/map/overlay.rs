@@ -23,7 +23,7 @@ use gpui::{
 };
 use relatitor_core::basemap::projection::{GeoBox, LonLat, circle_ring};
 use relatitor_core::basemap::viewport::{ScreenPoint, Viewport};
-use relatitor_core::explore::lines::{ARC_SEGMENTS, arc_points};
+use relatitor_core::explore::lines::arc_on_screen;
 use relatitor_core::explore::map::paint_order;
 
 use crate::theme::{Theme, with_alpha};
@@ -349,7 +349,7 @@ pub fn paint_layer(
         OverlayShape::Arcs(arcs) => {
             let colour = with_alpha(colour, ARC_ALPHA);
             for arc in arcs {
-                let points = arc_on_screen(arc, viewport);
+                let points = arc_on_screen(viewport, arc.from, arc.to);
                 for offset in offsets(viewport, &points) {
                     stroke(
                         &points, offset, false, arc.width, None, colour, bounds, window,
@@ -359,19 +359,6 @@ pub fn paint_layer(
         }
     }
     centres
-}
-
-/// One arc as screen points: the curve from its start to its end, the short
-/// way round the world, as [`arc_points`] bends it.
-fn arc_on_screen(arc: &ArcLine, viewport: &Viewport) -> Vec<ScreenPoint> {
-    let ends = viewport.path_to_screen(&[arc.from, arc.to]);
-    let (Some(from), Some(to)) = (ends.first(), ends.get(1)) else {
-        return Vec::new();
-    };
-    arc_points((from.x, from.y), (to.x, to.y), ARC_SEGMENTS)
-        .into_iter()
-        .map(|(x, y)| ScreenPoint::new(x, y))
-        .collect()
 }
 
 /// An arc on screen: its layer's index, its index in the layer, its points
@@ -388,7 +375,7 @@ pub fn arcs_on_screen(layers: &[OverlayLayer], viewport: &Viewport) -> Vec<ArcOn
             continue;
         };
         for (i, arc) in arcs.iter().enumerate() {
-            let points = arc_on_screen(arc, viewport);
+            let points = arc_on_screen(viewport, arc.from, arc.to);
             for offset in offsets(viewport, &points) {
                 let shifted = points.iter().map(|p| (p.x + offset, p.y)).collect();
                 out.push((l, i, shifted, arc.width));
@@ -547,6 +534,7 @@ fn search_shape(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relatitor_core::explore::lines::ARC_SEGMENTS;
 
     #[test]
     fn colours_come_from_the_label_slots_and_the_roles() {

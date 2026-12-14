@@ -469,17 +469,15 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
             let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
                 return;
             };
-            let hovered = over
-                .as_ref()
-                .filter(|(layer, _)| layer.as_ref() == PLACES_LAYER)
-                .map(|(_, at)| *at);
-            if lens.hovered != hovered {
-                lens.hovered = hovered;
-                cx.notify();
-            }
-            if lines::hover(lens, over.as_ref()) {
-                cx.notify();
-            }
+            let index_in = |id: &str| {
+                over.as_ref()
+                    .filter(|(layer, _)| layer.as_ref() == id)
+                    .map(|(_, at)| *at)
+            };
+            lens.hovered = index_in(PLACES_LAYER);
+            lens.lines.hovered = index_in(lines::LINES_LAYER);
+            // A move to another copy can change the anchor but keep the index.
+            cx.notify();
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == PLACES_LAYER => {
             shell.select_map_place(id, *at, cx);
