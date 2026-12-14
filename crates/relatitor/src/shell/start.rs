@@ -43,7 +43,7 @@ use relatitor_core::graph::bridge::Layout;
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Scope, Selected,
+    DatabaseId, DatabaseTab, Mode, OpenState, PreferencesState, ResultSlot, Route, Scope, Selected,
     StartLayout, StartPopover, StartSelect, StartView, StartWord, Viewport, parse_start,
 };
 
@@ -594,6 +594,16 @@ async fn run_word(
         }
         StartWord::PaletteCheck => update(this, cx, |shell, window, cx| {
             check_palette(shell, window, cx);
+            Ok(())
+        }),
+        StartWord::About => update(this, cx, |shell, _, cx| {
+            // In pages::settings, About immediately precedes the keyboard shortcuts.
+            const ABOUT_ITEM: usize = 4;
+            shell.navigate(cx, Route::show_settings);
+            shell
+                .palette
+                .settings_scroll()
+                .scroll_to_top_of_item(ABOUT_ITEM);
             Ok(())
         }),
         StartWord::Shortcuts => update(this, cx, |shell, _, cx| {
