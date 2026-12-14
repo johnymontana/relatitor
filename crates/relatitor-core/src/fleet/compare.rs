@@ -53,6 +53,11 @@ pub struct Column {
 }
 
 impl Column {
+    /// Loaded schema, if available, or the checkpoint catalog while offline.
+    pub fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
+    }
+
     fn finish(&mut self, result: Result<ComparedCatalog, SessionError>) {
         self.state = match result {
             Ok((catalog, declarations)) => {

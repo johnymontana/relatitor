@@ -1,0 +1,459 @@
+//! Mappings, pair matrix and the exact statements read from each snapshot.
+
+use super::{
+    ContentTab, Group, Mode, Report, Row, Shell, Tool, current, current_mut, queries, run, stop,
+};
+use crate::icons::Icon;
+use crate::theme::ActiveTheme;
+use crate::typography::{HEADING, MONO, SMALL};
+use crate::ui::button::{Button, ButtonKind};
+use crate::ui::pill::{Pill, PillTone};
+use crate::ui::tooltip::Tooltip;
+use crate::ui::virtual_table::{Column, VirtualTable};
+use gpui::{AnyElement, Context, div, prelude::*, px};
+use relatitor_core::fleet::content::{self, NORMALIZATION};
+
+impl ContentTab {
+    pub(in crate::shell::home) fn render(
+        &self,
+        targets: &[Row],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let busy = self.cancel.is_some();
+        let heading = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div().debug_selector(|| "content-back".into()).child(
+                    Button::new("content-back", "Schemas")
+                        .icon(Icon::ChevronLeft)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(Tool::Compare(tab)) = &mut s.fleet.tool {
+                                tab.content = None;
+                                cx.notify();
+                            }
+                        })),
+                ),
+            )
+            .child(HEADING.text("Compare contents"))
+            .children(Mode::ALL.into_iter().enumerate().map(|(i, mode)| {
+                let active = mode == self.mode;
+                div()
+                    .debug_selector(move || format!("content-mode-{i}"))
+                    .child(
+                        Pill::new(("content-mode", i), mode.title())
+                            .disabled(busy)
+                            .tone(if active {
+                                PillTone::Accent
+                            } else {
+                                PillTone::Neutral
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if !active && let Some(tab) = current_mut(s) {
+                                    tab.setup(mode, cx);
+                                }
+                            })),
+                    )
+            }))
+            .child(div().flex_1())
+            .when(self.report.is_some(), |d| {
+                d.child(div().debug_selector(|| "content-fields".into()).child(
+                    Button::new("content-fields", "Change fields").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            if let Some(tab) = current_mut(s) {
+                                tab.setup(tab.mode, cx);
+                            }
+                        },
+                    )),
+                ))
+                .child(
+                    div().debug_selector(|| "content-queries".into()).child(
+                        Button::new(
+                            "content-queries",
+                            if self.show_queries {
+                                "Show results"
+                            } else {
+                                "Show queries"
+                            },
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| queries(s, cx))),
+                    ),
+                )
+            })
+            .when(busy, |d| {
+                d.child(
+                    Button::new("content-stop", "Stop")
+                        .on_click(cx.listener(|s, _, _, cx| stop(s, cx))),
+                )
+            })
+            .when(!busy && self.report.is_none(), |d| {
+                d.child(
+                    div().debug_selector(|| "content-run".into()).child(
+                        Button::new("content-run", "Compare")
+                            .kind(ButtonKind::Primary)
+                            .on_click(cx.listener(|s, _, _, cx| run(s, cx))),
+                    ),
+                )
+            });
+        let body = if let Some(report) = &self.report {
+            if self.show_queries {
+                query_view(report, cx)
+            } else {
+                self.results(report, cx)
+            }
+        } else if busy {
+            SMALL
+                .text("Reading the selected fields in read-only snapshots…")
+                .into_any_element()
+        } else {
+            self.inputs(targets, cx)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(10.))
+            .child(heading)
+            .child(
+                SMALL
+                    .apply(div())
+                    .text_color(theme.muted)
+                    .child(self.mode.rule()),
+            )
+            .when(self.mode != Mode::Values, |d| {
+                d.child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.muted)
+                        .child(NORMALIZATION),
+                )
+            })
+            .when_some(self.error.as_ref(), |d, msg| {
+                d.child(SMALL.apply(div()).text_color(theme.warn).child(msg.clone()))
+            })
+            .child(body)
+            .into_any_element()
+    }
+
+    fn inputs(&self, targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme();
+        let extra = self.mode.needs_property();
+        let title = |label: &'static str| {
+            SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .flex_1()
+                .child(label)
+        };
+        div().id("content-inputs").flex_1().min_h_0().overflow_y_scroll()
+            .child(div().flex().gap(px(10.)).pb(px(8.))
+                .child(title("Database")).child(title("Label")).child(title("Name property"))
+                .when(extra, |d| d.child(title(if self.mode == Mode::Vectors {"Vector property"} else {"Property"}))))
+            .children(self.fields.iter().zip(targets).enumerate().map(|(i, (fields, target))| {
+                div().flex().items_center().gap(px(10.)).py(px(6.))
+                    .child(div().id(("content-source", i)).flex_1().min_w_0()
+                        .tooltip(Tooltip::text(target.path.display().to_string(), None))
+                        .child(div().truncate().child(target.name()))
+                        .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())))
+                    .child(div().flex_1().min_w_0().child(fields.label.clone()))
+                    .child(div().flex_1().min_w_0().child(fields.name.clone()))
+                    .when(extra, |d| d.child(div().flex_1().min_w_0().child(fields.property.clone())))
+            }))
+            .child(SMALL.apply(div()).mt(px(10.)).text_color(theme.muted)
+                .child("Each database opens in its own read-only snapshot. Check the field names before comparing."))
+            .into_any_element()
+    }
+
+    fn results(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (left, right) = self.rows.pair;
+        let available = report.columns.iter().filter(|c| c.facts.is_ok()).count();
+        let mut result = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(self.matrix(report, cx));
+        if available < 2 {
+            return result
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.warn)
+                        .child("Comparison requires at least two readable databases."),
+                )
+                .into_any_element();
+        }
+        let group = [
+            None,
+            Some(Group::Shared),
+            Some(Group::LeftOnly),
+            Some(Group::RightOnly),
+        ];
+        let header = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(SMALL.text(format!(
+                "{} and {}",
+                report.columns[left].name, report.columns[right].name
+            )))
+            .children(group.into_iter().enumerate().map(|(i, g)| {
+                let title = format!("{} · {}", g.map_or("All", Group::label), self.count(g));
+                div()
+                    .debug_selector(move || format!("content-group-{i}"))
+                    .child(
+                        Pill::new(("content-group", i), title)
+                            .tone(if self.filter == g {
+                                PillTone::Accent
+                            } else {
+                                PillTone::Neutral
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if let Some(tab) = current_mut(s) {
+                                    tab.filter(g);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            }));
+        result = result.child(header);
+        if self.count(self.filter) == 0 {
+            return result
+                .child(SMALL.text("No matching rows."))
+                .into_any_element();
+        }
+        let owner = cx.entity().downgrade();
+        let key = match self.mode {
+            Mode::Names | Mode::Vectors => "Name",
+            Mode::Relationships => "Directed relationship",
+            Mode::Values => "Typed value",
+        };
+        let headers = vec![
+            Column::new(key, px(280.)),
+            Column::new(report.columns[left].name.clone(), px(190.)).subtitle("Left"),
+            Column::new(report.columns[right].name.clone(), px(190.)).subtitle("Right"),
+            Column::new("Comparison", px(200.)),
+        ];
+        let table = VirtualTable::new(
+            "content-details",
+            &self.list,
+            headers,
+            move |i, col, _, cx| {
+                let Some(shell) = owner.upgrade() else {
+                    return div().into_any_element();
+                };
+                let Some(tab) = current(shell.read(cx)) else {
+                    return div().into_any_element();
+                };
+                let row = match tab.rows.indices(tab.filter) {
+                    Some(indices) => indices.get(i).and_then(|&k| tab.rows.all.get(k)),
+                    None => tab.rows.all.get(i),
+                };
+                let Some(row) = row else {
+                    return div().into_any_element();
+                };
+                let text = match col {
+                    0 => &row.key,
+                    1 => &row.left,
+                    2 => &row.right,
+                    _ => &row.note,
+                };
+                div()
+                    .id(("content-cell", i * 4 + col))
+                    .debug_selector(move || format!("content-row-{i}-{col}"))
+                    .tooltip(Tooltip::text(text.clone(), None))
+                    .child(div().truncate().child(text.clone()))
+                    .into_any_element()
+            },
+        );
+        result
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.line)
+                    .rounded(px(5.))
+                    .bg(theme.deep)
+                    .child(table),
+            )
+            .into_any_element()
+    }
+
+    fn matrix(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let columns = &report.columns;
+        let width = px(145.);
+        let caption = if report.mode == Mode::Vectors {
+            "Pairs · similarity"
+        } else {
+            "Shared · overlap"
+        };
+        let cell = || div().w(width).flex_none().truncate();
+        div()
+            .id("content-matrix")
+            .max_h(px(235.))
+            .overflow_scroll()
+            .pb(px(6.))
+            .child(
+                SMALL
+                    .apply(div())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(theme.muted)
+                    .child(cell().child(caption))
+                    .children(columns.iter().map(|c| cell().child(c.name.clone()))),
+            )
+            .children(columns.iter().enumerate().map(|(i, c)| {
+                let summary = profile(c, report.mode);
+                div()
+                    .py(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                cell()
+                                    .id(("content-matrix-name", i))
+                                    .tooltip(Tooltip::text(c.path.display().to_string(), None))
+                                    .child(c.name.clone()),
+                            )
+                            .children(report.matrix[i].iter().enumerate().map(|(j, score)| {
+                                let unavailable = c.facts.is_err() || columns[j].facts.is_err();
+                                let text = if unavailable {
+                                    "Unavailable".into()
+                                } else {
+                                    score.map_or_else(
+                                        || "No pairs".into(),
+                                        |v| format!("{} · {:.1}%", v.shared, v.percent),
+                                    )
+                                };
+                                cell().child(
+                                    div()
+                                        .debug_selector(move || format!("content-pair-{i}-{j}"))
+                                        .child(
+                                            Button::new(
+                                                ("content-pair", i * columns.len() + j),
+                                                text,
+                                            )
+                                            .disabled(unavailable)
+                                            .kind(if self.rows.pair == (i, j) && !unavailable {
+                                                ButtonKind::Primary
+                                            } else {
+                                                ButtonKind::Default
+                                            })
+                                            .on_click(
+                                                cx.listener(move |s, _, _, cx| {
+                                                    if let Some(tab) = current_mut(s) {
+                                                        tab.select((i, j), cx);
+                                                    }
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            })),
+                    )
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .mt(px(2.))
+                            .text_color(if c.facts.is_err() {
+                                theme.warn
+                            } else {
+                                theme.muted
+                            })
+                            .child(summary),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
+fn profile(column: &content::Column, mode: Mode) -> String {
+    let p = match &column.facts {
+        Ok(facts) => &facts.profile,
+        Err(error) => return format!("Unavailable · {error}"),
+    };
+    let mut summary = format!(
+        "{} nodes · {} unnamed · {} duplicate names",
+        p.nodes,
+        p.unnamed,
+        p.duplicates.len()
+    );
+    if !p.duplicates.is_empty() {
+        let sample = p
+            .duplicates
+            .iter()
+            .take(3)
+            .map(|(name, count)| format!("{name} × {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        summary.push_str(&format!(" ({sample})"));
+    }
+    if mode == Mode::Relationships {
+        summary.push_str(&format!(" · {} skipped relationships", p.skipped_edges));
+    }
+    if mode == Mode::Vectors {
+        for (dims, count) in &p.dimensions {
+            summary.push_str(&format!(" · {count} × {dims}D"));
+        }
+        if let Some(sparsity) = p.sparsity() {
+            summary.push_str(&format!(" · {:.1}% sparsity", 100. * sparsity));
+        }
+        summary.push_str(&format!(" · {} without a vector", p.skipped_vectors));
+    }
+    summary
+}
+
+fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id("content-statements")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .children(report.columns.iter().enumerate().map(|(i, column)| {
+            div()
+                .debug_selector(move || format!("content-trace-{i}"))
+                .mb(px(12.))
+                .child(HEADING.text(format!(
+                    "{} · {} statements",
+                    column.name,
+                    column.queries.len()
+                )))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .text_color(theme.muted)
+                        .child(column.path.display().to_string()),
+                )
+                .children(column.queries.iter().map(|q| {
+                    let params = q
+                        .params
+                        .iter()
+                        .map(|(key, value)| {
+                            format!(
+                                "${key} = {}",
+                                relatitor_core::result::table::cell_text(value)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    MONO.apply(div())
+                        .mt(px(8.))
+                        .child(div().child(q.statement.clone()))
+                        .child(div().text_color(theme.muted).child(params))
+                }))
+        }))
+        .into_any_element()
+}

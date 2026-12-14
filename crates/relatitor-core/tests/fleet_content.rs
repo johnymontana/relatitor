@@ -1,0 +1,220 @@
+//! Content comparison (#80) reads independent real snapshots. No fixture
+//! here relies on the same label or property spelling in both databases.
+
+use relate::Database;
+use relatitor_core::fleet::{
+    Registry, Row, Sources, Status,
+    content::{self, Group, Mapping, Mode, Report},
+};
+use relatitor_core::session::CancelToken;
+use std::path::Path;
+
+fn store(path: &Path, query: &str) {
+    let db = Database::open(path.to_str().unwrap()).unwrap();
+    db.connect().unwrap().query(query).unwrap();
+    db.checkpoint().unwrap();
+}
+
+fn fixtures() -> (tempfile::TempDir, Vec<Row>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    store(
+        &root.join("a"),
+        "CREATE (a:Person {name:' Alice  Ann ',age:40,vec:[1.0,0.0]}),(b:Person {name:'Bob',age:30,vec:[0.0,1.0]}),(c:Person {name:' bob ',age:30,vec:[0.0,1.0]}),(d:Person {name:'Chris',vec:[1.0,1.0]}),(a)-[:KNOWS]->(b),(d)-[:KNOWS]->(a)",
+    );
+    store(
+        &root.join("b"),
+        "CREATE (a:Customer {fullName:'alice ANN',years:40,embedding:[0.0,1.0]}),(b:Customer {fullName:'BOB',years:'30',embedding:[0.0,1.0]}),(d:Customer {fullName:'Dana',years:30,embedding:[0.0,0.0,1.0]}),(a)-[:KNOWS]->(b),(b)-[:KNOWS]->(a)",
+    );
+    store(
+        &root.join("c"),
+        "CREATE (:Person {name:'Alice Ann',age:40,vec:[1.0,0.0,0.0]})",
+    );
+    let snapshot = Registry::default().scan(&Sources {
+        watched_folders: vec![root.into()],
+        ..Sources::default()
+    });
+    assert_eq!(snapshot.rows.len(), 3);
+    (tmp, snapshot.rows)
+}
+
+fn run(rows: &[Row], mode: Mode) -> Report {
+    let mappings = rows
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let (label, name, age, vector) = if i == 1 {
+                ("Customer", "fullName", "years", "embedding")
+            } else {
+                ("Person", "name", "age", "vec")
+            };
+            Mapping {
+                label: label.into(),
+                name: name.into(),
+                property: if mode == Mode::Vectors {
+                    vector.into()
+                } else {
+                    age.into()
+                },
+            }
+        })
+        .collect();
+    let report = content::compare(rows, mappings, mode, None, &CancelToken::new()).unwrap();
+    for col in &report.columns {
+        if let Err(error) = &col.facts {
+            panic!("{}: {error:?} · {:?}", col.name, col.queries);
+        }
+        assert_eq!(
+            col.queries.len(),
+            if mode == Mode::Relationships { 2 } else { 1 }
+        );
+        for query in &col.queries {
+            assert!(query.statement.contains("[$name]"));
+            assert!(query.params.contains_key("name"));
+            assert!(query.params.contains_key("limit"));
+        }
+    }
+    report
+}
+
+#[test]
+fn normalized_shared_and_unique_names_duplicates_and_matrix() {
+    let (_tmp, rows) = fixtures();
+    let report = run(&rows, Mode::Names);
+    let score = report.matrix[0][1].unwrap();
+    assert_eq!((score.shared, score.union, score.percent), (2, 4, 50.));
+    for (i, row) in report.matrix.iter().enumerate() {
+        for (j, value) in row.iter().enumerate() {
+            assert_eq!(value, &report.matrix[j][i]);
+        }
+        assert_eq!(row[i].unwrap().percent, 100.);
+    }
+    let details = report.details(0, 1);
+    let groups = details
+        .iter()
+        .map(|r| (r.key.as_str(), r.group))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        groups,
+        [
+            ("alice ann", Group::Shared),
+            ("bob", Group::Shared),
+            ("chris", Group::LeftOnly),
+            ("dana", Group::RightOnly)
+        ]
+    );
+    assert_eq!(
+        report.columns[0].facts.as_ref().unwrap().profile.duplicates["bob"],
+        2
+    );
+}
+
+#[test]
+fn directed_triples_and_typed_distributions_are_distinct() {
+    let (_tmp, rows) = fixtures();
+    let report = run(&rows, Mode::Relationships);
+    let score = report.matrix[0][1].unwrap();
+    assert_eq!((score.shared, score.union), (1, 3));
+    let details = report.details(0, 1);
+    assert!(
+        details
+            .iter()
+            .any(|r| r.key.contains("KNOWS") && r.group == Group::Shared)
+    );
+    let values = run(&rows, Mode::Values).details(0, 1);
+    assert_eq!(values.len(), 4);
+    let thirty = values.iter().find(|r| r.key == "INTEGER · 30").unwrap();
+    assert_eq!(thirty.left, "2 · 50.0%");
+    assert_eq!(thirty.right, "1 · 33.3%");
+    assert!(
+        values
+            .iter()
+            .any(|r| r.key == "STRING · 30" && r.group == Group::RightOnly)
+    );
+}
+
+#[test]
+fn vectors_compare_unambiguous_names_and_report_dimension_and_sparsity() {
+    let (_tmp, rows) = fixtures();
+    let report = run(&rows, Mode::Vectors);
+    let profile = &report.columns[0].facts.as_ref().unwrap().profile;
+    assert_eq!(profile.dimensions[&2], 4);
+    assert_eq!(profile.sparsity(), Some(3. / 8.));
+    assert_eq!(report.matrix[0][1].unwrap().percent, 50.);
+    assert!(report.matrix[0][2].is_none());
+    let details = report.details(0, 1);
+    assert_eq!(details[0].similarity, Some(0.5));
+    assert_eq!(details[1].note, "Duplicate name");
+    assert_eq!(report.details(0, 2)[0].note, "Different dimensions");
+}
+
+#[test]
+fn zero_direction_has_identity_and_no_cross_store_vector_score() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        store(
+            &tmp.path().join(name),
+            "CREATE (:Person {name:'Alice',vec:[0.0,0.0]})",
+        );
+    }
+    let rows = Registry::default()
+        .scan(&Sources {
+            watched_folders: vec![tmp.path().into()],
+            ..Sources::default()
+        })
+        .rows;
+    let mapping = Mapping {
+        label: "Person".into(),
+        name: "name".into(),
+        property: "vec".into(),
+    };
+    let report = content::compare(
+        &rows,
+        vec![mapping; 2],
+        Mode::Vectors,
+        None,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let identity = report.matrix[0][0].unwrap();
+    assert_eq!(
+        (identity.percent, identity.shared, identity.union),
+        (100., 0, 1)
+    );
+    assert!(report.matrix[0][1].is_none());
+    assert_eq!(report.details(0, 1)[0].note, "No direction");
+}
+
+#[test]
+fn paging_and_unavailable_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    store(
+        &tmp.path().join("a"),
+        "UNWIND range(1, 620) AS x CREATE (:Person {name:toString(x)})",
+    );
+    store(&tmp.path().join("b"), "CREATE (:Person {name:'a'})");
+    let mut rows = Registry::default()
+        .scan(&Sources {
+            watched_folders: vec![tmp.path().into()],
+            ..Sources::default()
+        })
+        .rows;
+    rows[1].status = Status::WriterActive;
+    let mapping = Mapping {
+        label: "Person".into(),
+        name: "name".into(),
+        property: String::new(),
+    };
+    let report = content::compare(
+        &rows,
+        vec![mapping.clone(), mapping],
+        Mode::Names,
+        None,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(report.columns[0].queries.len(), 2);
+    assert_eq!(report.matrix[0][0].unwrap().shared, 620);
+    assert!(report.columns[1].queries.is_empty());
+    assert!(report.matrix[1][0].is_none());
+}

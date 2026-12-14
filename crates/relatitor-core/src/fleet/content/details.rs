@@ -1,0 +1,219 @@
+//! Pairwise overlap counts, value frequencies, and named vector comparisons.
+
+use super::{Column, Facts, Mode, Named, Report};
+use crate::{session::CancelToken, vectors};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Score {
+    pub shared: usize,
+    /// Number of distinct keys in the union. Vector comparisons use only
+    /// comparable shared names and report their mean rebounded cosine.
+    pub union: usize,
+    pub percent: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Shared,
+    LeftOnly,
+    RightOnly,
+}
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared",
+            Self::LeftOnly => "Left only",
+            Self::RightOnly => "Right only",
+        }
+    }
+}
+
+pub struct Detail {
+    pub key: String,
+    pub left: String,
+    pub right: String,
+    pub group: Group,
+    pub similarity: Option<f64>,
+    pub note: String,
+}
+
+fn overlap<K: Ord, V>(a: &BTreeMap<K, V>, b: &BTreeMap<K, V>) -> Score {
+    let shared = a.keys().filter(|k| b.contains_key(k)).count();
+    let union = a.len() + b.len() - shared;
+    let percent = if union == 0 {
+        100.
+    } else {
+        100. * shared as f64 / union as f64
+    };
+    Score {
+        shared,
+        union,
+        percent,
+    }
+}
+
+fn similarity(a: &Named, b: &Named) -> Result<f64, &'static str> {
+    if a.count > 1 || b.count > 1 {
+        return Err("Duplicate name");
+    }
+    let (Some(a), Some(b)) = (&a.vector, &b.vector) else {
+        return Err("No vector");
+    };
+    vectors::compare(a, b)
+        .ok_or("Different dimensions")?
+        .similarity
+        .ok_or("No direction")
+}
+
+fn score(a: &Facts, b: &Facts, mode: Mode) -> Option<Score> {
+    match mode {
+        Mode::Names => Some(overlap(&a.names, &b.names)),
+        Mode::Relationships => Some(overlap(&a.edges, &b.edges)),
+        Mode::Values => Some(overlap(&a.values, &b.values)),
+        Mode::Vectors => {
+            let mut shared = 0;
+            let mut sum = 0.;
+            for (name, left) in &a.names {
+                if let Some(right) = b.names.get(name)
+                    && let Ok(value) = similarity(left, right)
+                {
+                    shared += 1;
+                    sum += value;
+                }
+            }
+            (shared > 0).then(|| Score {
+                shared,
+                union: overlap(&a.names, &b.names).union,
+                percent: 100. * sum / shared as f64,
+            })
+        }
+    }
+}
+
+pub(super) fn matrix(
+    columns: &[Column],
+    mode: Mode,
+    cancel: &CancelToken,
+) -> Result<Vec<Vec<Option<Score>>>, String> {
+    let mut matrix = vec![vec![None; columns.len()]; columns.len()];
+    for (i, left) in columns.iter().enumerate() {
+        for (j, right) in columns.iter().enumerate().skip(i) {
+            if cancel.is_cancelled() {
+                return Err("Stopped.".into());
+            }
+            if let (Ok(a), Ok(b)) = (&left.facts, &right.facts) {
+                let mut value = score(a, b, mode);
+                // A store equals itself even if there are no eligible vectors.
+                // Preserve the zero pair count, and never impute an off-diagonal score.
+                if i == j {
+                    value
+                        .get_or_insert(Score {
+                            shared: 0,
+                            union: a.names.len(),
+                            percent: 100.,
+                        })
+                        .percent = 100.;
+                }
+                matrix[i][j] = value;
+                matrix[j][i] = value;
+            }
+        }
+    }
+    Ok(matrix)
+}
+
+fn pair<K: Ord, V>(
+    a: &BTreeMap<K, V>,
+    b: &BTreeMap<K, V>,
+    key: impl Fn(&K) -> String,
+    display: impl Fn(&V, bool) -> String,
+) -> Vec<Detail> {
+    let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+    keys.into_iter()
+        .map(|k| {
+            let (x, y) = (a.get(k), b.get(k));
+            let group = match (x, y) {
+                (None, _) => Group::RightOnly,
+                (_, None) => Group::LeftOnly,
+                _ => Group::Shared,
+            };
+            Detail {
+                key: key(k),
+                left: x.map_or_else(|| "—".into(), |v| display(v, true)),
+                right: y.map_or_else(|| "—".into(), |v| display(v, false)),
+                group,
+                similarity: None,
+                note: group.label().into(),
+            }
+        })
+        .collect()
+}
+
+impl Report {
+    /// Shared and unique lists for either direction of a matrix cell.
+    /// Make the list off the UI thread, then draw only visible rows.
+    pub fn details(&self, left: usize, right: usize) -> Vec<Detail> {
+        let read = |i: usize| self.columns.get(i)?.facts.as_ref().ok();
+        let (Some(a), Some(b)) = (read(left), read(right)) else {
+            return vec![];
+        };
+        match self.mode {
+            Mode::Names => pair(&a.names, &b.names, Clone::clone, |v, _| {
+                if v.count > 1 {
+                    format!("{} · duplicate", v.count)
+                } else {
+                    "1".into()
+                }
+            }),
+            Mode::Relationships => pair(
+                &a.edges,
+                &b.edges,
+                |(start, kind, end)| format!("{start} —[{kind}]→ {end}"),
+                |count, _| count.to_string(),
+            ),
+            Mode::Values => pair(
+                &a.values,
+                &b.values,
+                |key| {
+                    a.values
+                        .get(key)
+                        .or_else(|| b.values.get(key))
+                        .map(|v| v.0.clone())
+                        .unwrap_or_default()
+                },
+                |(_, n), left| {
+                    let total = if left {
+                        a.profile.nodes
+                    } else {
+                        b.profile.nodes
+                    };
+                    format!("{n} · {:.1}%", 100. * *n as f64 / total as f64)
+                },
+            ),
+            Mode::Vectors => {
+                let mut rows = pair(&a.names, &b.names, Clone::clone, |entry, _| {
+                    if entry.count > 1 {
+                        return format!("{} · duplicate", entry.count);
+                    }
+                    entry
+                        .vector
+                        .as_ref()
+                        .map_or_else(|| "No vector".into(), |v| format!("{} dimensions", v.len()))
+                });
+                for row in &mut rows {
+                    if let (Some(x), Some(y)) = (a.names.get(&row.key), b.names.get(&row.key)) {
+                        match similarity(x, y) {
+                            Ok(value) => {
+                                row.similarity = Some(value);
+                                row.note = format!("Similarity · {value:.4}");
+                            }
+                            Err(note) => row.note = note.into(),
+                        }
+                    }
+                }
+                rows
+            }
+        }
+    }
+}

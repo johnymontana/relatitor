@@ -42,6 +42,14 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(&Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_indexed(rows, settings, move |_, session| run(session))
+    }
+
+    pub fn start_indexed(
+        rows: &[Row],
+        settings: Option<&Path>,
+        run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
             cancel: CancelToken::new(),
@@ -81,7 +89,9 @@ impl<T: Send + 'static> Reads<T> {
                         if cancel.is_cancelled() || tx.send(Event::Started(*index)).is_err() {
                             break;
                         }
-                        let result = read(path, settings.as_deref(), &cancel, &*run);
+                        let result = read(path, settings.as_deref(), &cancel, &|session| {
+                            run(*index, session)
+                        });
                         if tx.send(Event::Done(*index, result)).is_err() {
                             break;
                         }
@@ -89,6 +99,25 @@ impl<T: Send + 'static> Reads<T> {
                 })?;
         }
         Ok(pool)
+    }
+
+    /// Wait for the next store from a background task. Cancellation
+    /// during a long snapshot open also returns control to the caller.
+    pub fn wait(&self, cancel: &CancelToken) -> Result<Option<Event<T>>, SessionError> {
+        use mpsc::RecvTimeoutError;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(SessionError::Cancelled);
+            }
+            match self
+                .updates
+                .recv_timeout(std::time::Duration::from_millis(25))
+            {
+                Ok(event) => return Ok(Some(event)),
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     pub fn take(&self) -> Result<Event<T>, mpsc::TryRecvError> {
