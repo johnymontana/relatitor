@@ -240,7 +240,11 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let search = view.search.clone();
     // The selection keeps only what the graph as drawn still shows (issue
     // #320); for the same elements that is all of it.
-    if let Some(db) = shell.route.workspace_mut().get_mut(id) {
+    // Empty also means a replacement statement has only been loaded.
+    // Only a completed result can invalidate the inspector's selection.
+    if let Some(db) = shell.route.workspace_mut().get_mut(id)
+        && matches!(db.result(), ResultSlot::Ready(_))
+    {
         let shown = db.selected_elements().kept_in(&model);
         if &shown != db.selected_elements() {
             db.select_many(shown);
