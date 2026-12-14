@@ -214,9 +214,19 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         conditions::add_control(shell, id, window, cx),
         cx,
     );
+    let mut mapping = reader::mapping_form(id, &tab.reader, cx);
     let body = match frame.lens {
         Lens::Graph => graph::render(shell, id, window, cx),
         Lens::Table => table::render(shell, id, window, cx),
+        // In a short window the form and wrapped controls leave no usable
+        // calendar. Give the form the lens area until Save or Cancel.
+        Lens::Time if window.viewport_size().height < gpui::px(800.) && mapping.is_some() => div()
+            .id("explore-mapping-sheet")
+            .debug_selector(|| "explore-mapping-sheet".into())
+            .size_full()
+            .overflow_y_scroll()
+            .children(mapping.take())
+            .into_any_element(),
         Lens::Time => time::render(shell, id, window, cx),
         Lens::Map => map::render(shell, id, window, cx),
         Lens::Vectors => vectors::render(shell, id, cx),
@@ -255,7 +265,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex()
         .flex_col()
         .child(lenses)
-        .children(reader::mapping_form(id, &tab.reader, cx))
+        .children(mapping)
         .child(bar)
         .child(
             div()
