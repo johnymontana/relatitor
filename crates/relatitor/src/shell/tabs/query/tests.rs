@@ -563,8 +563,11 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
     cx.run_until_parked();
 
     let checked = "MATCH (p:Person) RETURN count(p) AS people LIMIT 1";
+    let selected = relatitor_core::shell::Selected::Node("0".into());
     shell.update(cx, |s, cx| {
-        s.open_in_query(id, checked.into(), Params::new(), cx)
+        s.route.select(Some(selected.clone()));
+        s.open_in_query(id, checked.into(), Params::new(), cx);
+        assert_eq!(s.workspace().get(id).unwrap().selection(), Some(&selected));
     });
     cx.run_until_parked();
     assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
