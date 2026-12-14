@@ -164,3 +164,137 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
         assert_eq!(summary.nodes, if graph { 19 } else { 0 });
     });
 }
+
+#[gpui::test]
+fn search_by_meaning_dark(cx: &mut TestAppContext) {
+    search_by_meaning(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn search_by_meaning_light(cx: &mut TestAppContext) {
+    search_by_meaning(ThemeChoice::Light, cx);
+}
+
+fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
+    use relatitor_core::{
+        explore::meaning::{MODELS, Source},
+        model::{Embedding, RecordedClient, RecordedReply, RecordedRequest},
+        query::history::store_identity,
+        settings::SettingsStore,
+        shell::{DatabaseRef, PreferencesState},
+    };
+    let Some((_dir, path, settings)) = copy_of("vectors") else {
+        return;
+    };
+    let store = SettingsStore::at(&settings);
+    let key = store_identity(&DatabaseRef::from_path(&path));
+    let (shell, cx) = open_shell(choice, Some(store.clone()), cx);
+    let id = open_explore(&shell, &path, cx);
+    settle(&shell, cx, "preferences", |s, _| {
+        matches!(
+            s.workspace().get(id).unwrap().preferences(),
+            PreferencesState::Loaded(_)
+        )
+    });
+    shell.update(cx, |s, cx| {
+        s.set_explore_label(id, "Item", cx);
+        assert!(s.select_lens(id, Lens::Vectors, cx));
+    });
+    let ready = |s: &Shell, _: &gpui::App| s.vector_view(id).is_some_and(|v| v.settled());
+    settle(&shell, cx, "plot", ready);
+    click("vectors-meaning", cx);
+    settle(&shell, cx, "model check", ready);
+    assert!(drawn("meaning-sharing", cx));
+    assert!(drawn("meaning-model-0", cx));
+    assert!(!drawn("meaning-search", cx));
+    click("meaning-model-0", cx);
+    assert!(drawn("meaning-text", cx));
+    assert!(drawn("meaning-search", cx));
+    store.flush().unwrap();
+    assert_eq!(
+        store
+            .load_database(&key)
+            .unwrap()
+            .embedding_model
+            .as_deref(),
+        Some(MODELS[0])
+    );
+    let other = store_identity(&DatabaseRef::from_path(path.with_file_name("another.rl")));
+    assert_eq!(store.load_database(&other).unwrap().embedding_model, None);
+    click("vectors-meaning", cx);
+    click("vectors-meaning", cx);
+    settle(&shell, cx, "remembered choice", ready);
+    assert!(!drawn("meaning-model-0", cx));
+    let field = shell.read_with(cx, |s, _| {
+        let panel = s.vector_view(id).unwrap().meaning.as_ref().unwrap();
+        assert_eq!(
+            panel.target.as_ref().unwrap().model,
+            Some((MODELS[0].into(), Source::Remembered))
+        );
+        panel.field.clone()
+    });
+    let text = "an island with tall trees";
+    field.update(cx, |field, cx| field.set_text(text, cx));
+    cx.run_until_parked();
+    let client = Arc::new(RecordedClient::new([
+        RecordedReply::Embedding(Embedding {
+            vector: vec![1.; 3],
+            usage: Default::default(),
+        }),
+        RecordedReply::Embedding(Embedding {
+            vector: vec![0., 0., 0., 1., 0., 0., 0., 0.],
+            usage: Default::default(),
+        }),
+    ]));
+    assert!(client.take_requests().is_empty());
+    shell.update(cx, |s, cx| s.embed_search_text(id, client.clone(), cx));
+    settle(&shell, cx, "dimension warning", ready);
+    assert!(drawn("meaning-notice", cx));
+    shell.read_with(cx, |s, _| {
+        let view = s.vector_view(id).unwrap();
+        assert!(view.neighbours.request.is_none());
+        assert!(
+            view.meaning
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("requires 8")
+        );
+    });
+    shell.update(cx, |s, cx| s.embed_search_text(id, client.clone(), cx));
+    settle(&shell, cx, "ranked search results", ready);
+    assert!(drawn("vectors-hit-0", cx));
+    assert!(drawn("vectors-statement", cx));
+    shell.read_with(cx, |s, _| {
+        let view = s.vector_view(id).unwrap();
+        assert!(view.neighbours.semantic);
+        let hits = &view.neighbours.hits;
+        assert_eq!(hits.len(), 10);
+        assert!(hits.windows(2).all(|p| p[0].score >= p[1].score));
+        assert!(hits.iter().all(|hit| {
+            view.plot
+                .as_ref()
+                .unwrap()
+                .dots
+                .iter()
+                .any(|dot| dot.point.id == hit.node.id)
+        }));
+    });
+    assert!(
+        client.take_requests()
+            == vec![
+                RecordedRequest::Embedding {
+                    model: MODELS[0].into(),
+                    text: text.into()
+                };
+                2
+            ]
+    );
+    click("vectors-select-neighbours", cx);
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.vector_view(id).unwrap().selection.len()),
+        10
+    );
+}

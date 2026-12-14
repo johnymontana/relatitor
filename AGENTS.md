@@ -100,6 +100,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Map lens's time brush counts by month on a real date property of the place or of a node one relationship away. Dragging a range sets the same date chip as the calendar and Time lens, keeping the place label and other conditions (#415).
 - The Map lens's Lines pill draws relationships between places as curved lines for a path the user picks from the schema (direct, or through up to two other labels), one line per pair of places, each bending to the right of its direction, its width following how many paths join the pair, at most 500 pairs with the cap stated; hover names both places and the count, and a click lists the paths behind a line (#51). Dots in the label's own colour, and lines and their ends in the first and second colours, are decided (ADR-0024).
 - The Vectors lens plots a label’s vectors using cached PCA, with pan, zoom, lasso, colour groups and counts. Selecting one point searches the full vector index for its neighbours. The lens states the variance kept and whether it sampled the label. A selection opens in Query as a graph or table (#91, #92).
+- Search by meaning uses the stored embedding model or asks once per database. It states that the typed text goes to OpenAI, checks the returned dimension and ranks matches through the local vector index (#93).
 - The Reader lens shows an empty state naming its issue (#94).
 
 **Search and the command palette**

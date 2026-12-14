@@ -1,6 +1,7 @@
 //! Vectors lens (#92). The profile and projection belong to the database.
 //! The current filter and colour choice only refresh the small id/group read.
 mod canvas;
+mod meaning;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -31,11 +32,31 @@ pub(super) use view::render;
 
 actions!(
     vectors,
-    [FitScatter, Lasso, ShowGraph, ShowTable, SelectNeighbours]
+    [
+        FitScatter,
+        Lasso,
+        ShowGraph,
+        ShowTable,
+        SelectNeighbours,
+        SearchByMeaning,
+        SubmitMeaning
+    ]
 );
 
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     for action in [
+        ActionEntry::new::<SearchByMeaning>(
+            "vectors.meaning",
+            "Search by meaning on the Vectors lens",
+            ActionScope::Database,
+            MapsTo::Relate("SHOW INDEXES"),
+        ),
+        ActionEntry::new::<SubmitMeaning>(
+            "vectors.submit_meaning",
+            "Send the vector search text to OpenAI",
+            ActionScope::Database,
+            MapsTo::Relate("db.index.vector.queryNodes"),
+        ),
         ActionEntry::new::<FitScatter>(
             "vectors.fit",
             "Fit the vector plot",
@@ -73,7 +94,9 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    this.on_action(cx.listener(|s, _: &FitScatter, _, cx| s.vector_action(Command::Fit, cx)))
+    this.on_action(cx.listener(|s, _: &SearchByMeaning, window, cx| s.toggle_meaning(window, cx)))
+        .on_action(cx.listener(|s, _: &SubmitMeaning, _, cx| s.submit_meaning(cx)))
+        .on_action(cx.listener(|s, _: &FitScatter, _, cx| s.vector_action(Command::Fit, cx)))
         .on_action(cx.listener(|s, _: &Lasso, _, cx| s.vector_action(Command::Lasso, cx)))
         .on_action(cx.listener(|s, _: &ShowGraph, _, cx| s.vector_action(Command::Graph, cx)))
         .on_action(cx.listener(|s, _: &ShowTable, _, cx| s.vector_action(Command::Table, cx)))
@@ -151,6 +174,7 @@ impl Job {
 
 #[derive(Default)]
 struct Neighbours {
+    semantic: bool,
     job: Option<Job>,
     request: Option<SimilarRequest>,
     error: Option<String>,
@@ -171,11 +195,15 @@ pub(super) struct Vectors {
     selection: Vec<i64>,
     mirrored: SelectedElements,
     neighbours: Neighbours,
+    meaning: Option<meaning::Panel>,
 }
 
 impl Vectors {
     pub(super) fn settled(&self) -> bool {
-        self.request.is_some() && self.work.is_none() && self.neighbours.job.is_none()
+        self.request.is_some()
+            && self.work.is_none()
+            && self.neighbours.job.is_none()
+            && self.meaning.as_ref().is_none_or(|p| p.job.is_none())
     }
 
     pub(super) fn choice(&self) -> Option<relatitor_core::explore::frame::LensChoice> {
@@ -268,6 +296,9 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
                 })
                 .collect();
             if let Some(view) = shell.vector_view_mut(id) {
+                if let Some(panel) = &mut view.meaning {
+                    panel.stop_embedding();
+                }
                 view.selection = ids;
                 view.mirrored = selected;
                 view.neighbours = Neighbours::default();
@@ -383,43 +414,74 @@ impl Shell {
             ids.iter().map(|id| Selected::Node(id.to_string())),
         ));
         let mirrored = db.selected_elements().clone();
-        let mut result = Neighbours::default();
-        if find
+        let request = if find
             && let [node] = ids.as_slice()
             && let Some(choice) = index
-            && let Some(session) = db.session()
         {
-            let request = similar::similar_request(*node, &choice, similar::DEFAULT_NEIGHBOURS);
-            let pending = similar::find_similar(session, &request, RunOptions::background());
-            result.request = Some(request);
-            result.job = Some(Job::start(pending, cx, move |s, outcome, _| {
-                let Some(v) = s.vector_view_mut(id) else {
-                    return;
-                };
-                v.neighbours.job = None;
-                match outcome {
-                    Ok(hits) => v.neighbours.hits = hits,
-                    Err(error) => v.neighbours.error = Some(error.to_string()),
-                }
-            }));
-        }
+            Some(similar::similar_request(
+                *node,
+                &choice,
+                similar::DEFAULT_NEIGHBOURS,
+            ))
+        } else {
+            None
+        };
         if let Some(v) = self.vector_view_mut(id) {
+            if let Some(panel) = &mut v.meaning {
+                panel.stop_embedding();
+            }
             v.mirrored = mirrored;
             v.selection = ids;
-            v.neighbours = result;
+            v.neighbours = Neighbours::default();
+        }
+        if let Some(request) = request {
+            self.search_vectors(id, request, false, cx);
         }
         cx.notify();
     }
 
-    fn vector_action(&mut self, cmd: Command, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .workspace()
+    fn search_vectors(
+        &mut self,
+        id: DatabaseId,
+        request: SimilarRequest,
+        semantic: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        let pending = similar::find_similar(session, &request, RunOptions::background());
+        let job = Job::start(pending, cx, move |s, outcome, _| {
+            let Some(v) = s.vector_view_mut(id) else {
+                return;
+            };
+            v.neighbours.job = None;
+            match outcome {
+                Ok(hits) => v.neighbours.hits = hits,
+                Err(error) => v.neighbours.error = Some(error.to_string()),
+            }
+        });
+        if let Some(v) = self.vector_view_mut(id) {
+            v.neighbours = Neighbours {
+                semantic,
+                request: Some(request),
+                job: Some(job),
+                ..Default::default()
+            };
+        }
+    }
+
+    fn active_vectors(&self) -> Option<DatabaseId> {
+        self.workspace()
             .active()
             .filter(|db| {
                 db.tab() == DatabaseTab::Explore && db.explore().frame.lens == Lens::Vectors
             })
             .map(|db| db.id())
-        else {
+    }
+
+    fn vector_action(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        let Some(id) = self.active_vectors() else {
             return;
         };
         let Some(v) = self.vector_view_mut(id) else {

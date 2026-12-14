@@ -362,7 +362,7 @@ fn integer(value: Option<&Value>) -> Option<i64> {
 /// The declared dimension of each vector index, from
 /// [`VECTOR_INDEX_OPTIONS`]: `options.indexConfig["vector.dimensions"]`. An
 /// index whose options do not say is left out.
-pub(super) fn declared_dimensions(result: &ResultSet) -> Result<Vec<(String, u32)>, SessionError> {
+pub(crate) fn declared_dimensions(result: &ResultSet) -> Result<Vec<(String, u32)>, SessionError> {
     let missing = |column: &str| SessionError::Engine {
         message: format!("`{VECTOR_INDEX_OPTIONS}` returned no `{column}` column"),
     };

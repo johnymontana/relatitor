@@ -168,12 +168,16 @@ pub(in crate::shell::tabs::explore) fn render(
             .collect();
         toolbar = toolbar.child(picker(id, v, Picker::Colour, choices, cx));
     }
+    toolbar = toolbar.child(super::meaning::toggle(v.meaning.is_some(), cx));
     let mut frame = div()
         .debug_selector(|| "vectors-lens".into())
         .size_full()
         .flex()
         .flex_col()
         .child(toolbar);
+    if let Some(panel) = &v.meaning {
+        frame = frame.child(super::meaning::render(id, v, panel, cx));
+    }
     if let Some(error) = &v.error {
         return frame
             .child(row().p_4().child(error.clone()).child(
@@ -309,8 +313,12 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         .flex()
         .flex_col()
         .gap_2()
-        .pb_3()
-        .child(SectionCaption::new("Selected node").rule());
+        .pb_3();
+    if v.neighbours.semantic {
+        panel = panel.child(SectionCaption::new("Search by meaning").rule());
+        return Some(panel.child(neighbours(shell, id, v, cx)).into_any_element());
+    }
+    panel = panel.child(SectionCaption::new("Selected node").rule());
     let [node] = v.selection.as_slice() else {
         let text = if v.selection.is_empty() {
             "Select a point to see its vector and nearest neighbours.".to_owned()
@@ -354,6 +362,11 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         panel = panel.child(div().px_3().child(format!("Node #{node}")));
     }
     panel = panel.child(SectionCaption::new("Nearest neighbours").rule());
+    Some(panel.child(neighbours(shell, id, v, cx)).into_any_element())
+}
+
+fn neighbours(shell: &Shell, id: DatabaseId, v: &Vectors, cx: &mut Context<Shell>) -> Div {
+    let theme = cx.theme().clone();
     let nn = &v.neighbours;
     let mut body = div().flex().flex_col().px_3().gap_2();
     if nn.job.is_some() {
@@ -429,8 +442,21 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         );
     }
     if let Some(request) = &nn.request {
+        let params = if nn.semantic {
+            format!(
+                "$vector · {} dimensions · {} results",
+                v.property.as_ref().map_or(0, |p| p.dimension),
+                request.count
+            )
+        } else {
+            similar::params_text(&request.params)
+        };
         body = body
-            .child(SectionCaption::new("Find similar runs"))
+            .child(SectionCaption::new(if nn.semantic {
+                "Index search"
+            } else {
+                "Find similar runs"
+            }))
             .child(
                 MONO.apply(div())
                     .debug_selector(|| "vectors-statement".into())
@@ -439,12 +465,7 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
                     .rounded_md()
                     .child(request.statement),
             )
-            .child(
-                SMALL
-                    .apply(div())
-                    .text_color(theme.muted)
-                    .child(similar::params_text(&request.params)),
-            );
+            .child(SMALL.apply(div()).text_color(theme.muted).child(params));
     }
-    Some(panel.child(body).into_any_element())
+    body
 }

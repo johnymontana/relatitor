@@ -47,3 +47,11 @@ One potentially billable request sends the synthetic `basic.rl` schema and index
 ```sh
 RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_ontology_basic -- --ignored --exact --nocapture
 ```
+
+### Optional live embedding check
+
+One potentially billable request sends a synthetic sentence to OpenAI's v1 Embeddings API with `text-embedding-3-small`. The test checks for 1,536 finite coordinates without printing the key or the vector. It uses the same opt-in and local key as the streaming check.
+
+```sh
+RELATITOR_LIVE_OPENAI=1 cargo test --locked -p relatitor-core --test model_live openai_embedding_small -- --ignored --exact
+```
