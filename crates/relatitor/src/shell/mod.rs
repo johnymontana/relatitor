@@ -32,6 +32,7 @@
 mod about;
 mod chrome;
 mod database_menu;
+mod edit;
 mod home;
 mod inspector;
 mod open;
@@ -193,6 +194,7 @@ pub struct Shell {
     serve: tabs::ServePanels,
     provider: provider_settings::ProviderSettings,
     ask: tabs::ask::AskTabs,
+    edits: edit::EditModes,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -233,7 +235,14 @@ impl Shell {
             cx,
         );
 
+        let owner = window.window_handle();
         let subscriptions = vec![
+            // GPUI routes bound keys to their action before key-down listeners.
+            cx.observe_keystrokes(move |this, _, window, cx| {
+                if window.window_handle() == owner {
+                    this.edit_activity(cx);
+                }
+            }),
             cx.subscribe_in(&search, window, palette::on_search_event),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.layout.window = Some(placement_of(window));
@@ -242,6 +251,7 @@ impl Shell {
             cx.on_app_quit(|this, cx| {
                 // Every serve child the app started ends with it (ADR-0040).
                 this.serve.stop_all();
+                this.release_editors();
                 this.save_now();
                 // Saves run on the settings store's thread; wait for them so the
                 // last layout is on disk before the process ends.
@@ -268,6 +278,7 @@ impl Shell {
             serve: tabs::ServePanels::new(),
             provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
             ask: Default::default(),
+            edits: edit::EditModes::default(),
             persist: Persist {
                 store,
                 pending: None,
@@ -395,6 +406,10 @@ impl Shell {
         if self.route.workspace().get(id).is_none() {
             return;
         }
+        if !self.can_leave_edit(id, cx) {
+            return;
+        }
+        self.edits.drop_for(id);
         self.query.drop_for(id);
         self.ask.drop_for(id);
         self.surfaces.drop_for(id);
@@ -700,6 +715,9 @@ impl Render for Shell {
                 .id("shell")
                 .track_focus(&self.focus_handle),
         )
+        .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
+        .on_scroll(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
+        .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
         .on_action(
             cx.listener(|this, _: &ShowOverview, _, cx| this.select_tab(DatabaseTab::Overview, cx)),
         )

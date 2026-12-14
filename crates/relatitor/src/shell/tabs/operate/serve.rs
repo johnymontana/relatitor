@@ -403,6 +403,15 @@ fn ready_to_start(
         return Err("The database is not open.".to_owned());
     }
     let plan = panel.plan(cx)?;
+    if plan.mode == ServeMode::ReadWrite
+        && shell
+            .route()
+            .workspace()
+            .get(id)
+            .is_some_and(|db| !db.mode().is_read_only())
+    {
+        return Err("Leave edit mode before serving read-write.".to_owned());
+    }
     validate(&plan, plan.host.address(), &ServeAuth::Credential).map_err(|e| e.to_string())?;
     let status = match &shell.serve.cli {
         CliState::NotLookedFor => return Err(CLI_NOT_LOOKED_FOR.to_owned()),

@@ -475,7 +475,7 @@ fn a_write_is_refused_read_only_and_a_timeout_reports_itself(cx: &mut TestAppCon
     settle_runner(&shell, id, cx);
     assert_eq!(
         notice_text(&shell, id, cx),
-        "This database is open read-only. Writing needs edit mode (M4)."
+        "Query is read-only. Changes must be staged in edit mode."
     );
 
     shell.update(cx, |s, cx| {

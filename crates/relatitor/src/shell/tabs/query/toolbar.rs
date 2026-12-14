@@ -158,7 +158,14 @@ pub fn toolbar(
         Pill::new("guardrail-safe-mode-pill", safe_text)
             .icon(safe_icon)
             .tone(safe_tone),
-        safe_mode_panel(id, safe_mode, busy, &theme, cx),
+        safe_mode_panel(
+            id,
+            safe_mode,
+            busy,
+            !shell.route().mode().is_read_only(),
+            &theme,
+            cx,
+        ),
         cx,
     );
     let rows = pill(
@@ -338,6 +345,7 @@ fn safe_mode_panel(
     id: DatabaseId,
     on: bool,
     busy: bool,
+    editing: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
@@ -348,6 +356,7 @@ fn safe_mode_panel(
         .child(tagged(
             "safe-mode-switch",
             Switch::new("safe-mode-switch", on)
+                .disabled(editing)
                 .label(if on { "On" } else { "Off" })
                 .on_change(cx.listener(move |shell, on: &bool, _, cx| {
                     shell.set_query_safe_mode(id, *on, cx)
@@ -358,7 +367,11 @@ fn safe_mode_panel(
             theme,
         ))
         .child(note(
-            "Changing it opens the store again and refreshes the snapshot.",
+            if editing {
+                "Leave edit mode to change safe mode."
+            } else {
+                "Changing it opens the store again and refreshes the snapshot."
+            },
             theme,
         ))
         .when(busy, |this| {

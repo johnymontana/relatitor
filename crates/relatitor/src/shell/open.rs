@@ -79,6 +79,7 @@ pub fn rejected_message(rejected: &[PathBuf]) -> String {
 pub fn can_follow_live(route: &Route) -> bool {
     route.workspace().active().is_some_and(|db| {
         db.state() == &OpenState::Open
+            && db.mode().is_read_only()
             && db
                 .session()
                 .is_some_and(|session| session.store().form == StoreForm::Directory)
@@ -207,7 +208,7 @@ impl Shell {
     pub(crate) fn follow_live(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
         let can = self.route.workspace().get(id).is_some_and(|db| {
             db.state() == &OpenState::Open
-                && db.mode() != Mode::ReadOnlyLive
+                && db.mode() == Mode::ReadOnlySnapshot
                 && db
                     .session()
                     .is_some_and(|session| session.store().form == StoreForm::Directory)

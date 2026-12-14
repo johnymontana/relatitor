@@ -39,6 +39,7 @@
 //! ```
 
 mod cancel;
+mod edit;
 mod error;
 mod options;
 mod store;
@@ -49,6 +50,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 pub use cancel::CancelToken;
+pub use edit::EditRefusal;
 pub use error::{Rejection, SessionError};
 pub use options::{
     DEFAULT_TIMEOUT, Explained, Namespace, OpenConfig, OpenLimit, OpenLimits, Params, RunOptions,
@@ -67,6 +69,8 @@ use crate::result::ResultSet;
 pub struct Session {
     store: Store,
     kind: SessionKind,
+    /// Only an interactive editor has a reader to return to.
+    reader_kind: Option<SessionKind>,
     ontology_preview: bool,
     jobs: Option<Sender<Job>>,
     state: Arc<Mutex<WorkerState>>,
@@ -125,13 +129,22 @@ impl Session {
         Self::open_any(engine, location, config)
     }
 
-    /// Opens a store holding its writer lease. For edit mode (ADR-0006,
-    /// ADR-0036), which comes in a later milestone, and for the app's own
-    /// settings store, which takes the lease briefly for each save (ADR-0051).
+    /// Opens an existing store for an internal write (settings, ontology).
+    /// The interactive editor instead takes a restricted grant via
+    /// [`Self::enter_edit`].
     pub(crate) fn open_writer(
         engine: &dyn Engine,
         location: &Location,
         safe_mode: bool,
+    ) -> Result<Self, SessionError> {
+        let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
+        Self::open_existing_writer(engine, location, config)
+    }
+
+    fn open_existing_writer(
+        engine: &dyn Engine,
+        location: &Location,
+        config: OpenConfig,
     ) -> Result<Self, SessionError> {
         let store = engine.describe(location)?;
         // The engine can describe an ordinary folder or a collection of
@@ -144,7 +157,6 @@ impl Session {
         {
             return Err(SessionError::NotFound { path: path.clone() });
         }
-        let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
         Self::start(engine, store, config)
     }
 
@@ -196,6 +208,7 @@ impl Session {
         Ok(Self {
             store,
             kind: config.kind,
+            reader_kind: None,
             ontology_preview: config.ontology_preview,
             jobs: Some(jobs),
             state,
@@ -686,6 +699,47 @@ mod tests {
             .unwrap()
             .rows[0][0]
             .clone()
+    }
+
+    #[test]
+    fn an_editor_sees_committed_changes_but_queries_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.rl");
+        drop(Session::create_writer(&RelateEngine, &path, false).unwrap());
+        let reader = Session::open(
+            &RelateEngine,
+            &Location::path(&path),
+            OpenConfig::new(SessionKind::Snapshot).with_safe_mode(false),
+        )
+        .unwrap();
+        let editor = reader.enter_edit().unwrap();
+        assert!(!editor.safe_mode());
+        let create = "CREATE (:Thing)";
+        editor.explain(create, Params::new()).wait().unwrap();
+        for expected in 0..=1 {
+            assert!(matches!(
+                editor
+                    .run(create, Params::new(), RunOptions::background())
+                    .wait(),
+                Err(SessionError::Rejected {
+                    reason: Rejection::ReadOnly,
+                    ..
+                })
+            ));
+            assert_eq!(count_things(&editor), Value::Integer(expected));
+            if expected == 0 {
+                editor
+                    .run_in_transaction(
+                        vec![(create.into(), Params::new())],
+                        RunOptions::background(),
+                    )
+                    .wait()
+                    .unwrap();
+            }
+        }
+        let reader = editor.leave_edit().unwrap();
+        assert!(!reader.safe_mode());
+        assert_eq!(count_things(&reader), Value::Integer(1));
     }
 
     #[test]

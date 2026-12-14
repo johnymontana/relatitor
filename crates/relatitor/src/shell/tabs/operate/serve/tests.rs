@@ -571,6 +571,18 @@ fn read_write_asks_first_then_follows_live(cx: &mut TestAppContext) {
     });
     assert!(drawn("served-read-write", cx), "the header says so");
     assert!(shell.read_with(cx, |s, _| s.serve.served_read_write(id)));
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().mode()),
+        Mode::ReadOnlyLive
+    );
+    assert!(shell.read_with(cx, |s, _| {
+        s.status_bar()
+            .message()
+            .unwrap()
+            .text
+            .contains("Stop read-write serving")
+    }));
 
     click("serve-stop", cx);
     settle(&shell, cx, "the stop", |s, _| s.serve_settled(id));
@@ -806,4 +818,29 @@ fn the_shown_command_names_the_program_found() {
         shown.starts_with("RELATE_AUTH=<secret> /opt/homebrew/bin/relate serve"),
         "{shown}"
     );
+}
+
+#[gpui::test]
+fn edit_mode_prevents_a_second_writer_in_serve(cx: &mut TestAppContext) {
+    let Some((_scratch, store)) = copy_of("basic") else {
+        return;
+    };
+    let fake = Arc::new(Fake::default());
+    let (shell, cx) = open_shell(
+        ThemeChoice::Light,
+        &fake,
+        ready(),
+        Some(AppSecrets::memory()),
+        cx,
+    );
+    let id = open_operate(&shell, &store, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    settle(&shell, cx, "editing", |s, _| {
+        s.route().mode() == Mode::Editing
+    });
+    let reason = shell
+        .update(cx, |s, cx| s.start_serving(id, ServeMode::ReadWrite, cx))
+        .unwrap_err();
+    assert!(reason.contains("Leave edit mode"), "{reason}");
+    assert!(fake.child_args().is_empty());
 }

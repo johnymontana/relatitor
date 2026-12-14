@@ -73,7 +73,7 @@ pub fn notice_for_error(err: &SessionError) -> QueryNotice {
         } => QueryNotice::new(
             Icon::Lock,
             PillTone::Warning,
-            "This database is open read-only. Writing needs edit mode (M4).",
+            "Query is read-only. Changes must be staged in edit mode.",
         ),
         SessionError::Rejected {
             reason: Rejection::SafeMode,

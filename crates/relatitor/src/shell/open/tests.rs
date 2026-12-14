@@ -645,3 +645,111 @@ fn a_recent_that_is_not_a_store_is_kept_and_says_so(cx: &mut TestAppContext) {
     drop(store);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn editing(shell: &Shell) -> bool {
+    shell.workspace().active().is_some_and(|db| {
+        db.mode() == Mode::Editing
+            && db.session().is_some_and(|session| {
+                session.kind() == relatitor_core::session::SessionKind::Writer
+            })
+    })
+}
+
+#[gpui::test]
+fn edit_takes_the_lease_and_offers_to_release_it_only_after_inactivity(cx: &mut TestAppContext) {
+    use crate::shell::edit::{IDLE, ToggleEdit};
+    let dir = scratch("editing");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        redraw(&shell, cx);
+        click("edit-toggle", cx);
+        wait_until(&shell, cx, "editing", editing);
+        redraw(&shell, cx);
+        assert!(drawn("mode-pill", cx));
+        assert!(!drawn("mode-toggle", cx));
+        cx.dispatch_action(ToggleLive);
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| editing(s)));
+        assert!(matches!(
+            relate::Database::open(folder.to_str().unwrap()),
+            Err(relate::Error::Locked(_))
+        ));
+
+        cx.executor().advance_clock(IDLE / 2);
+        cx.simulate_keystrokes("tab");
+        cx.executor().advance_clock(IDLE / 2);
+        cx.run_until_parked();
+        assert!(!drawn("edit-idle", cx), "a key reset the idle timer");
+        cx.executor().advance_clock(IDLE / 2);
+        cx.run_until_parked();
+        assert!(drawn("edit-idle", cx));
+        click("edit-keep", cx);
+        assert!(!drawn("edit-idle", cx));
+        assert!(shell.read_with(cx, |s, _| editing(s)));
+        cx.executor().advance_clock(IDLE);
+        cx.run_until_parked();
+        shell.update(cx, |s, _| s.edits.set_staged(id, true));
+        click("edit-release", cx);
+        assert!(message(&shell, cx).unwrap().contains("Commit or discard"));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        assert!(shell.read_with(cx, |s, _| editing(s)));
+        shell.update(cx, |s, _| s.edits.set_staged(id, false));
+        click("edit-release", cx);
+        wait_until(&shell, cx, "released", |s| settled(s, &[id]));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route.mode()),
+            Mode::ReadOnlySnapshot
+        );
+        let another = relate::Database::open(folder.to_str().unwrap()).expect("another writer");
+        cx.dispatch_action(ToggleEdit);
+        wait_until(&shell, cx, "reader restored", |s| settled(s, &[id]));
+        assert!(
+            message(&shell, cx)
+                .unwrap()
+                .contains("holds the writer lease")
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.route.mode()),
+            Mode::ReadOnlySnapshot
+        );
+        drop(another);
+        cx.dispatch_action(ToggleEdit);
+        wait_until(&shell, cx, "editing after retry", editing);
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+        drop(relate::Database::open(folder.to_str().unwrap()).expect("released on close"));
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn edit_leases_on_a_folder_and_bundle_end_on_quit(cx: &mut TestAppContext) {
+    let dir = scratch("quit-edit");
+    let Some((folder, file)) = basic_copies(&dir) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    for path in [&folder, &file] {
+        let id = shell.update(cx, |s, cx| s.open_recent(path, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+    }
+    for path in [&folder, &file] {
+        assert!(matches!(
+            relate::Database::open(path.to_str().unwrap()),
+            Err(relate::Error::Locked(_))
+        ));
+    }
+    cx.cx.update(|cx| cx.shutdown());
+    for path in [&folder, &file] {
+        drop(relate::Database::open(path.to_str().unwrap()).expect("released on quit"));
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -973,3 +973,81 @@ fn the_engine_refuses_a_writer_built_outside_the_core() {
 
 #[path = "sessions/safe_mode.rs"]
 mod safe_mode;
+
+#[test]
+fn the_editor_keeps_its_directory_reader_when_another_process_holds_the_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("people");
+    build_people(&path);
+    let reader = open(&Location::path(&path), SessionKind::Snapshot);
+    let writer = WriterProcess::hold(&path);
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(reader.enter_edit());
+    });
+    let refusal = received
+        .recv_timeout(PATIENCE)
+        .expect("editing must not hang")
+        .unwrap_err();
+    assert_eq!(refusal.reason, SessionError::Locked { path });
+    let reader = refusal.reader.unwrap();
+    assert_eq!(reader.kind(), SessionKind::Snapshot);
+    assert_eq!(count(&reader, "MATCH (n:Person) RETURN count(n)"), 5);
+    drop(writer);
+    let editor = reader.enter_edit().unwrap();
+    assert_eq!(editor.kind(), SessionKind::Writer);
+    assert_eq!(editor.leave_edit().unwrap().kind(), SessionKind::Snapshot);
+}
+
+#[test]
+fn the_editor_releases_a_fixture_copy_and_restores_the_snapshot() {
+    let Some(fixture) = support::fixture_rl("basic") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("basic.rl");
+    std::fs::copy(fixture, &path).unwrap();
+    let reader = open(&Location::path(&path), SessionKind::Snapshot);
+    let editor = reader.enter_edit().unwrap();
+    assert_eq!(editor.kind(), SessionKind::Writer);
+    assert!(matches!(
+        relate::Database::open(path.to_str().unwrap()),
+        Err(relate::Error::Locked(_))
+    ));
+    let reader = editor.leave_edit().unwrap();
+    assert_eq!(reader.kind(), SessionKind::Snapshot);
+    drop(reader);
+    drop(WriterProcess::hold(&path));
+}
+
+#[test]
+fn a_directory_returns_to_following_live_after_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("people");
+    build_people(&path);
+    let reader = open(&Location::path(&path), SessionKind::Live);
+    let editor = reader.enter_edit().unwrap();
+    assert_eq!(editor.kind(), SessionKind::Writer);
+    assert!(matches!(
+        relate::Database::open(path.to_str().unwrap()),
+        Err(relate::Error::Locked(_))
+    ));
+    let reader = editor.leave_edit().unwrap();
+    assert_eq!(reader.kind(), SessionKind::Live);
+    drop(WriterProcess::hold(&path));
+}
+
+#[test]
+fn an_editor_releases_the_writer_if_its_owner_unwinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("people");
+    build_people(&path);
+    let reader = open(&Location::path(&path), SessionKind::Snapshot);
+    let editor = reader.enter_edit().unwrap();
+    let task = std::thread::spawn(move || {
+        let _lease = editor;
+        panic!("simulate a UI owner unwinding");
+    });
+    assert!(task.join().is_err());
+    drop(WriterProcess::hold(&path));
+}

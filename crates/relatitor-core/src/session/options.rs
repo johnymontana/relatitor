@@ -50,10 +50,18 @@ pub struct OpenConfig {
     /// namespace are available. The app opts in for its own sessions
     /// (ADR-0035).
     pub ontology_preview: bool,
-    /// Set only inside this crate, by the edit mode path
-    /// (`Session::open_writer`). Being private, it also stops other crates
-    /// building an `OpenConfig` from a struct literal.
-    writer_granted: bool,
+    /// Only this crate grants writes. A grant is never part of a public
+    /// constructor, even for a caller asking for a writer.
+    writer: Option<WriterGrant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WriterGrant {
+    /// An internal writer, e.g. a short-lived settings save.
+    Direct,
+    /// An editor also serves every read view. A write must go through
+    /// the private transaction path, never through Query (ADR-0036).
+    Staged,
 }
 
 impl OpenConfig {
@@ -63,7 +71,7 @@ impl OpenConfig {
             kind,
             safe_mode: true,
             ontology_preview: true,
-            writer_granted: false,
+            writer: None,
         }
     }
 
@@ -84,15 +92,26 @@ impl OpenConfig {
     /// (ADR-0006, ADR-0036).
     pub(crate) fn granted_writer() -> Self {
         Self {
-            writer_granted: true,
+            writer: Some(WriterGrant::Direct),
             ..Self::new(SessionKind::Writer)
         }
+    }
+
+    pub(super) fn editor() -> Self {
+        Self {
+            writer: Some(WriterGrant::Staged),
+            ..Self::new(SessionKind::Writer)
+        }
+    }
+
+    pub(crate) fn read_only_queries(self) -> bool {
+        self.kind.is_read_only() || self.writer != Some(WriterGrant::Direct)
     }
 
     /// Whether an engine may open a store this way: any read-only kind, or a
     /// writer that this crate granted.
     pub(crate) fn may_open(&self) -> bool {
-        self.kind.is_read_only() || self.writer_granted
+        self.kind.is_read_only() || self.writer.is_some()
     }
 }
 

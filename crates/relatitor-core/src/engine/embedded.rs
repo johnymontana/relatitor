@@ -273,9 +273,9 @@ fn entity(relationship: bool) -> EntityKind {
 struct Handle {
     conn: relate::Connection,
     limits: OpenLimits,
-    /// Only held: dropping it stops the store's background threads (the
+    /// Dropping it stops the store's background threads (the
     /// follower, the checkpoint timer) and releases the store.
-    _db: Database,
+    db: Database,
 }
 
 impl Handle {
@@ -310,14 +310,10 @@ impl Handle {
             options::for_open(mode, config).map_err(|err| session_error(&err, path))?;
         let db = Database::open_with(uri, options).map_err(|err| session_error(&err, path))?;
         let mut conn = db.connect().map_err(|err| session_error(&err, path))?;
-        if config.kind.is_read_only() {
+        if config.read_only_queries() {
             conn.set_access_mode(AccessMode::Read);
         }
-        Ok(Self {
-            conn,
-            limits,
-            _db: db,
-        })
+        Ok(Self { conn, limits, db })
     }
 }
 
@@ -416,7 +412,7 @@ impl EngineSession for RelateSession {
     ) -> Result<ResultSet, SessionError> {
         let params = engine_params(params)?;
         let path = self.path();
-        let read_only = self.config.kind.is_read_only();
+        let read_only = self.config.read_only_queries();
         let handle = self.handle(options.safe_mode)?;
         set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
         handle.conn.set_statement_timeout(options.timeout);
@@ -464,7 +460,7 @@ impl EngineSession for RelateSession {
     ) -> Result<Explained, SessionError> {
         let params = engine_params(params)?;
         let path = self.path();
-        let read_only = self.config.kind.is_read_only();
+        let read_only = self.config.read_only_queries();
         let handle = self.handle(None)?;
         set_namespace(&mut handle.conn, namespace, path.as_deref())?;
         // Planning a write changes nothing, so the read access mode is lifted
@@ -504,9 +500,14 @@ impl EngineSession for RelateSession {
             .collect::<Result<Vec<_>, SessionError>>()?;
         let path = self.path();
         let handle = self.handle(options.safe_mode)?;
-        set_namespace(&mut handle.conn, options.namespace, path.as_deref())?;
-        handle.conn.set_statement_timeout(options.timeout);
-        let conn = &mut handle.conn;
+        // A separate connection on the same database keeps the connection
+        // shared by Query and other read views read-only, even after an error.
+        let mut conn = handle
+            .db
+            .connect()
+            .map_err(|err| session_error(&err, path.as_deref()))?;
+        set_namespace(&mut conn, options.namespace, path.as_deref())?;
+        conn.set_statement_timeout(options.timeout);
         conn.begin()
             .map_err(|err| session_error(&err, path.as_deref()))?;
         for (statement, params) in converted {
