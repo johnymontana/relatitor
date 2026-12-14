@@ -1,9 +1,7 @@
 # Build, test and lint the workspace on macOS, Windows and Linux (issue #2).
 #
-# One job per platform, so a pull request shows one check per platform. The macOS
-# and Windows jobs first build the graph surface web bundle, which the app embeds
-# there, and run its npm test. Then each job runs the same steps, in the same order
-# as the commands in AGENTS.md:
+# Each platform embeds the graph surface web bundle and tests its bridge.
+# Then each job runs the same workspace checks as AGENTS.md:
 #
 #   cargo fmt --all --check
 #   cargo clippy --workspace --all-targets -- -D warnings
@@ -29,7 +27,7 @@
 # CLI is not installed on the runners: only the checks that compare with the CLI
 # skip, with a message saying why.
 #
-# Release builds, signing and packaging are out of scope here.
+# Linux also exercises the debug tarball. Release builds and signing are separate.
 
 name: CI
 
@@ -78,10 +76,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # GPUI needs X11, Wayland, xkbcommon, Vulkan, fontconfig, freetype and ALSA
-      # headers. GTK 3 and WebKitGTK 4.1 are not installed: wry is a macOS and
-      # Windows dependency so far and nothing built here uses them. The Linux graph surface
-      # host (issue #75) adds libgtk-3-dev and libwebkit2gtk-4.1-dev back (ADR-0008).
+      # GPUI's X11 backend and the GTK 3 / WebKitGTK 4.1 child view.
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |
@@ -98,7 +93,16 @@ jobs:
             libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
-            libzstd-dev
+            libzstd-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libgl1-mesa-dri \
+            mesa-vulkan-drivers \
+            dbus-x11 \
+            xauth \
+            xvfb \
+            xwayland \
+            weston
 
       # The channel is read from rust-toolchain.toml, so the pin lives in one place.
       - name: Install the Rust toolchain
@@ -138,13 +142,8 @@ jobs:
           restore-keys: |
             ${{ steps.toolchain.outputs.cache-prefix }}
 
-      # The graph surface web bundle (NVL, pinned by package-lock.json) is embedded in
-      # the app on macOS and Windows and is not committed (ADR-0008). Windows hosts it
-      # in a WebView2 child window (issue #37), built and tested here, never run.
-      # Linux does not host the graph surface yet, builds a placeholder, and needs
-      # no bundle.
+      # Every desktop host embeds the pinned NVL bundle (ADR-0008).
       - name: Install Node
-        if: runner.os != 'Linux'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -152,7 +151,6 @@ jobs:
           cache-dependency-path: crates/relatitor/web/package-lock.json
 
       - name: Build the graph surface web bundle
-        if: runner.os != 'Linux'
         working-directory: crates/relatitor/web
         run: npm ci && npm run build
 
@@ -161,7 +159,6 @@ jobs:
       # Rust writes against it. Rust's half is crates/relatitor/tests/bridge_schema.rs,
       # which runs with the tests on every platform.
       - name: Check the graph page's bridge schema
-        if: runner.os != 'Linux'
         working-directory: crates/relatitor/web
         run: npm test
 
@@ -181,6 +178,16 @@ jobs:
       - name: Build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo build --workspace --locked
+
+      - name: Check the Linux tarball on X11 and XWayland
+        if: runner.os == 'Linux'
+        run: |
+          archive="$(scripts/package-linux.sh --debug)"
+          mkdir -p "$RUNNER_TEMP/relatitor-unpacked"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/relatitor-unpacked"
+          binary="$RUNNER_TEMP/relatitor-unpacked/Relatitor/relatitor"
+          cmp target/debug/relatitor "$binary"
+          dbus-run-session -- scripts/linux-graph-smoke.sh "$binary"
 
       # The fixtures, built in process with the embedded engine (no relate CLI).
       # A statement that fails in fixtures/src fails this step.

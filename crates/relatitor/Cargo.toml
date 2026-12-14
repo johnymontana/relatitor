@@ -41,11 +41,17 @@ serde_json = "1"
 iana-time-zone = "0.1"
 
 # The graph surface hosts (ADR-0008): NVL in a WKWebView inside a GPUI NativeView on
-# macOS, and in a WebView2 child window of the GPUI window on Windows. wry already
-# resolves webview2-com for every target, so Cargo.lock is the same.
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# macOS and a child WebView2 or WebKitGTK view on Windows or Linux.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 wry.workspace = true
 futures = "0.3"
+
+# Use the same GTK and handle types as wry (#75).
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI's default Linux feature set is headless.
+gpui_platform = { workspace = true, features = ["x11"] }
+gtk = "0.19"
+raw-window-handle = "0.6"
 
 # The macOS host reads AppKit state for the self-test.
 [target.'cfg(target_os = "macos")'.dependencies]

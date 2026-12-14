@@ -118,6 +118,9 @@ const nvl = new NVL(container, [], [], {
   layout: 'forceDirected',
   disableTelemetry: true,
   disableWebWorkers: true,
+  // WebKitGTK under software GL reported WebGL 2 but collapsed the force
+  // layout into a few pixels. Keep NVL's CPU path for this host (#75).
+  ...(cfg.cpuLayout ? { disableWebGL: true } : {}),
   ...(styling() ? { styling: styling() } : {}),
 }, {
   onLayoutDone: () => {

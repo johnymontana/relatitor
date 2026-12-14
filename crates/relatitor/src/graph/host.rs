@@ -12,16 +12,7 @@ use gpui::{App, Hsla, NativeView, Window};
 use super::assets::AssetLog;
 use super::web_view;
 
-/// The web view's frame as AppKit reports it, in window-relative logical pixels with
-/// a top-left origin, and whether it is shown.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewFrame {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-    pub visible: bool,
-}
+use super::ViewFrame;
 
 pub struct NativeHost {
     // Field order is drop order: GPUI's attachment goes before wry's WebView, whose

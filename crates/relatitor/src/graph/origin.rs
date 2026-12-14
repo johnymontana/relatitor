@@ -4,7 +4,7 @@
 //! The page is embedded in the binary and served over wry's custom protocol,
 //! `relatitor` ([`SCHEME`]). The URL the web view sees depends on the platform:
 //!
-//! - macOS (WKWebView) serves the scheme as it is: `relatitor://localhost/`.
+//! - macOS (WKWebView) and Linux (WebKitGTK) serve the scheme as it is: `relatitor://localhost/`.
 //! - Windows (WebView2) cannot serve a custom scheme, so wry serves it under
 //!   `http(s)://relatitor.localhost/` and rewrites a `relatitor://localhost/` URL
 //!   given to `with_url`. The host asks for `https` (wry's
@@ -12,10 +12,10 @@
 //!   origin. The navigation handler sees the rewritten URL, which is why the
 //!   allow-list is per platform.
 //!
-//! Requests reach the asset handler with wry's rewrite undone on both platforms, so
+//! Requests reach the asset handler with wry's rewrite undone on all platforms, so
 //! `assets.rs` serves by path alone.
 //!
-//! This module has no wry dependency and compiles everywhere, so both platforms'
+//! This module has no wry dependency and compiles everywhere, so all platforms'
 //! rules are unit-tested on macOS, Windows and Linux.
 
 /// The custom scheme the page is served from.
@@ -26,6 +26,8 @@ pub const SCHEME: &str = "relatitor";
 pub enum PagePlatform {
     /// WKWebView in a GPUI `NativeView`.
     MacOs,
+    /// A WebKitGTK child window on X11 or XWayland.
+    Linux,
     /// A WebView2 child window of the GPUI window.
     Windows,
 }
@@ -36,6 +38,8 @@ impl PagePlatform {
         Some(PagePlatform::MacOs)
     } else if cfg!(target_os = "windows") {
         Some(PagePlatform::Windows)
+    } else if cfg!(target_os = "linux") {
+        Some(PagePlatform::Linux)
     } else {
         None
     };
@@ -43,7 +47,7 @@ impl PagePlatform {
     /// Every URL the page may load or navigate to starts with this.
     pub fn origin_prefix(self) -> String {
         match self {
-            PagePlatform::MacOs => format!("{SCHEME}://localhost/"),
+            PagePlatform::MacOs | PagePlatform::Linux => format!("{SCHEME}://localhost/"),
             PagePlatform::Windows => format!("https://{SCHEME}.localhost/"),
         }
     }
@@ -63,10 +67,18 @@ impl PagePlatform {
 mod tests {
     use super::*;
 
-    const BOTH: [PagePlatform; 2] = [PagePlatform::MacOs, PagePlatform::Windows];
+    const ALL: [PagePlatform; 3] = [
+        PagePlatform::MacOs,
+        PagePlatform::Linux,
+        PagePlatform::Windows,
+    ];
 
     #[test]
-    fn macos_keeps_the_relatitor_scheme() {
+    fn webkit_keeps_the_relatitor_scheme() {
+        assert_eq!(
+            PagePlatform::Linux.start_url(),
+            "relatitor://localhost/index.html"
+        );
         assert_eq!(
             PagePlatform::MacOs.start_url(),
             "relatitor://localhost/index.html"
@@ -91,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_start_url_and_the_bundle_are_inside_the_origin() {
-        for platform in BOTH {
+        for platform in ALL {
             assert!(platform.allows(&platform.start_url()), "{platform:?}");
             let bundle = format!("{}nvl-bundle.js", platform.origin_prefix());
             assert!(platform.allows(&bundle), "{platform:?}");
@@ -111,7 +123,7 @@ mod tests {
             "about:blank",
             "",
         ];
-        for platform in BOTH {
+        for platform in ALL {
             for url in outside {
                 assert!(!platform.allows(url), "{platform:?} allowed {url:?}");
             }
@@ -132,6 +144,8 @@ mod tests {
             Some(PagePlatform::MacOs)
         } else if cfg!(target_os = "windows") {
             Some(PagePlatform::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(PagePlatform::Linux)
         } else {
             None
         };

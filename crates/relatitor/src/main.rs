@@ -148,8 +148,13 @@ fn main() {
 
     // Fonts and icons ship inside the binary; the fonts are registered before any
     // window opens.
-    let app = gpui_platform::application().with_assets(assets::Assets);
-    app.run(move |cx: &mut App| {
+    #[cfg(target_os = "linux")]
+    let app = graph::linux::application();
+    #[cfg(not(target_os = "linux"))]
+    let app = gpui_platform::application();
+    app.with_assets(assets::Assets).run(move |cx: &mut App| {
+        #[cfg(target_os = "linux")]
+        graph::linux::dispatch_gtk(cx);
         typography::register_fonts(cx);
         settings_dir::init(args.settings_dir.clone(), cx);
         theme::init(args.theme, cx);

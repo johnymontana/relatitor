@@ -1,4 +1,4 @@
-//! The settings every graph web view is built with, on macOS and Windows: the page
+//! The settings every graph web view is built with, on macOS, Linux and Windows: the page
 //! served from the binary, the navigation allow-list, the bridge's message handler,
 //! the drop handler, the error guards and the background colour. Each host adds what
 //! its platform needs and builds the view (`host.rs`, `child_host.rs`).
