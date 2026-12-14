@@ -60,6 +60,20 @@ pub fn notice_for_failure(err: &SessionError, kind: RunKind) -> QueryNotice {
             },
         ) => QueryNotice::new(Icon::Shield, PillTone::Warning, EXPLAIN_SAFE_MODE_TEXT)
             .detail(message.clone()),
+        (
+            _,
+            SessionError::Rejected {
+                reason: Rejection::Invalid,
+                message,
+                ..
+            },
+        ) => QueryNotice::new(
+            Icon::Error,
+            PillTone::Danger,
+            // Without an unambiguous source position, show the summary.
+            // Copy error in the status line preserves the full excerpt.
+            message.lines().next().unwrap_or(message),
+        ),
         _ => notice_for_error(err),
     }
 }

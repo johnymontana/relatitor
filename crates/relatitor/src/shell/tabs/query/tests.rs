@@ -550,7 +550,15 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
     run(&shell, id, RunKind::Run, cx);
     settle_runner(&shell, id, cx);
     assert!(matches!(slot(&shell, id, cx), ResultSlot::Failed(_)));
-    assert!(notice(&shell, id, cx).is_some());
+    assert!(shell.read_with(cx, |s, cx| {
+        s.query
+            .get(id)
+            .unwrap()
+            .editor
+            .read(cx)
+            .syntax_error()
+            .is_some()
+    }));
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
     cx.run_until_parked();
 
@@ -962,6 +970,57 @@ fn the_default_view_follows_the_result() {
     assert_eq!(
         ResultView::ALL.map(ResultView::title),
         ["Graph", "Table", "Plan", "Raw"]
+    );
+}
+
+#[gpui::test]
+fn query_reports_a_single_position_and_copies_the_complete_error(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    for statement in [
+        "MATCH (b:Book) RETURNN b LIMIT 3".to_owned(),
+        format!(
+            "MATCH (b:`é漢🙂{}`) RETURNN b LIMIT 3",
+            "longName".repeat(20)
+        ),
+    ] {
+        set_statement(&shell, id, &statement, cx);
+        run(&shell, id, RunKind::Run, cx);
+        settle_runner(&shell, id, cx);
+        let error = shell.read_with(cx, |s, cx| {
+            s.query
+                .get(id)
+                .unwrap()
+                .editor
+                .read(cx)
+                .syntax_error()
+                .cloned()
+                .expect("inline syntax error")
+        });
+        let offset = statement.find("RETURNN").unwrap();
+        assert_eq!(error.position.offset, offset);
+        assert_eq!(
+            error.position.column,
+            statement[..offset].chars().count() + 1
+        );
+        assert!(error.message.contains('^'));
+        assert!(!drawn("query-notice", cx), "no duplicate caret");
+        let copy = bounds("query-copy-error", cx).unwrap();
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(error.message.as_str()));
+    }
+
+    set_statement(&shell, id, "RETURN missing LIMIT 1", cx);
+    run(&shell, id, RunKind::Run, cx);
+    settle_runner(&shell, id, cx);
+    assert!(
+        drawn("query-notice", cx),
+        "an unpositioned error still has a message"
     );
 }
 

@@ -189,7 +189,11 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                     Icon::Warning,
                     format!("{} did not complete", failure.request.kind.title()),
                 )
-                .message("The notice above the result says why."),
+                .message(if tab.notice.is_some() {
+                    "The notice above the result says why."
+                } else {
+                    "Check the statement in the editor and run it again."
+                }),
             )
         }),
         (None, ResultSlot::Empty) if tab.runner.read(cx).is_busy() => {
@@ -553,23 +557,23 @@ impl Shell {
                         reason: Rejection::Invalid,
                         message,
                         ..
-                    } => cypher::error_position(&failure.request.statement, err).map(|position| {
-                        SyntaxError {
-                            position,
-                            message: message.clone(),
-                        }
-                    }),
+                    } if editor.read(cx).text() == failure.request.statement => {
+                        cypher::error_position(&failure.request.statement, err).map(|position| {
+                            SyntaxError {
+                                position,
+                                message: message.clone(),
+                            }
+                        })
+                    }
                     _ => None,
                 };
-                (
-                    None,
-                    None,
-                    Some(messages::notice_for_failure(
-                        &failure.error,
-                        failure.request.kind,
-                    )),
-                    syntax,
-                )
+                // The editor already marks the token and gives the line,
+                // column and message. Repeating the caret in proportional
+                // text below it would point to a different character (#557).
+                let notice = syntax
+                    .is_none()
+                    .then(|| messages::notice_for_failure(&failure.error, failure.request.kind));
+                (None, None, notice, syntax)
             }
         };
         if let Some(tab) = self.query.get_mut(id) {
