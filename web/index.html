@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Relatitor · Read-only viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./viewer.css">
+<body id="drop">
+  <p id="loading">Opening Relatitor…</p>
+  <div id="files" hidden>
+    <button id="choose">Open .rl…</button>
+    <input id="file" type="file" accept=".rl" hidden>
+    <select id="saved" aria-label="Saved copies" hidden></select>
+    <button id="reopen" hidden>Open copy</button>
+    <button id="keep" hidden>Keep a copy in this browser</button>
+  </div>
+  <form id="query" hidden>
+    <textarea id="statement" aria-label="Read-only Cypher" spellcheck="false"></textarea>
+    <button id="run" type="submit">Run</button>
+  </form>
+  <div id="viz" aria-label="Interactive graph" hidden></div>
+  <output id="status" aria-live="polite"></output>
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>

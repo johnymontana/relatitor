@@ -113,6 +113,7 @@ async function dispatch({ action, file, name, statement, params }) {
   if (action === "stored") return open(name, await readStore(name), true);
   if (!current) throw new Error("Open a .rl file first.");
   if (action === "keep") return keep(current);
+  if (action === "wire") return current.session.run(statement, "{}");
   if (action === "run" || action === "explain") {
     const args = JSON.stringify(params, (_, value) =>
       typeof value === "bigint" ? JSON.rawJSON(value.toString()) : value);

@@ -31,6 +31,9 @@ export class Session {
   openStored(name) { return this.#send("stored", { name }); }
   keep() { return this.#send("keep"); }
   run(statement, params = {}) { return this.#send("run", { statement, params }); }
+  // The GPUI client decodes ResultSet directly in Rust. Keep its typed
+  // JSON intact, including integer ids beyond JavaScript's safe range.
+  runWire(statement) { return this.#send("wire", { statement }); }
   explain(statement, params = {}) { return this.#send("explain", { statement, params }); }
 
   close(message = "This session is closed.") {

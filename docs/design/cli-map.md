@@ -54,6 +54,7 @@ The milestone column says when a row is planned, not that it is built; what is b
 | `relate run · relate extension` | Extensions (`operate.extensions`, #87). List local packages, review their arguments and run into a new database. | M6 |
 | `relate query --max-traversal-depth · --logical-graph-size-limit · --expression-memory-limit · --concurrent-logical-workspace-limit · --timeout · --max-rows` | `operate.limits` adjusts a local reader’s opening limits and Query’s timeout and row display limit (#88). | M6 |
 | `relate --version --json · relate upgrade --check · relate skill check` | The status bar shows the embedded version and checks the CLI version in the background (#88). Relate 1.6.0 supplies no machine output for the two tool checks. Both statuses read “unknown” and the tooltips give the manual commands. | M6 |
+| `relate query --read-only --safe` | Browser viewer (#90). Open or drop a JSON snapshot, count nodes and relationships, run the sample or a statement from Query, and inspect its typed results. Explore and Fit use those results. Keep a copy saves the original file in the browser only. | M6 |
 
 ## Rows with no published crate
 

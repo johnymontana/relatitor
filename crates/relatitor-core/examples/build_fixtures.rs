@@ -60,13 +60,20 @@ fn main() -> ExitCode {
     }
     // The viewer supports JSON snapshots. Keep the normal basic.rl in
     // Parquet so the two formats can be tested side by side.
-    if let Err(error) = RelateEngine.clone_store(
-        &Location::path(out.join("basic")),
-        &out.join("browser.rl"),
-        Some(SnapshotFormat::Json),
-    ) {
-        eprintln!("build-fixtures: browser.rl: {error}");
-        return ExitCode::FAILURE;
+    for (graph, file) in [
+        ("basic", "browser.rl"),
+        ("typed", "browser-typed.rl"),
+        ("vectors", "browser-vectors.rl"),
+        ("document", "browser-document.rl"),
+    ] {
+        if let Err(error) = RelateEngine.clone_store(
+            &Location::path(out.join(graph)),
+            &out.join(file),
+            Some(SnapshotFormat::Json),
+        ) {
+            eprintln!("build-fixtures: {file}: {error}");
+            return ExitCode::FAILURE;
+        }
     }
     ExitCode::SUCCESS
 }

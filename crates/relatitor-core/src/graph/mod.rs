@@ -18,10 +18,14 @@
 //! the app crate.
 
 pub mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod explore;
 mod model;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod result_view;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod schema_view;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod style;
 
 pub use model::{

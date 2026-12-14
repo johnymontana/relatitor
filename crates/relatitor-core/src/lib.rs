@@ -24,9 +24,7 @@ pub mod engine;
 pub mod explore;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fleet;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod geo;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod images;
@@ -54,12 +52,38 @@ pub mod settings;
 pub mod shell;
 #[cfg(not(target_arch = "wasm32"))]
 mod vault;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod vectors;
 
 #[cfg(target_arch = "wasm32")]
-#[path = "cypher/tokenize.rs"]
-pub mod cypher;
+pub mod cypher {
+    mod quote;
+    mod tokenize;
+    pub use quote::quote_name;
+    pub use tokenize::*;
+}
+#[cfg(target_arch = "wasm32")]
+pub mod explore {
+    pub mod projection;
+}
+
+pub mod viewer;
+
+// Only the three read-only tabs are built for the browser. A surface keeps
+// its per-tab viewport and settled node positions exactly as on desktop.
+#[cfg(target_arch = "wasm32")]
+pub mod shell {
+    mod viewports;
+    pub use viewports::{Viewport, Viewports};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+    pub enum DatabaseTab {
+        #[default]
+        Overview,
+        Query,
+        Explore,
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[path = "settings/guardrails.rs"]
 pub mod settings;

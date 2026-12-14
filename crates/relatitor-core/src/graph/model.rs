@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bridge::{Layout, ToPage};
 use crate::result::{self, Value};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::settings::LabelColours;
 
 /// A node's size when nothing sets one, in NVL's units (its own default).
@@ -154,6 +155,7 @@ impl LabelSlots {
 
     /// The saved assignment of a database (issue #30): each label in `colours`
     /// has its slot, and any other label is neutral ([`LABEL_SLOTS`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_colours(colours: &LabelColours) -> Self {
         Self {
             slots: colours

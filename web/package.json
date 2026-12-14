@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "wasm-pack build ../crates/relatitor-web --target web --out-dir ../../web/dist --out-name engine --no-pack --no-opt -- --locked",
+    "build": "npm run engine && npm run viewer && npm run site",
+    "engine": "wasm-pack build ../crates/relatitor-web --target web --out-dir ../../web/dist --out-name engine --no-pack --no-opt -- --locked",
+    "viewer": "wasm-pack build ../crates/relatitor --target web --out-dir ../../web/dist --out-name viewer --no-pack --no-opt -- --locked",
+    "site": "npm --prefix ../crates/relatitor/web run build && node package-site.js",
     "test": "node --test browser.test.js"
   },
   "devDependencies": {

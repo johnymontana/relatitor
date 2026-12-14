@@ -1,22 +1,32 @@
-# Browser worker
+# Relatitor in a browser
 
-Issue #89 adds a read-only engine test page. The full viewer and NVL host are tracked in #90. The desktop application's embedded graph bundle is separate in [crates/relatitor/web](../crates/relatitor/web).
+The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It loads JSON `.rl` snapshots up to 32 MiB. Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
 
 ## Build and run
 
-Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The only npm dependency, playwright-core, is for the browser test.
+Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The viewer reuses the desktop NVL bundle. Its own npm dependency, playwright-core, is only for the browser test.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo run --locked -p relatitor-core --example build_fixtures
+npm ci --prefix crates/relatitor/web
 cd web
 npm ci --ignore-scripts
 npm run build
 npm test
-python3 -m http.server 8000 --bind 127.0.0.1
+python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site
 ```
 
-The fixture builder recreates `fixtures/out/`. The test runs installed Chrome in a fresh profile with a temporary loopback server. Set `CHROME_PATH` to another Chromium executable when needed. For a manual check, open [the worker page](http://127.0.0.1:8000/worker-test.html).
+The fixture builder recreates `fixtures/out/`. The test runs installed Chrome in a fresh profile with a temporary loopback server. Set `CHROME_PATH` to another Chromium executable when needed. For a manual check, open [the viewer](http://127.0.0.1:8000/). The Web viewer workflow publishes the tested contents of `web/dist/site/` as the `relatitor-web-viewer` build artifact. It contains no fixtures. Serve that directory on HTTPS or localhost with `application/wasm` for both WebAssembly files.
+
+- Drop `fixtures/out/browser.rl`. Overview counts 50 nodes and 120 relationships. Right-click a node, then choose **Show in Inspector**. Right-click empty space to fit the graph. Escape, a wheel gesture or a click outside closes the menu.
+- Choose **Query**, run `MATCH (n:Person) RETURN n LIMIT 10`, and switch between Graph and Table. Select a result to inspect it. A write such as `CREATE (:Person)` is refused.
+- **Explore** uses the node results of the last successful query or the overview sample. Try `browser-typed.rl` for Map and Time, `browser-vectors.rl` for Vectors and `browser-document.rl` for Reader. These views cover the returned data only. For desktop differences and tested platforms see [the architecture notes](../docs/architecture.md#the-browser-viewer).
+- Only **Keep a copy in this browser** saves an original file in this origin's storage. **Open copy** reopens it. Clearing site data can remove the copy. Keep the original file.
+
+## Worker checks
+
+To inspect the worker alone, run `python3 -m http.server 8001 --bind 127.0.0.1` from `web/` and open [the worker test page](http://127.0.0.1:8001/worker-test.html).
 
 1. Drop `fixtures/out/browser.rl`. The page reports read-only access and Relate 1.6.0.
 2. Run `MATCH (p:Person) RETURN count(p) AS total`. The typed integer is 30. Explain displays its plan. `CREATE (:Person)` is refused.
