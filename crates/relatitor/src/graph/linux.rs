@@ -75,14 +75,16 @@ mod tests {
 
     #[test]
     fn the_xlib_parent_keeps_both_x11_resource_ids() {
-        let mut xcb = XcbWindowHandle::new(0x80000002_u32.try_into().unwrap());
+        // Keep the high bit set to catch an accidental signed conversion.
+        let xid = (1_u32 << 31) + 2;
+        let mut xcb = XcbWindowHandle::new(xid.try_into().unwrap());
         xcb.visual_id = 42_u32.try_into().ok();
         // SAFETY: these test ids never reach an X server or a native API.
         let handle = unsafe { WindowHandle::borrow_raw(xcb.into()) };
         let RawWindowHandle::Xlib(xlib) = Parent(&handle).window_handle().unwrap().as_raw() else {
             panic!("expected an Xlib parent");
         };
-        assert_eq!(xlib.window, 0x80000002);
+        assert_eq!(xlib.window, std::ffi::c_ulong::from(xid));
         assert_eq!(xlib.visual_id, 42);
     }
 }
