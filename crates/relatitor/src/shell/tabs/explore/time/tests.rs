@@ -928,3 +928,23 @@ fn narrow_heatmap_keeps_december_and_supports_selection(cx: &mut TestAppContext)
         Some((Value::Date(d(2024, 12, 1)), Value::Date(d(2024, 12, 2))))
     );
 }
+
+#[gpui::test]
+fn compact_heatmap_keeps_the_colour_ramp_and_wraps_the_peak_day(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    open_time(&shell, &path, 2024, cx);
+    cx.simulate_resize(size(px(968.), px(584.)));
+    cx.run_until_parked();
+    let legend = bounds(cx, "explore-time-legend".into());
+    let peak = bounds(cx, "explore-time-busiest".into());
+    for index in 0..5 {
+        let swatch = bounds(cx, format!("explore-time-swatch-{index}"));
+        assert_eq!(swatch.size, size(px(11.), px(11.)));
+        assert!(swatch.bottom() < peak.top());
+    }
+    assert!(peak.right() <= legend.right());
+    assert!(peak.right() < bounds(cx, "explore-time-right".into()).left());
+}
