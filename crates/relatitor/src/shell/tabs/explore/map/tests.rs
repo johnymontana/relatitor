@@ -20,6 +20,7 @@ use super::bar::{basemap_words, count_words};
 use super::side_panel::in_view_words;
 use super::{Loaded, PLACES_LAYER, dots};
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::tabs::query::views::table::TableSelection;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -311,6 +312,29 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(drawn("explore-map-tooltip", cx));
+
+    // The map orders places by weight and the table by id (#416).
+    assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+    settle(&shell, cx, "the Place page", |s, cx| {
+        s.explore_lens_settled(id, cx)
+    });
+    let highlighted = shell.read_with(cx, |s, cx| {
+        let table = s
+            .explore
+            .get(id)
+            .and_then(|tab| tab.table.table())
+            .expect("the Place table")
+            .read(cx);
+        let TableSelection::Rows { rows, .. } = table.selection() else {
+            panic!("the clicked place should have a highlighted row");
+        };
+        assert_eq!(rows.len(), 1);
+        table
+            .node_id_at(*rows.first().unwrap())
+            .expect("a Place node")
+    });
+    assert_eq!(highlighted, found[2].id);
+    assert_eq!(selection(&shell, id, cx), Some(Selected::Node(highlighted)));
 }
 
 /// The `lens` fixture: Gridtown's Cartesian point is named as not on the map;
