@@ -115,3 +115,25 @@ fn cancel_prevents_model_calls_and_writes() {
     assert!(client.take_requests().is_empty());
     unchanged(&session);
 }
+
+#[test]
+fn property_type_survives_without_any_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("typed.rl");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query("CREATE CONSTRAINT expected_year FOR (b:Book) REQUIRE b.year IS :: INTEGER")
+            .unwrap();
+    }
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    let draft = Request::from_schema(&session, RunOptions::background())
+        .wait()
+        .unwrap();
+    assert_eq!(
+        draft.document().model().nodes["Book"].properties["year"].r#type,
+        Neo4jType::Integer
+    );
+    unchanged(&session);
+}

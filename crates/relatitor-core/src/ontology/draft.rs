@@ -47,10 +47,13 @@ impl Request {
                 }
                 engine.run(statement, &Params::new(), &options, cancel)
             };
+            let mut properties = catalog::read_properties(&mut run)?;
+            let patterns = catalog::schema_patterns(&run(SCHEMA_VISUALIZATION)?)?;
+            let constraints = catalog::read_constraints(run, &mut properties)?;
             Ok(Schema {
-                properties: catalog::read_properties(&mut run)?,
-                patterns: catalog::schema_patterns(&run(SCHEMA_VISUALIZATION)?)?,
-                constraints: catalog::read_constraints(run)?,
+                properties,
+                patterns,
+                constraints,
             })
         })))
     }

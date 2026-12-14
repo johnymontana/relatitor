@@ -176,7 +176,7 @@ impl Shell {
         }
     }
 
-    fn run_ontology_draft(
+    pub(super) fn run_ontology_draft(
         &mut self,
         id: DatabaseId,
         request: Request,
