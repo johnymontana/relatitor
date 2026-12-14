@@ -6,7 +6,7 @@
 //!   does not have show as "unknown" until the store is counted (ADR-0037).
 //! - Labels and relationship types with their counts.
 //! - The catalog: indexes by kind, and constraints.
-//! - Findings, catalog-level only, each with an "Open in Query" button.
+//! - Four groups of findings, each with an "Open in Query" button.
 //! - The schema graph (issue #19): labels as nodes and relationship types
 //!   as edges, on the database's graph surface ([`schema_graph`]).
 //!
@@ -38,6 +38,7 @@ actions!(
     [
         /// Read the database's catalog and counts again.
         Reload,
+        RestoreFindings,
     ]
 );
 
@@ -49,6 +50,18 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Reload the overview",
         ActionScope::Database,
         MapsTo::Relate("db.schema.*"),
+    ))?;
+    Ok(())
+}
+
+pub(in crate::shell) fn register_findings_actions(
+    r: &mut ActionRegistry,
+) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<RestoreFindings>(
+        "overview.restore_findings",
+        "Restore dismissed findings in Overview",
+        ActionScope::Database,
+        MapsTo::AppOnly,
     ))?;
     Ok(())
 }
@@ -83,10 +96,9 @@ pub(in crate::shell) fn ensure_catalog(shell: &mut Shell, id: DatabaseId, cx: &m
 /// Stops counting. The cold catalog, if there is one, stays.
 fn stop(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if let Some(tab) = shell.overview.get(id) {
-        let (runner, vectors, schema) =
-            (tab.runner.clone(), tab.vectors.clone(), tab.schema.clone());
+        let (runner, checks, schema) = (tab.runner.clone(), tab.checks.clone(), tab.schema.clone());
         runner.update(cx, |r, cx| r.stop(cx));
-        vectors.update(cx, |r, cx| r.stop(cx));
+        checks.update(cx, |r, cx| r.stop(cx));
         schema.update(cx, |r, cx| r.stop(cx));
     }
 }
@@ -144,7 +156,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
 
     let lists = catalog_list::labels_and_types(catalog, &tab.labels, &tab.types, cx);
     let entries = catalog_list::catalog_entries(catalog, cx);
-    let findings = findings::panel(id, tab.findings(), state.is_loaded(), cx);
+    let findings = findings::panel(db, tab, state.is_loaded(), cx);
     let reload_button = Button::new("overview-reload", "Reload")
         .icon(Icon::Sync)
         .disabled(busy)

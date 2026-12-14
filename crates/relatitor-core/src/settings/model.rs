@@ -306,7 +306,7 @@ fn ordered_paths(paths: &[PathBuf]) -> Value {
 
 const READ_DATABASE: &str = "MATCH (d:Database {key: $key}) RETURN d.path, d.store_id, \
      d.embedding_model, d.document_label, d.chunk_label, d.chunk_to_document, d.next_chunk, \
-     d.chunk_to_entity LIMIT 1";
+     d.chunk_to_entity, d.dismissed_findings LIMIT 1";
 const READ_LABEL_COLOURS: &str =
     "MATCH (:Database {key: $key})-[:HAS_LABEL_COLOUR]->(c:LabelColour) RETURN c.label, c.slot";
 const READ_LABEL_STYLES: &str = "MATCH (:Database {key: $key})-[:HAS_LABEL_STYLE]->(s:LabelStyle) \
@@ -330,7 +330,8 @@ const MERGE_DATABASE: &str = "MERGE (d:Database {key: $key}) SET d.path = $path,
 const SET_DATABASE_FIELDS: &str = "MATCH (d:Database {key: $key}) SET \
      d.embedding_model = $embedding_model, d.document_label = $document_label, \
      d.chunk_label = $chunk_label, d.chunk_to_document = $chunk_to_document, \
-     d.next_chunk = $next_chunk, d.chunk_to_entity = $chunk_to_entity";
+     d.next_chunk = $next_chunk, d.chunk_to_entity = $chunk_to_entity, \
+     d.dismissed_findings = $dismissed_findings";
 const DELETE_SAVED_PARAMETERS: &str = "MATCH (:Database {key: $key})-[:HAS_SAVED_QUERY]->\
      (:SavedQuery)-[:HAS_PARAMETER]->(p:SavedParameter) DETACH DELETE p";
 // HAS_GUARDRAILS and HAS_HISTORY are left out on purpose: saving the
@@ -434,6 +435,10 @@ pub(super) fn read_database(
         return Ok(DatabasePreferences::default());
     }
     let mut prefs = DatabasePreferences {
+        dismissed_findings: match at(8) {
+            Value::List(items) => items.iter().filter_map(text).collect(),
+            _ => Default::default(),
+        },
         embedding_model: text(at(2)),
         ..DatabasePreferences::default()
     };
@@ -551,6 +556,17 @@ pub(super) fn database_statements(
         SET_DATABASE_FIELDS,
         [
             key(),
+            (
+                "dismissed_findings",
+                Value::List(
+                    prefs
+                        .dismissed_findings
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
             ("embedding_model", optional(prefs.embedding_model.clone())),
             ("document_label", mapping_field(|m| &m.document_label)),
             ("chunk_label", mapping_field(|m| &m.chunk_label)),

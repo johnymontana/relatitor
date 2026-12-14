@@ -175,6 +175,7 @@ pub(super) fn merge_database(
         label_colours,
         graph_style,
         saved_queries,
+        dismissed_findings,
         lenses,
         ai_data,
         embedding_model,
@@ -184,6 +185,13 @@ pub(super) fn merge_database(
         label_colours: pick(&stored.label_colours, &base.label_colours, label_colours),
         graph_style: pick(&stored.graph_style, &base.graph_style, graph_style),
         saved_queries: pick(&stored.saved_queries, &base.saved_queries, saved_queries),
+        dismissed_findings: stored
+            .dismissed_findings
+            .difference(&base.dismissed_findings)
+            .chain(dismissed_findings.difference(&base.dismissed_findings))
+            .chain(dismissed_findings.intersection(&stored.dismissed_findings))
+            .cloned()
+            .collect(),
         lenses: pick(&stored.lenses, &base.lenses, lenses),
         ai_data: pick(&stored.ai_data, &base.ai_data, ai_data),
         embedding_model: pick(
@@ -387,7 +395,7 @@ mod tests {
     type DatabaseEdit = fn(&mut DatabasePreferences);
 
     /// One edit per field, each to a value other than the default.
-    const DATABASE_EDITS: [(&str, DatabaseEdit); 7] = [
+    const DATABASE_EDITS: [(&str, DatabaseEdit); 8] = [
         ("label_colours", |p| {
             p.label_colours
                 .assign("Person", ColourSlot::new(1).unwrap())
@@ -408,6 +416,9 @@ mod tests {
                 keeps_values: true,
                 parameter_names: Vec::new(),
             })
+        }),
+        ("dismissed_findings", |p| {
+            p.dismissed_findings.insert("rule".into());
         }),
         ("lenses", |p| {
             p.lenses.last_lens = Some(Lens::Map);
