@@ -171,7 +171,7 @@ impl ResultTable {
             sort: None,
             order: Rc::new((0..count).collect()),
             positions: (0..count).collect(),
-            widths: default_widths(&rows),
+            widths: default_widths(&rows, crate::device_zone::zone(cx)),
             selection: TableSelection::None,
             focus: cx.focus_handle(),
             expanded: Rc::default(),

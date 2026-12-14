@@ -563,11 +563,11 @@ fn the_copy_note_says_only_the_kept_rows_are_included() {
 #[test]
 fn default_widths_stay_in_bounds_and_follow_the_cells() {
     let narrow = tall(vec![Value::Integer(1)]);
-    assert_eq!(default_widths(&narrow), [MIN_COLUMN_WIDTH]);
+    assert_eq!(default_widths(&narrow, None), [MIN_COLUMN_WIDTH]);
     let long = tall(vec![Value::String("x".repeat(10_000))]);
-    assert_eq!(default_widths(&long), [MAX_COLUMN_WIDTH]);
+    assert_eq!(default_widths(&long, None), [MAX_COLUMN_WIDTH]);
     let middling = tall(vec![Value::String("Ada Lovelace, Countess".into())]);
-    let width = default_widths(&middling)[0];
+    let width = default_widths(&middling, None)[0];
     assert!(
         width > MIN_COLUMN_WIDTH && width < MAX_COLUMN_WIDTH,
         "{width}"
@@ -575,13 +575,44 @@ fn default_widths_stay_in_bounds_and_follow_the_cells() {
     // A long cell past the sample is not read.
     let mut values: Vec<Value> = (0..WIDTH_SAMPLE_ROWS).map(|_| Value::Integer(1)).collect();
     values.push(Value::String("x".repeat(200)));
-    assert_eq!(default_widths(&tall(values)), [MIN_COLUMN_WIDTH]);
+    assert_eq!(default_widths(&tall(values), None), [MIN_COLUMN_WIDTH]);
     // A long name widens the column; so does its type.
     let column = Column {
         name: "a_rather_long_column_name".into(),
         column_type: ColumnType::Integer,
     };
-    assert!(default_width(&column, 0, &[]) > MIN_COLUMN_WIDTH);
+    assert!(default_width(&column, 0, &[], None) > MIN_COLUMN_WIDTH);
+}
+
+#[test]
+fn a_zoned_datetime_is_sized_for_the_clock_the_cell_shows() {
+    let result = tall(vec![Value::DateTime(DateTime {
+        date: date(2026, 12, 31),
+        time: time(23, 30, 0, 0),
+        offset_seconds: -3 * 3600,
+        zone: Some("America/Argentina/Buenos_Aires".into()),
+    })]);
+    let shown = "1 Jan 2027, 11:30 +09:00";
+    assert_eq!(
+        default_widths(&result, Some(Tz::Asia__Tokyo)),
+        [shown.len() as f32 * CHAR_WIDTH + CELL_EXTRA]
+    );
+    // Without a device zone the cell includes the long stored zone name.
+    assert_eq!(default_widths(&result, None), [MAX_COLUMN_WIDTH]);
+}
+
+#[test]
+fn the_device_zone_does_not_change_other_cell_estimates() {
+    for (value, _) in samples() {
+        if !matches!(value, Value::DateTime(_)) {
+            assert_eq!(
+                display_chars(&value, Some(Tz::Asia__Tokyo)),
+                display_chars(&value, None),
+                "{}",
+                value.type_name()
+            );
+        }
+    }
 }
 
 #[test]
@@ -619,7 +650,7 @@ fn a_header_has_room_for_its_name_its_type_and_the_sort_mark() {
             name: name.into(),
             column_type,
         };
-        let width = default_width(&column, 0, &[vec![value]]);
+        let width = default_width(&column, 0, &[vec![value]], None);
         assert!(width >= needed, "{name}: {width} < {needed}");
         assert!((MIN_COLUMN_WIDTH..=MAX_COLUMN_WIDTH).contains(&width));
     }
