@@ -5,10 +5,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use gpui::{Context, IntoElement, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{
     QueryOutput, ResultSummary, plan_line, status_line as summary_line, took_text, truncation_note,
 };
+use relatitor_core::session::{Rejection, SessionError};
 use relatitor_core::shell::{DatabaseId, ResultSlot};
 
 use super::state::QueryTab;
@@ -17,6 +18,7 @@ use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
+use crate::ui::button::Button;
 
 /// What the status line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +142,17 @@ pub fn render(
     if !runner.is_busy() && matches!(slot, ResultSlot::Empty) && tab.last_request.is_some() {
         status.text = empty_text(true).to_owned();
     }
+    let error = match slot {
+        ResultSlot::Failed(failure) if !runner.is_busy() => match &failure.error {
+            SessionError::Rejected {
+                reason: Rejection::Invalid,
+                message,
+                ..
+            } => Some(message.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
     SMALL
         .apply(div())
         .debug_selector(|| "query-status".into())
@@ -147,7 +160,7 @@ pub fn render(
         .flex_none()
         .items_center()
         .gap(px(8.))
-        .h(px(26.))
+        .h(px(if error.is_some() { 34. } else { 26. }))
         .px(px(12.))
         .bg(theme.ground)
         .border_t_1()
@@ -155,6 +168,17 @@ pub fn render(
         .text_color(theme.muted)
         .child(icon(status.icon).size(px(12.)))
         .child(div().whitespace_nowrap().child(status.text))
+        .when_some(error, |this, message| {
+            this.child(
+                div().debug_selector(|| "query-copy-error".into()).child(
+                    Button::new("query-copy-error", "Copy error")
+                        .icon(Icon::Copy)
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(message.clone()))
+                        }),
+                ),
+            )
+        })
         .when_some(status.note, |this, note| {
             this.child(
                 div()
