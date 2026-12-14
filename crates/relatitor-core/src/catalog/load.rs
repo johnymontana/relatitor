@@ -133,6 +133,12 @@ pub(crate) fn read_properties(
     })
 }
 
+pub(crate) fn read_constraints(
+    run: impl FnOnce(&str) -> Result<ResultSet, SessionError>,
+) -> Result<Vec<ConstraintEntry>, SessionError> {
+    constraints(&run(CONSTRAINTS)?)
+}
+
 pub(crate) fn read_indexes(
     run: impl FnOnce(&str) -> Result<ResultSet, SessionError>,
 ) -> Result<Vec<IndexEntry>, SessionError> {
@@ -150,7 +156,7 @@ fn load_on<F: Fn(usize)>(runner: &mut Runner<'_, F>) -> Result<Catalog, SessionE
         relationships: relationship_properties,
     } = read_properties(|statement| runner.run(statement))?;
     let indexes = read_indexes(|statement| runner.run(statement))?;
-    let constraints = constraints(&runner.run(CONSTRAINTS)?)?;
+    let constraints = read_constraints(|statement| runner.run(statement))?;
     let nodes = runner.count(ALL_NODES)?;
     let relationships = runner.count(ALL_RELATIONSHIPS)?;
 

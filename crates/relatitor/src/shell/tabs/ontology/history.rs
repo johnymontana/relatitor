@@ -71,8 +71,8 @@ impl Shell {
     }
 
     pub(super) fn show_ontology_history(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
-        if let Some(Slot::Loading { history }) = self.ontology.0.get_mut(&id) {
-            *history = true;
+        if let Some(Slot::Loading(next)) = self.ontology.0.get_mut(&id) {
+            *next = Some(super::AfterRead::History);
             return;
         }
         let Some(db) = self.workspace().get(id) else {

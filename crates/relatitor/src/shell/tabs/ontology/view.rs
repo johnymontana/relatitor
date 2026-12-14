@@ -35,24 +35,10 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                     ))),
             );
         }
-        Some(Slot::Empty) => {
-            return placeholder(
-                EmptyState::new(tab_icon(TAB), "No ontology yet")
-                    .message("This database has no ontology. Drafting tools are coming in M3.")
-                    .action(
-                        div()
-                            .debug_selector(|| "ontology-empty".into())
-                            .flex()
-                            .gap_2()
-                            .child(history::button(id, cx))
-                            .child(Button::new("draft-ontology", "Draft from data").disabled(true))
-                            .child(
-                                Button::new("schema-ontology", "Start from the schema")
-                                    .disabled(true),
-                            ),
-                    ),
-            );
-        }
+        Some(Slot::Empty) => return super::draft::empty(id, cx),
+        Some(Slot::Sharing) => return super::draft::sharing(shell, id, cx),
+        Some(Slot::Drafting(job)) => return super::draft::pending(id, job, cx),
+        Some(Slot::DraftProblems(issues)) => return super::draft::problems(id, issues, cx),
         _ => {
             return placeholder_element(
                 InlineProgress::new("ontology-load", "Reading the ontology…").into_any_element(),

@@ -1,6 +1,7 @@
 //! One editable ontology per open database, with reviewed saves (#63, #64). Parsing stays
 //! off the UI thread. The last valid draft owns the diagram and its IDs.
 
+pub(in crate::shell) mod draft;
 mod form;
 mod history;
 #[cfg(test)]
@@ -56,11 +57,21 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 #[derive(Default)]
 pub struct OntologyTabs(HashMap<DatabaseId, Slot>);
 
+/// Only the most recent palette action should run once the read finishes.
+#[derive(Clone, Copy)]
+enum AfterRead {
+    History,
+    Draft(draft::Source),
+}
+
 enum Slot {
-    Loading { history: bool },
+    Loading(Option<AfterRead>),
     Panel(history::Panel),
     Failed(String),
     Empty,
+    Sharing,
+    Drafting(draft::Drafting),
+    DraftProblems(Vec<Problem>),
     Ready(Box<Studio>),
 }
 
@@ -143,6 +154,7 @@ impl Studio {
 /// Load on the first visit. Visiting another tab or another database keeps
 /// this editor, including invalid text, undo history and the selection.
 pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    shell.check_ontology_sharing(cx);
     if shell.route.scope() != Scope::Database || shell.route.tab() != TAB {
         return;
     }
@@ -157,10 +169,7 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         return;
     }
     let read = ontology::get(session, RunOptions::background());
-    shell
-        .ontology
-        .0
-        .insert(id, Slot::Loading { history: false });
+    shell.ontology.0.insert(id, Slot::Loading(None));
     let pending = cx.background_spawn(async move {
         read.wait()
             .map_err(|err| err.to_string())?
@@ -178,10 +187,10 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     cx.spawn(async move |this, cx| {
         let result = pending.await;
         let _ = this.update(cx, |shell, cx| {
-            let Some(Slot::Loading { history }) = shell.ontology.0.get(&id) else {
+            let Some(Slot::Loading(next)) = shell.ontology.0.get(&id) else {
                 return;
             };
-            let history = *history;
+            let next = *next;
             let slot = match result {
                 Err(error) => Slot::Failed(error),
                 Ok(None) => Slot::Empty,
@@ -192,8 +201,10 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
             };
             shell.ontology.0.insert(id, slot);
             shell.refresh_ontology_graph(id, cx);
-            if history {
-                shell.show_ontology_history(id, cx);
+            match next {
+                Some(AfterRead::History) => shell.show_ontology_history(id, cx),
+                Some(AfterRead::Draft(source)) => shell.begin_ontology_draft(id, source, cx),
+                None => {}
             }
             cx.notify();
         });

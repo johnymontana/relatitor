@@ -5,6 +5,7 @@
 //! [`commit`] enters edit mode, for one specific confirmed change. Saving a
 //! document and replacing the graph type are separate decisions.
 
+pub mod draft;
 mod review;
 pub mod studio;
 pub mod yaml;

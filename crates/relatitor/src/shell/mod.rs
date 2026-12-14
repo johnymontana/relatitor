@@ -725,6 +725,8 @@ impl Render for Shell {
         .on_action(cx.listener(Self::on_validate_ontology))
         .on_action(cx.listener(Self::on_save_ontology))
         .on_action(cx.listener(Self::on_ontology_history))
+        .on_action(cx.listener(Self::on_ontology_schema))
+        .on_action(cx.listener(Self::on_ontology_data))
         .on_action(cx.listener(|this, _: &NextTab, _, cx| this.navigate(cx, Route::next_tab)))
         .on_action(
             cx.listener(|this, _: &PreviousTab, _, cx| this.navigate(cx, Route::previous_tab)),
