@@ -1639,7 +1639,8 @@ fn the_kinds_stay_inside_the_params_panel_at_every_width(cx: &mut TestAppContext
             let first = bounds("param-kind-0-0", cx).expect("String");
             let mut wraps = false;
             for (index, kind) in ParamKind::ALL.into_iter().enumerate() {
-                let segment = bounds(&format!("param-kind-0-{index}"), cx).expect(kind.title());
+                let segment = bounds(&format!("param-kind-0-{index}"), cx)
+                    .unwrap_or_else(|| panic!("missing {kind:?} segment"));
                 assert!(
                     panel.contains(&segment.origin) && panel.contains(&segment.bottom_right()),
                     "{kind:?} at {segment:?} outside {panel:?}"
