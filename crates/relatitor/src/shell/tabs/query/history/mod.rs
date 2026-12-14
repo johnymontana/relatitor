@@ -183,9 +183,8 @@ pub fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             };
             let loaded = match read {
                 Ok(entries) => entries,
-                Err(err) => {
-                    // The error names the settings store, never a value.
-                    log::warn!("history: the saved history could not be read: {err}");
+                Err(_) => {
+                    crate::log_file::notice("history: the saved history could not be read");
                     Vec::new()
                 }
             };

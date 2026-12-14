@@ -241,9 +241,8 @@ impl Shell {
                 // Saves run on the settings store's thread; wait for them so the
                 // last layout is on disk before the process ends.
                 if let Some(store) = &this.persist.store
-                    && let Err(err) = store.flush()
+                    && !crate::settings_dir::flush_on_quit(store)
                 {
-                    log::warn!("shell: settings were not saved on quit: {err}");
                     this.refresh_settings_notice(cx);
                 }
                 async {}
@@ -328,7 +327,7 @@ impl Shell {
                 let identity = relatitor_core::query::history::store_identity(&database);
                 store
                     .load_guardrails(&identity)
-                    .map_err(|err| log::warn!("settings: saved guardrails not read: {err}"))
+                    .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
                     .ok()
                     .flatten()
             });

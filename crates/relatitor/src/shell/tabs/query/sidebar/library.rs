@@ -259,8 +259,7 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
             match read {
                 Ok(queries) => shell.library.queries = queries,
                 Err(err) => {
-                    // The error names the settings store, never a value.
-                    log::warn!("library: the library could not be read: {err}");
+                    crate::log_file::notice("library: the library could not be read");
                     shell.library.failed = Some(format!("The library could not be read: {err}"));
                 }
             }
