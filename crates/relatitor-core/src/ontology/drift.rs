@@ -14,6 +14,8 @@ const EDGES: &str = "MATCH (a)-[e]->(b) UNWIND [null] + keys(e) AS k RETURN labe
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// A generated property observed on a different pair of endpoints.
+    Inferred,
     Unused,
     Undeclared,
     Endpoint,
@@ -41,6 +43,25 @@ pub fn compare(
     session: &Session,
     draft: Option<Document>,
     options: RunOptions,
+) -> Pending<Option<Report>> {
+    compare_document(session, draft, options, false)
+}
+
+/// Only for an untouched schema draft, including one with assisted descriptions.
+/// The catalog supplies properties by relationship type, not by endpoint pair.
+pub fn compare_inferred(
+    session: &Session,
+    draft: Document,
+    options: RunOptions,
+) -> Pending<Option<Report>> {
+    compare_document(session, Some(draft), options, true)
+}
+
+fn compare_document(
+    session: &Session,
+    draft: Option<Document>,
+    options: RunOptions,
+    inferred: bool,
 ) -> Pending<Option<Report>> {
     session.submit(move |engine, cancel| {
         let options = options.as_background();
@@ -72,7 +93,7 @@ pub fn compare(
                 collect(&mut rows, &row)?;
             }
         }
-        Ok(Some(diff(doc.model(), rows)))
+        Ok(Some(diff(doc.model(), rows, inferred)))
     })
 }
 
@@ -259,10 +280,11 @@ impl<'a> Owner<'a> {
     }
 }
 
-fn diff(model: &GraphModel, rows: BTreeMap<Shape, Observed>) -> Report {
+fn diff(model: &GraphModel, rows: BTreeMap<Shape, Observed>, inferred: bool) -> Report {
     // A missing owner is one finding, without a cascade for each field.
     let mut unused: BTreeMap<Owner, BTreeSet<&str>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
+    let mut confirmed = BTreeSet::new();
     for (id, node) in &model.nodes {
         unused
             .entry(Owner::Node(label(id, node)))
@@ -323,7 +345,11 @@ fn diff(model: &GraphModel, rows: BTreeMap<Shape, Observed>) -> Report {
                     allowed = true;
                     if let Some(keys) = unused.get_mut(&owner) {
                         for (key, _) in observed.properties.keys() {
-                            keys.remove(key.as_str());
+                            if let Some(key) = keys.take(key.as_str())
+                                && inferred
+                            {
+                                confirmed.insert((rel.r#type.as_str(), key));
+                            }
                         }
                     }
                     seen.insert(owner);
@@ -385,7 +411,22 @@ fn diff(model: &GraphModel, rows: BTreeMap<Shape, Observed>) -> Report {
         if !seen.contains(&owner) {
             findings.push(owner.unused(None));
         } else {
-            findings.extend(keys.into_iter().map(|key| owner.unused(Some(key))))
+            for key in keys {
+                let mut finding = owner.unused(Some(key));
+                // This owner is still missing the property. A matching type
+                // and key must therefore have been seen on another pair.
+                if let Owner::Edge(name, from, to) = &owner
+                    && confirmed.contains(&(*name, key))
+                {
+                    finding.kind = Kind::Inferred;
+                    finding.message = format!(
+                        "Review inferred {name}.{key}. The schema groups all {name} relationships. Other endpoints have this property, but {} → {} has no values. Remove {key} from this pair in YAML if it does not apply.",
+                        from.join(":"),
+                        to.join(":")
+                    );
+                }
+                findings.push(finding);
+            }
         }
     }
     findings.sort_by(|a, b| (a.kind, &a.message).cmp(&(b.kind, &b.message)));

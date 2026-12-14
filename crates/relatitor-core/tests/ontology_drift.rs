@@ -72,6 +72,36 @@ fn run(session: &Session, document: Option<Document>) -> Report {
 }
 
 #[test]
+fn a_type_wide_property_only_on_another_pair_is_an_inference_in_a_fresh_draft() {
+    let (_tmp, session) = fixture(&[
+        "CREATE (a:Author), (b:Book), (p:Award), (a)-[:WON]->(p), (b)-[:WON {year:2026}]->(p), (b)-[:WON]->(p)",
+    ]);
+    let opts = RunOptions::background();
+    let draft = relatitor_core::ontology::draft::Request::from_schema(&session, opts)
+        .wait()
+        .unwrap();
+    let doc = draft.document().clone();
+    let report = drift::compare_inferred(&session, doc.clone(), opts)
+        .wait()
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.findings.len(), 1, "{report:?}");
+    let finding = &report.findings[0];
+    assert_eq!(finding.kind, Kind::Inferred);
+    assert!(finding.message.contains("WON.year"));
+    assert!(finding.message.contains("Author → Award"));
+    assert!(finding.message.contains("Remove year"));
+    assert_eq!(finding.count, 0);
+
+    // The same YAML after saving or editing has ordinary drift semantics.
+    // Both paths retain the identical endpoint-specific, executable count.
+    let ordinary = run(&session, Some(doc));
+    assert_eq!(ordinary.findings.len(), 1, "{ordinary:?}");
+    assert_eq!(ordinary.findings[0].kind, Kind::Unused);
+    assert_eq!(finding.evidence, ordinary.findings[0].evidence);
+}
+
+#[test]
 fn one_extra_label_and_one_unused_type_give_exactly_two_findings() {
     let (_tmp, session) = fixture(&["CREATE (:Person {name:'Kit'}), (:Extra {data:7})"]);
     let report = run(

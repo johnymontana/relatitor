@@ -100,6 +100,8 @@ impl OntologyTabs {
 
 struct Studio {
     original: Option<String>,
+    // A generated draft stays identifiable through Validate and undo.
+    inferred_source: Option<String>,
     draft: Draft,
     editor: Entity<CodeEditor>,
     selected: Option<Type>,
@@ -142,6 +144,9 @@ impl Studio {
             }
         });
         Self {
+            inferred_source: original
+                .is_none()
+                .then(|| draft.document().source().to_owned()),
             original,
             draft,
             editor,
