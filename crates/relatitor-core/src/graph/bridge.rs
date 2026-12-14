@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{GraphNode, GraphRelationship, NodePosition, Point, Selection};
 
 /// The version of the message set. Bump it, here and in `bridge.ts`, on any change.
-pub const BRIDGE_VERSION: u32 = 8;
+pub const BRIDGE_VERSION: u32 = 9;
 
 /// A command to the page, as sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +115,10 @@ pub enum ToPage {
     SetTheme {
         theme: ThemeColours,
     },
+    /// Show the Rust-owned popup above a child graph, or dismiss it.
+    SetPopup {
+        popup: Option<Popup>,
+    },
     // Debug commands. Only the self-test (`--selftest`) and the key probe
     // (`--key-probe`) send the commands below; [`ToPage::is_debug_only`] names
     // them, and the app's graph surface drops them in any other run. They stay
@@ -149,7 +153,7 @@ pub enum ToPage {
 
 impl ToPage {
     /// Every command name, in declaration order.
-    pub const KINDS: [&'static str; 22] = [
+    pub const KINDS: [&'static str; 23] = [
         "setGraph",
         "add",
         "update",
@@ -165,6 +169,7 @@ impl ToPage {
         "focus",
         "setMode",
         "setTheme",
+        "setPopup",
         "selftestClick",
         "selftestDrag",
         "selftestReload",
@@ -199,7 +204,8 @@ impl ToPage {
             | Self::SetViewport { .. }
             | Self::Focus { .. }
             | Self::SetMode { .. }
-            | Self::SetTheme { .. } => false,
+            | Self::SetTheme { .. }
+            | Self::SetPopup { .. } => false,
         }
     }
 
@@ -221,6 +227,7 @@ impl ToPage {
             Self::Focus { .. } => "focus",
             Self::SetMode { .. } => "setMode",
             Self::SetTheme { .. } => "setTheme",
+            Self::SetPopup { .. } => "setPopup",
             Self::SelftestClick { .. } => "selftestClick",
             Self::SelftestDrag => "selftestDrag",
             Self::SelftestReload => "selftestReload",
@@ -309,6 +316,96 @@ pub enum Appearance {
     Light,
 }
 
+/// Rust keeps the popup and its target. An answer can choose only an enabled
+/// item on the current popup. Coordinates are CSS pixels in the graph view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Popup {
+    pub id: u32,
+    pub at: Point,
+    pub kind: PopupKind,
+    pub title: String,
+    pub items: Vec<PopupItem>,
+    pub fields: Vec<PopupField>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupKind {
+    Menu,
+    Tooltip,
+    Editor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupItem {
+    pub action: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupField {
+    pub label: String,
+    pub value: String,
+}
+
+impl Popup {
+    /// Both native and child hosts render this same ordered set. Only the
+    /// query result owns exploration history or a graph that can be edited.
+    pub fn graph_menu(
+        id: u32,
+        at: Point,
+        target: Option<&Target>,
+        query: bool,
+        editing: bool,
+    ) -> Self {
+        let mut items = Vec::new();
+        let mut add = |action: &str, label: &str| {
+            items.push(PopupItem {
+                action: action.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        if let Some(element) = target {
+            add("graph.inspect", "Show in Inspector");
+            if query {
+                if matches!(element, Target::Node { .. }) {
+                    add("graph.expand", "Expand neighbours");
+                }
+                add("graph.remove_from_view", "Remove from view");
+                if editing {
+                    add("edit.bulk_selection", "Edit selection…");
+                }
+            }
+        } else {
+            add("graph.fit", "Fit graph");
+            if query {
+                add("graph.reset_view", "Reset view");
+            }
+        }
+        Self {
+            id,
+            at,
+            kind: PopupKind::Menu,
+            title: String::new(),
+            items,
+            fields: Vec::new(),
+        }
+    }
+
+    /// A page cannot invent an action or replay an answer for an old menu.
+    pub fn accepts(&self, id: u32, action: &str, values: &[String]) -> bool {
+        self.id == id
+            && self.kind != PopupKind::Tooltip
+            && self.fields.len() == values.len()
+            && self
+                .items
+                .iter()
+                .any(|item| item.enabled && item.action == action)
+    }
+}
+
 /// A message from the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -380,6 +477,12 @@ pub enum FromPage {
         at: Point,
         target: Option<Target>,
     },
+    /// Cancel (no action), or choose one item with the editor values in field order.
+    PopupResult {
+        id: u32,
+        action: Option<String>,
+        values: Vec<String>,
+    },
     /// A key pressed while the page has the keyboard that the page did not use
     /// (ADR-0010): not typed into a text field, not part of an input method
     /// composition, and not stopped with `preventDefault`. Rust may act on it, as edit
@@ -435,7 +538,7 @@ pub enum FromPage {
 
 impl FromPage {
     /// Every message name, in declaration order.
-    pub const KINDS: [&'static str; 18] = [
+    pub const KINDS: [&'static str; 19] = [
         "ready",
         "rendered",
         "nodeClick",
@@ -447,6 +550,7 @@ impl FromPage {
         "nodesMoved",
         "drawEnded",
         "contextMenu",
+        "popupResult",
         "unhandledKey",
         "error",
         "resized",
@@ -470,6 +574,7 @@ impl FromPage {
             Self::NodesMoved { .. } => "nodesMoved",
             Self::DrawEnded { .. } => "drawEnded",
             Self::ContextMenu { .. } => "contextMenu",
+            Self::PopupResult { .. } => "popupResult",
             Self::UnhandledKey { .. } => "unhandledKey",
             Self::Error { .. } => "error",
             Self::Resized { .. } => "resized",
@@ -650,6 +755,23 @@ pub mod samples {
                     amount_fills: vec!["var(--h1)".into(), "var(--h4)".into()],
                 },
             },
+            ToPage::SetPopup {
+                popup: Some(Popup {
+                    id: 7,
+                    at: Point { x: 12., y: 36. },
+                    kind: PopupKind::Editor,
+                    title: "Edit property".into(),
+                    items: vec![PopupItem {
+                        action: "stage".into(),
+                        label: "Stage".into(),
+                        enabled: true,
+                    }],
+                    fields: vec![PopupField {
+                        label: "Name".into(),
+                        value: "Ada".into(),
+                    }],
+                }),
+            },
             ToPage::SelftestClick { node: "2".into() },
             ToPage::SelftestDrag,
             ToPage::SelftestReload,
@@ -730,6 +852,11 @@ pub mod samples {
             FromPage::ContextMenu {
                 at: Point { x: 320., y: 200. },
                 target: Some(Target::Node { id: "2".into() }),
+            },
+            FromPage::PopupResult {
+                id: 7,
+                action: Some("stage".into()),
+                values: vec!["Renée".into()],
             },
             FromPage::UnhandledKey {
                 key: "Delete".into(),
@@ -1087,5 +1214,34 @@ mod tests {
         assert_eq!(back, focus);
         assert_eq!(focus.body.name(), "focus");
         assert!(!focus.body.is_debug_only());
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn only_typed_answers_to_current_enabled_items_are_accepted() {
+        let at = Point { x: 45., y: 50. };
+        let target = Target::Node { id: "98".into() };
+        let mut menu = Popup::graph_menu(23, at, Some(&target), true, false);
+        assert!(menu.accepts(23, "graph.expand", &[]));
+        assert!(!menu.accepts(22, "graph.expand", &[]));
+        assert!(!menu.accepts(23, "graph.expand", &["extra".into()]));
+        assert!(!menu.accepts(23, "edit.bulk_selection", &[]));
+        menu.items[1].enabled = false;
+        assert!(!menu.accepts(23, "graph.expand", &[]));
+        let canvas = Popup::graph_menu(24, at, None, false, true);
+        assert!(canvas.accepts(24, "graph.fit", &[]));
+        assert!(!canvas.accepts(24, "graph.reset_view", &[]));
+        let edge = Target::Relationship { id: "10".into() };
+        let rel = Popup::graph_menu(25, at, Some(&edge), true, true);
+        assert!(!rel.accepts(25, "graph.expand", &[]));
+        assert!(rel.accepts(25, "edit.bulk_selection", &[]));
+        assert_eq!(
+            serde_json::from_str::<Popup>(&serde_json::to_string(&rel).unwrap()).unwrap(),
+            rel
+        );
     }
 }

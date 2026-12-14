@@ -97,6 +97,10 @@ impl GraphSurfaces {
         self.drawn.borrow_mut().insert(id);
     }
 
+    pub(super) fn drawn_this_frame(&self, id: DatabaseId) -> bool {
+        self.drawn.borrow().contains(&id)
+    }
+
     /// The shell has built its frame: every surface it left out is told so
     /// ([`GraphSurface::not_drawn`]). On macOS GPUI hides those web views
     /// itself; on Windows nothing else would hide the child window.
@@ -164,9 +168,14 @@ impl GraphSurfaces {
         }
         let model = model.clone();
         let surface = cx.new(|cx| GraphSurface::new(SurfaceOptions::default(), model, window, cx));
-        let page = cx.subscribe(&surface, move |shell, _, event: &FromPage, cx| {
-            shell.on_page_event(id, event, cx);
-        });
+        let page = cx.subscribe_in(
+            &surface,
+            window,
+            move |shell, _, event: &FromPage, window, cx| {
+                shell.graph_popup_event(id, event, window, cx);
+                shell.on_page_event(id, event, cx);
+            },
+        );
         let drops = cx.subscribe(&surface, |shell, _, DroppedPaths(paths), cx| {
             shell.on_paths_dropped_over_graph(paths.clone(), cx);
         });

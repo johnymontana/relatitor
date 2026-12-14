@@ -12,7 +12,7 @@
 //
 // Element ids are strings: Relate's 64-bit ids do not fit a JavaScript number.
 
-export const BRIDGE_VERSION = 8
+export const BRIDGE_VERSION = 9
 
 // ---- shared shapes ---------------------------------------------------------------
 
@@ -65,6 +65,13 @@ export type ThemeColours = {
   amountFills: string[]
 }
 
+export type PopupKind = 'menu' | 'tooltip' | 'editor'
+export type PopupItem = { action: string; label: string; enabled: boolean }
+export type PopupField = { label: string; value: string }
+export type Popup = {
+  id: number; at: Point; kind: PopupKind; title: string
+  items: PopupItem[]; fields: PopupField[]
+}
 export type Modifiers = { shift: boolean; ctrl: boolean; alt: boolean; meta: boolean }
 export type Target = { kind: 'node' | 'relationship'; id: string }
 export type SelectionSource = 'click' | 'box' | 'canvas'
@@ -87,6 +94,7 @@ export type ToPage =
   | { cmd: 'focus'; node: string }
   | { cmd: 'setMode'; mode: Mode }
   | { cmd: 'setTheme'; theme: ThemeColours }
+  | { cmd: 'setPopup'; popup: Popup | null }
   | { cmd: 'selftestClick'; node: string }
   | { cmd: 'selftestDrag' }
   | { cmd: 'selftestReload' }
@@ -112,6 +120,7 @@ export type FromPage =
   | { t: 'nodesMoved'; positions: NodePosition[]; trusted: boolean }
   | { t: 'drawEnded'; from: string; to: string | null; at: Point | null }
   | { t: 'contextMenu'; at: Point; target: Target | null }
+  | { t: 'popupResult'; id: number; action: string | null; values: string[] }
   | { t: 'unhandledKey'; key: string; code: string; modifiers: Modifiers; repeat: boolean }
   | { t: 'error'; message: string }
   | { t: 'resized'; width: number; height: number }
@@ -132,12 +141,14 @@ type Fields<T> = { [K in keyof T]-?: FieldType }
 type Body<U, K extends string, V> = Omit<Extract<U, Record<K, V>>, K>
 
 export const ENUMS = {
+  PopupKind: ['menu', 'tooltip', 'editor'],
   Layout: ['forceDirected', 'hierarchical', 'grid', 'circular', 'free'],
   Mode: ['select', 'pan', 'draw'],
   Appearance: ['dark', 'light'],
   TargetKind: ['node', 'relationship'],
   SelectionSource: ['click', 'box', 'canvas'],
 } satisfies {
+  PopupKind: PopupKind[]
   Layout: Layout[]
   Mode: Mode[]
   Appearance: Appearance[]
@@ -146,6 +157,11 @@ export const ENUMS = {
 }
 
 export const SHAPES = {
+  PopupItem: { action: 'string', label: 'string', enabled: 'boolean' } satisfies Fields<PopupItem>,
+  PopupField: { label: 'string', value: 'string' } satisfies Fields<PopupField>,
+  Popup: {
+    id: 'number', at: 'Point', kind: 'PopupKind', title: 'string', items: 'PopupItem[]', fields: 'PopupField[]',
+  } satisfies Fields<Popup>,
   Point: { x: 'number', y: 'number' } satisfies Fields<Point>,
   NodePosition: { id: 'string', x: 'number', y: 'number' } satisfies Fields<NodePosition>,
   GraphNode: {
@@ -187,6 +203,7 @@ export const TO_PAGE = {
   focus: { node: 'string' } satisfies Fields<CommandBody<'focus'>>,
   setMode: { mode: 'Mode' } satisfies Fields<CommandBody<'setMode'>>,
   setTheme: { theme: 'ThemeColours' } satisfies Fields<CommandBody<'setTheme'>>,
+  setPopup: { popup: '?Popup' } satisfies Fields<CommandBody<'setPopup'>>,
   selftestClick: { node: 'string' } satisfies Fields<CommandBody<'selftestClick'>>,
   selftestDrag: {} satisfies Fields<CommandBody<'selftestDrag'>>,
   selftestReload: {} satisfies Fields<CommandBody<'selftestReload'>>,
@@ -211,6 +228,7 @@ export const FROM_PAGE = {
   nodesMoved: { positions: 'NodePosition[]', trusted: 'boolean' } satisfies Fields<MessageBody<'nodesMoved'>>,
   drawEnded: { from: 'string', to: '?string', at: '?Point' } satisfies Fields<MessageBody<'drawEnded'>>,
   contextMenu: { at: 'Point', target: '?Target' } satisfies Fields<MessageBody<'contextMenu'>>,
+  popupResult: { id: 'number', action: '?string', values: 'string[]' } satisfies Fields<MessageBody<'popupResult'>>,
   unhandledKey: { key: 'string', code: 'string', modifiers: 'Modifiers', repeat: 'boolean' } satisfies Fields<MessageBody<'unhandledKey'>>,
   error: { message: 'string' } satisfies Fields<MessageBody<'error'>>,
   resized: { width: 'number', height: 'number' } satisfies Fields<MessageBody<'resized'>>,

@@ -1648,3 +1648,164 @@ fn a_hidden_label_stays_hidden_across_results(cx: &mut TestAppContext) {
     );
     assert!(exploration_empty(&shell, id, cx));
 }
+
+#[gpui::test]
+fn graph_popups_use_the_clicked_target_and_consume_the_dismissing_click(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let before = query_graph(&shell, id, cx);
+    let company = first_with_label(&before, "Company");
+    let at = Point { x: 580., y: 400. };
+    let open = |cx: &mut VisualTestContext, target: Option<Target>| {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_graph_menu(id, DatabaseTab::Query, at, target, window, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        open(
+            cx,
+            Some(Target::Node {
+                id: company.clone(),
+            }),
+        );
+        assert!(cx.debug_bounds("graph-menu-graph.expand").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        open(cx, None);
+        assert!(cx.debug_bounds("graph-menu-graph.fit").is_some());
+        assert!(cx.debug_bounds("graph-menu-graph.expand").is_none());
+        cx.simulate_click(gpui::point(px(520.), px(350.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        assert_eq!(
+            element_ids(&query_graph(&shell, id, cx)),
+            element_ids(&before)
+        );
+    }
+    let rel = before.relationships()[0].id.clone();
+    open(cx, Some(Target::Relationship { id: rel.clone() }));
+    assert!(cx.debug_bounds("graph-menu-graph.expand").is_none());
+    let remove = cx
+        .debug_bounds("graph-menu-graph.remove_from_view")
+        .unwrap();
+    cx.simulate_click(remove.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let after = query_graph(&shell, id, cx);
+    assert!(after.relationship(&rel).is_none());
+    assert_eq!(after.nodes().len(), before.nodes().len());
+    open(cx, Some(Target::Relationship { id: rel }));
+    assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+    open(
+        cx,
+        Some(Target::Node {
+            id: company.clone(),
+        }),
+    );
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        query_graph(&shell, id, cx).selection(),
+        &Selection::of_nodes([company])
+    );
+}
+
+#[gpui::test]
+fn graph_editor_fields_accept_text_and_escape_in_both_themes(cx: &mut TestAppContext) {
+    use relatitor_core::graph::bridge::{Popup, PopupField, PopupItem, PopupKind};
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|window, cx| {
+            theme::set_choice_unsaved(choice, cx);
+            shell.update(cx, |s, cx| {
+                s.show_graph_popup(
+                    id,
+                    DatabaseTab::Query,
+                    None,
+                    Popup {
+                        id: 0,
+                        at: Point { x: 440., y: 315. },
+                        kind: PopupKind::Editor,
+                        title: "Edit property".into(),
+                        fields: vec![PopupField {
+                            label: "Name".into(),
+                            value: "Renée".into(),
+                        }],
+                        items: vec![PopupItem {
+                            action: "stage".into(),
+                            label: "Stage".into(),
+                            enabled: true,
+                        }],
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.graph_menu_open()));
+        cx.simulate_keystrokes("a b c escape");
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+    }
+}
+
+#[gpui::test]
+fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    let started = Instant::now();
+    while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some()) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        assert!(started.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let (nodes, _) = element_ids(&query_graph(&shell, id, cx));
+    let group = Selection::of_nodes(nodes[..2].iter().cloned());
+    select_on_page(&shell, id, group.clone(), cx);
+    let open = |index: usize, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_graph_menu(
+                    id,
+                    DatabaseTab::Query,
+                    Point { x: 500., y: 370. },
+                    Some(Target::Node {
+                        id: nodes[index].clone(),
+                    }),
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+    };
+    open(2, cx);
+    assert!(cx.debug_bounds("graph-menu-edit.bulk_selection").is_none());
+    cx.simulate_keystrokes("escape");
+    open(0, cx);
+    let edit = cx.debug_bounds("graph-menu-edit.bulk_selection").unwrap();
+    cx.simulate_click(edit.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(query_graph(&shell, id, cx).selection(), &group);
+    assert!(cx.debug_bounds("bulk-panel").is_some());
+}

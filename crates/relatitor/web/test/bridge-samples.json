@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "toPage": [
     {
       "reqId": 1,
@@ -233,28 +233,54 @@
     },
     {
       "reqId": 16,
+      "cmd": "setPopup",
+      "popup": {
+        "id": 7,
+        "at": {
+          "x": 12.0,
+          "y": 36.0
+        },
+        "kind": "editor",
+        "title": "Edit property",
+        "items": [
+          {
+            "action": "stage",
+            "label": "Stage",
+            "enabled": true
+          }
+        ],
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Ada"
+          }
+        ]
+      }
+    },
+    {
+      "reqId": 17,
       "cmd": "selftestClick",
       "node": "2"
     },
     {
-      "reqId": 17,
+      "reqId": 18,
       "cmd": "selftestDrag"
     },
     {
-      "reqId": 18,
+      "reqId": 19,
       "cmd": "selftestReload"
     },
     {
-      "reqId": 19,
+      "reqId": 20,
       "cmd": "selftestThrow",
       "asynchronous": true
     },
     {
-      "reqId": 20,
+      "reqId": 21,
       "cmd": "offlineReport"
     },
     {
-      "reqId": 21,
+      "reqId": 22,
       "cmd": "keyProbe",
       "field": true,
       "preventDefault": false
@@ -267,7 +293,7 @@
   "fromPage": [
     {
       "t": "ready",
-      "version": 8,
+      "version": 9,
       "width": 800.0,
       "height": 600.0,
       "webgl2": true,
@@ -374,6 +400,14 @@
         "kind": "node",
         "id": "2"
       }
+    },
+    {
+      "t": "popupResult",
+      "id": 7,
+      "action": "stage",
+      "values": [
+        "Renée"
+      ]
     },
     {
       "t": "unhandledKey",

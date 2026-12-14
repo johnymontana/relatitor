@@ -33,6 +33,7 @@ mod about;
 mod chrome;
 mod database_menu;
 mod edit;
+mod graph_popup;
 mod home;
 mod images;
 mod inspector;
@@ -185,6 +186,7 @@ pub struct Shell {
     search: Entity<TextInput>,
     /// One graph surface per open database (ADR-0047).
     surfaces: GraphSurfaces,
+    graph_popups: graph_popup::Popups,
     /// The Overview tab of each open database (issue #18).
     overview: tabs::OverviewTabs,
     schema: tabs::SchemaTabs,
@@ -277,6 +279,7 @@ impl Shell {
             layout: layout.sanitized(),
             search,
             surfaces: GraphSurfaces::new(surfaces),
+            graph_popups: graph_popup::Popups::default(),
             overview: tabs::OverviewTabs::new(),
             schema: tabs::SchemaTabs::new(),
             ontology: Default::default(),
@@ -750,6 +753,7 @@ impl Render for Shell {
             });
         let body = panel::track_edge_drags(body, cx);
         self.surfaces.end_frame(cx);
+        let graph_popup = self.popup_layer(cx);
 
         ui::focus_scope(
             BODY.apply(div())
@@ -864,6 +868,12 @@ impl Render for Shell {
         .bg(theme.deep)
         .text_color(theme.text)
         .child(body)
+        .on_action(
+            cx.listener(|this, _: &graph_popup::InspectGraphSelection, _, cx| {
+                this.inspect_graph_selection(cx)
+            }),
+        )
+        .children(graph_popup)
         .child(self.status.render(cx))
     }
 }
