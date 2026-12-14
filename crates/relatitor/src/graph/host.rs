@@ -13,6 +13,21 @@ use gpui::{App, Hsla, NativeView, Window};
 use super::assets::AssetLog;
 use super::web_view;
 
+/// A drag of text carries no files. A drop ends the hover even when the
+/// pasteboard no longer yields any paths.
+pub fn file_drag(hovering: &mut bool, event: wry::DragDropEvent) -> Option<Vec<PathBuf>> {
+    match event {
+        wry::DragDropEvent::Enter { paths, .. } => *hovering = !paths.is_empty(),
+        wry::DragDropEvent::Leave => *hovering = false,
+        wry::DragDropEvent::Drop { paths, .. } => {
+            *hovering = false;
+            return Some(paths);
+        }
+        _ => {}
+    }
+    None
+}
+
 /// The web view's frame as AppKit reports it, in window-relative logical pixels with
 /// a top-left origin, and whether it is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,12 +51,12 @@ pub struct NativeHost {
 
 impl NativeHost {
     /// Builds the web view. `init_script` runs before the page, ahead of the guards.
-    /// Page messages go to `tx`; the paths of each file drop on the view go to `drops`.
+    /// Page messages go to `tx`, and native drag transitions go to `drops`.
     pub fn new(
         init_script: &str,
         background: (u8, u8, u8, u8),
         tx: UnboundedSender<String>,
-        drops: UnboundedSender<Vec<PathBuf>>,
+        drops: UnboundedSender<web_view::Drag>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self, String> {
@@ -426,5 +441,46 @@ fn macos_frame<T: objc2::Message>(view: &T) -> Option<ViewFrame> {
             h: r.1.1,
             visible: !hidden.as_bool(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wry::DragDropEvent::{Drop, Enter, Leave, Over};
+
+    #[test]
+    fn file_hover_ends_on_leave_or_drop() {
+        let mut hovering = false;
+        let paths = vec![PathBuf::from("/data/basic")];
+        let position = (10, 20);
+        let enter = Enter {
+            paths: paths.clone(),
+            position,
+        };
+        assert_eq!(file_drag(&mut hovering, enter.clone()), None);
+        assert!(hovering);
+        assert_eq!(file_drag(&mut hovering, Over { position }), None);
+        assert!(hovering);
+        assert_eq!(file_drag(&mut hovering, Leave), None);
+        assert!(!hovering);
+
+        for dropped in [paths, Vec::new()] {
+            assert_eq!(file_drag(&mut hovering, enter.clone()), None);
+            assert!(hovering);
+            let drop = Drop {
+                paths: dropped.clone(),
+                position,
+            };
+            assert_eq!(file_drag(&mut hovering, drop), Some(dropped));
+            assert!(!hovering);
+        }
+
+        let text = Enter {
+            paths: Vec::new(),
+            position,
+        };
+        assert_eq!(file_drag(&mut hovering, text), None);
+        assert!(!hovering);
     }
 }
