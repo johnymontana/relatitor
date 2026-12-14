@@ -1646,31 +1646,44 @@ fn the_area_row_shows_the_map_lens_with_the_box_tool(cx: &mut TestAppContext) {
         Some(MapTool::Box)
     );
     click("explore-add-condition", cx);
+    assert!(!drawn("explore-add-circle-reason", cx));
     click("explore-add-circle", cx);
+    assert_eq!(filter_of(&shell, id, cx), Some(Filter::label("Place")));
     assert_eq!(
         shell.read_with(cx, |s, cx| s.map_tool(id, cx)),
         Some(MapTool::Circle)
     );
 }
 
-/// Issue #396: with no point property the Area rows are disabled with the
-/// Map lens's reason.
-#[gpui::test]
-fn the_area_row_is_disabled_without_points(cx: &mut TestAppContext) {
-    let Some((_dir, path, _)) = copy_of("basic") else {
+fn disabled_area_rows(fixture: &str, label: &str, cx: &mut TestAppContext) {
+    let Some((_dir, path, _)) = copy_of(fixture) else {
         return;
     };
     let (shell, cx) = open_shell(ThemeChoice::Dark, None, cx);
     let id = open_explore(&shell, &path, cx);
-    shell.update(cx, |s, cx| s.set_explore_label(id, "Person", cx));
+    shell.update(cx, |s, cx| s.set_explore_label(id, label, cx));
     cx.run_until_parked();
     click("explore-add-condition", cx);
     assert!(drawn("explore-add-box-reason", cx));
     assert!(drawn("explore-add-circle-reason", cx));
     click("explore-add-box", cx);
+    click("explore-add-circle", cx);
+    assert_eq!(filter_of(&shell, id, cx), Some(Filter::label(label)));
     assert_eq!(lens_of(&shell, id, cx), Lens::Graph);
     assert_eq!(
         popover_of(&shell, id, cx),
         Some(ExplorePopover::AddCondition)
     );
+}
+
+/// Issue #396: with no points in the database, Area shows the Map lens's reason.
+#[gpui::test]
+fn the_area_row_is_disabled_without_points(cx: &mut TestAppContext) {
+    disabled_area_rows("basic", "Person", cx);
+}
+
+/// Issue #455: Place has points, but the filter is on Event.
+#[gpui::test]
+fn the_area_rows_are_disabled_without_points_on_the_chosen_label(cx: &mut TestAppContext) {
+    disabled_area_rows("typed", "Event", cx);
 }
