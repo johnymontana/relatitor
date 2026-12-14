@@ -88,6 +88,8 @@ pub struct SchemaTab {
     pub(super) owner_open: bool,
     /// What each profiled row found, or why it did not finish, by row.
     pub(super) profiles: HashMap<usize, Result<Profile, SessionError>>,
+    /// The completed profile shown in full above the table.
+    pub(super) details: Option<usize>,
     pub(super) runner: Entity<QueryRunner<Profile>>,
     /// The row being profiled.
     pub(super) profiling: Option<usize>,
@@ -155,6 +157,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             owner_filter: None,
             owner_open: false,
             profiles: HashMap::new(),
+            details: None,
             runner,
             profiling: None,
             notice: None,
@@ -196,6 +199,7 @@ pub(super) fn sync_rows(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shel
         tab.rows = Rc::new(rows);
         tab.built_from = print;
         tab.profiles.clear();
+        tab.details = None;
         tab.profiling = None;
         tab.notice = None;
         let known = tab
@@ -227,6 +231,7 @@ pub(super) fn refilter(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell
     };
     let search = tab.search.read(cx).text().to_owned();
     let visible = filter_rows(&tab.rows.rows, tab.owner_filter.as_deref(), &search);
+    tab.details = tab.details.filter(|at| visible.contains(at));
     tab.list.set_count(visible.len());
     tab.visible = Rc::new(visible);
     cx.notify();
@@ -275,6 +280,7 @@ pub(super) fn start_profile(shell: &mut Shell, id: DatabaseId, at: usize, cx: &m
         tab.notice = None;
         tab.profiling = Some(at);
         tab.profiles.remove(&at);
+        tab.details = None;
     }
     cx.notify();
 }
@@ -307,6 +313,9 @@ fn profile_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         (RunState::Cancelled, _) => Err(SessionError::Cancelled),
         _ => return,
     };
+    if outcome.is_ok() && tab.visible.contains(&at) {
+        tab.details = Some(at);
+    }
     tab.profiles.insert(at, outcome);
     tab.notice = None;
     cx.notify();

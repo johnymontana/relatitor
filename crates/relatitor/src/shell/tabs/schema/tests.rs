@@ -622,8 +622,9 @@ fn the_profile_column_takes_the_room_left() {
         widths.iter().sum::<f32>() <= available,
         "no sideways scroll"
     );
-    // At its least the column fits the button, the gap and some words.
-    const { assert!(PROFILE_MIN_WIDTH - 2. * CELL_PADDING - PROFILE_BUTTON_ROOM >= 150.) };
+    // At its least the column fits the initial button or four icon actions
+    // (profile, open, convert, details) and the gaps between them.
+    const { assert!(PROFILE_MIN_WIDTH - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.) };
 }
 
 /// A catalog with one label of `n` properties.
@@ -786,6 +787,60 @@ fn profiled(
     });
     redraw(shell, cx);
     at
+}
+
+#[gpui::test]
+fn profile_details_show_the_capped_count_clear_of_the_inspector(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    cx.simulate_resize(size(px(1172.), px(762.)));
+    let at = profiled(&shell, id, "Event", "code", cx);
+    assert!(
+        drawn("schema-details", cx),
+        "a completed profile opens its details"
+    );
+    shell.update(cx, |s, cx| {
+        let tab = s.schema.get_mut(id).unwrap();
+        tab.profiles.insert(
+            at,
+            Ok(relatitor_core::catalog::Profile {
+                sampled: 1_919,
+                present: 1_919,
+                distinct: 1_000,
+                distinct_capped: true,
+                length: Some((13, 33)),
+                ..Default::default()
+            }),
+        );
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    let words = shell.read_with(cx, |s, cx| s.schema_found_words(id, at, cx).unwrap());
+    assert_eq!(
+        words,
+        "100% of 1,919 nodes · over 1,000 distinct · length 13 to 33"
+    );
+    let panel = cx.debug_bounds("right-panel").unwrap();
+    let text = cx.debug_bounds("schema-details-text").unwrap();
+    let disclosure = sel(format!("schema-disclosure-{at}"));
+    assert!(text.size.width > px(700.) && text.right() < panel.left());
+    assert!(cx.debug_bounds(disclosure).unwrap().right() <= panel.left());
+    click(disclosure, cx);
+    assert!(!drawn("schema-details", cx));
+    click(disclosure, cx);
+    assert!(drawn("schema-details", cx));
+    shell.update(cx, |s, cx| {
+        super::state::set_owner_filter(s, id, Some("Place".into()), cx)
+    });
+    redraw(&shell, cx);
+    assert!(
+        !drawn("schema-details", cx),
+        "changing owners hides unrelated details"
+    );
 }
 
 #[gpui::test]
