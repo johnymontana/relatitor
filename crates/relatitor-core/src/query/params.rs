@@ -257,7 +257,7 @@ fn parse(kind: ParamKind, text: &str) -> Result<ParsedParam, ParamError> {
     .map(ParsedParam::Exact)
 }
 
-fn from_json(json: &serde_json::Value) -> Value {
+pub(crate) fn from_json(json: &serde_json::Value) -> Value {
     use serde_json::Value as J;
     match json {
         J::Null => Value::Null,

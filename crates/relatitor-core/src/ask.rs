@@ -1,8 +1,16 @@
-//! The database context for Ask (issue #59, ADR-0032, ADR-0033).
+//! Ask context and generation (issues #59, #60, ADR-0032, ADR-0033).
 //!
 //! Build it afresh for each question with the target database's switches.
-//! No model call takes place here. The preview and the request both use
+//! The preview and the request both use
 //! [`AskContext::as_str`], including on a follow-up.
+//! A [`Conversation`] starts a [`Turn`] that plans, repairs and runs reads.
+
+mod draft;
+mod turn;
+pub use draft::Draft;
+pub use turn::{
+    Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Progress, Question, Trace, Turn,
+};
 
 use std::collections::BTreeMap;
 use std::fmt;
