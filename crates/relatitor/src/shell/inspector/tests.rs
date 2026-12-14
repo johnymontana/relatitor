@@ -1133,6 +1133,60 @@ fn clear_clipboard(cx: &mut VisualTestContext, text: &str) {
 }
 
 #[gpui::test]
+fn long_values_use_the_full_inspector_width_and_copy_without_expanding(cx: &mut TestAppContext) {
+    let dir = TempFolder::new();
+    let path = dir.path().join("books");
+    let description = "A journey to the desert planet. ".repeat(12);
+    let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query(&format!(
+        "CREATE (:Book {{name: 'Dune', description: '{description}', \
+         cover_url: 'https://example.org/books/covers/dune.jpg'}})"
+    ))
+    .unwrap();
+    drop(conn);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let (shell, cx) = open_shell(cx);
+    let id = open(&shell, &path, cx);
+    let book = nodes(&shell, id, cx).pop().unwrap();
+    select(&shell, id, Some(Selected::Node(book.id.to_string())), cx);
+    read(&shell, id, cx);
+    redraw(&shell, cx);
+    let panel = cx.debug_bounds("right-panel").unwrap();
+    let folded = cx
+        .debug_bounds("inspector-property-value-description")
+        .unwrap();
+    let url = cx.debug_bounds("value-link").unwrap();
+    let copy = cx.debug_bounds("inspector-copy-value-description").unwrap();
+    assert!(folded.top() >= copy.bottom());
+    for value in [folded, url] {
+        assert!(
+            value.size.width >= panel.size.width - px(26.),
+            "{value:?} in {panel:?}"
+        );
+    }
+    let name = cx.debug_bounds("inspector-property-value-name").unwrap();
+    let copy_name = cx.debug_bounds("inspector-copy-value-name").unwrap();
+    assert_eq!(name.top(), copy_name.top());
+    assert!(name.left() > folded.left());
+
+    click("inspector-copy-value-description".into(), cx);
+    assert_eq!(clipboard(cx), description);
+    click("value-show-all".into(), cx);
+    let full = cx
+        .debug_bounds("inspector-property-value-description")
+        .unwrap();
+    assert!(full.size.height > folded.size.height);
+    click("value-show-less".into(), cx);
+    assert_eq!(
+        cx.debug_bounds("inspector-property-value-description"),
+        Some(folded)
+    );
+}
+
+#[gpui::test]
 fn copying_a_value_copies_the_text_it_did_before(cx: &mut TestAppContext) {
     let (_dir, path) = kinds_store();
     let (shell, cx) = open_shell(cx);

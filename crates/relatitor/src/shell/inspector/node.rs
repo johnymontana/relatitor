@@ -408,62 +408,81 @@ pub(super) fn property_row(
     // The copy text is made on the click, from the value then shown.
     let copy_key = key.clone();
     let shell = cx.entity().downgrade();
-    div()
-        .debug_selector(move || selector)
-        .flex()
-        .items_start()
-        .gap(px(10.))
-        .px(px(12.))
-        .py(px(2.))
-        .child(
-            SMALL
-                .apply(div())
-                .font_family(MONO.face.family())
-                .w(px(KEY_WIDTH))
-                .flex_none()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(theme.muted)
-                .child(key.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(crate::shell::images::for_value(
-                    ElementId::named_usize("inspector-image", index),
-                    &cx.entity().downgrade(),
-                    id,
-                    &cell.value,
-                    true,
-                    ValueView::new(
-                        ElementId::named_usize("inspector-value", index),
-                        cell.value.clone(),
-                    )
-                    .variant(Variant::Expanded)
-                    .expanded(expanded)
-                    .on_toggle(move |_, cx| {
-                        let key = toggle_key.clone();
-                        shell
-                            .update(cx, |shell, cx| shell.inspector_toggle_value(id, &key, cx))
-                            .ok();
-                    })
-                    .into_any_element(),
-                )),
-        )
-        .child(
-            div().debug_selector(move || copy_selector).child(
+    // The default value column holds roughly sixteen characters. Bound
+    // this check even for very large texts, which ValueView folds (#555).
+    let stack = matches!(cell.value.as_ref(), Value::String(text)
+        if text.chars().nth(16).is_some() || text.contains('\n'));
+    let label = SMALL
+        .apply(div())
+        .font_family(MONO.face.family())
+        .truncate()
+        .text_color(theme.muted)
+        .child(key.clone());
+    let value = div()
+        .debug_selector(|| format!("inspector-property-value-{key}"))
+        .min_w_0()
+        .child(crate::shell::images::for_value(
+            ElementId::named_usize("inspector-image", index),
+            &shell,
+            id,
+            &cell.value,
+            true,
+            ValueView::new(
+                ElementId::named_usize("inspector-value", index),
+                cell.value.clone(),
+            )
+            .variant(Variant::Expanded)
+            .expanded(expanded)
+            .on_toggle({
+                let shell = shell.clone();
+                move |_, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.inspector_toggle_value(id, &toggle_key, cx)
+                        })
+                        .ok();
+                }
+            })
+            .into_any_element(),
+        ));
+    let copy =
+        div()
+            .debug_selector(move || copy_selector)
+            .flex_none()
+            .child(
                 Button::icon_only(
                     ElementId::named_usize("inspector-copy-value", index),
                     Icon::Copy,
-                    "Copy value",
+                    format!("Copy value of {key}"),
                 )
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.inspector_copy_property(id, &copy_key, cx)
                 })),
-            ),
-        )
+            );
+    let row = div()
+        .debug_selector(move || selector)
+        .flex()
+        .px(px(12.))
+        .py(px(2.));
+    if stack {
+        row.flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label.flex_1().min_w_0())
+                    .child(copy),
+            )
+            .child(value)
+    } else {
+        row.items_start()
+            .gap(px(10.))
+            .child(label.w(px(KEY_WIDTH)).flex_none())
+            .child(value.flex_1())
+            .child(copy)
+    }
 }
 
 /// What one row of the relationship list draws, worked out before the list

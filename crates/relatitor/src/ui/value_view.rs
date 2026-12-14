@@ -79,8 +79,9 @@ pub enum Variant {
 pub const COMPACT_CHARS: usize = 120;
 /// The lines an expanded string shows before Show all.
 pub const EXPANDED_LINES: usize = 4;
-/// The characters an expanded string shows before Show all.
-pub const EXPANDED_CHARS: usize = 600;
+/// Roughly four wrapped lines at the default inspector width. A paragraph
+/// without explicit line breaks should still fold.
+pub const EXPANDED_CHARS: usize = 160;
 /// The most characters Show all lays out. Longer text is cut, with a note.
 pub const SHOW_ALL_CHARS: usize = 20_000;
 /// The most items or properties an expanded collection lists.
@@ -202,12 +203,7 @@ fn draw(root: Stateful<Div>, view: &ValueView, theme: &Theme, zone: Option<Tz>) 
         Value::Float(f) => root
             .child(cut(mono(theme, result::format_float(*f))))
             .into_any_element(),
-        Value::String(text) => match result::as_link(text) {
-            Some(link) => root
-                .child(link_view(link.url, link.kind, view.variant, theme))
-                .into_any_element(),
-            None => string_view(root, text, view, theme),
-        },
+        Value::String(text) => string_view(root, text, view, theme),
         Value::Bytes(bytes) => root
             .child(cut(mono(theme, result::bytes_summary(bytes))))
             .into_any_element(),
@@ -303,12 +299,22 @@ fn temporal(
 
 fn string_view(root: Stateful<Div>, text: &str, view: &ValueView, theme: &Theme) -> AnyElement {
     let folded = fold_for(text, view.variant, view.expanded);
-    // Only the folded part is ever handed to the text system.
-    let shown = SharedString::from(folded.shown.to_owned());
+    // Only the visible part is laid out. Links still open the whole URL.
+    let link = result::as_link(text);
+    let content = if let Some(link) = link {
+        link_view(link.url, link.kind, folded, view.variant, theme)
+    } else {
+        let text = body(theme, folded.shown.to_owned());
+        match view.variant {
+            Variant::Compact => cut(text),
+            Variant::Expanded => text,
+        }
+        .into_any_element()
+    };
+    let root = root.child(content);
     match view.variant {
         Variant::Compact => root
-            .child(cut(body(theme, shown)))
-            .when(folded.is_folded(), |this| {
+            .when(link.is_none() && folded.is_folded(), |this| {
                 this.child(muted(theme, folded.hidden_note()))
             })
             .into_any_element(),
@@ -319,32 +325,38 @@ fn string_view(root: Stateful<Div>, text: &str, view: &ValueView, theme: &Theme)
                 (true, true) => Some(("show-less", "Show less".to_owned())),
                 _ => None,
             };
-            root.child(body(theme, shown))
-                .when(view.expanded && folded.is_folded(), |this| {
-                    this.child(muted(
-                        theme,
-                        format!(
-                            "{} more characters not shown",
-                            folded.hidden_note().trim_start_matches('+')
-                        ),
-                    ))
-                })
-                .when_some(button, |this, (id, label)| match toggle {
-                    Some(toggle) => this.child(div().flex().child(
+            root.when(view.expanded && folded.is_folded(), |this| {
+                this.child(muted(
+                    theme,
+                    format!(
+                        "{} more characters not shown",
+                        folded.hidden_note().trim_start_matches('+')
+                    ),
+                ))
+            })
+            .when_some(button, |this, (id, label)| match toggle {
+                Some(toggle) => this.child(div().flex().child(
+                    div().debug_selector(|| format!("value-{id}")).child(
                         Button::new(id, label).on_click(move |_, window, cx| toggle(window, cx)),
-                    )),
-                    None if !view.expanded => this.child(muted(theme, folded.hidden_note())),
-                    None => this,
-                })
-                .into_any_element()
+                    ),
+                )),
+                None if !view.expanded => this.child(muted(theme, folded.hidden_note())),
+                None => this,
+            })
+            .into_any_element()
         }
     }
 }
 
 /// A web or image address: accent text with an icon, underlined on hover. A
 /// click or Enter asks [`request_open`]; nothing opens without one.
-fn link_view(url: &str, kind: LinkKind, variant: Variant, theme: &Theme) -> AnyElement {
-    let folded = result::fold_text(url, 1, COMPACT_CHARS);
+fn link_view(
+    url: &str,
+    kind: LinkKind,
+    folded: Folded<'_>,
+    variant: Variant,
+    theme: &Theme,
+) -> AnyElement {
     let shown = if folded.is_folded() {
         format!("{}…", folded.shown)
     } else {
