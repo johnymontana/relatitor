@@ -7,6 +7,7 @@
 //! test with a message. The store with a node of 500 relationships is built
 //! here, with the embedded engine.
 
+mod fields;
 mod live;
 
 use std::path::{Path, PathBuf};
@@ -49,8 +50,15 @@ use crate::ui;
 const PATIENCE: Duration = Duration::from_secs(60);
 
 fn open_shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    open_shell_in(ThemeChoice::Dark, cx)
+}
+
+fn open_shell_in(
+    choice: ThemeChoice,
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
-        theme::init_for_tests(ThemeChoice::Dark, cx);
+        theme::init_for_tests(choice, cx);
         ui::init(cx);
         cx.bind_keys(key_bindings());
     });

@@ -20,6 +20,8 @@ relate-storage = "=1.6.0"
 relate-model = "=1.6.0"
 # The document codec and typed spec model behind db.ontology.set (#62).
 relate-ontology = "=1.6.0"
+# Parse inspector literals without executing an expression (#68).
+relate-parser = "=1.6.0"
 # The same YAML parser as Relate, for positions in the editor.
 saphyr = { version = "0.4.1", default-features = false }
 # Unified line diffs for reviewed ontology saves (#64).

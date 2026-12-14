@@ -5932,6 +5932,7 @@ dependencies = [
  "relate",
  "relate-model",
  "relate-ontology",
+ "relate-parser",
  "relate-storage",
  "reqwest",
  "saphyr",

@@ -247,6 +247,7 @@ pub struct InspectorState {
     pub(super) open_values: HashSet<String>,
     /// Property rows of the node or relationship shown, made once per read (#242, #407).
     pub(super) cells: PropertyCells,
+    pub(super) form: Option<super::fields::Form>,
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
@@ -489,6 +490,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             many: VirtualListState::fixed(many, px(ROW_HEIGHT)),
             open_values: HashSet::new(),
             cells,
+            form: None,
             node: node.clone(),
             relationship: relationship.clone(),
             more,

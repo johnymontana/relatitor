@@ -188,6 +188,7 @@ pub struct DatePicker {
     /// once.
     name: &'static str,
     state: PickerState,
+    day_only: bool,
     counts: Option<Arc<DayCounts>>,
     /// The busiest day of the counts: the top of the scale.
     max: u64,
@@ -208,10 +209,17 @@ impl DatePicker {
         Self {
             name,
             state: PickerState::new(cursor, first),
+            day_only: false,
             counts: None,
             max: 0,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Single dates, such as the inspector's property editor, cannot accept ranges.
+    pub fn day_only(mut self) -> Self {
+        self.day_only = true;
+        self
     }
 
     pub fn state(&self) -> &PickerState {
@@ -330,6 +338,10 @@ impl DatePicker {
 
     /// Extends the range `days` days, as Shift and an arrow do.
     pub fn extend_by(&mut self, days: i64, cx: &mut Context<Self>) {
+        if self.day_only {
+            self.move_by(days, cx);
+            return;
+        }
         self.apply(
             |s| {
                 s.extend_by(days);
@@ -585,7 +597,7 @@ impl Render for DatePicker {
             .gap(px(8.))
             .w(px(7. * CELL_WIDTH + 6. * CELL_GAP))
             .child(header)
-            .child(modes)
+            .when(!self.day_only, |this| this.child(modes))
             .child(
                 CAPTION
                     .apply(div())
