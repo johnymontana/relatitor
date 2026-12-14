@@ -215,7 +215,7 @@ pub(super) fn render(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                if let Some(v) = s.vector_view_mut(id) {
+                if let Some(v) = s.vector_view_mut(id).filter(|v| v.picker.is_none()) {
                     v.surface.start(e.position);
                     cx.notify();
                 }

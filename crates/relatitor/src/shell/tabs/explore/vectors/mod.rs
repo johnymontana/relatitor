@@ -169,6 +169,7 @@ pub(super) struct Vectors {
     error: Option<String>,
     surface: canvas::Surface,
     selection: Vec<i64>,
+    mirrored: SelectedElements,
     neighbours: Neighbours,
 }
 
@@ -245,18 +246,49 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     {
         shell.set_explore_label(id, &request.property.label, cx);
     }
-    let Some(view) = shell.vector_view_mut(id) else {
+    let Some(view) = shell.vector_view(id) else {
         return;
     };
     if view.request.as_ref() == Some(&request) {
+        // Another lens or tab can change the shared selection while this
+        // plot is hidden. Mirror its visible nodes without starting a search.
+        if let Some(plot) = &view.plot
+            && let Some(db) = shell.workspace().get(id)
+            && db.selected_elements() != &view.mirrored
+        {
+            let selected = db.selected_elements().clone();
+            let visible: std::collections::HashSet<_> =
+                plot.dots.iter().map(|d| d.point.id).collect();
+            let ids = selected
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    Selected::Node(id) => id.parse::<i64>().ok().filter(|id| visible.contains(id)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(view) = shell.vector_view_mut(id) {
+                view.selection = ids;
+                view.mirrored = selected;
+                view.neighbours = Neighbours::default();
+                cx.notify();
+            }
+        }
         return;
     }
-    *view = Vectors {
-        property: Some(request.property.clone()),
-        colour: request.colour.clone(),
-        request: Some(request.clone()),
-        ..Default::default()
+    let Some(view) = shell.vector_view_mut(id) else {
+        return;
     };
+    // A colour change keeps the projection, camera and selection.
+    if !view.request.as_ref().is_some_and(|old| {
+        old.property == request.property && old.filter == request.filter && old.key == request.key
+    }) {
+        *view = Vectors::default();
+    }
+    view.error = None;
+    view.property = Some(request.property.clone());
+    view.colour = request.colour.clone();
+    view.request = Some(request.clone());
     load(shell, id, request, cx);
 }
 
@@ -350,6 +382,7 @@ impl Shell {
         db.select_many(SelectedElements::from_items(
             ids.iter().map(|id| Selected::Node(id.to_string())),
         ));
+        let mirrored = db.selected_elements().clone();
         let mut result = Neighbours::default();
         if find
             && let [node] = ids.as_slice()
@@ -371,6 +404,7 @@ impl Shell {
             }));
         }
         if let Some(v) = self.vector_view_mut(id) {
+            v.mirrored = mirrored;
             v.selection = ids;
             v.neighbours = result;
         }

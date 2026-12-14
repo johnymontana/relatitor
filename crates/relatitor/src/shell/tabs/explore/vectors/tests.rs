@@ -112,12 +112,20 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     shell.read_with(cx, |s, _| {
         let v = s.vector_view(id).unwrap();
         let plot = v.plot.as_ref().unwrap();
+        assert_eq!(v.selection.len(), hits.len());
         assert_eq!(v.colour.as_deref(), Some("id"));
         assert_eq!(plot.legend.len(), 6);
         assert_eq!(plot.legend[5].value, "Other");
         assert_eq!(plot.legend[5].count, 14);
     });
     assert!(drawn("vectors-group-8", cx));
+    shell.update(cx, |s, cx| {
+        let db = s.route.workspace_mut().get_mut(id).unwrap();
+        db.select_many(SelectedElements::none());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.vector_view(id).unwrap().selection.is_empty()));
     click("vectors-tool", cx);
     let b = cx.debug_bounds("vectors-plot").unwrap();
     let start = b.origin + point(px(2.), px(2.));
