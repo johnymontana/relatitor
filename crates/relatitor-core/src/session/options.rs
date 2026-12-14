@@ -96,6 +96,28 @@ impl OpenConfig {
     }
 }
 
+/// A limit as resolved when opening the store. A supplied value can equal
+/// the default, so keep the source as well as the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenLimit<T> {
+    pub value: T,
+    pub from_environment: bool,
+}
+
+/// Limits of the current engine handle, separate from `SHOW SETTINGS`.
+/// A zero byte limit means no cap. None of these bounds process memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenLimits {
+    /// Live graph and indexes together.
+    pub graph_bytes: OpenLimit<u64>,
+    /// Largest explicit hop bound admitted in a statement.
+    pub traversal_depth: OpenLimit<u32>,
+    /// One value built by an expression.
+    pub expression_bytes: OpenLimit<u64>,
+    /// Shared concurrent logical workspace.
+    pub workspace_bytes: OpenLimit<u64>,
+}
+
 /// The graph a statement runs in when it has no `USE` clause.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Namespace {

@@ -51,7 +51,8 @@ use std::time::{Duration, SystemTime};
 pub use cancel::CancelToken;
 pub use error::{Rejection, SessionError};
 pub use options::{
-    DEFAULT_TIMEOUT, Explained, Namespace, OpenConfig, Params, RunOptions, SessionKind,
+    DEFAULT_TIMEOUT, Explained, Namespace, OpenConfig, OpenLimit, OpenLimits, Params, RunOptions,
+    SessionKind,
 };
 pub use store::{Location, SnapshotFormat, Store, StoreForm};
 
@@ -66,9 +67,10 @@ use crate::result::ResultSet;
 pub struct Session {
     store: Store,
     kind: SessionKind,
+    ontology_preview: bool,
     jobs: Option<Sender<Job>>,
     state: Arc<Mutex<WorkerState>>,
-    /// Safe mode and the load time, as the session thread last saw them.
+    /// Opening limits, safe mode and load time as the session thread last saw them.
     info: Arc<Mutex<SessionInfo>>,
     /// How many [`Session::set_safe_mode`] calls the session thread has not
     /// finished. While it is above zero, statements sent follow the session's
@@ -81,6 +83,7 @@ pub struct Session {
 /// statement, so an implicit reopen shows here too.
 #[derive(Debug, Clone, Copy)]
 struct SessionInfo {
+    limits: Option<OpenLimits>,
     safe_mode: bool,
     loaded_at: SystemTime,
 }
@@ -88,6 +91,7 @@ struct SessionInfo {
 impl SessionInfo {
     fn of(engine: &dyn EngineSession) -> Self {
         Self {
+            limits: engine.open_limits(),
             safe_mode: engine.safe_mode(),
             loaded_at: engine.loaded_at(),
         }
@@ -181,6 +185,7 @@ impl Session {
         Ok(Self {
             store,
             kind: config.kind,
+            ontology_preview: config.ontology_preview,
             jobs: Some(jobs),
             state,
             info,
@@ -197,6 +202,17 @@ impl Session {
     /// How this session holds its store.
     pub fn kind(&self) -> SessionKind {
         self.kind
+    }
+
+    /// Whether the app requested the ontology preview. The engine may
+    /// additionally enable features from the store or its environment.
+    pub fn ontology_preview(&self) -> bool {
+        self.ontology_preview
+    }
+
+    /// The current handle's limits, refreshed on a successful reopen.
+    pub fn open_limits(&self) -> Option<OpenLimits> {
+        self.info().limits
     }
 
     /// Whether safe mode is on for the store as it is open now. Leave
@@ -507,6 +523,10 @@ impl FollowSafeMode<'_> {
 }
 
 impl EngineSession for FollowSafeMode<'_> {
+    fn open_limits(&self) -> Option<OpenLimits> {
+        self.0.open_limits()
+    }
+
     fn safe_mode(&self) -> bool {
         self.0.safe_mode()
     }
