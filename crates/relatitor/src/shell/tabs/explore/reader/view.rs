@@ -1,0 +1,561 @@
+//! Three linked columns: the chain, the original text and the extraction.
+use super::*;
+use crate::{
+    theme::ActiveTheme,
+    typography::{BODY, HEADING, MONO, SMALL},
+    ui::{
+        button::{Button, ButtonKind},
+        progress::InlineProgress,
+        section_caption::SectionCaption,
+    },
+};
+use gpui::{AnyElement, Div, HighlightStyle, StyledText, div, px};
+use std::collections::BTreeMap;
+
+fn row() -> Div {
+    div().flex().items_center().flex_wrap().gap_2()
+}
+fn column() -> Div {
+    div().flex().flex_col().gap_2()
+}
+
+pub(in crate::shell::tabs::explore) fn mapping_button(cx: &mut Context<Shell>) -> Div {
+    div().debug_selector(|| "reader-mapping".into()).child(
+        Button::new("reader-mapping", "Reader mapping…")
+            .on_click(cx.listener(|s, _, w, cx| s.reader_mapping(w, cx))),
+    )
+}
+
+pub(in crate::shell::tabs::explore) fn mapping_form(
+    id: DatabaseId,
+    v: &Reader,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let e = v.editor.as_ref()?;
+    let theme = cx.theme().clone();
+    let mut fields = row();
+    for (i, label) in [
+        "Document label",
+        "Chunk label",
+        "Chunk to document",
+        "Next chunk",
+        "Entity link (optional)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fields = fields.child(
+            SMALL
+                .apply(column())
+                .debug_selector(move || format!("reader-role-{i}"))
+                .flex_1()
+                .min_w(px(140.))
+                .child(label)
+                .child(e.fields[i].clone()),
+        );
+    }
+    Some(
+        column()
+            .debug_selector(|| "reader-editor".into())
+            .p_3()
+            .border_b_1()
+            .border_color(theme.line)
+            .bg(theme.raised)
+            .child(fields)
+            .child(
+                row()
+                    .child(
+                        div().debug_selector(|| "reader-save".into()).child(
+                            Button::new("reader-save", "Save and read")
+                                .kind(ButtonKind::Primary)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.save_reader_mapping(id, false, w, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        Button::new("reader-automatic", "Use detected mapping").on_click(
+                            cx.listener(move |s, _, w, cx| s.save_reader_mapping(id, true, w, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("reader-cancel", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.reader_mapping(w, cx))),
+                    )
+                    .when_some(e.error.clone(), |d, err| {
+                        d.child(SMALL.apply(div()).text_color(theme.warn).child(err))
+                    }),
+            )
+            .into_any_element(),
+    )
+}
+
+pub(in crate::shell::tabs::explore) fn render(
+    shell: &Shell,
+    id: DatabaseId,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let Some(v) = shell.reader(id) else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    if let Some(error) = &v.error {
+        return column()
+            .p_4()
+            .child(error.clone())
+            .child(
+                row().child(Button::new("reader-retry", "Retry").on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        if let Some(v) = s.reader_mut(id) {
+                            v.request = None;
+                            cx.notify();
+                        }
+                    },
+                ))),
+            )
+            .into_any_element();
+    }
+    if v.library.is_none() {
+        return row()
+            .p_4()
+            .child(InlineProgress::new(
+                "reader-loading",
+                "Reading document chains…",
+            ))
+            .child(
+                Button::new("reader-stop", "Stop").on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(v) = s.reader_mut(id) {
+                        v.loading = None;
+                        v.error = Some("Stopped reading.".into());
+                        cx.notify();
+                    }
+                })),
+            )
+            .into_any_element();
+    }
+    let Some((doc, chunk)) = v.page() else {
+        return div()
+            .p_4()
+            .child("No source chunks match. Check the Reader mapping or clear the filter.")
+            .into_any_element();
+    };
+    let mut left = column()
+        .w(px(222.))
+        .flex_none()
+        .h_full()
+        .bg(theme.deep)
+        .border_r_1()
+        .border_color(theme.line)
+        .child(SectionCaption::new("Document").rule())
+        .child(HEADING.apply(div()).px_3().child(doc.title.clone()));
+    if let Some(lib) = &v.library
+        && lib.documents.len() > 1
+    {
+        let mut docs = column()
+            .id("reader-documents")
+            .max_h(px(112.))
+            .overflow_y_scroll()
+            .px_2();
+        for (i, d) in lib.documents.iter().enumerate() {
+            docs = docs.child(
+                Button::new(("reader-doc", i), d.title.clone())
+                    .disabled(i == v.source)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(v) = s.reader_mut(id) {
+                            v.turn(i, 0);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        left = left.child(docs);
+    }
+    let count = doc.chunks.len();
+    let most = doc
+        .chunks
+        .iter()
+        .map(|c| c.entities.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    left = left.child(
+        SMALL
+            .apply(row())
+            .px_3()
+            .text_color(theme.muted)
+            .child(format!("{count} chunks"))
+            .child("Entities")
+            .child(format!("vs #{}", chunk.position)),
+    );
+    let mut chain = div()
+        .id("reader-chain")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll();
+    for (i, c) in doc.chunks.iter().enumerate() {
+        let current = i == v.at;
+        let n = c.entities.len();
+        let score = if current {
+            "Open".into()
+        } else {
+            chunk
+                .similarity(c)
+                .map_or_else(|| "—".into(), |n| format!("{n:.2}"))
+        };
+        let source = v.source;
+        chain = chain.child(
+            MONO.apply(row())
+                .id(("reader-chunk", i))
+                .debug_selector(move || format!("reader-chunk-{i}"))
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .when(current, |d| d.bg(theme.select_wash))
+                .hover(move |d| d.bg(theme.raised_2))
+                .child(div().w(px(32.)).child(format!("{}", c.position)))
+                .child(div().w(px(24.)).child(n.to_string()))
+                .child(
+                    div()
+                        .w(px(58.))
+                        .h(px(6.))
+                        .bg(theme.raised_2)
+                        .rounded_full()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(58. * n as f32 / most as f32))
+                                .bg(theme.accent_strong)
+                                .rounded_full(),
+                        ),
+                )
+                .child(div().text_color(theme.muted).child(score))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(v) = s.reader_mut(id) {
+                        v.turn(source, i);
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    left = left.child(chain);
+    let controls = row()
+        .px_3()
+        .py_2()
+        .bg(theme.raised)
+        .border_b_1()
+        .border_color(theme.line)
+        .child(
+            div().debug_selector(|| "reader-previous".into()).child(
+                Button::new("reader-previous", "Previous")
+                    .disabled(v.at == 0)
+                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(-1, cx))),
+            ),
+        )
+        .child(
+            div().debug_selector(|| "reader-next".into()).child(
+                Button::new("reader-next", "Next")
+                    .disabled(v.at + 1 >= count)
+                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(1, cx))),
+            ),
+        )
+        .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
+            "Chunk {} · {} characters",
+            chunk.position,
+            chunk.text.chars().count()
+        )));
+    let (ranges, _) = reader::highlights(chunk);
+    let highlights = ranges
+        .into_iter()
+        .map(|h| {
+            let slot = chunk
+                .entities
+                .iter()
+                .position(|e| e.id == h.entity)
+                .unwrap_or(8);
+            let label = theme.label(slot);
+            (
+                h.bytes,
+                HighlightStyle {
+                    color: Some(label.ink.into()),
+                    background_color: Some(label.fill.into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let text = BODY
+        .apply(div())
+        .id(("reader-text", chunk.id as usize))
+        .debug_selector(|| "reader-text".into())
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p_6()
+        .line_height(px(28.))
+        .when(chunk.text.is_empty(), |d| {
+            d.child("This chunk has no source text.")
+        })
+        .child(StyledText::new(chunk.text.clone()).with_highlights(highlights));
+    div()
+        .debug_selector(|| "reader-lens".into())
+        .size_full()
+        .flex()
+        .child(left)
+        .child(column().flex_1().min_w_0().child(controls).child(text))
+        .into_any_element()
+}
+
+pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let id = shell.active_reader()?;
+    let v = shell.reader(id)?;
+    let Some((doc, chunk)) = v.page() else {
+        return Some(div().into_any_element());
+    };
+    let editing = shell.edits.stage(id).is_some();
+    let theme = cx.theme().clone();
+    let mut panel = column().debug_selector(|| "reader-inspector".into()).pb_4();
+    let (_, unmatched) = reader::highlights(chunk);
+    let mut body = column().px_3();
+    if let Some(message) = &v.notice {
+        body = body.child(
+            SMALL
+                .apply(div())
+                .debug_selector(|| "reader-notice".into())
+                .child(message.clone()),
+        );
+    }
+    if let Some(form) = &v.edit
+        && editing
+    {
+        body = body.child(correction(doc, form, v.merging.is_some(), cx));
+    }
+    if editing {
+        body = body.child(
+            SMALL
+                .apply(div())
+                .text_color(theme.muted)
+                .child("Select an entity to stage a correction."),
+        );
+    }
+    panel = panel.child(body);
+    for missing in [false, true] {
+        let n = if missing {
+            unmatched.len()
+        } else {
+            chunk.entities.len() - unmatched.len()
+        };
+        if missing && n == 0 {
+            continue;
+        }
+        let title = if missing {
+            "Not found in the text"
+        } else {
+            "Extracted from this chunk"
+        };
+        panel = panel.child(
+            div()
+                .debug_selector(move || {
+                    if missing {
+                        "reader-unmatched".into()
+                    } else {
+                        "reader-matched".into()
+                    }
+                })
+                .child(SectionCaption::new(title).count(n as u64).rule()),
+        );
+        for (i, e) in chunk
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| unmatched.contains(&e.id) == missing)
+        {
+            let entity = e.clone();
+            let caption = if e.name.is_empty() {
+                format!("Entity #{}", e.id)
+            } else {
+                e.name.clone()
+            };
+            panel = panel.child(
+                row()
+                    .id(("reader-entity", i))
+                    .debug_selector(move || format!("reader-entity-{i}"))
+                    .mx_2()
+                    .px_1()
+                    .py_1()
+                    .child(div().size(px(9.)).rounded_full().bg(theme.label(i).fill))
+                    .child(BODY.apply(div()).flex_1().min_w_0().child(caption))
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .child(e.kind.clone()),
+                    )
+                    .when(editing, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| d.bg(theme.raised_2))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if let Some(v) = s.reader_mut(id).filter(|v| v.merging.is_none()) {
+                                    let name =
+                                        cx.new(|cx| TextInput::new(cx).text_value(&entity.name));
+                                    v.edit = Some(CorrectionForm {
+                                        entity: entity.clone(),
+                                        name,
+                                        picking: false,
+                                    });
+                                    v.notice = None;
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+            );
+        }
+    }
+    panel = panel.child(
+        SectionCaption::new("Relationships")
+            .count(chunk.relationships.len() as u64)
+            .rule(),
+    );
+    for edge in &chunk.relationships {
+        panel = panel.child(SMALL.apply(div()).px_3().child(format!(
+            "{}  {} → {}",
+            chunk.name(edge.start).unwrap_or(""),
+            edge.kind,
+            chunk.name(edge.end).unwrap_or("")
+        )));
+    }
+    panel = panel
+        .child(SectionCaption::new("Same chunk, other runs").rule())
+        .child(
+            row()
+                .px_3()
+                .child(div().debug_selector(|| "reader-compare".into()).child(
+                    Button::new("reader-compare", "By position").on_click(
+                        cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Position, cx)),
+                    ),
+                ))
+                .child(
+                    Button::new("reader-by-text", "By text")
+                        .on_click(cx.listener(|s, _, _, cx| s.compare_reader(MatchBy::Text, cx))),
+                ),
+        );
+    if let Some(by) = v.comparing {
+        if v.results.is_empty() {
+            panel = panel.child(
+                SMALL
+                    .apply(div())
+                    .px_3()
+                    .child("Open another database to compare extractions."),
+            );
+        } else {
+            panel = panel.child(SMALL.apply(div()).px_3().text_color(theme.muted).child(
+                match by {
+                    MatchBy::Position => "Matching by position",
+                    MatchBy::Text => "Matching by exact text",
+                },
+            ));
+        }
+        for (i, r) in v.results.iter().enumerate() {
+            let text = match &r.result {
+                None => "Reading…",
+                Some(Ok(text) | Err(text)) => text,
+            };
+            panel = panel.child(
+                column()
+                    .px_3()
+                    .debug_selector(move || format!("reader-run-{i}"))
+                    .child(BODY.apply(div()).child(r.database.clone()))
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .child(text.to_owned()),
+                    ),
+            );
+        }
+    }
+    Some(panel.into_any_element())
+}
+
+fn correction(
+    doc: &Document,
+    form: &CorrectionForm,
+    busy: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    if busy {
+        return InlineProgress::new("reader-merging", "Reading all links for the merge…")
+            .into_any_element();
+    }
+    let control = |id: &'static str, label: &'static str, action, cx: &mut Context<Shell>| {
+        div().debug_selector(move || id.into()).child(
+            Button::new(id, label)
+                .on_click(cx.listener(move |s, _, _, cx| s.correct_reader(action, cx))),
+        )
+    };
+    let mut body = column()
+        .p_2()
+        .bg(cx.theme().raised)
+        .rounded_md()
+        .child(
+            SMALL
+                .apply(div())
+                .child(format!("Correct {}", form.entity.name)),
+        )
+        .child(form.name.clone())
+        .child(
+            row()
+                .child(control(
+                    "reader-rename",
+                    "Stage rename",
+                    Correction::Rename,
+                    cx,
+                ))
+                .child(control(
+                    "reader-unlink",
+                    "Remove link",
+                    Correction::Unlink,
+                    cx,
+                ))
+                .child(control(
+                    "reader-merge",
+                    "Merge into…",
+                    Correction::PickMerge,
+                    cx,
+                )),
+        );
+    if form.picking {
+        let hint = "Choose the entity to keep. Its values win on conflicts. The merge moves all links and deletes the other node.";
+        body = body.child(SMALL.apply(div()).child(hint));
+        let mut targets = column()
+            .id("reader-merge-targets")
+            .max_h(px(180.))
+            .overflow_y_scroll();
+        let mut choices = BTreeMap::new();
+        for e in doc
+            .chunks
+            .iter()
+            .flat_map(|c| &c.entities)
+            .filter(|e| e.id != form.entity.id)
+        {
+            choices.insert((&e.name, e.id), e);
+        }
+        if choices.is_empty() {
+            targets = targets.child("No other entity in this source.");
+        }
+        for (i, e) in choices.into_values().enumerate() {
+            let to = e.id;
+            targets = targets.child(
+                div()
+                    .debug_selector(move || format!("reader-target-{i}"))
+                    .child(
+                        Button::new(("reader-target", i), format!("{} · #{}", e.name, to))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.correct_reader(Correction::Merge(to), cx)
+                            })),
+                    ),
+            );
+        }
+        body = body.child(targets);
+    }
+    body.into_any_element()
+}
