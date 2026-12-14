@@ -6226,7 +6226,7 @@ dependencies = [
 
 [[package]]
 name = "relatitor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gdkx11",
@@ -6255,7 +6255,7 @@ dependencies = [
 
 [[package]]
 name = "relatitor-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -6291,7 +6291,7 @@ dependencies = [
 
 [[package]]
 name = "relatitor-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "relatitor-core",
  "serde_json",
