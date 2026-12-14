@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::explore::PropertyKind;
 use relatitor_core::explore::time::{
-    MonthCount, TimeGrain, Weekday, day_range, gap_words, weekday_counts,
+    MonthCount, SparkSeries, TimeGrain, Weekday, day_range, gap_words, spark_caption,
+    weekday_counts,
 };
 use relatitor_core::result::{Date, Value};
 use relatitor_core::settings::{Lens, ThemeChoice};
@@ -776,6 +777,12 @@ fn fixture_copy(name: &str) -> Option<(Scratch, PathBuf)> {
         eprintln!("SKIPPED: {reason}");
         return None;
     }
+    let (dir, to) = temporary_store(name);
+    copy_store(&from, &to);
+    Some((dir, to))
+}
+
+fn temporary_store(name: &str) -> (Scratch, PathBuf) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "relatitor-time-{name}-{}-{}-{}",
@@ -787,8 +794,7 @@ fn fixture_copy(name: &str) -> Option<(Scratch, PathBuf)> {
     ));
     std::fs::create_dir_all(&dir).expect("a temporary folder");
     let to = dir.join(name);
-    copy_store(&from, &to);
-    Some((Scratch(dir), to))
+    (Scratch(dir), to)
 }
 
 /// Opens `path` on the Explore tab, filtered to `label`, with the type
@@ -974,6 +980,54 @@ fn a_year_property_shows_the_year_grain_only(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "explore-time-unparsed".into()));
 }
 
+fn open_city_sparkline(
+    shell: &Entity<Shell>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) -> DatabaseId {
+    let id = open_explore_on(shell, path, "City", cx);
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Table, cx)));
+    settle(shell, cx, "the table", |s, cx| {
+        s.explore_lens_settled(id, cx)
+    });
+    shell
+        .update(cx, |s, cx| s.select_lens_node(id, 0, cx))
+        .expect("the table has a first city");
+    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
+    id
+}
+
+fn read_sparkline(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (SparkSeries, Vec<(Date, f64)>) {
+    settle(shell, cx, "the sparkline", |s, cx| {
+        let Some(lens) = s.time_lens(id) else {
+            return false;
+        };
+        !lens.spark.is_busy(cx)
+            && super::spark::wanted(s, id)
+                .and_then(|wanted| wanted.key)
+                .is_some_and(|key| lens.spark.points_for(&key).is_some())
+    });
+    shell.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(drawn(cx, "explore-time-spark-line".into()));
+    shell.read_with(cx, |s, _| {
+        let wanted = super::spark::wanted(s, id).unwrap();
+        let points = s
+            .time_lens(id)
+            .unwrap()
+            .spark
+            .points_for(&wanted.key.unwrap())
+            .unwrap()
+            .clone()
+            .expect("the sparkline is read");
+        (wanted.series, points)
+    })
+}
+
 fn sparkline_for_a_city(choice: ThemeChoice, cx: &mut TestAppContext) {
     use super::spark::{SPARK_HEIGHT, spark_colours};
     use relatitor_core::explore::time::spark_words;
@@ -981,38 +1035,9 @@ fn sparkline_for_a_city(choice: ThemeChoice, cx: &mut TestAppContext) {
         return;
     };
     let (shell, cx) = open_shell(choice, cx);
-    let id = open_explore_on(&shell, &path, "City", cx);
-    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Table, cx)));
-    settle(&shell, cx, "the table", |s, cx| {
-        s.explore_lens_settled(id, cx)
-    });
-    shell
-        .update(cx, |s, cx| s.select_lens_node(id, 0, cx))
-        .expect("the table has a first city");
-    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
-    settle(&shell, cx, "the sparkline", |s, cx| {
-        let Some(lens) = s.time_lens(id) else {
-            return false;
-        };
-        !lens.spark.is_busy(cx)
-            && super::spark::wanted(s, id)
-                .and_then(|(_, key)| key)
-                .is_some_and(|key| lens.spark.points_for(&key).is_some())
-    });
-    shell.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    let (series, points) = shell.read_with(cx, |s, _| {
-        let (series, key) = super::spark::wanted(s, id).unwrap();
-        let points = s
-            .time_lens(id)
-            .unwrap()
-            .spark
-            .points_for(&key.unwrap())
-            .unwrap()
-            .clone()
-            .expect("the sparkline is read");
-        (series, points)
-    });
+    let id = open_city_sparkline(&shell, &path, cx);
+    let (series, points) = read_sparkline(&shell, id, cx);
+    assert!(!drawn(cx, "explore-time-series-picker".into()));
     assert_eq!(
         (
             series.relationship_type.as_str(),
@@ -1025,7 +1050,6 @@ fn sparkline_for_a_city(choice: ThemeChoice, cx: &mut TestAppContext) {
     assert!(!points.is_empty());
     assert!(points.windows(2).all(|w| w[0].0 <= w[1].0));
     assert!(drawn(cx, "explore-time-spark".into()));
-    assert!(drawn(cx, "explore-time-spark-line".into()));
     assert!(drawn(cx, "explore-time-spark-words".into()));
     let line = bounds(cx, "explore-time-spark-line".into());
     assert_eq!(line.size.height, px(SPARK_HEIGHT));
@@ -1047,4 +1071,54 @@ fn a_selected_node_with_dated_relationships_draws_a_sparkline(cx: &mut TestAppCo
 #[gpui::test]
 fn a_selected_node_draws_a_sparkline_in_light(cx: &mut TestAppContext) {
     sparkline_for_a_city(ThemeChoice::Light, cx);
+}
+
+/// Issue #457: two series on the same type, one rising and one falling.
+fn choose_series(choice: ThemeChoice, cx: &mut TestAppContext) {
+    let (_dir, path) = temporary_store("series");
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query(
+                "CREATE (c:City {founded: date('2000-01-01')}), \
+                 (c)-[:ROAD {opened: date('2010-01-01'), km: 10, toll: 4.5}]->(:Town), \
+                 (c)-[:ROAD {opened: date('2020-01-01'), km: 20, toll: 1.5}]->(:Town)",
+            )
+            .unwrap();
+        db.checkpoint().unwrap();
+    }
+    let (shell, cx) = open_shell(choice, cx);
+    let id = open_city_sparkline(&shell, &path, cx);
+    let km = [(d(2010, 1, 1), 10.), (d(2020, 1, 1), 20.)];
+    let toll = [(d(2010, 1, 1), 4.5), (d(2020, 1, 1), 1.5)];
+    for (pick, caption, expected) in [
+        (None, "ROAD km over opened", km),
+        (Some(1), "ROAD toll over opened", toll),
+        (Some(0), "ROAD km over opened", km),
+    ] {
+        if let Some(at) = pick {
+            let trigger = bounds(cx, "explore-time-series-picker".into());
+            cx.simulate_click(trigger.center(), Modifiers::none());
+            cx.run_until_parked();
+            let row = bounds(cx, format!("explore-time-series-{at}"));
+            cx.simulate_click(row.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(!drawn(cx, "explore-time-series-0".into()));
+        }
+        let (series, points) = read_sparkline(&shell, id, cx);
+        assert_eq!(spark_caption(&series), caption);
+        assert_eq!(points, expected);
+        assert!(drawn(cx, "explore-time-spark-words".into()));
+    }
+}
+
+#[gpui::test]
+fn choose_series_dark(cx: &mut TestAppContext) {
+    choose_series(ThemeChoice::Dark, cx);
+}
+
+#[gpui::test]
+fn choose_series_light(cx: &mut TestAppContext) {
+    choose_series(ThemeChoice::Light, cx);
 }

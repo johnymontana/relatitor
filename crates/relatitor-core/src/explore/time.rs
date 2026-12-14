@@ -67,9 +67,9 @@
 //! # Sparkline (issue #336)
 //!
 //! For the selected node, a relationship property over time:
-//! [`spark_series`] finds the relationship types with a real date and a
-//! number, and [`spark_statement`] reads the node's relationships of the
-//! first, at most [`SPARK_LIMIT`], oldest first.
+//! [`spark_series`] pairs real dates and numbers on each relationship type.
+//! [`spark_statement`] reads the node's relationships for the chosen series,
+//! at most [`SPARK_LIMIT`], oldest first.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1528,31 +1528,30 @@ pub struct SparkSeries {
 /// limit: the words say how many are drawn.
 pub const SPARK_LIMIT: usize = 500;
 
-/// The relationship types that can draw a sparkline, in the catalog's order:
-/// each with a date or date-time property the profiler found
-/// ([`TypeProfile::dates`]) and a property whose every value is an integer or
-/// a float in the catalog. One series per type, its first date and its first
-/// number (provisional: the lens draws the first series; a picker is later).
+/// Every real date or date-time paired with every numeric property of
+/// the same relationship type (#457). Catalog order keeps the first date
+/// and the first number of the first eligible type as the default.
 pub fn spark_series(profile: &TypeProfile, catalog: &Catalog) -> Vec<SparkSeries> {
-    catalog
-        .relationship_types
-        .iter()
-        .filter_map(|t| {
-            let owner = Owner::RelationshipType(t.name.clone());
-            let date = profile.dates().find(|p| p.owner == owner)?;
-            let value = t.properties.iter().find(|p| {
-                let types = base_types(&p.types);
-                p.name != date.property
+    let mut series = Vec::new();
+    for rel in &catalog.relationship_types {
+        let owner = Owner::RelationshipType(rel.name.clone());
+        for date in profile.dates().filter(|p| p.owner == owner) {
+            for value in &rel.properties {
+                let types = base_types(&value.types);
+                if value.name != date.property
                     && !types.is_empty()
                     && types.iter().all(|t| matches!(*t, "INTEGER" | "FLOAT"))
-            })?;
-            Some(SparkSeries {
-                relationship_type: t.name.clone(),
-                date_property: date.property.clone(),
-                value_property: value.name.clone(),
-            })
-        })
-        .collect()
+                {
+                    series.push(SparkSeries {
+                        relationship_type: rel.name.clone(),
+                        date_property: date.property.clone(),
+                        value_property: value.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    series
 }
 
 /// The sparkline's statement: the node's relationships of the series' type,
