@@ -102,9 +102,12 @@ impl Drop for Scratch {
 /// returned guard is dropped.
 fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
     let from = fixture(name)?;
+    // Parallel tests can read the same clock tick on macOS (#370).
+    static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "relatitor-schema-{name}-{}-{}",
+        "relatitor-schema-{name}-{}-{}-{}",
         std::process::id(),
+        COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
@@ -113,6 +116,19 @@ fn copy_of(name: &str) -> Option<(Scratch, PathBuf)> {
     let to = dir.join(name);
     copy_store(&from, &to);
     Some((Scratch(dir), to))
+}
+
+#[test]
+fn dropping_one_fixture_copy_leaves_the_other_intact() {
+    let worker = std::thread::spawn(|| copy_of("basic.rl"));
+    let other = copy_of("basic.rl");
+    let Some((dir, first)) = worker.join().expect("copy thread finished") else {
+        return;
+    };
+    let (_other_dir, second) = other.expect("the same fixture is available");
+    assert_ne!(first.parent(), second.parent());
+    drop(dir);
+    assert!(second.is_file());
 }
 
 fn drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
