@@ -35,6 +35,12 @@ fn local(bounds: Bounds<Pixels>, position: Point<Pixels>) -> XY {
 }
 
 impl Surface {
+    pub(super) fn visible(&self, plot: &Plot) -> usize {
+        self.bounds.get().map_or(plot.dots.len(), |bounds| {
+            plot.in_view(dimensions(bounds), self.view)
+        })
+    }
+
     pub(super) fn fit(&mut self) {
         self.view = View::default();
         self.drag.clear();
@@ -143,8 +149,16 @@ pub(super) fn render(
     } else {
         Vec::new()
     };
+    // The footer renders before the canvas knows its new dimensions.
+    // Update it once after a resize if the camera can exclude points.
+    let owner = cx.entity_id();
     let plot_canvas = canvas(
-        move |bounds, _, _: &mut App| bounds_cell.set(Some(bounds)),
+        move |bounds, _, cx: &mut App| {
+            let old = bounds_cell.replace(Some(bounds));
+            if view.can_clip() && old.map(|b| b.size) != Some(bounds.size) {
+                cx.defer(move |cx| cx.notify(owner));
+            }
+        },
         move |bounds, _, window, _| {
             let screen = plot.screen(dimensions(bounds), view);
             let at = |p| window_point(bounds, screen.position(p));

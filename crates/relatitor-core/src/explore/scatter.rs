@@ -14,7 +14,7 @@ use crate::{
         LABEL_SLOTS,
         style::{GroupChip, colour_groups},
     },
-    result::{Value, table::cell_text},
+    result::{Value, group_thousands, table::cell_text},
     session::{Params, Pending, RunOptions, Session, SessionError},
 };
 
@@ -218,23 +218,40 @@ impl Plot {
         }
     }
 
+    pub fn in_view(&self, size: XY, view: View) -> usize {
+        if !view.can_clip() {
+            return self.dots.len();
+        }
+        let screen = self.screen(size, view);
+        self.dots
+            .iter()
+            .filter(|dot| {
+                let [x, y] = screen.position(dot.point);
+                x >= 0. && y >= 0. && x < size[0] && y < size[1]
+            })
+            .count()
+    }
+
+    pub fn visible_count(&self, visible: usize) -> Option<String> {
+        visible_words(visible, self.projection.points.len())
+    }
+
     pub fn note(&self) -> String {
         let p = &self.projection;
-        let sample = if p.sampled() {
-            format!("Sample of {} of {} vectors. ", p.points.len(), p.eligible)
-        } else {
-            String::new()
-        };
+        let sample = sample_words(p.points.len(), p.eligible);
         let skipped = p.skipped_zero + p.skipped_dimension + p.skipped_invalid;
         let excluded = if skipped > 0 {
-            format!(" {skipped} zero, invalid or mismatched vectors skipped.")
+            format!(
+                " {} zero, invalid or mismatched vectors skipped.",
+                group_thousands(skipped)
+            )
         } else {
             String::new()
         };
         format!(
-            "{sample}PCA keeps {:.1}% of variance. Positions are a rough guide. Neighbours use all {} dimensions.{excluded}",
+            "{sample} PCA keeps {:.1}% of variance. Positions are a rough guide. Neighbours use all {} dimensions.{excluded}",
             p.variance.iter().sum::<f64>() * 100.,
-            p.property.dimension
+            group_thousands(p.property.dimension)
         )
     }
 
@@ -250,6 +267,24 @@ impl Plot {
             centre: self.centre,
             scale,
         }
+    }
+}
+
+fn visible_words(visible: usize, projected: usize) -> Option<String> {
+    (visible < projected).then(|| format!("{} in view", group_thousands(visible)))
+}
+
+fn sample_words(projected: usize, eligible: usize) -> String {
+    let total = group_thousands(eligible);
+    if projected < eligible {
+        format!(
+            "Showing a sample of {} of {total} vectors.",
+            group_thousands(projected)
+        )
+    } else if eligible == 1 {
+        "1 vector.".to_owned()
+    } else {
+        format!("{total} vectors.")
     }
 }
 
@@ -269,6 +304,11 @@ impl Default for View {
     }
 }
 impl View {
+    /// A fitted or zoomed-out, centred plot shows every filtered point.
+    pub fn can_clip(self) -> bool {
+        self.zoom > 1. || self.pan != [0., 0.]
+    }
+
     /// Keep the point under the pointer fixed.
     pub fn zoom(&mut self, at: XY, size: XY, factor: f64) {
         let old = self.zoom;
@@ -333,6 +373,18 @@ impl Screen {
 mod tests {
     use super::*;
     #[test]
+    fn vector_counts_group_thousands_and_only_repeat_changed_totals() {
+        assert_eq!(
+            sample_words(20000, 45336),
+            "Showing a sample of 20,000 of 45,336 vectors."
+        );
+        assert_eq!(visible_words(20000, 20000), None);
+        assert_eq!(visible_words(1453, 20000).as_deref(), Some("1,453 in view"));
+        assert_eq!(sample_words(2541, 2541), "2,541 vectors.");
+        assert_eq!(visible_words(2, 2541).as_deref(), Some("2 in view"));
+    }
+
+    #[test]
     fn six_groups_collapse_and_interaction_obeys_the_view() {
         let p = Arc::new(Projection {
             property: Property {
@@ -374,12 +426,14 @@ mod tests {
         assert_eq!(plot.legend[0].count, 2);
         assert_eq!(plot.legend[5].count, 2);
         assert!(plot.note().contains("40.0%"));
-        assert!(plot.note().contains("Sample"));
+        assert!(plot.note().contains("sample"));
         let mut view = View::default();
         let size = [540., 290.];
         let screen = plot.screen(size, view);
         let at = screen.position(plot.dots[2].point);
+        assert_eq!(plot.in_view(size, view), 8);
         view.zoom(at, size, 2.);
+        assert!(plot.in_view(size, view) < 8);
         let screen = plot.screen(size, view);
         assert_eq!(screen.pick(&plot.dots, at), Some(2));
         let [x, y] = at;
