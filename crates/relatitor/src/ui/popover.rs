@@ -33,11 +33,10 @@
 //! the focus into the panel itself keeps it there, and an owner that keeps it in
 //! the trigger, as the command palette keeps it in its search field, turns this
 //! off with [`Popover::focus_on_open`]. When the panel took the focus on
-//! opening, Escape or a click outside puts it back where it was, if it is still
-//! in the panel; an owner that put the focus in the panel itself, or that closes
-//! the popover itself, moves it as it likes. The click outside is taken by the dismissal and does not
-//! also reach what is under it, so clicking the trigger again closes the popover
-//! rather than reopening it, and a click on the graph page only closes it.
+//! opening, it gives the focus back on Escape, a click outside or a close by
+//! the owner, provided the focus is still in the panel. An outside click only
+//! dismisses the popover. Clicking the trigger again closes it, and a click on
+//! the graph page does not reach the page.
 //!
 //! Over the graph page, popovers are GPUI elements on macOS only (ADR-0011).
 
@@ -212,11 +211,21 @@ impl Popover {
 
 /// The panel's focus handle, kept across frames, whether the popover was open
 /// in the last frame drawn, and where the focus was before the panel took it on
-/// opening, to give it back on dismissal (#185).
+/// opening, to give it back on close (#185, #451).
 struct PanelFocus {
     handle: FocusHandle,
     was_open: bool,
     restore_to: Option<FocusHandle>,
+}
+
+impl PanelFocus {
+    fn restore(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(to) = self.restore_to.take()
+            && self.handle.contains_focused(window, cx)
+        {
+            window.focus(&to, cx);
+        }
+    }
 }
 
 /// On the frame a popover opens, schedules moving the focus into its panel, so
@@ -230,9 +239,9 @@ struct PanelFocus {
 /// an input, keeps it.
 ///
 /// Only when the panel itself takes the focus does it remember where the focus
-/// was, so that a dismissal can give it back (#185). On the frame the popover
-/// closes, that memory is dropped, so a stale handle is never used later.
-fn take_focus_on_open(
+/// was. When the owner closes it without a dismissal, the last frame's dispatch
+/// tree still tells us whether the focus is inside the panel (#451).
+fn update_panel_focus(
     id: &ElementId,
     open: bool,
     window: &mut Window,
@@ -243,10 +252,10 @@ fn take_focus_on_open(
         was_open: false,
         restore_to: None,
     });
-    let (handle, opening) = state.update(cx, |state, _| {
+    let (handle, opening) = state.update(cx, |state, cx| {
         let opening = open && !state.was_open;
         if !open && state.was_open {
-            state.restore_to = None;
+            state.restore(window, cx);
         }
         state.was_open = open;
         (state.handle.clone(), opening)
@@ -270,17 +279,9 @@ fn take_focus_on_open(
 /// Wraps the owner's dismiss handler: when the panel took the focus on opening
 /// and the focus is still in it, the focus first goes back where it was, then
 /// the owner's handler runs, so an owner that moves the focus itself still wins.
-fn restore_then(
-    handler: DismissHandler,
-    state: Entity<PanelFocus>,
-    panel: FocusHandle,
-) -> DismissHandler {
+fn restore_then(handler: DismissHandler, state: Entity<PanelFocus>) -> DismissHandler {
     Rc::new(move |window, cx| {
-        if panel.contains_focused(window, cx)
-            && let Some(to) = state.update(cx, |state, _| state.restore_to.take())
-        {
-            window.focus(&to, cx);
-        }
+        state.update(cx, |state, cx| state.restore(window, cx));
         handler(window, cx);
     })
 }
@@ -290,10 +291,10 @@ impl RenderOnce for Popover {
         let open = self.open;
         let trigger_bounds = TriggerBounds::default();
         let (panel_focus, focus_state) =
-            take_focus_on_open(&self.id, open && self.focus_on_open, window, cx);
+            update_panel_focus(&self.id, open && self.focus_on_open, window, cx);
         let dismiss = self
             .on_dismiss
-            .map(|handler| restore_then(handler, focus_state, panel_focus.clone()));
+            .map(|handler| restore_then(handler, focus_state));
         div()
             .id(self.id)
             .relative()
@@ -681,6 +682,17 @@ mod tests {
                                         .debug_selector(|| "INPUT".into())
                                         .track_focus(&self.input)
                                         .h(px(24.)),
+                                )
+                                .child(
+                                    div()
+                                        .id("item")
+                                        .tab_index(0)
+                                        .debug_selector(|| "ITEM".into())
+                                        .h(px(24.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open = false;
+                                            cx.notify();
+                                        })),
                                 ),
                         )
                         .on_dismiss({
@@ -836,6 +848,49 @@ mod tests {
             back,
             "the focus is back where it was before the popover opened"
         );
+    }
+
+    #[gpui::test]
+    fn picking_an_item_gives_the_focus_back(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::FromOutside, cx);
+        for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+            cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+            let outside = focus_outside(&view, cx);
+            open_from_outside(&view, cx);
+            assert!(panel_has_focus(&view, cx));
+            let item = cx.debug_bounds("ITEM").expect("the item is drawn");
+            cx.simulate_click(item.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("PANEL").is_none(), "the item closed it");
+            assert_eq!(view.read_with(cx, |this, _| this.dismissed), 0);
+            assert!(
+                cx.update(|window, _| outside.is_focused(window)),
+                "{choice:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_owner_can_move_the_focus_when_closing(cx: &mut TestAppContext) {
+        let (view, cx) = opener(Opened::FromOutside, cx);
+        let elsewhere = view.read_with(cx, |this, _| this.wrapper.clone());
+        for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+            cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+            focus_outside(&view, cx);
+            open_from_outside(&view, cx);
+            assert!(panel_has_focus(&view, cx));
+            view.update_in(cx, |this, window, cx| {
+                this.open = false;
+                window.focus(&elsewhere, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("PANEL").is_none());
+            assert!(
+                cx.update(|window, _| elsewhere.is_focused(window)),
+                "{choice:?}"
+            );
+        }
     }
 
     #[gpui::test]
