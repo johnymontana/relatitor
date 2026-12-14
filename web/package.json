@@ -1,0 +1,12 @@
+{
+  "name": "relatitor-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wasm-pack build ../crates/relatitor-web --target web --out-dir ../../web/dist --out-name engine --no-pack --no-opt -- --locked",
+    "test": "node --test browser.test.js"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

@@ -172,6 +172,12 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Check the browser engine
+        if: runner.os == 'Linux' && steps.toolchain.outcome == 'success'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --locked --target wasm32-unknown-unknown -p relatitor-web -p relatitor-core --lib -- -D warnings
+
       - name: Build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo build --workspace --locked

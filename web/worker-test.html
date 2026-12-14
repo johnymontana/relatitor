@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Relatitor · Browser engine</title>
+<style>
+  body { font: 1rem/1.5 system-ui; margin: auto; max-width: 50rem; padding: 2rem; }
+  label, button, select, textarea, input { font: inherit; }
+  button, select { padding: .4rem .7rem; }
+  label { display: block; margin: 1rem 0 .35rem; }
+  #drop { padding: 1.25rem; border: 1px dashed GrayText; border-radius: .5rem; }
+  #drop input { display: block; max-width: 100%; margin-top: .4rem; }
+  textarea, pre { padding: .6rem; font: 1rem/1.4 monospace; overflow: auto; }
+  textarea { box-sizing: border-box; width: 100%; }
+  pre { background: Field; max-height: 32rem; }
+  [role="status"] { font-weight: 600; }
+</style>
+<main>
+  <h1>Relatitor · Browser engine</h1>
+  <p>Read-only snapshot · JSON · Up to 32 MiB. Files stay on this device.</p>
+  <label id="drop">Drop a .rl file here or choose one
+    <input type="file" id="file" accept=".rl">
+  </label>
+  <button id="keep" disabled>Keep a copy in this browser</button>
+  <label for="stored">Browser storage</label>
+  <select id="stored" disabled></select>
+  <button id="reopen" disabled>Open copy</button>
+  <p role="status" id="status">Choose a database.</p>
+  <label for="statement">Cypher · Safe mode · 30 seconds · Show first 1,000 rows</label>
+  <textarea id="statement" rows="3" spellcheck="false"></textarea>
+  <button id="run" disabled>Run</button>
+  <button id="explain" disabled>Explain</button>
+  <pre id="result" aria-label="Typed result" tabindex="0"></pre>
+</main>
+<script type="module">
+  import { Session } from "./session.js";
+  const session = new Session();
+  const byId = id => document.getElementById(id);
+
+  async function refresh() {
+    const names = await session.list();
+    const items = names.length ? names : ["No saved copies"];
+    byId("stored").replaceChildren(...items.map(name => new Option(name)));
+    byId("stored").disabled = byId("reopen").disabled = !names.length;
+  }
+
+  async function task(work) {
+    byId("status").textContent = "Working…";
+    byId("result").textContent = "";
+    try {
+      byId("status").textContent = await work();
+    } catch (error) {
+      byId("status").textContent = error.message;
+    }
+  }
+
+  const load = work => task(async () => {
+    const info = await work();
+    byId("run").disabled = byId("explain").disabled = false;
+    byId("keep").disabled = info.stored;
+    return info.name + " · Read-only · Relate " + info.version;
+  });
+  byId("file").onchange = event => load(() => session.open(event.target.files[0]));
+  byId("drop").ondragover = event => event.preventDefault();
+  byId("drop").ondrop = event => {
+    event.preventDefault();
+    load(() => session.open(event.dataTransfer.files[0]));
+  };
+  byId("reopen").onclick = () => load(() => session.openStored(byId("stored").value));
+  byId("keep").onclick = () => task(async () => {
+    const name = await session.keep();
+    byId("keep").disabled = true;
+    await refresh();
+    return "Saved " + name + " in browser storage.";
+  });
+  for (const action of ["run", "explain"]) {
+    byId(action).onclick = () => task(async () => {
+      const result = await session[action](byId("statement").value);
+      byId("result").textContent = JSON.stringify(result,
+        (_, v) => typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v, 2);
+      return action === "run" ? "Query completed." : "Statement planned.";
+    });
+  }
+  refresh().catch(error => { byId("status").textContent = error.message; });
+</script>
+</html>

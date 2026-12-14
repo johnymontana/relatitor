@@ -63,6 +63,7 @@ enum WriterGrant {
     Direct,
     /// An editor also serves every read view. A write must go through
     /// the private transaction path, never through Query (ADR-0036).
+    #[cfg(not(target_arch = "wasm32"))]
     Staged,
 }
 
@@ -92,6 +93,7 @@ impl OpenConfig {
 
     /// A writer configuration holding the grant. Edit mode's path only
     /// (ADR-0006, ADR-0036).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn granted_writer() -> Self {
         Self {
             writer: Some(WriterGrant::Direct),
@@ -99,6 +101,7 @@ impl OpenConfig {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn editor() -> Self {
         Self {
             writer: Some(WriterGrant::Staged),
@@ -269,7 +272,7 @@ impl From<&Guardrails> for RunOptions {
 
 /// A statement planned and not run: its plan, the engine's notifications
 /// with their remedies, and whether it reads or writes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Explained {
     pub plan: Plan,
     pub notifications: Vec<Notification>,

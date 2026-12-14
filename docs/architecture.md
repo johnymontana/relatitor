@@ -287,6 +287,14 @@ The typed format preserves graph entities, paths, temporal values, points and su
 
 To verify against isolated copies of the built fixtures with Relate 1.6.0 installed, run `cargo test --locked -p relatitor-core --lib -- engine::remote --include-ignored`.
 
+#### The browser dependency
+
+The [Relate browser guide](https://relatedb.ai/docs/get-started/browser/) and the published [@relate/relate-wasm 1.6.0](https://www.npmjs.com/package/@relate/relate-wasm/v/1.6.0) describe an in-memory database and OPFS directory stores. Its JavaScript API has no entry point for a dropped single-file bundle. For #89, `crates/relatitor-web` builds our core with the same [Relate 1.6.0](https://github.com/relatedb/relate/tree/v1.6.0) Rust crates from crates.io as the desktop application, with default features disabled on `wasm32-unknown-unknown`. The engine and its storage and model dependencies remain pinned at `=1.6.0`. Cargo.lock records all source checksums. The worker uses wasm-bindgen 0.2.130 and no runtime npm dependency.
+
+The native `BundleVfs` requires a host file. The core's `engine/bundle.rs` reads the v1 bundle page map described by [relate-storage 1.6.0](https://docs.rs/crate/relate-storage/1.6.0/source/src/vfs/bundle/catalog.rs), checks each superblock and page range, and reconstructs the virtual files, including the committed log tail, in `MemoryVfs`. `BrowserEngine` opens this with `Database::open_vfs` in read-only JSON mode. The same Rust `Session`, `EngineSession`, query guardrails and typed result conversion run inside one dedicated Worker. The worker serializes requests before running them, so a second Rust thread is unnecessary. Only an explicit Keep stores the original bytes in this origin's `relatitor/` OPFS directory. A dropped file stays local. No file replaces an existing copy.
+
+The [worker test page and instructions](../web/README.md) cover a real JSON fixture, read-only queries, typed values, explicit persistence and reload in Chrome on macOS, in both themes. The 32 MiB input cap is checked before reading both dropped and saved files. The engine limits the graph to 128 MiB and individual expressions to 16 MiB. These limits do not cap total browser memory. The optional concurrent workspace pool stays off for this single-threaded target because its 1.6.0 peak cache requires `std::time::Instant`. The browser viewer and graph host are tracked in #90.
+
 #### The desktop dependency
 
 Confirmed by the engine spike (issue #3). `crates/relatitor-core/tests/engine_spike.rs` proves each entry point below against stores it builds in a temporary directory.
@@ -335,7 +343,7 @@ API entry points:
 
 | | |
 |---|---|
-| `Engine`, `EngineSession` | Traits in `relatitor_core::engine`. `describe` reads a store cold, `checkpoint` reads its last checkpoint's log sequence number cold (for the type profile's cache, issue #40), `open` returns an `EngineSession` that runs and plans statements, and can hold one state of the store across several statements (`begin_read`, `end_read`; the default holds none). `RelateEngine` is the desktop implementation; the web build supplies its own (ADR-0013) |
+| `Engine`, `EngineSession` | Traits in `relatitor_core::engine`. `describe` reads a store cold, `checkpoint` reads its last checkpoint's log sequence number cold (for the type profile's cache, issue #40), `open` returns an `EngineSession` that runs and plans statements, and can hold one state of the store across several statements (`begin_read`, `end_read`; the default holds none). `RelateEngine` is the desktop implementation; `BrowserEngine` is the worker implementation (ADR-0013) |
 | `Store` | Location (path or memory), form (directory, `.rl`, memory, Markdown vault), snapshot format, the Parquet manifest's format version, the `.rl` superblock version and the engine version. Read with `relate_storage::store_info_uri`, without a lock |
 | `SessionKind` | `Snapshot` (the default), `Live` (directory stores only) and `Writer`. `Session::open` refuses `Writer`. Only `Session::enter_edit` upgrades a user’s reader (ADR-0006) |
 | `run(statement, params, options)` | `RunOptions` carries timeout, row limit, safe mode and namespace. Values travel only as `Params` |
@@ -378,7 +386,7 @@ The first five rows are reached through the installed `relate` CLI as a subproce
 | The cold read has no counts or catalog for JSON and Markdown codec stores, only for Parquet. The CLI's `relate info` has the same limit. The fleet list and Overview show those counts as unknown until the store is opened (ADR-0037) | #18, #76, #84 |
 | `relate-storage` is a second dependency because the facade does not re-export the cold read | #76 |
 | `Database::ontology_document` and the direct ontology commit calls are `#[doc(hidden)]`. Use the `db.ontology.*` procedures through Cypher, which are public | #62 |
-| The WebAssembly build (`relate-wasm`) is not published. The web target needs a git dependency or a published package | #89 |
+| The published WebAssembly client has no single-file opener. The worker builds the pinned Rust engine for WebAssembly and opens JSON snapshots through its VFS | #89 |
 | The CLI's table, CSV, Markdown and TOON renderers (`relate-formatter`) are not published. The app draws its own tables, so this costs nothing | none |
 
 ### Outside the app

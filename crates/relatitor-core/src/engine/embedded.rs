@@ -31,15 +31,23 @@
 //!   reports a snapshot-pin error, so a read is held only for a few short
 //!   statements.
 
+#[cfg(target_arch = "wasm32")]
+mod browser;
 mod options;
+#[cfg(target_arch = "wasm32")]
+pub use browser::BrowserEngine;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use relate::{AccessMode, CloneOptions, Database, OpenMode};
+#[cfg(not(target_arch = "wasm32"))]
+use relate::CloneOptions;
+use relate::{AccessMode, Database, OpenMode};
+#[cfg(not(target_arch = "wasm32"))]
 use relate_storage::{SnapshotCodecKind, StoreLayout, StoreSnapshot};
 
 use super::{ENGINE_VERSION, Engine, EngineSession, WriteTransaction, convert};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::catalog::{
     ColdCatalog, ConstraintEntry, ConstraintKind, EntityKind, IndexEntry, IndexKind,
     split_manifest_property,
@@ -52,8 +60,10 @@ use crate::session::{
 
 /// The Relate engine compiled into this build.
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct RelateEngine;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn describe_info(location: &Location, info: &relate_storage::StoreInfo) -> Store {
     let bundle_version = match info.layout {
         StoreLayout::Bundle { superblock_version } => Some(superblock_version),
@@ -83,6 +93,7 @@ fn describe_info(location: &Location, info: &relate_storage::StoreInfo) -> Store
 
 /// One lock-free projection for the fleet. Read layout, counts and checkpoint
 /// together so the fields cannot describe different checkpoints.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn store_metadata(path: &Path) -> Result<super::StoreMetadata, SessionError> {
     let info = relate_storage::store_info(path).map_err(|err| session_error(&err, Some(path)))?;
     let (checkpoint_lsn, commit_ts, catalog) = match &info.snapshot {
@@ -108,6 +119,7 @@ pub fn store_metadata(path: &Path) -> Result<super::StoreMetadata, SessionError>
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Engine for RelateEngine {
     fn version(&self) -> &str {
         ENGINE_VERSION
@@ -230,6 +242,7 @@ impl Engine for RelateEngine {
 /// whether it is on relationships. Those details are read from the manifest's
 /// JSON form, so no engine-internal type is named here. A bare property with
 /// no details is a range index, what `CREATE INDEX` makes.
+#[cfg(not(target_arch = "wasm32"))]
 fn cold_catalog(manifest: &relate_storage::Manifest) -> ColdCatalog {
     let theater = serde_json::to_value(&manifest.theater).unwrap_or_default();
     let details = theater.get("index_details");
@@ -299,6 +312,7 @@ fn cold_catalog(manifest: &relate_storage::Manifest) -> ColdCatalog {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn entity(relationship: bool) -> EntityKind {
     if relationship {
         EntityKind::Relationship
@@ -318,6 +332,7 @@ struct Handle {
 }
 
 impl Handle {
+    #[cfg(not(target_arch = "wasm32"))]
     fn open(store: &Store, config: OpenConfig) -> Result<Self, SessionError> {
         // `Engine::open` is public, so the writer refusal lives here as well
         // as in `Session::open`: a writer needs this crate's grant.
@@ -415,6 +430,7 @@ impl RelateSession {
     }
 
     /// Releases the handle and opens the store again with `safe_mode`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_again(&mut self, safe_mode: bool) -> Result<(), SessionError> {
         // Release the old handle before loading the store again. A read
         // still open ends with it: dropping the connection releases its pin.
@@ -734,6 +750,7 @@ fn set_namespace(
 }
 
 /// The engine takes store paths as UTF-8 text.
+#[cfg(not(target_arch = "wasm32"))]
 fn uri(path: &Path) -> Result<&str, SessionError> {
     path.to_str().ok_or_else(|| SessionError::Unsupported {
         message: format!(
@@ -743,6 +760,7 @@ fn uri(path: &Path) -> Result<&str, SessionError> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn snapshot_format(codec: SnapshotCodecKind) -> SnapshotFormat {
     match codec {
         SnapshotCodecKind::Parquet => SnapshotFormat::Parquet,

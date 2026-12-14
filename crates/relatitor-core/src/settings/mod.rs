@@ -110,6 +110,7 @@
 
 mod app;
 mod database;
+mod guardrails;
 mod merge;
 mod migrate;
 mod model;
