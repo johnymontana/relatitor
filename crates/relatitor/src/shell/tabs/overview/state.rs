@@ -85,6 +85,8 @@ pub struct OverviewTab {
     /// Bytes on disk, from the cold read.
     pub(super) size: Option<u64>,
     pub(super) findings: Vec<Finding>,
+    /// Page of the grouped, non-dismissed findings (#571).
+    pub(super) findings_page: usize,
     /// Whether the findings scan has run to the end.
     pub(super) checked: bool,
     pub(super) skipped: Vec<String>,
@@ -180,6 +182,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
             schema_coloured_for: None,
             size: None,
             findings: Vec::new(),
+            findings_page: 0,
             checked: false,
             skipped: Vec::new(),
             loaded_for,

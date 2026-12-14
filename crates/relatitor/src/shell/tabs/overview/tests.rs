@@ -1190,6 +1190,58 @@ fn the_schema_failure_reads_as_words() {
 }
 
 #[gpui::test]
+fn many_findings_page_without_burying_indexes_and_keep_their_evidence(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    cx.simulate_resize(size(px(968.), px(1800.)));
+    let id = open_on(&shell, &path, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the checks", loaded(id));
+    shell.update(cx, |s, cx| {
+        s.toggle_panel(crate::shell::Side::Right, cx);
+        let tab = s.overview.get_mut(id).unwrap();
+        tab.checked = true;
+        tab.findings = (0..43)
+            .map(|ix| {
+                let mut item = finding(
+                    FindingKind::MissingProperty,
+                    &format!("key{ix}"),
+                    "Message",
+                    7,
+                );
+                item.evidence.statement = format!("RETURN {ix} LIMIT 1");
+                item
+            })
+            .collect();
+        cx.notify();
+    });
+    redraw(&shell, cx);
+    let top = cx.debug_bounds("overview-findings").unwrap().top();
+    let indexes = cx.debug_bounds("overview-indexes").unwrap();
+    assert!(
+        indexes.top() - top < px(700.),
+        "indexes follow one short page"
+    );
+    assert!(drawn("overview-finding-0", cx));
+    assert!(!drawn("overview-finding-4", cx));
+    for _ in 0..10 {
+        click("overview-findings-next", cx);
+    }
+    assert!(drawn("overview-finding-42", cx));
+    assert!(!drawn("overview-finding-0", cx));
+    click("overview-findings-previous", cx);
+    assert!(drawn("overview-finding-39", cx));
+    click("overview-findings-next", cx);
+    click("overview-dismiss-40", cx);
+    assert!(!drawn("overview-finding-40", cx));
+    click("overview-open-evidence-42", cx);
+    let shown = query_tab(&shell, id, cx);
+    assert_eq!(shown.statement, "RETURN 42 LIMIT 1");
+    assert!(shown.idle && shown.empty);
+}
+
+#[gpui::test]
 fn findings_can_be_dismissed_and_restored_and_skips_are_visible(cx: &mut TestAppContext) {
     let Some((_dir, path)) = copy_of("vectors.rl") else {
         return;
