@@ -3,6 +3,7 @@
 
 pub(super) mod across;
 mod compare;
+pub(super) mod maintenance;
 mod table;
 mod view;
 
@@ -59,7 +60,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    across::on_actions(this, cx)
+    maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
         .on_action(
@@ -94,6 +95,7 @@ enum Destination {
 }
 
 enum Tool {
+    Maintenance(Box<maintenance::Panel>),
     Compare(compare::CompareTab),
     QueryAcross(Box<across::QueryTab>),
 }
@@ -183,6 +185,9 @@ impl Fleet {
     }
 
     fn choose(&mut self, destination: Destination, cx: &mut Context<Shell>) {
+        if matches!(self.tool, Some(Tool::Maintenance(_))) {
+            return;
+        }
         let targets = self.table.targets();
         let selected = match destination {
             Destination::Compare => {
