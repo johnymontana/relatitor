@@ -132,3 +132,61 @@ fn sample_keys_and_owner_names_do_not_become_expressions() {
         }
     }
 }
+
+#[test]
+fn generated_statements_cannot_run_on_a_writer() {
+    use crate::model::{RecordedClient, RecordedReply};
+    let writer = Session::open_writer(&RelateEngine, &Location::Memory, true).unwrap();
+    let client = Arc::new(RecordedClient::new([RecordedReply::text(
+        r#"{"statement":"RETURN $n","params":{"n":3}}"#,
+    )]));
+    let mut turn = Conversation::default().start(
+        &writer,
+        client.clone(),
+        Question {
+            text: "Return three".into(),
+            model: "example".into(),
+            switches: AiDataSwitches::default(),
+            options: RunOptions::default(),
+        },
+    );
+    let answer = turn.try_take(&writer).unwrap();
+    assert!(matches!(answer.outcome, Err(AskError::ReadOnlyRequired)));
+    assert!(answer.trace.context.is_none());
+    assert!(answer.trace.run_time.is_none());
+    assert!(client.take_requests().is_empty());
+}
+
+#[test]
+fn drafts_are_one_statement_with_separate_json_values() {
+    let valid = draft::parse(
+        r#"{"statement":"RETURN $person AS p;","params":{"person":{"age":33,"names":["Ada","A;B"]}}}"#,
+    ).unwrap();
+    assert_eq!(valid.statement, "RETURN $person AS p");
+    let Value::Map(person) = &valid.params["person"] else {
+        panic!("expected map")
+    };
+    assert_eq!(person["age"], Value::Integer(33));
+    assert!(matches!(&person["names"], Value::List(names) if names.len() == 2));
+    for pattern in ["[*1..3]", "[:KNOWS*..2]", "[r:KNOWS*4]"] {
+        let record = json!({"statement": format!("MATCH (n)-{pattern}->(m) RETURN m LIMIT 5"), "params": {}});
+        assert!(draft::parse(&record.to_string()).is_ok());
+    }
+    for invalid in [
+        r#"{"statement":"RETURN $name AS name","params":{}}"#,
+        r#"{"statement":"RETURN $a","params":{"a":true,"extra":"value"}}"#,
+        r#"{"statement":"RETURN 'literal'","params":{}}"#,
+        r#"{"statement":"RETURN 42","params":{}}"#,
+        r#"{"statement":"RETURN true","params":{}}"#,
+        r#"{"statement":"RETURN $x; CREATE (:Test)","params":{"x":1}}"#,
+        r#"{"statement":"/* hidden */ EXPLAIN CREATE (:Test)","params":{}}"#,
+        r#"{"statement":"PROFILE CREATE (:Test)","params":{}}"#,
+        r#"{"statement":" /* empty */ ","params":{}}"#,
+        r#"{"statement":"RETURN $x","params":{},"run":true}"#,
+        r#"{"statement":"MATCH ()-[:LINK*1..3 {amount: 2}]->(m) RETURN m LIMIT 5","params":{}}"#,
+        r#"{"statement":"MATCH (n) RETURN n.age * 3 LIMIT 5","params":{}}"#,
+        "an explanation",
+    ] {
+        assert!(draft::parse(invalid).is_err(), "{invalid}");
+    }
+}

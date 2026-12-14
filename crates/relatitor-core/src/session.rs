@@ -194,6 +194,16 @@ impl Session {
         })
     }
 
+    /// Stable for this session only. A multi-step job such as Ask can tell
+    /// if the workspace replaced its session between calls, even in memory.
+    pub(crate) fn worker_id(&self) -> std::thread::ThreadId {
+        self.worker
+            .as_ref()
+            .expect("a live session has a worker")
+            .thread()
+            .id()
+    }
+
     /// The store this session has open.
     pub fn store(&self) -> &Store {
         &self.store
