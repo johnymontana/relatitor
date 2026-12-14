@@ -264,16 +264,23 @@ fn summary(rows: &[Row], cx: &mut Context<Shell>) -> AnyElement {
         ("Writers", busy.to_string()),
     ];
     div()
+        .debug_selector(|| "fleet-summary".into())
         .flex()
         .flex_none()
+        .flex_wrap()
         .gap(px(8.))
         .children(tiles.into_iter().enumerate().map(|(i, (label, value))| {
             div()
                 .id(("fleet-metric", i))
+                .debug_selector(move || format!("fleet-metric-{i}"))
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_w_0()
+                // Share spare space, but move a whole card to the next
+                // line before shortening a count or its trailing plus.
+                .flex_auto()
+                .flex_shrink_0()
+                .min_w(px(112.))
+                .items_start()
                 .px(px(10.))
                 .py(px(7.))
                 .rounded(px(5.))
@@ -287,14 +294,15 @@ fn summary(rows: &[Row], cx: &mut Context<Shell>) -> AnyElement {
                 .child(
                     SMALL
                         .apply(div())
-                        .truncate()
+                        .whitespace_nowrap()
                         .text_color(theme.muted)
                         .child(label),
                 )
                 .child(
                     HEADING
                         .apply(div())
-                        .truncate()
+                        .debug_selector(move || format!("fleet-total-{i}"))
+                        .whitespace_nowrap()
                         .when(i == 4 && busy > 0, |d| d.text_color(theme.warn))
                         .child(value),
                 )

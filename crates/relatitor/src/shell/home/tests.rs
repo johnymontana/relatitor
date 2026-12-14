@@ -90,6 +90,81 @@ fn a_long_recent_keeps_its_icon_insets_and_full_keyboard_label(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn fleet_totals_wrap_as_whole_cards_with_ask_and_preview_visible(cx: &mut TestAppContext) {
+    use relatitor_core::{
+        catalog::ColdCatalog,
+        engine::{ENGINE_VERSION, StoreMetadata},
+        session::{Location, SnapshotFormat, Store},
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        let path = PathBuf::from("large.rl");
+        let row = Row {
+            form: StoreForm::Bundle,
+            status: Status::Idle,
+            group: "large".into(),
+            tags: vec![],
+            cached_while_locked: false,
+            metadata: Some(
+                StoreMetadata {
+                    store: Store {
+                        location: Location::path(&path),
+                        form: StoreForm::Bundle,
+                        snapshot_format: Some(SnapshotFormat::Parquet),
+                        format_version: None,
+                        bundle_version: None,
+                        engine_version: ENGINE_VERSION.into(),
+                    },
+                    total_bytes: 524_000_000,
+                    wal_segments: 0,
+                    checkpoint_lsn: Some(10),
+                    commit_ts: None,
+                    catalog: Some(ColdCatalog {
+                        nodes: 1_011_849,
+                        relationships: 3_203_476,
+                        indexes: vec![],
+                        constraints: vec![],
+                    }),
+                }
+                .into(),
+            ),
+            path,
+        };
+        shell.update(cx, |s, cx| {
+            s.route.toggle_ask();
+            s.fleet.replace(
+                Snapshot {
+                    rows: vec![row],
+                    issues: vec![],
+                },
+                cx,
+            );
+        });
+        for width in [1172., 1814.] {
+            cx.simulate_resize(size(px(width), px(762.)));
+            cx.run_until_parked();
+            let summary = cx.debug_bounds("fleet-summary").unwrap();
+            let first = cx.debug_bounds("fleet-metric-0").unwrap();
+            let last = cx.debug_bounds("fleet-metric-4").unwrap();
+            assert_eq!(last.top() > first.top(), width == 1172., "{summary:?}");
+            for (tile, number) in [
+                ("fleet-metric-2", "fleet-total-2"),
+                ("fleet-metric-3", "fleet-total-3"),
+            ] {
+                let card = cx.debug_bounds(tile).unwrap();
+                let value = cx.debug_bounds(number).unwrap();
+                assert!(card.left() >= summary.left() && card.right() <= summary.right());
+                assert!(value.left() >= card.left() + px(10.));
+                assert!(value.right() <= card.right() - px(10.));
+                assert!(value.size.width > px(55.));
+                assert!(value.size.height <= px(21.));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
