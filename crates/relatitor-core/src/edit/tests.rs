@@ -131,8 +131,12 @@ fn merging_and_removing_edits_are_reversible_and_groups_are_independent() {
 }
 
 fn open() -> (tempfile::TempDir, Session) {
+    open_at("stage.rl")
+}
+
+fn open_at(name: &str) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("stage.rl");
+    let path = dir.path().join(name);
     drop(Session::create_writer(&RelateEngine, &path, true).unwrap());
     let reader = Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap();
     (dir, reader.enter_edit().unwrap())
@@ -151,8 +155,41 @@ fn node(stage: &mut Stage) -> ElementId {
 }
 
 #[test]
-fn one_transaction_connects_new_nodes_and_changes_new_elements_by_id() {
+fn a_bundle_keeps_the_committed_stage_after_the_writer_releases_it() {
     let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let a = node(&mut stage);
+    let b = node(&mut stage);
+    stage.create_relationship(a, b, "KNOWS".into(), Map::new());
+    stage
+        .commit(&editor, false, RunOptions::default())
+        .wait()
+        .unwrap();
+    stage.clear();
+    node(&mut stage);
+    stage
+        .commit(&editor, true, RunOptions::default())
+        .wait()
+        .unwrap();
+    let reader = editor.leave_edit().unwrap();
+    assert_eq!(
+        read(&reader, "MATCH (n:Person) RETURN count(n)"),
+        [[Value::Integer(3)]]
+    );
+    assert_eq!(
+        read(
+            &reader,
+            "MATCH (:Person)-[r:KNOWS]->(:Person) RETURN count(r)"
+        ),
+        [[Value::Integer(1)]]
+    );
+}
+
+#[test]
+fn one_transaction_connects_new_nodes_and_changes_new_elements_by_id() {
+    // This test observes the last checkpoint through a separate cold read
+    // while editing. A writer exclusively locks a bundle on Windows.
+    let (_dir, editor) = open_at("stage");
     let mut stage = Stage::new();
     let a = node(&mut stage);
     let b = node(&mut stage);
