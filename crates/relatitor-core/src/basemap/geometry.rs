@@ -174,7 +174,12 @@ fn narrow(points: Vec<[f64; 2]>) -> Vec<[f32; 2]> {
 
 /// A shape from parts in degrees, projected and simplified, or `None` when
 /// nothing of it is left.
-fn shape(parts: &[Vec<[f64; 2]>], closed: bool, shows_from: f32, world_size: f64) -> Option<Shape> {
+pub(super) fn shape(
+    parts: &[Vec<[f64; 2]>],
+    closed: bool,
+    shows_from: f32,
+    world_size: f64,
+) -> Option<Shape> {
     let mut out = Vec::new();
     for part in parts {
         let px: Vec<[f64; 2]> = part.iter().map(|&p| to_world_px(p, world_size)).collect();

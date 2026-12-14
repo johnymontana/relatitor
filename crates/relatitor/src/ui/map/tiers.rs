@@ -34,6 +34,22 @@ const DEFAULT_CREDIT: &str = "Made with Natural Earth";
 
 static LOADED: [OnceLock<Arc<DrawTier>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
 
+/// Region assignment always uses full-detail outlines, independent of zoom.
+pub fn regions(
+    level: relatitor_core::basemap::regions::Level,
+) -> Option<Arc<relatitor_core::basemap::regions::Index>> {
+    use relatitor_core::basemap::regions::{Index, Level};
+    static COUNTRIES: OnceLock<Option<Arc<Index>>> = OnceLock::new();
+    static STATES: OnceLock<Option<Arc<Index>>> = OnceLock::new();
+    let cache = match level {
+        Level::Country => &COUNTRIES,
+        Level::State => &STATES,
+    };
+    cache
+        .get_or_init(|| Index::new(load(TierId::C), level).map(Arc::new))
+        .clone()
+}
+
 /// The tier file's bytes.
 pub fn bytes(id: TierId) -> &'static [u8] {
     match id {

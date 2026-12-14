@@ -26,6 +26,7 @@ use crate::ui::pill::Pill;
 use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::section_caption::SectionCaption;
 use crate::ui::segmented::{Segment, SegmentedControl};
+use relatitor_core::basemap::regions::Level;
 
 /// What the bar draws.
 pub struct BarModel<'a> {
@@ -43,6 +44,7 @@ pub struct BarModel<'a> {
     pub slot: u32,
     /// What a press-drag on the map does.
     pub tool: MapTool,
+    pub shade: Option<Level>,
     /// Whether the shared filter has an area, for Clear area.
     pub has_area: bool,
     /// The Lines pill (issue #51).
@@ -72,6 +74,9 @@ pub fn tool_title(tool: MapTool) -> (&'static str, Icon) {
 /// With a search area, the drawn total includes faded dots (#439).
 /// The cap is a display limit, never protection (ADR-0048).
 pub fn count_words(points: &MapPoints, has_area: bool) -> String {
+    if let Some(shading) = &points.shading {
+        return format!("{} points", group_thousands(shading.total));
+    }
     let drawn = match cap_words(points.places.len(), points.mappable_total) {
         Some(cap) => format!("{cap} places, the heaviest first"),
         None => place_count_words(points.places.len()),
@@ -84,11 +89,11 @@ pub fn count_words(points: &MapPoints, has_area: bool) -> String {
     }
 }
 
-/// The words of the basemap's state: its zoom, shading, which comes later,
-/// and whether lines are on.
-pub fn basemap_words(zoom: f64, lines: bool) -> String {
+/// The zoom, shading level and whether lines are on.
+pub fn basemap_words(zoom: f64, lines: bool, shade: Option<Level>) -> String {
+    let level = shade.map_or("Shading off", Level::name);
     let lines = if lines { "on" } else { "off" };
-    format!("Zoom {zoom:.1} · Shading later · Lines {lines}")
+    format!("Zoom {zoom:.1} · {level} · Lines {lines}")
 }
 
 pub fn lens_bar(
@@ -163,11 +168,48 @@ pub fn lens_bar(
                 .children(items),
         )
     });
+    let shade = div()
+        .flex()
+        .gap(px(4.))
+        .items_center()
+        .child(
+            div().debug_selector(|| "explore-map-shade".into()).child(
+                Pill::new("explore-map-shade", "Shade")
+                    .tone(if model.shade.is_some() {
+                        crate::ui::pill::PillTone::Accent
+                    } else {
+                        crate::ui::pill::PillTone::Neutral
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.shade_map(None, cx))),
+            ),
+        )
+        .when_some(model.shade, |d, level| {
+            let next = if level == Level::Country {
+                Level::State
+            } else {
+                Level::Country
+            };
+            d.child(
+                div()
+                    .debug_selector(|| "explore-map-shade-level".into())
+                    .child(
+                        Pill::new(
+                            "explore-map-shade-level",
+                            format!("Show {}", next.name().to_lowercase()),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| s.shade_map(Some(next), cx))),
+                    ),
+            )
+        });
     let basemap = SMALL
         .apply(div())
         .debug_selector(|| "explore-map-basemap".into())
         .text_color(theme.muted)
-        .child(basemap_words(model.zoom, model.lines.chosen.is_some()));
+        .child(basemap_words(
+            model.zoom,
+            model.lines.chosen.is_some(),
+            model.shade,
+        ));
 
     div()
         .debug_selector(|| "explore-map-bar".into())
@@ -175,19 +217,20 @@ pub fn lens_bar(
         .flex_none()
         .flex_wrap()
         .items_center()
-        .gap(px(12.))
+        .gap(px(6.))
         .px(px(12.))
         .py(px(6.))
         .border_b_1()
         .border_color(theme.line)
         .child(property)
-        .children(weight)
+        .when(model.shade.is_none(), |d| d.children(weight))
         .child(tools)
+        .when(model.shown.is_some(), |d| d.child(shade))
         .children(lines)
         .children(count)
         .children(off_map)
         .child(div().flex_1())
-        .children(legend)
+        .when(model.shade.is_none(), |d| d.children(legend))
         .child(basemap)
         .into_any_element()
 }

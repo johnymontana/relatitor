@@ -57,6 +57,7 @@
 
 mod run;
 use super::polygon::Ring;
+use crate::basemap::{projection::LonLat, regions::Region};
 use std::fmt;
 
 use super::dates::DateRead;
@@ -115,6 +116,8 @@ pub enum AreaFilter {
         latitude: f64,
         metres: f64,
     },
+    /// Geographic membership including coastal near misses (#96).
+    Region { property: String, region: Region },
     /// The points inside a ring of `(longitude, latitude)` vertices, at least
     /// three. The engine filters by the ring's bounding box; the app tests
     /// each returned point against the ring (ADR-0023).
@@ -190,6 +193,8 @@ pub enum Output {
     /// and `count`, by SRID, at most [`SRID_GROUPS`] groups: the total the
     /// Map lens can draw and the points it cannot (issue #49).
     PointsBySrid { property: String },
+    /// Page of coordinates for the region tally, independent of the displayed dots.
+    RegionPoints { property: String, limit: usize },
 }
 
 /// What sizes a place on the map (issue #49).
@@ -243,6 +248,20 @@ pub struct CompiledFilter {
     pub second_step: Option<SecondStep>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Boundary {
+    Drawn(Ring),
+    Natural(Region),
+}
+impl Boundary {
+    fn contains(&self, point: LonLat) -> bool {
+        match self {
+            Self::Drawn(ring) => ring.contains(point),
+            Self::Natural(region) => region.contains(point),
+        }
+    }
+}
+
 /// Work the app does on the returned rows, because the engine cannot.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SecondStep {
@@ -250,7 +269,7 @@ pub enum SecondStep {
     /// vertices: the engine returned those inside its bounding box
     /// (ADR-0023).
     PointInPolygon {
-        ring: Ring,
+        ring: Boundary,
         output: String,
         params: Params,
     },
@@ -497,7 +516,7 @@ fn area_predicates(
     area: Option<&AreaFilter>,
     params: &mut Params,
     conditions: &mut Vec<String>,
-) -> Result<Option<Ring>, FilterError> {
+) -> Result<Option<Boundary>, FilterError> {
     let Some(area) = area else { return Ok(None) };
     match area {
         AreaFilter::Box {
@@ -545,7 +564,23 @@ fn area_predicates(
                 bounds.east,
                 bounds.north,
             )?;
-            return Ok(Some(ring));
+            return Ok(Some(Boundary::Drawn(ring)));
+        }
+        AreaFilter::Region { property, region } => {
+            params.insert("areaProperty".into(), property_value(property)?);
+            params.insert(
+                "areaSrids".into(),
+                Value::List(
+                    MAP_SRIDS
+                        .iter()
+                        .map(|s| Value::Integer(i64::from(*s)))
+                        .collect(),
+                ),
+            );
+            conditions.push(
+                "n[$areaProperty] IS NOT NULL AND n[$areaProperty].srid IN $areaSrids".into(),
+            );
+            return Ok(Some(Boundary::Natural(region.clone())));
         }
     }
     Ok(None)
@@ -716,6 +751,14 @@ fn append_output(
             }
             lines.push("RETURN n, place, weight".into());
             lines.push("ORDER BY weight DESC, elementId(n) LIMIT $limit".into());
+        }
+        Output::RegionPoints { property, limit } => {
+            place_params(params, property)?;
+            params.insert("limit".into(), limit_value(*limit));
+            params.insert("skip".into(), Value::Integer(0));
+            lines.push("WITH n, n[$placeProperty] AS place".into());
+            lines.push("WHERE place IS NOT NULL AND place.srid IN $srids".into());
+            lines.push("RETURN id(n), place ORDER BY id(n) SKIP $skip LIMIT $limit".into());
         }
         Output::PointsBySrid { property } => {
             params.insert("placeProperty".into(), property_value(property)?);

@@ -68,8 +68,9 @@ use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::empty_state::EmptyState;
 use crate::ui::map::overlay::{Dot, OverlayColour, OverlayLayer, OverlayShape};
-use crate::ui::map::{MapEvent, MapTool, MapView};
+use crate::ui::map::{MapEvent, MapTool, MapView, REGION_LAYER};
 use crate::ui::progress::InlineProgress;
+use relatitor_core::basemap::regions::Level;
 
 /// The id of the dots' overlay layer.
 pub const PLACES_LAYER: &str = "places";
@@ -82,6 +83,9 @@ gpui::actions!(
         /// Draw a search circle on the Map lens.
         MapDrawCircle,
         MapDrawPolygon,
+        MapToggleShading,
+        MapShadeCountries,
+        MapShadeStates,
         ClosePolygon,
         /// Remove the search area of the Explore filter.
         MapClearArea,
@@ -105,6 +109,24 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Draw a search circle on the map",
         db,
         MapsTo::Relate("point.distance"),
+    ))?;
+    r.register(ActionEntry::new::<MapToggleShading>(
+        "explore.map_shade",
+        "Toggle region shading",
+        db,
+        MapsTo::Relate("point()"),
+    ))?;
+    r.register(ActionEntry::new::<MapShadeCountries>(
+        "explore.map_shade_countries",
+        "Shade countries by count",
+        db,
+        MapsTo::Relate("point()"),
+    ))?;
+    r.register(ActionEntry::new::<MapShadeStates>(
+        "explore.map_shade_states",
+        "Shade states and provinces by count",
+        db,
+        MapsTo::Relate("point()"),
     ))?;
     r.register(ActionEntry::new::<MapDrawPolygon>(
         "explore.map_draw_polygon",
@@ -140,6 +162,9 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     .on_action(cx.listener(|shell, _: &MapDrawCircle, _, cx| {
         shell.draw_on_map(MapTool::Circle, cx);
     }))
+    .on_action(cx.listener(|s, _: &MapToggleShading, _, cx| s.shade_map(None, cx)))
+    .on_action(cx.listener(|s, _: &MapShadeCountries, _, cx| s.shade_map(Some(Level::Country), cx)))
+    .on_action(cx.listener(|s, _: &MapShadeStates, _, cx| s.shade_map(Some(Level::State), cx)))
     .on_action(cx.listener(|shell, _: &MapDrawPolygon, _, cx| {
         shell.draw_on_map(MapTool::Polygon, cx);
     }))
@@ -189,7 +214,12 @@ impl Presentation {
         match (self.retained(), other.retained()) {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                Rc::ptr_eq(a, b) || (a.source == b.source && a.points.places == b.points.places)
+                // The same displayed dots can have different counts or outlines.
+                Rc::ptr_eq(a, b)
+                    || (a.points.shading.is_none()
+                        && b.points.shading.is_none()
+                        && a.source == b.source
+                        && a.points.places == b.points.places)
             }
             _ => false,
         }
@@ -209,6 +239,7 @@ pub enum MapPopover {
 pub struct MapLens {
     pub(super) view: Entity<MapView>,
     pub(super) state: MapLensState,
+    shade: Option<Level>,
     runner: Entity<QueryRunner<MapPoints>>,
     load: load::PlacesLoad,
     /// Bumped when the plotted places change, so the overlays are built again.
@@ -247,6 +278,7 @@ impl MapLens {
         Self {
             view,
             state: MapLensState::default(),
+            shade: None,
             runner,
             load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
@@ -373,19 +405,23 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         return;
     }
     lens.drawn = Some(now);
+    let shading = lens.points().and_then(|p| p.shading.clone());
     let layers = if lens.places().is_empty() {
         Vec::new()
     } else {
         let (mut layers, over) = lines::layers(&lens.lines);
-        layers.push(OverlayLayer::new(
-            PLACES_LAYER,
-            OverlayShape::Dots(dots(lens.places(), selected.as_deref())),
-            OverlayColour::LabelSlot(slot),
-        ));
-        layers.extend(over);
+        if lens.shade.is_none() {
+            layers.push(OverlayLayer::new(
+                PLACES_LAYER,
+                OverlayShape::Dots(dots(lens.places(), selected.as_deref())),
+                OverlayColour::LabelSlot(slot),
+            ));
+            layers.extend(over);
+        }
         layers
     };
-    lens.view.update(cx, |map, cx| map.set_overlays(layers, cx));
+    lens.view
+        .update(cx, |map, cx| map.set_layers(layers, shading, cx));
 }
 
 /// The map's pointer events: hover shows a tooltip, a click selects.
@@ -410,6 +446,18 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == lines::LINES_LAYER => {
             shell.click_map_line(id, *at, cx);
+        }
+        MapEvent::Click(Some((layer, at))) if layer.as_ref() == REGION_LAYER => {
+            if let Some((_, property)) = target(shell, id)
+                && let Some(region) = shell
+                    .explore
+                    .get(id)
+                    .and_then(|tab| tab.map.points())
+                    .and_then(|p| p.shading.as_ref())
+                    .and_then(|s| s.region(*at))
+            {
+                let _ = shell.set_map_area(id, Some(AreaFilter::Region { property, region }), cx);
+            }
         }
         MapEvent::Click(_) => {}
         MapEvent::AreaChanged(shape) => {
@@ -466,6 +514,7 @@ pub(super) fn render(
             popover: lens.popover,
             slot,
             tool: lens.view.read(cx).tool(),
+            shade: lens.shade,
             has_area: shown.as_ref().is_some_and(|(f, _)| f.area.is_some()),
             lines: lines::LinesPill::of(shell, id),
         },
@@ -617,6 +666,7 @@ fn map_area(
         .child(lens.view.clone())
         .children(tooltip)
         .children(lines::tooltip(lens, theme, cx))
+        .children(region_tooltip(lens, theme, cx))
         .children(status.map(|status| {
             div()
                 .absolute()
@@ -633,8 +683,58 @@ fn map_area(
         .into_any_element()
 }
 
+fn region_tooltip(
+    lens: &MapLens,
+    theme: &crate::theme::Theme,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let map = lens.view.read(cx);
+    let (layer, i) = map.hovered()?;
+    if layer.as_ref() != REGION_LAYER {
+        return None;
+    }
+    let at = map.hover_anchor()?;
+    let shade = lens.points()?.shading.as_ref()?;
+    let region = shade.region(*i)?;
+    let count = shade.count(*i)?;
+    let x = (at.x + 10.).min((map.viewport().width() - 225.).max(0.));
+    Some(
+        SMALL
+            .apply(div())
+            .debug_selector(|| "explore-map-region-tooltip".into())
+            .absolute()
+            .left(px(x as f32))
+            .top(px((at.y - 42.).max(0.) as f32))
+            .p(px(6.))
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.line)
+            .rounded(px(5.))
+            .child(format!(
+                "{} · {} points · {} near misses",
+                region.name(),
+                count.total,
+                count.near
+            ))
+            .into_any_element(),
+    )
+}
+
 /// What the Map lens does, for its controls, the start words and the tests.
 impl Shell {
+    fn shade_map(&mut self, level: Option<Level>, cx: &mut Context<Self>) {
+        self.draw_on_map(MapTool::Select, cx);
+        if let Some(id) = self.route.workspace().active_id()
+            && let Some(lens) = self.map_lens_mut(id)
+        {
+            lens.shade = level.or_else(|| lens.shade.is_none().then_some(Level::Country));
+            lens.drawn = None;
+            lens.hovered = None;
+            lens.popover = None;
+            cx.notify();
+        }
+    }
+
     fn map_lens_mut(&mut self, id: DatabaseId) -> Option<&mut MapLens> {
         self.explore.get_mut(id).map(|tab| &mut tab.map)
     }
@@ -734,8 +834,12 @@ impl Shell {
     /// The same resolved point property and weight as the places read.
     pub(super) fn map_choice(&self, id: DatabaseId) -> Option<MapChoice> {
         let (_, property) = state::point_choice(self, id)?;
-        let weight = self.explore.get(id)?.map.state.weight.clone();
-        Some(MapChoice { property, weight })
+        let map = &self.explore.get(id)?.map;
+        Some(MapChoice {
+            property,
+            weight: map.state.weight.clone(),
+            shade: map.shade,
+        })
     }
 
     /// Sizes the Map lens's dots by `weight`.

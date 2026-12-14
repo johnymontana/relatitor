@@ -203,6 +203,8 @@ Built in M2 (issue #415). Under the map, Choose a date path lists real dates on 
 
 Built in M6 (#95). Click Polygon, click the map at each vertex, then double-click the last vertex or press Enter. Drag a vertex to adjust the outline. Escape cancels a drawing. An outline that crosses or touches itself shows an error and leaves the previous area in place. The side panel shows the bounding-box statement, the number of candidates and the number inside the polygon, including points on the outline. Show Cypher opens the first bounding-box page. Explore tests all pages in the app before counting, sorting or paging in the other lenses.
 
+In M6 (#96), Shade switches from dots to counts by country. The level control switches between countries and states or provinces. The panel shows the five count bands and reports points assigned within 5 km of an outline and points left unassigned. Hover shows a region’s name, total and near misses. Click to set the shared area filter. Show Cypher opens the first page of coordinates that the app checks against the outlines.
+
 ## J. Time lens
 
 Nodes with a date, counted per day. ADR-0026.

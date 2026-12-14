@@ -198,17 +198,28 @@ fn to_window(p: [f64; 2], bounds: Bounds<Pixels>) -> gpui::Point<Pixels> {
 
 /// Paints the basemap's layers of `frame`, bottom to top: one fill path or
 /// one stroke path per layer.
-pub fn paint_layers(frame: &Frame, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+pub fn paint_layers(
+    frame: &Frame,
+    bounds: Bounds<Pixels>,
+    theme: &Theme,
+    window: &mut Window,
+    shading: Option<&relatitor_core::basemap::regions::Shading>,
+    viewport: &Viewport,
+) {
     for layer in &frame.layers {
         let colour = layer_colour(layer.role, theme);
         if layer.role.is_fill() {
-            let mut builder = PathBuilder::fill();
-            for ring in &layer.parts {
-                let points: Vec<_> = ring.iter().map(|&p| to_window(p, bounds)).collect();
-                builder.add_polygon(&points, true);
-            }
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, colour);
+            if layer.role == LayerRole::Land
+                && let Some(shading) = shading
+            {
+                paint_fill(&layer.parts, theme.h0, bounds, window);
+                for (rings, colour) in shading.frame(viewport).iter().zip(amounts(theme)) {
+                    if !rings.is_empty() {
+                        paint_fill(rings, colour, bounds, window);
+                    }
+                }
+            } else {
+                paint_fill(&layer.parts, colour, bounds, window);
             }
             if layer.role == LayerRole::Lakes {
                 stroke(&layer.outline, 0.5, None, theme.m_river, bounds, window);
@@ -224,6 +235,22 @@ pub fn paint_layers(frame: &Frame, bounds: Bounds<Pixels>, theme: &Theme, window
                 window,
             );
         }
+    }
+}
+
+/// One lookup shared by the fills and the key in the Map lens.
+pub fn amounts(theme: &Theme) -> [Rgba; 5] {
+    [theme.h0, theme.h1, theme.h2, theme.h3, theme.h4]
+}
+
+fn paint_fill(rings: &[Vec<[f64; 2]>], colour: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
+    let mut builder = PathBuilder::fill();
+    for ring in rings {
+        let points: Vec<_> = ring.iter().map(|&p| to_window(p, bounds)).collect();
+        builder.add_polygon(&points, true);
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, colour);
     }
 }
 
