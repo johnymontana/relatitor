@@ -948,3 +948,29 @@ fn compact_heatmap_keeps_the_colour_ramp_and_wraps_the_peak_day(cx: &mut TestApp
     assert!(peak.right() <= legend.right());
     assert!(peak.right() < bounds(cx, "explore-time-right".into()).left());
 }
+
+#[gpui::test]
+fn compact_mapping_form_reserves_the_time_lens_until_closed(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = typed_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_time(&shell, &path, 2024, cx);
+    cx.simulate_resize(size(px(968.), px(584.)));
+    cx.run_until_parked();
+    let trigger = bounds(cx, "reader-mapping".into()).center();
+    cx.simulate_click(trigger, Modifiers::none());
+    cx.run_until_parked();
+    let sheet = bounds(cx, "explore-mapping-sheet".into());
+    let save = bounds(cx, "reader-save".into());
+    assert!(sheet.contains(&save.center()));
+    assert!(!drawn(cx, "explore-time-panel".into()));
+    cx.simulate_click(trigger, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!drawn(cx, "reader-editor".into()));
+    assert!(drawn(cx, "explore-time-panel".into()));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.time_lens(id).unwrap().state.year_shown()),
+        Some(2024)
+    );
+}
