@@ -297,6 +297,48 @@ fn the_schema_tab_lists_properties_once_the_catalog_loads(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn schema_marks_fit_inside_their_column_with_the_inspector_open(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Schema, cx);
+    settle(&shell, cx, "the rows", listed(id));
+    cx.simulate_resize(size(px(1172.), px(762.)));
+    let marks = [
+        Mark::Indexed,
+        Mark::Constrained,
+        Mark::MixedTypes,
+        Mark::DateAsText,
+    ];
+    for n in [1, 2, 4] {
+        shell.update(cx, |s, cx| {
+            let tab = s.schema.get_mut(id).unwrap();
+            let mut rows = tab.rows().to_vec();
+            rows[0].marks = marks[..n].to_vec();
+            tab.rows = std::rc::Rc::new(super::state::Rows {
+                rows,
+                counts: tab.rows.counts.clone(),
+            });
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        let profile = cx.debug_bounds("schema-profile-0").unwrap();
+        let first = cx.debug_bounds("schema-mark-0-0").unwrap();
+        let last = cx
+            .debug_bounds(sel(format!("schema-mark-0-{}", n - 1)))
+            .unwrap();
+        assert!(first.right() < profile.left() && last.right() < profile.left());
+        assert!(last.bottom() - first.top() <= px(ROW_HEIGHT));
+        if n == 2 {
+            assert!(first.bottom() <= last.top(), "{first:?} then {last:?}");
+            assert_eq!(first.left(), last.left());
+            assert!(last.size.width > px(50.), "the mark includes its words");
+        }
+    }
+}
+
+#[gpui::test]
 fn rows_filter_by_owner_and_search(cx: &mut TestAppContext) {
     let Some((_dir, typed)) = copy_of("typed.rl") else {
         return;

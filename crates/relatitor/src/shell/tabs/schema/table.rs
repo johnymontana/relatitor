@@ -108,30 +108,43 @@ fn text(content: impl Into<SharedString>) -> gpui::Div {
         .child(content.into())
 }
 
-fn marks_cell(marks: &[Mark], theme: &Theme) -> AnyElement {
+fn marks_cell(at: usize, marks: &[Mark], theme: &Theme) -> AnyElement {
+    // A row holds two lines. For a rare third or fourth mark, keep
+    // every icon visible with a tooltip and an accessible name (#548).
+    let stacked = marks.len() <= 2;
     SMALL
         .apply(div())
         .flex()
-        .items_center()
-        .gap(px(10.))
-        .overflow_hidden()
-        .children(marks.iter().map(|&mark| {
+        .map(|marks| {
+            if stacked {
+                marks.flex_col().items_start()
+            } else {
+                marks.items_center().gap(px(10.))
+            }
+        })
+        .children(marks.iter().enumerate().map(|(index, &mark)| {
             let colour = if mark_is_warning(mark) {
                 theme.warn
             } else {
                 theme.muted
             };
             div()
+                .id((mark.words(), at))
+                .debug_selector(move || format!("schema-mark-{at}-{index}"))
+                .role(gpui::Role::Image)
+                .aria_label(mark.words())
+                .tooltip(Tooltip::text(mark.words(), None))
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
+                .whitespace_nowrap()
                 .child(
                     div()
                         .text_color(colour)
                         .child(icon(mark_icon(mark)).size(px(14.))),
                 )
-                .child(mark.words())
+                .when(stacked, |this| this.child(mark.words()))
         }))
         .into_any_element()
 }
@@ -225,7 +238,7 @@ pub fn table(
                         .into_any_element(),
                     4 => {
                         let profile = s.profiles.get(&at).and_then(|p| p.as_ref().ok());
-                        marks_cell(&marks_with(row, profile), &theme)
+                        marks_cell(at, &marks_with(row, profile), &theme)
                     }
                     _ => {
                         let entity = entity.clone();
