@@ -19,16 +19,17 @@
 //! this handle never loaded, has nothing to merge with, and is written whole.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
 use super::database::{DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, StoreIdentity};
-use super::merge::{DatabaseChange, LibraryChange, LibraryMove, merge_app, merge_library};
+use super::merge::{
+    DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_app, merge_library,
+};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
-use super::store::{LibraryReceipt, Shared, lock, write_failure};
-use crate::query::library::TransferError;
+use super::store::{LibraryReceipt, LibrarySource, Shared, lock, write_failure};
 use crate::session::SessionError;
 
 /// A queued change to the app settings: the copy its handle started from, and
@@ -47,6 +48,18 @@ pub(super) struct QueuedDatabase {
     pub id: StoreIdentity,
     pub change: DatabaseChange,
     pub moves: Vec<(LibraryMove, Reply)>,
+}
+
+/// Outcomes are determined under the writer lease. Nothing is sent to
+/// the UI until the transaction succeeds and the cache is up to date.
+pub(super) struct LibraryResults {
+    pub edit: Result<(), LibraryConflict>,
+    pub moves: Vec<MoveResults>,
+}
+
+pub(super) struct MoveResults {
+    pub source: LibrarySource,
+    pub replies: Vec<(Reply, Result<(), LibraryConflict>)>,
 }
 
 /// Saves waiting to be written.
@@ -127,9 +140,12 @@ pub(super) fn commit(shared: &Shared, mut batch: Batch, through: u64) {
 }
 
 /// Writes one batch in one transaction under a brief writer lease.
-fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>, SettingsNotice> {
+fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsNotice> {
     if batch.is_empty() {
-        return Ok(Ok(()));
+        return Ok(LibraryResults {
+            edit: Ok(()),
+            moves: Vec::new(),
+        });
     }
     let path = shared.store_path();
     let failed = |err: SessionError| write_failure(&path, err);
@@ -165,14 +181,25 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
     } else {
         Ok(Vec::new())
     };
+    let mut sources = Vec::new();
     for QueuedDatabase { id, change, moves } in batch.databases.values_mut() {
         if current && change.base.is_some() {
             change.rebase(&model::read_database(&session, id).map_err(failed)?);
         }
-        for (intent, _) in moves {
-            intent.apply(library.as_deref().ok(), &mut change.new);
-        }
+        let replies = moves
+            .drain(..)
+            .map(|(intent, reply)| (reply, intent.apply(library.as_deref(), &mut change.new)))
+            .collect::<Vec<_>>();
         statements.extend(model::database_statements(id, &change.new));
+        if !replies.is_empty() {
+            sources.push(MoveResults {
+                source: LibrarySource {
+                    id: id.clone(),
+                    preferences: Arc::new(std::mem::take(&mut change.new)),
+                },
+                replies,
+            });
+        }
     }
     for (id, guardrails) in batch.guardrails.values() {
         statements.extend(model::guardrails_statements(id, guardrails));
@@ -206,5 +233,8 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<Result<(), TransferError>
     }
     // Dropping the session releases the lease before the next save is taken.
     drop(session);
-    Ok(library.map(|_| ()))
+    Ok(LibraryResults {
+        edit: library.map(|_| ()),
+        moves: sources,
+    })
 }

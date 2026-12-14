@@ -62,15 +62,19 @@ impl Shell {
         &mut self,
         key: &StoreIdentity,
         snapshot: &DatabasePreferences,
-    ) {
+    ) -> Vec<DatabaseId> {
         let ids: Vec<_> = self
             .route
             .workspace()
             .iter()
             .filter(|db| identity(db).key() == key.key())
+            .filter(|db| {
+                !matches!(db.preferences(), PreferencesState::Loaded(prefs)
+                if prefs.saved_queries == snapshot.saved_queries)
+            })
             .map(OpenDatabase::id)
             .collect();
-        for id in ids {
+        for &id in &ids {
             let Some(db) = self.route.workspace_mut().get_mut(id) else {
                 continue;
             };
@@ -80,6 +84,7 @@ impl Shell {
                 db.set_preferences(PreferencesState::Loaded(Box::new(snapshot.clone())));
             }
         }
+        ids
     }
 
     /// Changes and saves database `id`'s preferences once they are loaded.

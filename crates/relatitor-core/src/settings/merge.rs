@@ -12,11 +12,12 @@
 //! saved last, whole: the recents, each database's saved queries and the
 //! label colours are each one field. The Library merges by query (issue #386).
 
+use std::fmt;
 use std::sync::Arc;
 
 use super::app::AppSettings;
 use super::database::{DatabasePreferences, SavedQuery};
-use crate::query::library::{MAX_LIBRARY_QUERIES, TransferError};
+use crate::query::library::MAX_LIBRARY_QUERIES;
 use crate::query::saved::find;
 
 /// `new` where it differs from `base`, else `stored`.
@@ -98,20 +99,53 @@ pub(super) struct LibraryChange {
     pub new: Arc<[SavedQuery]>,
 }
 
-/// A move is conditional on this exact row surviving the Library merge.
-/// A different statement saved under the same name must survive too.
-#[derive(Debug)]
-pub(super) struct LibraryMove {
-    pub query: SavedQuery,
-    pub delivered: bool,
+/// Conflicts discovered under the settings writer lease, after validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryConflict {
+    Capacity,
+    DestinationMissing,
+}
+
+impl fmt::Display for LibraryConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capacity => write!(
+                f,
+                "The library holds at most {MAX_LIBRARY_QUERIES} queries. Delete one first."
+            ),
+            Self::DestinationMissing => {
+                f.write_str("The library entry was changed or removed. The saved query was kept.")
+            }
+        }
+    }
+}
+
+/// A validated move owns both rows. The destination name may be trimmed.
+/// Neither a later reorder nor a new statement with the same name can
+/// redirect a move to a different saved query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryMove {
+    pub(crate) source: SavedQuery,
+    pub(crate) destination: SavedQuery,
 }
 
 impl LibraryMove {
-    pub fn apply(&mut self, library: Option<&[&SavedQuery]>, prefs: &mut DatabasePreferences) {
-        self.delivered = library.is_some_and(|rows| rows.contains(&&self.query));
-        if self.delivered {
-            prefs.saved_queries.retain(|q| q != &self.query);
+    /// Apply the source half after delivery, also used for in-memory lists.
+    pub fn remove_source(self, prefs: &mut DatabasePreferences) {
+        prefs.saved_queries.retain(|q| q != &self.source);
+    }
+
+    pub(super) fn apply(
+        self,
+        library: Result<&[&SavedQuery], &LibraryConflict>,
+        prefs: &mut DatabasePreferences,
+    ) -> Result<(), LibraryConflict> {
+        let rows = library.map_err(|error| *error)?;
+        if !rows.contains(&&self.destination) {
+            return Err(LibraryConflict::DestinationMissing);
         }
+        self.remove_source(prefs);
+        Ok(())
     }
 }
 
@@ -158,7 +192,7 @@ pub(super) fn merge_library<'a>(
     stored: &'a [SavedQuery],
     base: &[SavedQuery],
     new: &'a [SavedQuery],
-) -> Result<Vec<&'a SavedQuery>, TransferError> {
+) -> Result<Vec<&'a SavedQuery>, LibraryConflict> {
     let merged = if stored == base {
         // Preserve the exact order, including a rename in place.
         new.iter().collect()
@@ -168,7 +202,7 @@ pub(super) fn merge_library<'a>(
     // Two handles can each fit their additions but together exceed the
     // read limit. Reject the edit without truncating either handle's list.
     if merged.len() > MAX_LIBRARY_QUERIES {
-        return Err(TransferError::LibraryFull);
+        return Err(LibraryConflict::Capacity);
     }
     Ok(merged)
 }

@@ -16,13 +16,12 @@ use super::database::{
     DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE, SavedQuery,
     StoreIdentity,
 };
-use super::merge::{DatabaseChange, LibraryChange, LibraryMove, merge_database};
+use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::notice::SettingsNotice;
 use super::writer::{self, AppChange, Batch, QueuedDatabase};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
-use crate::query::library::TransferError;
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
 
 /// The settings store's file name in the settings folder.
@@ -56,21 +55,32 @@ impl fmt::Debug for SettingsStore {
 /// the Library and any paired moves. Store failures still use the notice.
 pub struct LibrarySave(mpsc::Receiver<LibraryReceipt>);
 
-/// The writer reports a move's committed source even on a Library conflict.
+/// A database's source rows after the transaction, even on a conflict.
+#[derive(Debug, Clone)]
+pub struct LibrarySource {
+    pub id: StoreIdentity,
+    pub preferences: Arc<DatabasePreferences>,
+}
+
 #[derive(Debug)]
-pub struct LibraryReceipt {
-    pub outcome: Result<(), LibrarySaveError>,
-    pub committed_source: Option<Arc<DatabasePreferences>>,
+pub enum LibraryReceipt {
+    Edited,
+    Moved(LibrarySource),
+    Rejected {
+        error: LibrarySaveError,
+        source: Option<LibrarySource>,
+    },
 }
 
 impl LibraryReceipt {
-    fn new(
-        outcome: Result<(), TransferError>,
-        committed_source: Option<Arc<DatabasePreferences>>,
-    ) -> Self {
-        Self {
-            outcome: outcome.map_err(LibrarySaveError::Conflict),
-            committed_source,
+    fn committed(outcome: Result<(), LibraryConflict>, source: Option<LibrarySource>) -> Self {
+        match (outcome, source) {
+            (Ok(()), None) => Self::Edited,
+            (Ok(()), Some(source)) => Self::Moved(source),
+            (Err(conflict), source) => Self::Rejected {
+                error: LibrarySaveError::Conflict(conflict),
+                source,
+            },
         }
     }
 }
@@ -79,7 +89,7 @@ impl LibraryReceipt {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LibrarySaveError {
     /// A recoverable conflict with another handle's changes.
-    Conflict(TransferError),
+    Conflict(LibraryConflict),
     /// The store's notice explains why saving stopped.
     Unavailable,
 }
@@ -87,15 +97,17 @@ pub enum LibrarySaveError {
 impl LibrarySave {
     /// Wait off the UI thread for the transaction containing this edit.
     pub fn wait(self) -> Result<(), LibrarySaveError> {
-        self.wait_with_source().outcome
+        match self.wait_with_source() {
+            LibraryReceipt::Edited | LibraryReceipt::Moved(_) => Ok(()),
+            LibraryReceipt::Rejected { error, .. } => Err(error),
+        }
     }
 
-    /// A move also returns the committed source preferences, even if
-    /// the Library edit was refused. No second read can race this receipt.
+    /// Return the committed preferences from the same transaction as the move.
     pub fn wait_with_source(self) -> LibraryReceipt {
-        self.0.recv().unwrap_or(LibraryReceipt {
-            outcome: Err(LibrarySaveError::Unavailable),
-            committed_source: None,
+        self.0.recv().unwrap_or(LibraryReceipt::Rejected {
+            error: LibrarySaveError::Unavailable,
+            source: None,
         })
     }
 }
@@ -169,9 +181,9 @@ pub(super) struct State {
 impl State {
     /// A move has its own result even when several edits shared a batch.
     /// Reconcile the cache and later saves before sending each receipt.
-    pub fn finish_library(&mut self, batch: Batch, result: Result<(), TransferError>) {
+    pub fn finish_library(&mut self, batch: Batch, result: writer::LibraryResults) {
         let Some(library) = batch.library else { return };
-        if result.is_err() {
+        if result.edit.is_err() {
             self.library = if let Some(pending) = &mut self.pending.library {
                 pending.rebase(library.base);
                 Arc::clone(&pending.new)
@@ -179,29 +191,25 @@ impl State {
                 library.base
             };
         }
-        for (key, database) in batch.databases {
-            if database.moves.is_empty() {
-                continue;
-            }
-            let committed = Arc::new(database.change.new);
+        for moved in result.moves {
+            let key = moved.source.id.key();
+            let committed = &moved.source.preferences;
             let latest = if let Some(pending) = self.pending.databases.get_mut(&key) {
-                pending.change.rebase(&committed);
+                pending.change.rebase(committed);
                 &pending.change.new
             } else {
                 committed.as_ref()
             };
             self.known.insert(key, latest.clone());
-            for (intent, reply) in database.moves {
-                let outcome = if intent.delivered {
-                    Ok(())
-                } else {
-                    result.clone().and(Err(TransferError::NotFound))
-                };
-                let _ = reply.send(LibraryReceipt::new(outcome, Some(Arc::clone(&committed))));
+            for (reply, outcome) in moved.replies {
+                let _ = reply.send(LibraryReceipt::committed(
+                    outcome,
+                    Some(moved.source.clone()),
+                ));
             }
         }
         for reply in batch.library_replies {
-            let _ = reply.send(LibraryReceipt::new(result.clone(), None));
+            let _ = reply.send(LibraryReceipt::committed(result.edit, None));
         }
     }
 
@@ -669,24 +677,15 @@ impl SettingsStore {
         queries: &[SavedQuery],
         id: &StoreIdentity,
         source: &DatabasePreferences,
-        at: usize,
+        movement: LibraryMove,
     ) -> LibrarySave {
-        if source
-            .saved_queries
-            .get(at)
-            .is_none_or(|q| !queries.contains(q))
-        {
-            let (reply, result) = mpsc::channel();
-            let _ = reply.send(LibraryReceipt::new(Err(TransferError::NotFound), None));
-            return LibrarySave(result);
-        }
-        self.queue_library(queries, Some((id, source, at)))
+        self.queue_library(queries, Some((id, source, movement)))
     }
 
     fn queue_library(
         &self,
         queries: &[SavedQuery],
-        source: Option<(&StoreIdentity, &DatabasePreferences, usize)>,
+        source: Option<(&StoreIdentity, &DatabasePreferences, LibraryMove)>,
     ) -> LibrarySave {
         self.ensure_loaded();
         let (reply, result) = mpsc::channel();
@@ -699,15 +698,14 @@ impl SettingsStore {
                 new: Arc::clone(&new),
             });
             change.new = new;
-            if let Some((id, source, at)) = source {
+            if let Some((id, source, movement)) = source {
                 // The move is a separate intent. A reopened database sees
                 // the original list until delivery, even across later saves.
                 let prefs = state.known.get(&id.key()).unwrap_or(source).clone();
-                let intent = LibraryMove {
-                    query: source.saved_queries[at].clone(),
-                    delivered: false,
-                };
-                state.queue_database(id, prefs).moves.push((intent, reply));
+                state
+                    .queue_database(id, prefs)
+                    .moves
+                    .push((movement, reply));
             } else {
                 state.pending.library_replies.push(reply);
             }

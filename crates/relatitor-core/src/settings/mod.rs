@@ -131,10 +131,13 @@ pub use database::{
     LensChoices, MAX_HISTORY_PER_DATABASE, PropertyRef, RelationshipStyle, RememberedRowLimit,
     SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
+pub use merge::{LibraryConflict, LibraryMove};
 pub use migrate::SCHEMA_VERSION;
 pub use notice::SettingsNotice;
 pub use secrets::{KeychainSecrets, MemorySecrets, SecretKey, SecretValue, Secrets, SecretsError};
-pub use store::{LibraryReceipt, LibrarySave, LibrarySaveError, STORE_FILE, SettingsStore};
+pub use store::{
+    LibraryReceipt, LibrarySave, LibrarySaveError, LibrarySource, STORE_FILE, SettingsStore,
+};
 
 use crate::session::SessionError;
 

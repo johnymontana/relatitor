@@ -3,10 +3,12 @@
 //! A rejected edit refreshes the destination before the next edit.
 
 use gpui::{AppContext as _, Context, Task};
-use relatitor_core::settings::{LibrarySaveError, SavedQuery, StoreIdentity};
+use relatitor_core::settings::{
+    LibraryMove, LibraryReceipt, LibrarySaveError, LibrarySource, SavedQuery, StoreIdentity,
+};
 use relatitor_core::shell::DatabaseId;
 
-use super::{LibraryNotice, LibraryState, RowMenu, SavedEdit, Shell};
+use super::{LibraryNotice, LibraryState, Shell};
 use crate::shell::preferences::identity;
 
 pub(super) const SAVING: &str = "Saving the library. Try again in a moment.";
@@ -80,48 +82,23 @@ impl Shell {
         true
     }
 
-    /// Edits use row indices. Invalidate the affected menus and editors
-    /// whenever either list changes, including a refresh after a conflict.
-    fn library_rows_changed(&mut self, source: Option<&StoreIdentity>, cx: &mut Context<Self>) {
-        self.library.confirm_delete = None;
-        let ids = self
-            .route
-            .workspace()
-            .iter()
-            .map(|db| {
-                (
-                    db.id(),
-                    source.is_some_and(|source| identity(db).key() == source.key()),
-                )
-            })
-            .collect::<Vec<_>>();
-        for (id, moved) in ids {
-            if moved || matches!(self.open_row_menu_of(id), Some(RowMenu::Library(_))) {
-                self.close_row_menu(id, cx);
-            }
-            if let Some(tab) = self.query.get_mut(id) {
-                if moved || matches!(tab.sidebar.editing, Some(SavedEdit::RenameLibrary(_))) {
-                    tab.sidebar.editing = None;
-                }
-                if moved {
-                    tab.sidebar.confirm_delete = None;
-                }
-            }
+    fn apply_source(&mut self, source: LibrarySource) {
+        for id in self.reconcile_saved_rows(&source.id, &source.preferences) {
+            self.saved_rows_changed(id);
         }
-        cx.notify();
     }
 
     pub(super) fn change_library(
         &mut self,
         queries: Vec<SavedQuery>,
-        source: Option<(DatabaseId, usize)>,
+        source: Option<(DatabaseId, LibraryMove)>,
         cx: &mut Context<Self>,
     ) {
         if self.library.queries == queries {
             return;
         }
         let store = self.persist.store.clone();
-        let (save, source) = if let Some((id, index)) = source {
+        let (save, source) = if let Some((id, movement)) = source {
             let Some(db) = self.route.workspace_mut().get_mut(id) else {
                 return;
             };
@@ -130,9 +107,10 @@ impl Shell {
                 return;
             };
             let save = match &store {
-                Some(store) => Some(store.save_library_move(&queries, &key, prefs, index)),
+                Some(store) => Some(store.save_library_move(&queries, &key, prefs, movement)),
                 None => {
-                    prefs.saved_queries.remove(index);
+                    movement.remove_source(prefs);
+                    self.saved_rows_changed(id);
                     None
                 }
             };
@@ -144,7 +122,8 @@ impl Shell {
             )
         };
         let previous = std::mem::replace(&mut self.library.queries, queries);
-        self.library_rows_changed(source.as_ref(), cx);
+        self.library_rows_changed();
+        cx.notify();
         let Some(save) = save else {
             return;
         };
@@ -152,20 +131,18 @@ impl Shell {
         let task = cx.spawn(async move |this, cx| {
             let receipt = waiting.await;
             this.update(cx, |shell, cx| {
-                let source = shell
-                    .library
-                    .saving
-                    .take()
-                    .and_then(|pending| pending.source);
-                if let (Some(key), Some(prefs)) = (&source, receipt.committed_source) {
-                    shell.reconcile_saved_rows(key, &prefs);
-                }
-                if receipt.outcome.is_err() || source.is_some() {
-                    shell.library_rows_changed(source.as_ref(), cx);
-                }
-                if let Err(error) = receipt.outcome {
-                    shell.library.queries = previous;
-                    shell.library_rejected(error, cx);
+                shell.library.saving = None;
+                match receipt {
+                    LibraryReceipt::Edited => {}
+                    LibraryReceipt::Moved(source) => shell.apply_source(source),
+                    LibraryReceipt::Rejected { error, source } => {
+                        if let Some(source) = source {
+                            shell.apply_source(source);
+                        }
+                        shell.library.queries = previous;
+                        shell.library_rows_changed();
+                        shell.library_rejected(error, cx);
+                    }
                 }
                 cx.notify();
             })

@@ -1,5 +1,5 @@
 use super::*;
-use crate::query::library::MAX_LIBRARY_QUERIES;
+use crate::query::library::{MAX_LIBRARY_QUERIES, Transfer, transfer_to_library};
 use crate::query::saved::new_saved_query;
 use crate::session::{Location, Params, Store};
 use crate::settings::ThemeChoice;
@@ -37,6 +37,14 @@ fn quick() -> Retry {
 
 fn query(name: impl Into<String>) -> SavedQuery {
     new_saved_query(name.into(), "RETURN 1".into(), &Params::new(), true)
+}
+
+fn move_first(source: &DatabasePreferences) -> LibraryMove {
+    let saved = &source.saved_queries;
+    transfer_to_library(saved, &mut Vec::new(), &saved[0].name, Transfer::Move)
+        .unwrap()
+        .movement
+        .unwrap()
 }
 
 fn queries(count: usize) -> Vec<SavedQuery> {
@@ -96,11 +104,11 @@ fn a_full_library_rejects_only_the_move_and_allows_a_retry() {
     prefs.ai_data.result_rows = true;
     second.save_database(&id, &prefs);
     stale.push(prefs.saved_queries[0].clone());
-    let moved = second.save_library_move(&stale, &id, &prefs, 0);
+    let moved = second.save_library_move(&stale, &id, &prefs, move_first(&prefs));
     drop(file);
     assert_eq!(
         moved.wait(),
-        Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        Err(LibrarySaveError::Conflict(LibraryConflict::Capacity))
     );
     second.flush().unwrap();
     assert_eq!(second.notice(), None);
@@ -114,7 +122,7 @@ fn a_full_library_rejects_only_the_move_and_allows_a_retry() {
     original.remove(0);
     first.save_library(&original).wait().unwrap();
     second
-        .save_library_move(&stale, &id, &prefs, 0)
+        .save_library_move(&stale, &id, &prefs, move_first(&prefs))
         .wait()
         .unwrap();
     second.update_app(|app| app.theme = ThemeChoice::Dark);
@@ -140,10 +148,10 @@ fn reloading_after_a_conflict_rebases_the_library_and_protects_a_changed_source(
     first.save_database(&id, &source);
     let full = queries(MAX_LIBRARY_QUERIES);
     first.save_library(&full).wait().unwrap();
-    let save = second.save_library_move(&stale.saved_queries[..1], &id, &stale, 0);
+    let save = second.save_library_move(&stale.saved_queries[..1], &id, &stale, move_first(&stale));
     assert_eq!(
         save.wait(),
-        Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        Err(LibrarySaveError::Conflict(LibraryConflict::Capacity))
     );
     assert_eq!(first.load_database(&id).unwrap(), source);
 
@@ -154,7 +162,7 @@ fn reloading_after_a_conflict_rebases_the_library_and_protects_a_changed_source(
     refreshed.pop();
     refreshed.push(stale.saved_queries[0].clone());
     second
-        .save_library_move(&refreshed, &id, &stale, 0)
+        .save_library_move(&refreshed, &id, &stale, move_first(&stale))
         .wait()
         .unwrap();
     assert_eq!(first.load_library().unwrap(), refreshed);
@@ -167,7 +175,8 @@ fn a_move_keeps_the_loaded_source_until_commit_and_a_stale_style_edit_cannot_res
     let (store, source, id) = (&stores.second, &stores.source, &stores.id);
     let shared = &store.inner.shared;
     let file = lock(&shared.file);
-    let receipt = store.save_library_move(&source.saved_queries[..1], id, source, 0);
+    let receipt =
+        store.save_library_move(&source.saved_queries[..1], id, source, move_first(source));
     let (batch, through) = take_batch(shared);
     assert_eq!(batch.databases[&id.key()].change.new, *source);
     assert_eq!(lock(&shared.state).known[&id.key()], *source);
@@ -176,9 +185,11 @@ fn a_move_keeps_the_loaded_source_until_commit_and_a_stale_style_edit_cannot_res
     store.save_database_edit(id, source, &edited);
     writer::commit(shared, batch, through);
     drop(file);
-    let receipt = receipt.wait_with_source();
-    receipt.outcome.unwrap();
-    let snapshot = receipt.committed_source.unwrap();
+    let LibraryReceipt::Moved(moved) = receipt.wait_with_source() else {
+        panic!("expected a committed move");
+    };
+    assert_eq!(moved.id, *id);
+    let snapshot = moved.preferences;
     assert_eq!(snapshot.saved_queries, source.saved_queries[1..]);
     assert_eq!(snapshot.ai_data, source.ai_data);
     store.flush().unwrap();
@@ -200,10 +211,10 @@ fn coalesced_moves_remove_only_sources_with_surviving_destinations() {
         let (store, source, id) = (&stores.second, &stores.source, &stores.id);
         let file = lock(&store.inner.shared.file);
         let saved = &source.saved_queries;
-        let cancelled = store.save_library_move(&saved[..1], id, source, 0);
+        let cancelled = store.save_library_move(&saved[..1], id, source, move_first(source));
         let mut remaining = source.clone();
         remaining.saved_queries.remove(0);
-        let delivered = store.save_library_move(saved, id, &remaining, 0);
+        let delivered = store.save_library_move(saved, id, &remaining, move_first(&remaining));
         let mut final_list = saved.clone();
         if replace {
             final_list[0].statement = "RETURN 2".into();
@@ -215,7 +226,9 @@ fn coalesced_moves_remove_only_sources_with_surviving_destinations() {
 
         assert_eq!(
             cancelled.wait(),
-            Err(LibrarySaveError::Conflict(TransferError::NotFound))
+            Err(LibrarySaveError::Conflict(
+                LibraryConflict::DestinationMissing
+            ))
         );
         delivered.wait().unwrap();
         edit.wait().unwrap();
@@ -232,6 +245,26 @@ fn coalesced_moves_remove_only_sources_with_surviving_destinations() {
 }
 
 #[test]
+fn a_staged_move_cannot_be_redirected_by_a_reordered_source() {
+    let stores = library_stores(&[]);
+    let mut prefs = stores.source.clone();
+    let movement = move_first(&prefs);
+    prefs.saved_queries.swap(0, 1);
+    stores.second.save_database(&stores.id, &prefs);
+    let receipt =
+        stores
+            .second
+            .save_library_move(&prefs.saved_queries, &stores.id, &prefs, movement);
+    receipt.wait().unwrap();
+    let saved = stores
+        .first
+        .load_database(&stores.id)
+        .unwrap()
+        .saved_queries;
+    assert_eq!(saved, prefs.saved_queries[..1]);
+}
+
+#[test]
 fn a_move_needs_its_destination_in_the_merged_library() {
     let stores = library_stores(&[query("Move me")]);
     stores.first.save_library(&[]).wait().unwrap();
@@ -241,11 +274,13 @@ fn a_move_needs_its_destination_in_the_merged_library() {
         &stores.source.saved_queries[..1],
         &stores.id,
         &stores.source,
-        0,
+        move_first(&stores.source),
     );
     assert_eq!(
         moved.wait(),
-        Err(LibrarySaveError::Conflict(TransferError::NotFound))
+        Err(LibrarySaveError::Conflict(
+            LibraryConflict::DestinationMissing
+        ))
     );
     assert!(stores.first.load_library().unwrap().is_empty());
     assert_eq!(
@@ -281,7 +316,7 @@ fn a_pending_edit_does_not_inherit_the_rejected_addition_at_capacity() {
 
     assert_eq!(
         rejected.wait(),
-        Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        Err(LibrarySaveError::Conflict(LibraryConflict::Capacity))
     );
     later.wait().unwrap();
     full[0] = stale[0].clone();
@@ -305,7 +340,7 @@ fn a_pending_move_keeps_the_rejected_source_and_never_retries_its_destination() 
     let shared = &store.inner.shared;
     let file = lock(&shared.file);
     stale.push(source.saved_queries[0].clone());
-    let rejected = store.save_library_move(&stale, id, source, 0);
+    let rejected = store.save_library_move(&stale, id, source, move_first(source));
     let (batch, through) = take_batch(shared);
     // Make room for two queries. The inherited one would now fit, but
     // the later move only requested the second row.
@@ -313,13 +348,13 @@ fn a_pending_move_keeps_the_rejected_source_and_never_retries_its_destination() 
     let mut remaining = source.clone();
     remaining.saved_queries.remove(0);
     stale.push(remaining.saved_queries[0].clone());
-    let later = store.save_library_move(&stale, id, &remaining, 0);
+    let later = store.save_library_move(&stale, id, &remaining, move_first(&remaining));
     writer::commit(shared, batch, through);
     drop(file);
 
     assert_eq!(
         rejected.wait(),
-        Err(LibrarySaveError::Conflict(TransferError::LibraryFull))
+        Err(LibrarySaveError::Conflict(LibraryConflict::Capacity))
     );
     later.wait().unwrap();
     full.drain(..2);

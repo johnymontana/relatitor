@@ -37,7 +37,7 @@ use super::saved::{MAX_SAVED_NAME, SavedNameError, check_name, find};
 use crate::cypher::{TokenKind, tokenize};
 use crate::result::{Category, Notification, Value};
 use crate::session::{Params, Rejection, RunOptions, SessionError};
-use crate::settings::{SavedParameter, SavedQuery};
+use crate::settings::{LibraryConflict, LibraryMove, SavedParameter, SavedQuery};
 
 #[cfg(test)]
 mod tests;
@@ -107,22 +107,18 @@ impl fmt::Display for TransferError {
                  first.",
             ),
             Self::BadName(err) => err.fmt(f),
-            Self::LibraryFull => write!(
-                f,
-                "The library holds at most {MAX_LIBRARY_QUERIES} queries. Delete one first."
-            ),
+            Self::LibraryFull => LibraryConflict::Capacity.fmt(f),
         }
     }
 }
 
 impl std::error::Error for TransferError {}
 
-/// Both positions are resolved by the same name lookup that validates
-/// the transfer. Only a move has a source row to remove on commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The inserted name for the sidebar and the exact rows for the writer.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransferRows {
-    pub added: usize,
-    pub remove: Option<usize>,
+    pub name: String,
+    pub movement: Option<LibraryMove>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,9 +177,13 @@ pub fn transfer_to_library(
     action: Transfer,
 ) -> Result<TransferRows, TransferError> {
     let rows = transfer_between(saved, library, name, Destination::Library)?;
+    let added = &library[rows.added];
     Ok(TransferRows {
-        added: rows.added,
-        remove: (action == Transfer::Move).then_some(rows.source),
+        name: added.name.clone(),
+        movement: (action == Transfer::Move).then(|| LibraryMove {
+            source: saved[rows.source].clone(),
+            destination: added.clone(),
+        }),
     })
 }
 

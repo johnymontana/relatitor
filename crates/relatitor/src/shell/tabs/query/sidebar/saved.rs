@@ -262,13 +262,9 @@ fn saved_row(
 /// The interactive text shared by a saved query and a Library entry.
 /// Each section supplies its own load action and trailing controls.
 pub(super) fn query_row_text(row: RowMenu, query: &SavedQuery, theme: &Theme) -> Stateful<Div> {
-    let (row_id, statement_id, at) = match row {
-        RowMenu::Saved(at) => ("saved-row", "saved-statement", at),
-        RowMenu::Library(at) => ("library-row", "library-statement", at),
-    };
     let text = div()
-        .id((row_id, at))
-        .debug_selector(move || format!("{row_id}-{at}"))
+        .id(row.selector("row"))
+        .debug_selector(move || row.selector("row"))
         .flex()
         .flex_col()
         .justify_center()
@@ -291,7 +287,7 @@ pub(super) fn query_row_text(row: RowMenu, query: &SavedQuery, theme: &Theme) ->
         })
         .child(
             MONO.apply(div())
-                .debug_selector(move || format!("{statement_id}-{at}"))
+                .debug_selector(move || row.selector("statement"))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()

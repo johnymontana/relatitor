@@ -450,34 +450,12 @@ impl Shell {
                     Transfer::Copy => "Copied",
                     Transfer::Move => "Moved",
                 };
-                let notice = format!("{words} {} to the library.", library[rows.added].name);
-                let source = rows.remove.map(|index| (id, index));
+                let notice = format!("{words} {} to the library.", rows.name);
+                let source = rows.movement.map(|movement| (id, movement));
                 self.change_library(library, source, cx);
                 self.set_library_notice(Some(LibraryNotice::info(notice)), cx);
             }
             Err(err) => self.set_library_notice(Some(LibraryNotice::warning(err.to_string())), cx),
-        }
-    }
-
-    pub(in crate::shell) fn copy_saved_to_library_at(
-        &mut self,
-        id: DatabaseId,
-        at: usize,
-        cx: &mut Context<Shell>,
-    ) {
-        if let Some(name) = self.saved_name_at(id, at) {
-            self.copy_saved_to_library(id, &name, Transfer::Copy, cx);
-        }
-    }
-
-    pub(in crate::shell) fn move_saved_to_library_at(
-        &mut self,
-        id: DatabaseId,
-        at: usize,
-        cx: &mut Context<Shell>,
-    ) {
-        if let Some(name) = self.saved_name_at(id, at) {
-            self.copy_saved_to_library(id, &name, Transfer::Move, cx);
         }
     }
 

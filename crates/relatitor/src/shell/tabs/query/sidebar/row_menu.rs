@@ -25,7 +25,10 @@ use gpui::{
     Anchor, AnyElement, Context, DismissEvent, Div, Entity, FocusHandle, Focusable, Subscription,
     Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
+use relatitor_core::query::library::Transfer;
 use relatitor_core::shell::DatabaseId;
+
+use super::SavedEdit;
 
 use crate::icons::Icon;
 use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
@@ -62,12 +65,13 @@ pub enum RowMenu {
 }
 
 impl RowMenu {
-    /// The debug selector of the row's More button: `saved-more-0`.
-    pub fn more_selector(self) -> String {
-        match self {
-            Self::Saved(at) => format!("saved-more-{at}"),
-            Self::Library(at) => format!("library-more-{at}"),
-        }
+    /// All controls in a row use the same list prefix and index.
+    pub(super) fn selector(self, control: &str) -> String {
+        let (list, at) = match self {
+            Self::Saved(at) => ("saved", at),
+            Self::Library(at) => ("library", at),
+        };
+        format!("{list}-{control}-{at}")
     }
 
     /// The items of the row's menu, in order. Delete is last, after a
@@ -128,10 +132,6 @@ impl RowAction {
     /// The debug selector of the item in `row`'s menu, the old button's:
     /// `saved-rename-1`.
     pub fn selector(self, row: RowMenu) -> String {
-        let (list, at) = match row {
-            RowMenu::Saved(at) => ("saved", at),
-            RowMenu::Library(at) => ("library", at),
-        };
         let what = match self {
             Self::CopyToLibrary => "copy-to-library",
             Self::MoveToLibrary => "move-to-library",
@@ -139,7 +139,7 @@ impl RowAction {
             Self::Rename => "rename",
             Self::Delete => "delete",
         };
-        format!("{list}-{what}-{at}")
+        row.selector(what)
     }
 }
 
@@ -191,15 +191,10 @@ fn more_button(
     menu: Option<Entity<ContextMenu>>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let selector = row.more_selector();
-    let element_id = match row {
-        RowMenu::Saved(at) => ("saved-more", at),
-        RowMenu::Library(at) => ("library-more", at),
-    };
     div()
-        .debug_selector(move || selector.clone())
+        .debug_selector(move || row.selector("more"))
         .child(
-            Button::icon_only(element_id, Icon::More, MORE_LABEL).on_click(
+            Button::icon_only(row.selector("more"), Icon::More, MORE_LABEL).on_click(
                 cx.listener(move |shell, _, window, cx| shell.open_row_menu(id, row, window, cx)),
             ),
         )
@@ -309,9 +304,43 @@ impl Shell {
         cx.notify();
     }
 
-    /// Closes the More menu of database `id`'s sidebar, if one is open.
-    pub(in crate::shell) fn close_row_menu(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        self.update_query_tab(id, cx, |tab, _| tab.sidebar.row_menu = None);
+    /// A Library edit changes indices in every tab. A new-query draft
+    /// and database-local controls have no Library index.
+    pub(super) fn library_rows_changed(&mut self) {
+        self.library.confirm_delete = None;
+        for db in self.route.workspace().iter() {
+            let Some(tab) = self.query.get_mut(db.id()) else {
+                continue;
+            };
+            let sidebar = &mut tab.sidebar;
+            if matches!(sidebar.editing, Some(SavedEdit::RenameLibrary(_))) {
+                sidebar.editing = None;
+            }
+            if matches!(
+                sidebar.row_menu.as_ref().map(|m| m.row),
+                Some(RowMenu::Library(_))
+            ) {
+                sidebar.row_menu = None;
+            }
+        }
+    }
+
+    /// Only this database's saved rows were replaced.
+    pub(super) fn saved_rows_changed(&mut self, id: DatabaseId) {
+        let Some(tab) = self.query.get_mut(id) else {
+            return;
+        };
+        let sidebar = &mut tab.sidebar;
+        sidebar.confirm_delete = None;
+        if matches!(sidebar.editing, Some(SavedEdit::Rename(_))) {
+            sidebar.editing = None;
+        }
+        if matches!(
+            sidebar.row_menu.as_ref().map(|m| m.row),
+            Some(RowMenu::Saved(_))
+        ) {
+            sidebar.row_menu = None;
+        }
     }
 
     /// An item of `row`'s menu was picked: calls what the row's button used
@@ -329,11 +358,11 @@ impl Shell {
             return;
         }
         match (row, action) {
-            (RowMenu::Saved(at), RowAction::CopyToLibrary) => {
-                self.copy_saved_to_library_at(id, at, cx)
+            (RowMenu::Saved(_), RowAction::CopyToLibrary) => {
+                self.copy_saved_to_library(id, name, Transfer::Copy, cx)
             }
-            (RowMenu::Saved(at), RowAction::MoveToLibrary) => {
-                self.move_saved_to_library_at(id, at, cx)
+            (RowMenu::Saved(_), RowAction::MoveToLibrary) => {
+                self.copy_saved_to_library(id, name, Transfer::Move, cx)
             }
             (RowMenu::Saved(at), RowAction::Rename) => self.start_renaming(id, at, window, cx),
             (RowMenu::Saved(at), RowAction::Delete) => self.ask_to_delete_saved(id, at, cx),
@@ -396,7 +425,7 @@ mod tests {
             RowAction::CopyToDatabase.selector(RowMenu::Library(0)),
             "library-copy-to-database-0"
         );
-        assert_eq!(RowMenu::Library(2).more_selector(), "library-more-2");
-        assert_eq!(RowMenu::Saved(0).more_selector(), "saved-more-0");
+        assert_eq!(RowMenu::Library(2).selector("more"), "library-more-2");
+        assert_eq!(RowMenu::Saved(0).selector("more"), "saved-more-0");
     }
 }

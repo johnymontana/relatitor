@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
-use relatitor_core::query::library::{CheckOutcome, export_json};
+use relatitor_core::query::library::{CheckOutcome, Transfer, export_json};
 use relatitor_core::query::{QueryOutput, RunKind};
 use relatitor_core::result::Value;
 use relatitor_core::session::{Params, Rejection, SessionError};
@@ -814,7 +814,7 @@ fn a_reopened_source_sees_the_committed_move(cx: &mut TestAppContext) {
 
     // Close in the same UI update so the receipt cannot have arrived.
     shell.update(cx, |s, cx| {
-        s.move_saved_to_library_at(old, 0, cx);
+        s.copy_saved_to_library(old, "People", Transfer::Move, cx);
         assert!(s.library().moving_from(s.workspace().get(old).unwrap()));
         let db = s.workspace().get(old).unwrap();
         assert_eq!(
@@ -834,4 +834,33 @@ fn a_reopened_source_sees_the_committed_move(cx: &mut TestAppContext) {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].name, "Two");
     assert_eq!(library(&shell, cx)[0].name, "People");
+}
+
+#[gpui::test]
+fn a_move_receipt_preserves_a_new_query_draft(cx: &mut TestAppContext) {
+    let (_dir, path) = small_store();
+    let folder = TempFolder::new("move-draft");
+    let settings = SettingsStore::at(folder.path());
+    let (shell, cx) = open_shell(Some(&settings), cx);
+    let id = open_query(&shell, &path, cx);
+    library_loaded(&shell, cx);
+    save_as(&shell, id, PEOPLE, "People", cx);
+
+    // Open and edit the draft in the same update as the move so the
+    // writer cannot have delivered its receipt to the sidebar yet.
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.copy_saved_to_library(id, "People", Transfer::Move, cx);
+            s.start_saving(id, window, cx);
+            let name = s.query.get(id).unwrap().sidebar.name_input.clone();
+            name.update(cx, |input, cx| input.set_text("My new draft", cx));
+        });
+    });
+    library_ready(&shell, cx);
+    assert!(saved_queries(&shell, id, cx).is_empty());
+    shell.read_with(cx, |s, cx| {
+        let sidebar = &s.query.get(id).unwrap().sidebar;
+        assert_eq!(sidebar.editing, Some(SavedEdit::New));
+        assert_eq!(sidebar.name_input.read(cx).text(), "My new draft");
+    });
 }
