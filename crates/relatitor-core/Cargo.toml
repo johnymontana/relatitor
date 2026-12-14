@@ -33,6 +33,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # (issue #278). The engine already depends on it, so it adds no crate.
 chrono-tz = "0.10"
 directories = "6"
+# Import wizard reads column names and stages CLI mappings in a private folder.
+csv = "1.4"
+sha2 = "0.11"
+parquet = { version = "60.2", default-features = false }
+tempfile = "3"
 # Keep hard links to the settings bundle out of Fleet reads.
 same-file = "1"
 keyring = "4.2"
@@ -63,9 +68,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_System_Console",
 ] }
-
-[dev-dependencies]
-tempfile = "3"
 
 # A stand-in for the `relate` CLI, built by cargo for tests/cli.rs and
 # tests/serve.rs, so the runner, the supervisor and serving are tested in CI on

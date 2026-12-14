@@ -7,3 +7,5 @@
 //! (ADR-0046); its logic is in [`crate::serve`].
 
 pub mod clone;
+
+pub mod import;

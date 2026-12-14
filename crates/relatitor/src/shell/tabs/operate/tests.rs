@@ -745,11 +745,12 @@ fn the_scroll_word_names_the_panels_top_to_bottom() {
     use super::{OPERATE_PANELS, operate_panel_index};
     assert_eq!(operate_panel_index("serve-panel"), Some(0));
     assert_eq!(operate_panel_index("backup-panel"), Some(1));
-    assert_eq!(operate_panel_index("limits-panel"), Some(2));
-    assert_eq!(operate_panel_index("Limits-Panel"), Some(2));
+    assert_eq!(operate_panel_index("import-panel"), Some(2));
+    assert_eq!(operate_panel_index("limits-panel"), Some(3));
+    assert_eq!(operate_panel_index("Limits-Panel"), Some(3));
     assert_eq!(operate_panel_index("nope"), None);
     assert_eq!(operate_panel_index(""), None);
-    assert_eq!(OPERATE_PANELS.len(), 3);
+    assert_eq!(OPERATE_PANELS.len(), 4);
 }
 
 /// Issue #392: the start word `scroll:` brings the Limits and durability
@@ -782,7 +783,7 @@ fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
         let why = refused.expect_err("an unknown panel is refused");
         assert!(why.contains("no panel named nope"), "{why}");
         assert!(
-            why.contains("serve-panel, backup-panel, limits-panel"),
+            why.contains("serve-panel, backup-panel, import-panel, limits-panel"),
             "{why}"
         );
 
@@ -806,5 +807,53 @@ fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
             .update(cx, |s, cx| s.scroll_to_panel("limits-panel", cx))
             .expect_err("the Query tab has no panels");
         assert!(why.contains("the Query tab has no panel"), "{why}");
+    }
+}
+
+#[gpui::test]
+fn import_checks_before_writing_in_both_themes(cx: &mut TestAppContext) {
+    use super::import;
+    use relatitor_core::{
+        cli::{CliRunner, SystemCli},
+        operate::import::Source,
+    };
+    let installed = SystemCli::find().status().is_ready();
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((tmp, store)) = copy_of("basic") else {
+            return;
+        };
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        let path = tmp.0.join("People.csv");
+        std::fs::write(&path, "id,name\n1,A\n2,B\n").unwrap();
+        let target = store.with_file_name("imported.rl");
+        shell.update(cx, |s, cx| {
+            s.show_import(cx);
+            import::add_for_test(s, id, Source::inspect(&path).unwrap(), cx);
+            import::start(s, id, true, cx);
+            assert_eq!(import::stage(s, id), "mapping");
+        });
+        redraw(&shell, cx);
+        assert!(drawn("import-check", cx));
+        assert!(!drawn("import-run", cx));
+        assert!(!target.exists());
+        if !installed {
+            eprintln!("Skipping live CLI portion. Matching Relate CLI missing.");
+            continue;
+        }
+        shell.update(cx, |s, cx| import::start(s, id, false, cx));
+        settle(&shell, cx, "import preview", |s, _| {
+            import::stage(s, id) == "preview"
+        });
+        redraw(&shell, cx);
+        assert!(drawn("import-run", cx));
+        assert!(!target.exists());
+        shell.update(cx, |s, cx| import::start(s, id, true, cx));
+        settle(&shell, cx, "import done", |s, _| {
+            import::stage(s, id) == "done"
+        });
+        redraw(&shell, cx);
+        assert!(drawn("import-open", cx));
+        assert!(target.is_file());
     }
 }
