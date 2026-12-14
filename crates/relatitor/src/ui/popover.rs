@@ -167,6 +167,7 @@ pub struct Popover {
     content: Option<AnyElement>,
     on_dismiss: Option<DismissHandler>,
     focus_on_open: bool,
+    shrink_trigger: bool,
 }
 
 impl Popover {
@@ -178,6 +179,7 @@ impl Popover {
             content: None,
             on_dismiss: None,
             focus_on_open: true,
+            shrink_trigger: false,
         }
     }
 
@@ -187,6 +189,13 @@ impl Popover {
     /// turns this off.
     pub fn focus_on_open(mut self, focus: bool) -> Self {
         self.focus_on_open = focus;
+        self
+    }
+
+    /// Allow a flexible trigger to yield space to its siblings. The
+    /// deferred panel still sizes independently of the trigger.
+    pub fn shrink_trigger(mut self) -> Self {
+        self.shrink_trigger = true;
         self
     }
 
@@ -300,8 +309,13 @@ impl RenderOnce for Popover {
             .relative()
             .flex()
             .flex_col()
-            .items_start()
-            .flex_none()
+            .map(|this| {
+                if self.shrink_trigger {
+                    this.flex_initial().min_w_0().items_stretch()
+                } else {
+                    this.items_start().flex_none()
+                }
+            })
             .key_context(CONTEXT)
             .when_some(dismiss.clone().filter(|_| open), |this, handler| {
                 this.on_action(move |_: &Dismiss, window, cx| handler(window, cx))
