@@ -261,7 +261,7 @@ fn comments_strings_and_other_names_are_not_caught() {
 fn test_items_are_skipped_and_the_code_after_them_is_not() {
     let source = "\
 fn run() -> RunOptions {
-    RunOptions::background(true)
+    RunOptions::background()
 }
 
 #[cfg(test)]

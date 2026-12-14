@@ -132,7 +132,7 @@ impl NamespaceState {
             cx.observe(&search, |_, _, cx| cx.notify()),
         ];
         if let Some(session) = db.session() {
-            let options = RunOptions::background(session.safe_mode());
+            let options = RunOptions::background();
             let refused = runner.update(cx, |runner, cx| {
                 runner.start(cx, || show::load(session, options))
             });

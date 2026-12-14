@@ -35,7 +35,7 @@ fn search(session: &Session, text: &str) -> Result<SearchOutcome, SessionError> 
         plan,
         text.to_owned(),
         HashMap::new(),
-        RunOptions::background(session.safe_mode()),
+        RunOptions::background(),
     )
     .wait()
 }
@@ -160,7 +160,7 @@ fn a_cancelled_search_stops() {
         plan(&catalog, None),
         "member".into(),
         HashMap::new(),
-        RunOptions::background(true),
+        RunOptions::background(),
     );
     pending.cancel();
     assert!(matches!(pending.wait(), Err(SessionError::Cancelled)));

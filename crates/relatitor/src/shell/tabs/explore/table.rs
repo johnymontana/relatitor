@@ -157,7 +157,7 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
-        let options = profile_run_options(session, &defaults);
+        let options = profile_run_options(&defaults);
         let query = key.0.clone();
         let started = runner.update(cx, |r, cx| {
             r.start(cx, || table_page(session, query, options))

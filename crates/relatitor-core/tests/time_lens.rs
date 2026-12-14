@@ -44,7 +44,7 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
         .run(
             compiled.statement.clone(),
             compiled.params.clone(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .unwrap_or_else(|e| panic!("run failed: {e}\n{}", compiled.statement))
@@ -162,7 +162,7 @@ fn heatmap_counts_equal_a_direct_count() {
                 let mut params = Params::new();
                 params.insert("day".into(), Value::Date(cell.date));
                 let result = session
-                    .run(direct, params, RunOptions::background(true))
+                    .run(direct, params, RunOptions::background())
                     .wait()
                     .unwrap_or_else(|e| panic!("{direct}: {e}"));
                 assert_eq!(
@@ -217,7 +217,7 @@ fn lens_reads_text_dates_and_lists_the_unparsed() {
             "MATCH (r:Record) WHERE r.id % 4 <> 3 RETURN r.on AS on, count(*) AS count \
              ORDER BY on LIMIT 100",
             Params::new(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("the real dates are read");
@@ -262,10 +262,10 @@ fn lens_sparkline_reads_a_citys_roads() {
         SparkSeries, spark_points, spark_series, spark_statement, spark_words,
     };
     let Some(session) = open("lens") else { return };
-    let catalog = Catalog::load(&session, RunOptions::background(true))
+    let catalog = Catalog::load(&session, RunOptions::background())
         .wait()
         .expect("the catalog loads");
-    let profile = profile_types(&session, &catalog, RunOptions::background(true))
+    let profile = profile_types(&session, &catalog, RunOptions::background())
         .wait()
         .expect("the profile is read");
     let series = spark_series(&profile, &catalog);
@@ -283,7 +283,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             [("name".to_owned(), Value::String("Porto".into()))]
                 .into_iter()
                 .collect(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("Porto is found");
@@ -311,7 +311,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             [("name".to_owned(), Value::String("Gridtown".into()))]
                 .into_iter()
                 .collect(),
-            RunOptions::background(true),
+            RunOptions::background(),
         )
         .wait()
         .expect("Gridtown is found");

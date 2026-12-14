@@ -36,7 +36,7 @@ fn open(store: &Path) -> Session {
 /// The catalog under the app's default options: safe mode on, a timeout.
 fn load(session: &Session) -> Catalog {
     let options = RunOptions::default();
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     Catalog::load(session, options)
         .wait()
         .unwrap_or_else(|err| panic!("catalog: {err}"))

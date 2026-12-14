@@ -206,14 +206,9 @@ fn every_lens_names_what_builds_it() {
 #[test]
 fn the_profile_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
     let defaults = Guardrails::default();
-    let session = relatitor_core::session::Session::open_snapshot(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-    )
-    .expect("a store in memory");
-    let options = profile_run_options(&session, &defaults);
+    let options = profile_run_options(&defaults);
     assert_eq!(options.timeout, Some(defaults.timeout()));
-    assert_eq!(options.safe_mode, session.safe_mode());
+    assert_eq!(options.safe_mode, None);
     assert_eq!(options.row_limit, None);
     assert!(KEY_RECHECK >= Duration::from_secs(1));
 }
@@ -786,7 +781,7 @@ fn node_outside(
             .run(
                 "MATCH (n) WHERE $label IN labels(n) AND NOT id(n) IN $ids RETURN n LIMIT 1",
                 params,
-                RunOptions::background(session.safe_mode()),
+                RunOptions::background(),
             )
             .wait()
             .expect("the read runs")

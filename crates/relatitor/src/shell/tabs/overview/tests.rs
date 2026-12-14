@@ -718,28 +718,9 @@ fn catalog_lines_name_what_they_cover() {
 
 #[test]
 fn the_overview_runs_with_the_default_timeout_and_the_sessions_safe_mode() {
-    let session = relatitor_core::session::Session::open_snapshot(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-    )
-    .unwrap();
-    // What the Overview's loads run with (`overview::state`).
-    let options = RunOptions::background(session.safe_mode());
-    assert!(options.safe_mode, "a snapshot opens with safe mode on");
+    let options = RunOptions::background();
+    assert_eq!(options.safe_mode, None);
     assert_eq!(options.row_limit, None);
-    assert_eq!(options.timeout, Some(Duration::from_secs(30)));
-
-    // A session open with safe mode off (the Query tab's pill) is loaded with
-    // it off, so the Overview never reopens the store.
-    let off = relatitor_core::session::Session::open(
-        &relatitor_core::engine::RelateEngine,
-        &relatitor_core::session::Location::Memory,
-        relatitor_core::session::OpenConfig::new(relatitor_core::session::SessionKind::Snapshot)
-            .with_safe_mode(false),
-    )
-    .unwrap();
-    let options = RunOptions::background(off.safe_mode());
-    assert!(!options.safe_mode, "the session's own safe mode");
     assert_eq!(options.timeout, Some(Duration::from_secs(30)));
 }
 

@@ -644,7 +644,7 @@ fn ensure_counts(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         snapshot: session.snapshot_time(),
         filter: lens_filter(db.explore().frame.filter.as_ref(), &property),
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let Some(tab) = shell.explore.get_mut(id) else {
         return;
     };
@@ -820,7 +820,7 @@ fn ensure_summary(shell: &mut Shell, id: DatabaseId, surface: Surface, cx: &mut 
     else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let Some(tab) = shell.explore.get(id) else {
         return;
     };

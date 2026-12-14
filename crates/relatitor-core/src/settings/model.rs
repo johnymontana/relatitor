@@ -28,7 +28,7 @@ pub(super) fn run_options() -> RunOptions {
     RunOptions {
         timeout: Some(Duration::from_secs(30)),
         row_limit: None,
-        safe_mode: false,
+        safe_mode: Some(false),
         namespace: Namespace::Data,
     }
 }

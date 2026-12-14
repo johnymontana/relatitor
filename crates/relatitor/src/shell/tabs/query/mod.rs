@@ -377,7 +377,7 @@ impl Shell {
             statement,
             params,
             kind,
-            options: tab.guardrails.run_options(session.safe_mode()),
+            options: tab.guardrails.run_options(),
         };
         if let Err(missing) = query::check(&request) {
             let names = parameter_names(&request.statement);

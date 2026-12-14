@@ -140,7 +140,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         return;
     };
     let loaded_for = Some(session.snapshot_time());
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let runner = cx.new(|_| QueryRunner::<Vec<EngineSetting>>::new());
     let refused = runner.update(cx, |runner, cx| {
         runner.start(cx, || show::load_settings(session, options))

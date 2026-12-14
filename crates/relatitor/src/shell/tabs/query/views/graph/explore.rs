@@ -320,7 +320,7 @@ impl Shell {
         let Some(tab) = self.query.get(id) else {
             return;
         };
-        let options = tab.guardrails.run_options(session.safe_mode());
+        let options = tab.guardrails.run_options();
         let started = runner.update(cx, |runner, cx| {
             runner.start(cx, || load_expansion(session, request, options))
         });

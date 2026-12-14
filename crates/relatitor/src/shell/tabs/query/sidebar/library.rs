@@ -668,7 +668,7 @@ impl Shell {
                 return;
             }
         };
-        let options = tab.guardrails.run_options(session.safe_mode());
+        let options = tab.guardrails.run_options();
         let request = check_request(query.statement.clone(), params, options);
         if let Err(missing) = query::check(&request) {
             if let Some(tab) = self.query.get_mut(id) {

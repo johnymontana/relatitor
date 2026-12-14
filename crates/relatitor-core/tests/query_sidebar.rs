@@ -57,7 +57,7 @@ fn rows(session: &Session, statement: String) -> Vec<Vec<Value>> {
         params: Params::new(),
         kind: RunKind::Run,
         options: RunOptions {
-            safe_mode: true,
+            safe_mode: Some(true),
             ..RunOptions::default()
         },
     };

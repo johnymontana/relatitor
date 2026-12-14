@@ -304,18 +304,18 @@ fn profiles_always_run_with_a_timeout_and_no_row_limit() {
     let options = RunOptions::unguarded().as_background();
     assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
     assert_eq!(options.row_limit, None);
-    assert!(!options.safe_mode);
+    assert_eq!(options.safe_mode, Some(false));
 
     let given = RunOptions {
         timeout: Some(std::time::Duration::from_secs(5)),
         row_limit: Some(10),
-        safe_mode: true,
+        safe_mode: Some(true),
         namespace: crate::session::Namespace::System,
     };
     let options = given.as_background();
     assert_eq!(options.timeout, Some(std::time::Duration::from_secs(5)));
     assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     assert_eq!(options.namespace, crate::session::Namespace::Data);
 }
 

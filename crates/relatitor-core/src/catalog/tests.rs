@@ -140,7 +140,7 @@ fn a_failed_statement_leaves_no_catalog() {
     // A writer cannot change safe mode, so every statement fails.
     let session = small_graph();
     let options = RunOptions {
-        safe_mode: false,
+        safe_mode: Some(false),
         ..RunOptions::default()
     };
     let err = Catalog::load(&session, options).wait().unwrap_err();
@@ -152,7 +152,11 @@ fn catalog_statements_have_a_timeout_and_no_row_limit() {
     let options = RunOptions::unguarded().as_background();
     assert_eq!(options.timeout, Some(CATALOG_TIMEOUT));
     assert_eq!(options.row_limit, None);
-    assert!(!options.safe_mode, "the caller's safe mode is kept");
+    assert_eq!(
+        options.safe_mode,
+        Some(false),
+        "the caller's safe mode is kept"
+    );
     assert_eq!(options.namespace, Namespace::Data);
 
     let options = RunOptions {
@@ -163,7 +167,7 @@ fn catalog_statements_have_a_timeout_and_no_row_limit() {
     .as_background();
     assert_eq!(options.timeout, Some(Duration::from_secs(5)));
     assert_eq!(options.row_limit, None);
-    assert!(options.safe_mode);
+    assert_eq!(options.safe_mode, Some(true));
     assert_eq!(options.namespace, Namespace::Data);
 }
 

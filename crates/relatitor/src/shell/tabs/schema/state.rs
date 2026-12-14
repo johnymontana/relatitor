@@ -128,10 +128,10 @@ pub fn fingerprint(catalog: &Catalog, session: Option<&Session>) -> u64 {
 /// ([`RunOptions::background`]) with the session's own safe mode and no row
 /// limit, since each profile statement bounds its own rows (#156 item 32),
 /// but the timeout of the default guardrails in Settings.
-pub fn profile_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
+pub fn profile_run_options(defaults: &Guardrails) -> RunOptions {
     RunOptions {
         timeout: Some(defaults.timeout()),
-        ..RunOptions::background(session.safe_mode())
+        ..RunOptions::background()
     }
 }
 
@@ -274,7 +274,7 @@ pub(super) fn start_profile(shell: &mut Shell, id: DatabaseId, at: usize, cx: &m
     let Some(row) = tab.rows.rows.get(at).cloned() else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let runner = tab.runner.clone();
     let started = runner.update(cx, |r, cx| r.start(cx, || profile(session, &row, options)));
     let Some(tab) = shell.schema.get_mut(id) else {

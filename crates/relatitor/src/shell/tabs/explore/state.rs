@@ -25,7 +25,7 @@ use relatitor_core::explore::frame::{
     Availability, Restore, availability_for, fallback_lens, restore_lens,
 };
 use relatitor_core::explore::{ProfileKey, TypeProfile, profile_types};
-use relatitor_core::session::{RunOptions, Session, SessionError, SessionKind};
+use relatitor_core::session::{RunOptions, SessionError, SessionKind};
 use relatitor_core::settings::{Guardrails, Lens};
 use relatitor_core::shell::{DatabaseId, PreferencesState};
 
@@ -113,10 +113,10 @@ pub struct ExploreTab {
 /// The options the profile runs with: a background read with the session's
 /// own safe mode and no row limit, since each profile statement bounds its
 /// own rows, and the timeout of the default guardrails in Settings.
-pub fn profile_run_options(session: &Session, defaults: &Guardrails) -> RunOptions {
+pub fn profile_run_options(defaults: &Guardrails) -> RunOptions {
     RunOptions {
         timeout: Some(defaults.timeout()),
-        ..RunOptions::background(session.safe_mode())
+        ..RunOptions::background()
     }
 }
 
@@ -249,7 +249,7 @@ pub(super) fn ensure_profile(shell: &mut Shell, id: DatabaseId, cx: &mut Context
     let Some(session) = db.session() else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let started = runner.update(cx, |r, cx| {
         r.start(cx, || profile_types(session, &catalog, options))
     });

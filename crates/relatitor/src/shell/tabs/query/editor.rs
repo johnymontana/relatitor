@@ -56,10 +56,7 @@ impl Completion {
                 }),
             ];
         if let Some(session) = db.session() {
-            let options = RunOptions {
-                safe_mode: session.safe_mode(),
-                ..RunOptions::default()
-            };
+            let options = RunOptions::background();
             let started = routines.update(cx, |runner, cx| {
                 runner.start(cx, || load_routines(session, options))
             });

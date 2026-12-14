@@ -548,7 +548,7 @@ pub fn search_nodes(
     options: RunOptions,
 ) -> Pending<SearchOutcome> {
     let options = RunOptions {
-        safe_mode: session.safe_mode(),
+        safe_mode: None,
         ..options.as_background()
     };
     let fallback = plan.is_fallback();

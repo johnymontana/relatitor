@@ -255,7 +255,7 @@ fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     else {
         return;
     };
-    let options = profile_run_options(session, &defaults);
+    let options = profile_run_options(&defaults);
     let statement = compiled.statement.clone();
     let params = compiled.params.clone();
     let started = runner.update(cx, |r, cx| {

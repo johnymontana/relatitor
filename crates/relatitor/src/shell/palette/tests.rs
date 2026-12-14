@@ -613,7 +613,7 @@ fn block_session(
         let session = s.workspace().get(id).and_then(|db| db.session()).unwrap();
         let options = relatitor_core::session::RunOptions {
             timeout: Some(Duration::from_secs(60)),
-            safe_mode: session.safe_mode(),
+            safe_mode: None,
             ..Default::default()
         };
         session.run(ENDLESS, relatitor_core::session::Params::new(), options)

@@ -41,7 +41,7 @@ fn ids(rows: &ResultSet) -> Vec<i64> {
 #[test]
 fn the_member_sample_is_capped_and_says_so() {
     let Some(session) = open() else { return };
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let sample = sample_graph(
         &session,
         graph_query(&Filter::label("Member")).unwrap(),
@@ -70,7 +70,7 @@ fn the_cities_fit_in_one_sample_with_their_roads() {
     let sample = sample_graph(
         &session,
         graph_query(&Filter::label("City")).unwrap(),
-        RunOptions::background(session.safe_mode()),
+        RunOptions::background(),
     )
     .wait()
     .unwrap();
@@ -83,7 +83,7 @@ fn the_cities_fit_in_one_sample_with_their_roads() {
 #[test]
 fn member_pages_cover_every_member_once() {
     let Some(session) = open() else { return };
-    let options = RunOptions::background(session.safe_mode());
+    let options = RunOptions::background();
     let filter = Filter::label("Member");
     let first = table_page(&session, table_query(&filter, 0).unwrap(), options)
         .wait()
