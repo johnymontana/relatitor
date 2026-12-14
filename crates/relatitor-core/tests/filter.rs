@@ -16,8 +16,8 @@ mod support;
 use relatitor_core::catalog::Catalog;
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::explore::filter::{
-    AreaFilter, CompiledFilter, DateRange, Filter, Grain, Output, PropertyEquals, TextMatch,
-    compile, fulltext_index_for,
+    AreaFilter, CompiledFilter, DateBounds, DateRange, Filter, Grain, Output, PropertyEquals,
+    TextMatch, compile, fulltext_index_for,
 };
 use relatitor_core::result::{Date, DateTime, LocalTime, QueryKind, ResultSet, Value};
 use relatitor_core::session::{Location, RunOptions, Session};
@@ -54,12 +54,16 @@ fn run(session: &Session, compiled: &CompiledFilter) -> ResultSet {
     result
 }
 
-fn date(year: i64, month: u8, day: u8) -> Value {
-    Value::Date(Date { year, month, day })
+fn day(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
 }
 
-fn utc(year: i64) -> Value {
-    Value::DateTime(DateTime {
+fn date(year: i64, month: u8, number: u8) -> Value {
+    Value::Date(day(year, month, number))
+}
+
+fn utc(year: i64) -> DateTime {
+    DateTime {
         date: Date {
             year,
             month: 1,
@@ -73,7 +77,7 @@ fn utc(year: i64) -> Value {
         },
         offset_seconds: 0,
         zone: None,
-    })
+    }
 }
 
 fn nodes() -> Output {
@@ -97,12 +101,7 @@ fn names(result: &ResultSet) -> Vec<String> {
 }
 
 fn on_in_2024() -> DateRange {
-    DateRange {
-        property: "on".into(),
-        truncate_to_day: false,
-        from: date(2024, 1, 1),
-        to: date(2025, 1, 1),
-    }
+    DateRange::direct("on", DateBounds::Dates(day(2024, 1, 1), day(2025, 1, 1)))
 }
 
 fn europe_and_africa() -> AreaFilter {
@@ -129,12 +128,10 @@ fn a_date_range_keeps_the_events_of_2024() {
 
     // The same on the zoned date-time property, with Datetime parameters.
     let filter = Filter {
-        dates: Some(DateRange {
-            property: "startsAt".into(),
-            truncate_to_day: false,
-            from: utc(2024),
-            to: utc(2025),
-        }),
+        dates: Some(DateRange::direct(
+            "startsAt",
+            DateBounds::Zoned(utc(2024), utc(2025)),
+        )),
         ..Filter::label("Event")
     };
     let result = run(&session, &compile(&filter, &nodes()).unwrap());
@@ -322,7 +319,6 @@ fn every_filter_together() {
     let Some(session) = open("typed") else { return };
     let filter = Filter {
         label: "Event".into(),
-        date_path: None,
         area: None,
         dates: Some(on_in_2024()),
         text: Some(TextMatch {
@@ -356,7 +352,6 @@ fn every_filter_together() {
     // A place filter with an area, text and an equality.
     let filter = Filter {
         label: "Place".into(),
-        date_path: None,
         area: Some(europe_and_africa()),
         dates: None,
         text: Some(TextMatch {

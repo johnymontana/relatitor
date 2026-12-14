@@ -14,13 +14,13 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use crate::shell::tabs::profile_run_options;
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
     Catalog, CatalogState, Count, EntityKind, Profile, PropertyRow, filter_rows, profile,
     profile_statements, property_rows,
 };
-use relatitor_core::session::{RunOptions, Session, SessionError};
-use relatitor_core::settings::Guardrails;
+use relatitor_core::session::{Session, SessionError};
 use relatitor_core::shell::DatabaseId;
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
@@ -122,17 +122,6 @@ pub fn fingerprint(catalog: &Catalog, session: Option<&Session>) -> u64 {
         session.snapshot_time().hash(&mut hasher);
     }
     hasher.finish()
-}
-
-/// The options a profile runs with: a background read
-/// ([`RunOptions::background`]) with the session's own safe mode and no row
-/// limit, since each profile statement bounds its own rows (#156 item 32),
-/// but the timeout of the default guardrails in Settings.
-pub fn profile_run_options(defaults: &Guardrails) -> RunOptions {
-    RunOptions {
-        timeout: Some(defaults.timeout()),
-        ..RunOptions::background()
-    }
 }
 
 /// Makes the Schema tab of `id` if it has none.

@@ -18,10 +18,11 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, OpenState, RAIL_WIDTH, ShellLayout,
 };
 
-use super::state::{BUSY, ROW_HEIGHT, profile_run_options};
+use super::state::{BUSY, ROW_HEIGHT};
 use super::table::{mandatory_text, mark_icon, mark_is_warning, profile_failure};
 use super::{count_line, load_failure};
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::tabs::profile_run_options;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;

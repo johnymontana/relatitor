@@ -37,9 +37,11 @@
 mod bar;
 mod brush;
 mod lines;
+mod load;
+mod schema;
 mod side_panel;
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Subscription, Window, div, prelude::*, px,
@@ -51,16 +53,14 @@ use relatitor_core::explore::area::{Shape, area_filter, shape_of};
 use relatitor_core::explore::filter::{AreaFilter, CompiledFilter, Filter, PlaceWeight};
 use relatitor_core::explore::frame::ChipKind;
 use relatitor_core::explore::map::{
-    MAP_POINT_LIMIT, MapChoice, MapLensState, MapPoints, MapStatements, Place, dot_radius, fit_box,
-    load_points, max_weight, not_mappable_words, point_properties, resolve_property, weight_words,
+    MAP_POINT_LIMIT, MapChoice, MapLensState, MapPoints, MapStatements, Place, dot_radius,
+    max_weight, not_mappable_words, point_properties, resolve_property, weight_words,
 };
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::style::label_slot;
-use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseId, Selected};
 
-use super::state::profile_run_options;
-use crate::query_runner::{QueryRunner, RunEvent, RunState};
+use crate::query_runner::{QueryRunner, RunEvent};
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
@@ -150,8 +150,8 @@ pub struct MapLens {
     pub(super) view: Entity<MapView>,
     pub(super) state: MapLensState,
     runner: Entity<QueryRunner<MapPoints>>,
-    /// The statements last sent and the snapshot they were sent for.
-    last_run: Option<(MapStatements, SystemTime)>,
+    /// The current request or the reason it could not be compiled.
+    load: Option<Result<load::Request, String>>,
     /// What the last load gave.
     pub(super) loaded: Option<Loaded>,
     /// Bumped on every new load, so the overlays are built again.
@@ -168,6 +168,7 @@ pub struct MapLens {
     /// The label's places statement the view was last fitted for: a new area
     /// reads again but keeps the view.
     fitted: Option<CompiledFilter>,
+    schema: schema::Schema,
     /// Lines between places (issue #51).
     pub(super) lines: lines::LinesLens,
     _subscriptions: Vec<Subscription>,
@@ -181,7 +182,7 @@ impl MapLens {
             cx.observe(&runner, |_, _, cx| cx.notify()),
             cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
                 if *event == RunEvent::Done {
-                    load_done(shell, id, cx);
+                    load::done(shell, id, cx);
                 }
             }),
             cx.subscribe(&view, move |shell, _, event: &MapEvent, cx| {
@@ -192,7 +193,7 @@ impl MapLens {
             view,
             state: MapLensState::default(),
             runner,
-            last_run: None,
+            load: None,
             loaded: None,
             generation: 0,
             drawn: None,
@@ -201,6 +202,7 @@ impl MapLens {
             brush_drag: None,
             took: None,
             fitted: None,
+            schema: schema::Schema::new(id, cx),
             lines: lines::LinesLens::new(id, cx),
             _subscriptions: subscriptions,
         }
@@ -271,128 +273,21 @@ fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     if !has_label {
         shell.set_explore_label(id, &filter.label, cx);
     }
-    start_load(shell, id, &filter, &property, cx);
+    load::start(shell, id, &filter, &property, cx);
     draw(shell, id, cx);
     // The shared filter's area, wherever it was set.
     let shape = filter.area.as_ref().and_then(shape_of);
     if let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) {
         lens.view.update(cx, |map, cx| map.set_area(shape, cx));
     }
+    schema::prepare(shell, id, cx);
     lines::prepare(shell, id, cx);
-    brush::prepare(shell, id, &filter, &property, cx);
-}
-
-/// Starts reading the places unless the same statements were last sent for
-/// the same snapshot. A load still running for older ones is stopped first;
-/// the next frame starts the new one.
-fn start_load(
-    shell: &mut Shell,
-    id: DatabaseId,
-    filter: &Filter,
-    property: &str,
-    cx: &mut Context<Shell>,
-) {
-    let defaults = shell.default_guardrails();
-    let Some(lens) = shell.explore.get(id).map(|tab| &tab.map) else {
-        return;
-    };
-    let statements = match MapStatements::new(filter, property, &lens.state.weight, MAP_POINT_LIMIT)
+    if shell
+        .explore_frame(id)
+        .is_some_and(|frame| frame.date_path().is_some())
     {
-        Ok(statements) => statements,
-        Err(err) => {
-            let words = relatitor_core::explore::frame::filter_error_words(&err);
-            if let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map)
-                && lens.loaded != Some(Loaded::Failed(words.clone()))
-            {
-                lens.loaded = Some(Loaded::Failed(words));
-                lens.last_run = None;
-                cx.notify();
-            }
-            return;
-        }
-    };
-    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
-        return;
-    };
-    let snapshot = session.snapshot_time();
-    let wanted = (statements, snapshot);
-    if lens.last_run.as_ref() == Some(&wanted) {
-        return;
+        super::time::ensure(shell, id, cx);
     }
-    let runner = lens.runner.clone();
-    if runner.read(cx).is_busy() {
-        runner.update(cx, |r, cx| r.stop(cx));
-        return;
-    }
-    let options = profile_run_options(&defaults);
-    let job = wanted.0.clone();
-    let started = runner.update(cx, |r, cx| {
-        r.start(cx, || load_points(session, job, options))
-    });
-    if started.is_err() {
-        return;
-    }
-    if let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) {
-        lens.last_run = Some(wanted);
-    }
-    cx.notify();
-}
-
-/// A load ended: keep the places, or why they were not read, and fit the
-/// view to them.
-fn load_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
-        return;
-    };
-    let (state, result) = lens
-        .runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
-    let mut took = None;
-    let loaded = match (state, result) {
-        (RunState::Finished { took: t }, Some(points)) => {
-            took = Some(t);
-            Loaded::Points(points)
-        }
-        (RunState::Failed(err), _) => Loaded::Failed(failure_words(&err)),
-        (RunState::TimedOut { limit }, _) => {
-            Loaded::Failed(failure_words(&SessionError::TimedOut { limit }))
-        }
-        // Stopped for newer statements: the next frame starts them.
-        (RunState::Cancelled, _) => {
-            lens.last_run = None;
-            cx.notify();
-            return;
-        }
-        _ => return,
-    };
-    // Fit when the label's places changed, not when only the filter did, so
-    // drawing an area keeps the view.
-    let base = lens.last_run.as_ref().map(|(s, _)| s.places.clone());
-    let refit = base.is_some() && base != lens.fitted;
-    let fit = match &loaded {
-        Loaded::Points(points) => fit_box(&points.places),
-        Loaded::Failed(_) => None,
-    };
-    if refit && matches!(loaded, Loaded::Points(_)) {
-        lens.fitted = base;
-    }
-    lens.took = took;
-    lens.loaded = Some(loaded);
-    lens.generation += 1;
-    lens.hovered = None;
-    let view = lens.view.clone();
-    view.update(cx, |map, cx| {
-        map.set_fit_box(fit);
-        if let Some(fit) = fit.filter(|_| refit) {
-            map.fit(fit, cx);
-        }
-    });
-    draw(shell, id, cx);
-    cx.notify();
-}
-
-fn failure_words(err: &SessionError) -> String {
-    format!("The places were not read: {err}")
 }
 
 /// The colour slot of the dots: the label's saved slot, or the first label
@@ -447,7 +342,11 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         return;
     }
     lens.drawn = Some(now);
-    let (under, over) = lines::layers(&lens.lines);
+    let (under, over) = if lens.points().is_some() {
+        lines::layers(&lens.lines)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let mut layers = under;
     if let Some(Loaded::Points(points)) = &lens.loaded
         && !points.places.is_empty()
@@ -568,7 +467,7 @@ pub(super) fn render(
             ),
         );
     };
-    let busy = lens.busy(cx);
+    let busy = lens.busy(cx) && !matches!(lens.load, Some(Err(_)));
     let map = map_area(lens, busy, &filter, &property, &theme, cx);
     let selected = selected_node(shell, id);
     let side = side_panel::side_panel(

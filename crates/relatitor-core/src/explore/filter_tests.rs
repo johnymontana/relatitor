@@ -6,8 +6,12 @@ fn s(text: &str) -> Value {
     Value::String(text.into())
 }
 
-fn date(year: i64, month: u8, day: u8) -> Value {
-    Value::Date(Date { year, month, day })
+fn day(year: i64, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+fn date(year: i64, month: u8, number: u8) -> Value {
+    Value::Date(day(year, month, number))
 }
 
 fn params(entries: &[(&str, Value)]) -> Params {
@@ -41,12 +45,7 @@ fn a_radius() -> AreaFilter {
 }
 
 fn a_range() -> DateRange {
-    DateRange {
-        property: "on".into(),
-        truncate_to_day: false,
-        from: date(2024, 1, 1),
-        to: date(2025, 1, 1),
-    }
+    DateRange::direct("on", DateBounds::Dates(day(2024, 1, 1), day(2025, 1, 1)))
 }
 
 fn contains(text: &str) -> TextMatch {
@@ -164,36 +163,30 @@ fn date_ranges_take_local_and_zoned_date_times() {
         second: 0,
         nanosecond: 0,
     };
-    let local = |year| {
-        Value::LocalDateTime(LocalDateTime {
-            date: Date {
-                year,
-                month: 1,
-                day: 1,
-            },
-            time,
-        })
+    let local = |year| LocalDateTime {
+        date: day(year, 1, 1),
+        time,
     };
-    let zoned = |year| {
-        Value::DateTime(DateTime {
-            date: Date {
-                year,
-                month: 1,
-                day: 1,
-            },
-            time,
-            offset_seconds: 3600,
-            zone: None,
-        })
+    let zoned = |year| DateTime {
+        date: day(year, 1, 1),
+        time,
+        offset_seconds: 3600,
+        zone: None,
     };
-    for (from, to) in [(local(2024), local(2025)), (zoned(2024), zoned(2025))] {
+    for (bounds, from, to) in [
+        (
+            DateBounds::Local(local(2024), local(2025)),
+            Value::LocalDateTime(local(2024)),
+            Value::LocalDateTime(local(2025)),
+        ),
+        (
+            DateBounds::Zoned(zoned(2024), zoned(2025)),
+            Value::DateTime(zoned(2024)),
+            Value::DateTime(zoned(2025)),
+        ),
+    ] {
         let filter = Filter {
-            dates: Some(DateRange {
-                property: "startsAt".into(),
-                truncate_to_day: false,
-                from: from.clone(),
-                to: to.clone(),
-            }),
+            dates: Some(DateRange::direct("startsAt", bounds)),
             ..Filter::label("Event")
         };
         let compiled = compile(&filter, &nodes()).unwrap();
@@ -206,11 +199,10 @@ fn date_ranges_take_local_and_zoned_date_times() {
 #[test]
 fn a_zoned_day_filter_is_independent_of_the_count_grain() {
     let filter = Filter {
-        dates: Some(DateRange {
-            property: "startsAt".into(),
-            truncate_to_day: true,
-            ..a_range()
-        }),
+        dates: Some(DateRange::direct(
+            "startsAt",
+            DateBounds::ZonedDays(day(2024, 1, 1), day(2025, 1, 1)),
+        )),
         ..Filter::label("Event")
     };
     let output = Output::CountsByGrain {
@@ -229,38 +221,53 @@ fn a_zoned_day_filter_is_independent_of_the_count_grain() {
 }
 
 #[test]
-fn a_date_range_needs_two_dates_of_one_kind() {
-    for (from, to) in [
-        (s("2024-01-01"), date(2025, 1, 1)),
-        (date(2024, 1, 1), Value::Integer(2025)),
-        (date(2024, 1, 1), Value::Null),
-        (
-            date(2024, 1, 1),
-            Value::LocalDateTime(LocalDateTime {
-                date: Date {
-                    year: 2025,
-                    month: 1,
-                    day: 1,
-                },
-                time: LocalTime {
-                    hour: 0,
-                    minute: 0,
-                    second: 0,
-                    nanosecond: 0,
-                },
-            }),
-        ),
+fn a_related_date_filters_places_but_groups_each_dated_node_once() {
+    use crate::explore::dates::PathStep;
+    let mut range = a_range();
+    range.target = DateTarget::Related {
+        property: "on".into(),
+        step: PathStep {
+            rel_type: "HELD`IN".into(),
+            forward: false,
+            to: "Event".into(),
+        },
+    };
+    let filter = Filter {
+        dates: Some(range),
+        ..Filter::label("Place")
+    };
+    let by = "name".to_owned();
+    for output in [
+        nodes(),
+        Output::Count,
+        Output::CountsByProperty {
+            property: by.clone(),
+            limit: 5,
+        },
     ] {
-        let filter = Filter {
-            dates: Some(DateRange {
-                property: "on".into(),
-                truncate_to_day: false,
-                from,
-                to,
-            }),
-            ..Filter::label("Event")
-        };
-        assert_eq!(compile(&filter, &nodes()), Err(FilterError::NotDates));
+        let query = compile(&filter, &output).unwrap().statement;
+        assert!(query.contains("EXISTS { MATCH (n)<-[:`HELD``IN`]-("));
+        assert!(query.contains("d[$dateProperty] >= $from AND d[$dateProperty] < $to }"));
+        assert!(!query.contains("WITH DISTINCT d"));
+        if matches!(output, Output::CountsByProperty { .. }) {
+            assert!(query.contains("WITH n[$groupProperty] AS value"));
+        }
+    }
+    for output in [
+        Output::CountsByGrain {
+            property: "on".into(),
+            grain: Grain::Day,
+            limit: 365,
+        },
+        Output::DateSummary {
+            property: by,
+            limit: 5,
+        },
+    ] {
+        let query = compile(&filter, &output).unwrap().statement;
+        assert!(!query.contains("EXISTS"));
+        assert!(query.contains("WITH DISTINCT d"));
+        assert!(query.contains("d[$groupProperty]") || query.contains("d[$grainProperty]"));
     }
 }
 
@@ -497,7 +504,6 @@ const ALL_CONDITIONS: &str = "WHERE point.withinBBox(n[$areaProperty], \
 fn everything() -> Filter {
     Filter {
         label: "Event".into(),
-        date_path: None,
         area: Some(a_box()),
         dates: Some(a_range()),
         text: Some(contains("meeting")),
@@ -613,7 +619,6 @@ fn no_value_appears_in_the_statement() {
     let distinctive = [
         Filter {
             label: "Event".into(),
-            date_path: None,
             area: Some(AreaFilter::Box {
                 property: "zebra-7731-area".into(),
                 west: 12.3456,
@@ -621,12 +626,10 @@ fn no_value_appears_in_the_statement() {
                 east: 98.7654,
                 north: 54.3219,
             }),
-            dates: Some(DateRange {
-                property: "zebra-7731-date".into(),
-                truncate_to_day: false,
-                from: date(1999, 12, 31),
-                to: date(2087, 11, 29),
-            }),
+            dates: Some(DateRange::direct(
+                "zebra-7731-date",
+                DateBounds::Dates(day(1999, 12, 31), day(2087, 11, 29)),
+            )),
             text: Some(TextMatch {
                 text: "zebra-7731-text".into(),
                 property: Some("zebra-7731-prop".into()),
@@ -639,7 +642,6 @@ fn no_value_appears_in_the_statement() {
         },
         Filter {
             label: "Event".into(),
-            date_path: None,
             area: Some(AreaFilter::Radius {
                 property: "zebra-7731-area".into(),
                 longitude: 12.3456,

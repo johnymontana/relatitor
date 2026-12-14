@@ -5,7 +5,7 @@
 //! - The Lines pill in the lens bar lists the paths the schema has from the
 //!   map's label to a label with points ([`candidate_paths`]): direct
 //!   relationships, and paths through up to two intermediate labels. The
-//!   schema's patterns are read once per snapshot, on the lens's own runner.
+//!   schema's patterns are read once per snapshot, by the Map lens.
 //! - Picking a path runs the core's bounded statement ([`lines_statement`]),
 //!   from the places the lens drew that pass the shared filter, with the
 //!   session's safe mode and the default timeout (ADR-0048). The UI builds no
@@ -27,7 +27,6 @@
 use std::time::SystemTime;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, Subscription, div, prelude::*, px};
-use relatitor_core::catalog::{SchemaPattern, load_schema_patterns};
 use relatitor_core::explore::filter::CompiledFilter;
 use relatitor_core::explore::lines::{
     CandidatePath, LINE_PAIR_LIMIT, LinePairs, MAX_STEPS, PATHS_SHOWN, Pair, candidate_paths,
@@ -39,11 +38,11 @@ use relatitor_core::inspect::parse_element_id;
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
-use super::super::state::profile_run_options;
-use super::{MapLens, MapPopover, profile, target};
+use super::{MapLens, MapPopover, profile, schema, target};
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::Theme;
 use crate::typography::SMALL;
 use crate::ui::list_row::ListRow;
@@ -67,12 +66,6 @@ pub enum LinesLoaded {
 
 /// The lines of one database's Map lens.
 pub struct LinesLens {
-    patterns_runner: Entity<QueryRunner<Vec<SchemaPattern>>>,
-    /// The schema's patterns, or why they were not read, and the snapshot
-    /// they were read for.
-    patterns: Option<(SystemTime, Result<Vec<SchemaPattern>, String>)>,
-    /// The snapshot the patterns were last asked for.
-    patterns_sent: Option<SystemTime>,
     runner: Entity<QueryRunner<LinePairs>>,
     /// The path picked; `None` draws no lines.
     pub(super) chosen: Option<CandidatePath>,
@@ -92,17 +85,11 @@ pub struct LinesLens {
 
 impl LinesLens {
     pub(super) fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
-        let patterns_runner = cx.new(|_| QueryRunner::<Vec<SchemaPattern>>::new());
         let runner = cx.new(|_| QueryRunner::<LinePairs>::new());
         let paths_runner = cx.new(|_| QueryRunner::<Vec<String>>::new());
         let subscriptions = vec![
             cx.observe(&runner, |_, _, cx| cx.notify()),
             cx.observe(&paths_runner, |_, _, cx| cx.notify()),
-            cx.subscribe(&patterns_runner, move |shell, _, event: &RunEvent, cx| {
-                if *event == RunEvent::Done {
-                    patterns_done(shell, id, cx);
-                }
-            }),
             cx.subscribe(&runner, move |shell, _, event: &RunEvent, cx| {
                 if *event == RunEvent::Done {
                     lines_done(shell, id, cx);
@@ -115,9 +102,6 @@ impl LinesLens {
             }),
         ];
         Self {
-            patterns_runner,
-            patterns: None,
-            patterns_sent: None,
             runner,
             chosen: None,
             last_run: None,
@@ -143,12 +127,6 @@ impl LinesLens {
         self.runner.read(cx).is_busy()
     }
 
-    /// The brush and Lines use the same schema read.
-    pub(super) fn patterns(&self) -> Option<&[SchemaPattern]> {
-        let (_, result) = self.patterns.as_ref()?;
-        Some(result.as_deref().unwrap_or_default())
-    }
-
     /// Forgets the lines drawn, so they are read again.
     fn reset(&mut self) {
         self.last_run = None;
@@ -163,7 +141,7 @@ impl LinesLens {
 /// What the Lines pill draws.
 pub struct LinesPill {
     /// The paths the picker offers; `None` while the schema is read.
-    pub candidates: Option<Vec<CandidatePath>>,
+    pub candidates: Option<Result<Vec<CandidatePath>, String>>,
     pub chosen: Option<CandidatePath>,
 }
 
@@ -178,13 +156,19 @@ impl LinesPill {
 
 /// The paths the Lines picker offers for `id` now: from the label shown to a
 /// label with points, as the schema has them. `None` until the schema's
-/// patterns are read; empty when they could not be.
-pub(super) fn candidates(shell: &Shell, id: DatabaseId) -> Option<Vec<CandidatePath>> {
+/// patterns are read, or the reason the read failed.
+pub(super) fn candidates(
+    shell: &Shell,
+    id: DatabaseId,
+) -> Option<Result<Vec<CandidatePath>, String>> {
     let (filter, _) = target(shell, id)?;
     let profile = profile(shell, id)?;
     let labels = point_labels(&point_properties(&profile));
-    let patterns = shell.explore.get(id)?.map.lines.patterns()?;
-    Some(candidate_paths(patterns, &labels, &filter.label, MAX_STEPS))
+    Some(
+        schema::patterns(shell, id)?
+            .map(|patterns| candidate_paths(patterns, &labels, &filter.label, MAX_STEPS))
+            .map_err(str::to_owned),
+    )
 }
 
 /// The path chosen, while it starts at the label shown.
@@ -192,61 +176,6 @@ fn chosen(shell: &Shell, id: DatabaseId) -> Option<CandidatePath> {
     let (filter, _) = target(shell, id)?;
     let path = shell.explore.get(id)?.map.lines.chosen.clone()?;
     (path.from == filter.label).then_some(path)
-}
-
-/// Before the next frame while the Map lens shows: reads the schema's
-/// patterns once per snapshot, and runs the lines again when the places, the
-/// path or the snapshot changed.
-pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    load_patterns(shell, id, cx);
-    start_lines(shell, id, cx);
-}
-
-fn load_patterns(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let defaults = shell.default_guardrails();
-    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
-        return;
-    };
-    let snapshot = session.snapshot_time();
-    let Some(lens) = shell.explore.get(id).map(|tab| &tab.map.lines) else {
-        return;
-    };
-    if lens.patterns_sent == Some(snapshot) || lens.patterns_runner.read(cx).is_busy() {
-        return;
-    }
-    let options = profile_run_options(&defaults);
-    let runner = lens.patterns_runner.clone();
-    let started = runner.update(cx, |r, cx| {
-        r.start(cx, || load_schema_patterns(session, options))
-    });
-    if started.is_ok()
-        && let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map.lines)
-    {
-        lens.patterns_sent = Some(snapshot);
-    }
-}
-
-fn patterns_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map.lines) else {
-        return;
-    };
-    let (state, result) = lens
-        .patterns_runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
-    let Some(sent) = lens.patterns_sent else {
-        return;
-    };
-    let read = match (state, result) {
-        (RunState::Finished { .. }, Some(patterns)) => Ok(patterns),
-        (RunState::Failed(err), _) => Err(err.to_string()),
-        (RunState::TimedOut { limit }, _) => Err(SessionError::TimedOut { limit }.to_string()),
-        _ => {
-            lens.patterns_sent = None;
-            return;
-        }
-    };
-    lens.patterns = Some((sent, read));
-    cx.notify();
 }
 
 /// The statement the lines need now, or `None` while there is nothing to
@@ -274,7 +203,7 @@ fn wanted_statement(shell: &Shell, id: DatabaseId) -> Option<CompiledFilter> {
     lines_statement(&path, &property, &to_property, &ids, LINE_PAIR_LIMIT).ok()
 }
 
-fn start_lines(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
     let map_busy = shell.explore.get(id).is_some_and(|tab| tab.map.busy(cx));
     let wanted = wanted_statement(shell, id);
@@ -505,12 +434,13 @@ pub(super) fn lines_pill(
                 .disabled(true)
                 .into_any_element(),
         ),
-        Some(paths) if paths.is_empty() => rows.push(
+        Some(Err(why)) => rows.push(schema::failure(why, theme)),
+        Some(Ok(paths)) if paths.is_empty() => rows.push(
             ListRow::new("explore-map-lines-empty", "No path joins these places")
                 .disabled(true)
                 .into_any_element(),
         ),
-        Some(paths) => {
+        Some(Ok(paths)) => {
             rows.extend(paths.iter().enumerate().map(|(at, path)| {
                 let picked = path.clone();
                 ListRow::new(("explore-map-lines", at), path.words())
@@ -655,7 +585,10 @@ impl Shell {
     /// The paths the Lines picker of `id` offers; `None` until the schema is
     /// read.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn map_line_paths(&self, id: DatabaseId) -> Option<Vec<CandidatePath>> {
+    pub(crate) fn map_line_paths(
+        &self,
+        id: DatabaseId,
+    ) -> Option<Result<Vec<CandidatePath>, String>> {
         candidates(self, id)
     }
 
@@ -684,7 +617,9 @@ impl Shell {
         at: usize,
         cx: &mut Context<Self>,
     ) -> Result<CandidatePath, &'static str> {
-        let paths = candidates(self, id).ok_or("the schema has not been read yet")?;
+        let paths = candidates(self, id)
+            .ok_or("the schema has not been read yet")?
+            .map_err(|_| "the schema could not be read")?;
         let path = paths
             .get(at)
             .cloned()
@@ -695,7 +630,7 @@ impl Shell {
 
     /// Whether the Map lens of `id` has read the schema's patterns.
     pub(crate) fn map_line_paths_read(&self, id: DatabaseId) -> bool {
-        candidates(self, id).is_some()
+        schema::patterns(self, id).is_some()
     }
 
     /// Whether the lines of `id` are read, or failed, and not read again.

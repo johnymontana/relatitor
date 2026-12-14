@@ -1,0 +1,153 @@
+//! Reconcile the Map lens's places read for a filter and snapshot.
+
+use std::time::{Duration, SystemTime};
+
+use gpui::Context;
+use relatitor_core::explore::filter::{Filter, PlaceWeight};
+use relatitor_core::explore::frame::filter_error_words;
+use relatitor_core::explore::map::{MAP_POINT_LIMIT, MapStatements, fit_box, load_points};
+use relatitor_core::session::SessionError;
+use relatitor_core::shell::DatabaseId;
+
+use super::{Loaded, MapLens, draw, target};
+use crate::query_runner::RunState;
+use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
+
+/// The snapshot and statements that own a load. A compile error replaces
+/// the previous request just as a different set of statements does.
+pub(super) type Request = (MapStatements, SystemTime);
+
+fn request(
+    filter: &Filter,
+    property: &str,
+    weight: &PlaceWeight,
+    snapshot: SystemTime,
+) -> Result<Request, String> {
+    MapStatements::new(filter, property, weight, MAP_POINT_LIMIT)
+        .map(|statements| (statements, snapshot))
+        .map_err(|err| filter_error_words(&err))
+}
+
+pub(super) fn start(
+    shell: &mut Shell,
+    id: DatabaseId,
+    filter: &Filter,
+    property: &str,
+    cx: &mut Context<Shell>,
+) {
+    let defaults = shell.default_guardrails();
+    let Some(session) = shell.route.workspace().get(id).and_then(|db| db.session()) else {
+        return;
+    };
+    let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
+        return;
+    };
+    let wanted = request(
+        filter,
+        property,
+        &lens.state.weight,
+        session.snapshot_time(),
+    );
+    if lens.load.as_ref() == Some(&wanted) {
+        return;
+    }
+    // Cancellation is cooperative. Remove ownership before asking the old
+    // runner to stop, even if the new filter cannot be compiled.
+    lens.load = None;
+    let busy = lens.busy(cx);
+    if busy {
+        lens.runner.update(cx, |r, cx| r.stop(cx));
+    }
+    match &wanted {
+        Err(why) => {
+            lens.publish(Loaded::Failed(why.clone()), None, cx);
+        }
+        // The next frame starts the replacement once the runner is free.
+        Ok(_) if busy => return,
+        Ok((statements, _)) => {
+            let options = profile_run_options(&defaults);
+            if lens
+                .runner
+                .update(cx, |r, cx| {
+                    r.start(cx, || load_points(session, statements.clone(), options))
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+    lens.load = Some(wanted);
+    cx.notify();
+}
+
+/// Recheck the target here too. A filter or snapshot change can precede
+/// the deferred preparation of the next frame.
+pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+    let current = target(shell, id).and_then(|(filter, property)| {
+        let snapshot = shell.route.workspace().get(id)?.session()?.snapshot_time();
+        let weight = &shell.explore.get(id)?.map.state.weight;
+        request(&filter, &property, weight, snapshot).ok()
+    });
+    let Some(lens) = shell.map_lens_mut(id) else {
+        return;
+    };
+    let (state, result) = lens
+        .runner
+        .update(cx, |r, _| (r.state().clone(), r.take_result()));
+    cx.notify();
+    let Some(Ok(sent)) = &lens.load else {
+        return;
+    };
+    if current.as_ref() != Some(sent) {
+        lens.load = None;
+        return;
+    }
+    let (loaded, took) = match (state, result) {
+        (RunState::Finished { took }, Some(points)) => (Loaded::Points(points), Some(took)),
+        (RunState::Failed(err), _) => (Loaded::Failed(failure_words(&err)), None),
+        (RunState::TimedOut { limit }, _) => (
+            Loaded::Failed(failure_words(&SessionError::TimedOut { limit })),
+            None,
+        ),
+        _ => {
+            lens.load = None;
+            return;
+        }
+    };
+    lens.publish(loaded, took, cx);
+    draw(shell, id, cx);
+}
+
+impl MapLens {
+    fn publish(&mut self, loaded: Loaded, took: Option<Duration>, cx: &mut Context<Shell>) {
+        // Keep the view while drawing an area. Fit only a new set of places.
+        let fit = match &loaded {
+            Loaded::Points(points) => fit_box(&points.places),
+            Loaded::Failed(_) => None,
+        };
+        let mut refit = false;
+        if let Some(Ok((statements, _))) = &self.load
+            && matches!(&loaded, Loaded::Points(_))
+            && self.fitted.as_ref() != Some(&statements.places)
+        {
+            self.fitted = Some(statements.places.clone());
+            refit = true;
+        }
+        self.took = took;
+        self.loaded = Some(loaded);
+        self.generation += 1;
+        self.hovered = None;
+        self.view.update(cx, |map, cx| {
+            map.set_fit_box(fit);
+            if let Some(fit) = fit.filter(|_| refit) {
+                map.fit(fit, cx);
+            }
+        });
+    }
+}
+
+fn failure_words(err: &SessionError) -> String {
+    format!("The places were not read: {err}")
+}

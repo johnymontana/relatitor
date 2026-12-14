@@ -39,10 +39,11 @@ use relatitor_core::result::{ResultSet, Value};
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
 
-use super::state::{ExplorePopover, profile_run_options};
+use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind};
@@ -606,23 +607,27 @@ fn ensure(shell: &mut Shell, id: DatabaseId, window: &mut Window, cx: &mut Conte
         return;
     };
     let step = tab.popover.filter(|p| is_add_step(Some(*p)));
-    if tab.add.step != step {
-        tab.add.step = step;
-        if matches!(
-            step,
-            Some(ExplorePopover::AddText | ExplorePopover::AddEquals)
-        ) {
-            let input = tab.add.input.clone();
-            let placeholder = match step {
-                Some(ExplorePopover::AddText) => "Text to find",
-                _ => equals_placeholder(shell, id),
-            };
-            input.update(cx, |i, cx| {
+    let opening = tab.add.step != step;
+    tab.add.step = step;
+    if matches!(
+        step,
+        Some(ExplorePopover::AddText | ExplorePopover::AddEquals)
+    ) {
+        let input = tab.add.input.clone();
+        // The effective choice can also change when the catalog refreshes.
+        let placeholder = if step == Some(ExplorePopover::AddText) {
+            "Text to find"
+        } else {
+            equals_placeholder(shell, id)
+        };
+        input.update(cx, |i, cx| {
+            if opening {
                 i.set_text("", cx);
-                i.set_placeholder(placeholder, cx);
-            });
-            let focus = input.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
+            }
+            i.set_placeholder(placeholder, cx);
+        });
+        if opening {
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
     }
     if step == Some(ExplorePopover::AddEquals) {
@@ -779,11 +784,6 @@ impl Shell {
         if let Some(tab) = self.explore.get_mut(id) {
             tab.add.property = Some(name.to_owned());
             tab.add.error = None;
-            if tab.popover == Some(ExplorePopover::AddEquals) {
-                let input = tab.add.input.clone();
-                let placeholder = equals_placeholder(self, id);
-                input.update(cx, |i, cx| i.set_placeholder(placeholder, cx));
-            }
         }
         cx.notify();
     }

@@ -11,6 +11,7 @@
 //!   Reader lens.
 //! - [`state`]: the profile cached per open database, keyed by the snapshot
 //!   and the store's checkpoint.
+//! - [`dates`]: shared date properties, traversal steps and typed ranges.
 //! - [`filter`]: the filter compiler (issue #41). It turns a filter and an
 //!   output into one read-only statement and its parameters.
 //! - [`frame`]: the Explore tab's frame (issue #42): which lenses the data
@@ -38,6 +39,7 @@
 pub mod area;
 pub mod calendar;
 pub mod conditions;
+pub mod dates;
 pub mod document;
 pub mod filter;
 pub mod frame;

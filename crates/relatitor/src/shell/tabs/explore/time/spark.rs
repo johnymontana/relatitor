@@ -29,11 +29,11 @@ use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{Date, ResultSet};
 use relatitor_core::shell::{DatabaseId, OpenState, Selected};
 
-use super::super::state::profile_run_options;
 use super::profile_of;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::Theme;
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::list_row::ListRow;

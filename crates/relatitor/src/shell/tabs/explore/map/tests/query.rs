@@ -1,0 +1,152 @@
+use relatitor_core::explore::filter::PlaceWeight;
+
+use super::*;
+
+/// #417. Compare the whole compiled statement, then click Open in Query
+/// and check what the Query tab actually ran.
+pub(super) fn check_places_query(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    count: usize,
+    cx: &mut VisualTestContext,
+) {
+    use relatitor_core::shell::ResultSlot;
+
+    settle(shell, cx, "the current places", |s, cx| {
+        s.map_area_settled(id, cx)
+    });
+    let Some(Loaded::Points(points)) = shell.read_with(cx, |s, _| s.map_loaded(id)) else {
+        panic!("no places");
+    };
+    let shown = shell
+        .update(cx, |s, cx| s.open_show_cypher(id, cx))
+        .expect("a label is chosen")
+        .expect("the places statement compiles");
+    assert_eq!(shown, points.statement);
+    cx.run_until_parked();
+    assert!(drawn("explore-cypher-statement", cx));
+    assert!(drawn("explore-cypher-params", cx));
+    // A box's coordinates can push the buttons below the fold.
+    let panel = cx.debug_bounds("explore-cypher-popover").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: panel.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -panel.size.height)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("explore-cypher-open-in-query").unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query
+    );
+    settle(shell, cx, "the Query run", |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
+    });
+    shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
+        ResultSlot::Ready(result) => {
+            assert_eq!(result.request.statement, shown.statement);
+            assert_eq!(result.request.params, shown.params);
+            assert_eq!(result.output.rows().expect("rows").rows.len(), count);
+        }
+        other => panic!("the run did not complete: {other:?}"),
+    });
+}
+
+/// Show all eleven WGS-84 cities, then only Lisbon, for each size choice.
+fn check_city_queries(theme: ThemeChoice, weight: PlaceWeight, cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    let (shell, cx) = open_shell(theme, cx);
+    let id = open_map(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.set_map_weight(id, weight, cx));
+    check_places_query(&shell, id, 11, cx);
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Explore, cx);
+        s.set_explore_text(id, "name", "lisbon", cx).unwrap();
+    });
+    check_places_query(&shell, id, 1, cx);
+}
+
+#[gpui::test]
+fn show_cypher_runs_the_places_by_degree(cx: &mut TestAppContext) {
+    check_city_queries(ThemeChoice::Dark, PlaceWeight::Degree, cx);
+}
+
+#[gpui::test]
+fn show_cypher_runs_the_places_by_property(cx: &mut TestAppContext) {
+    check_city_queries(ThemeChoice::Light, PlaceWeight::Property("id".into()), cx);
+}
+
+#[gpui::test]
+fn an_invalid_filter_supersedes_a_running_places_read(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_map(&shell, &path, cx);
+    // Reconcile twice in one turn so the first completion cannot be
+    // delivered between the two requests, even on a very fast machine.
+    shell.update(cx, |s, cx| {
+        s.set_explore_text(id, "name", "lisbon", cx).unwrap();
+        super::super::prepare(s, id, cx);
+        assert!(s.explore.get(id).unwrap().map.busy(cx));
+        s.set_explore_text(id, "", "lisbon", cx).unwrap();
+        super::super::prepare(s, id, cx);
+        let lens = &s.explore.get(id).unwrap().map;
+        assert!(matches!(lens.load, Some(Err(_))));
+        assert!(matches!(
+            lens.runner.read(cx).state(),
+            crate::query_runner::RunState::Stopping { .. }
+        ));
+    });
+    settle(&shell, cx, "the old read to stop", |s, cx| {
+        s.map_settled(id, cx)
+    });
+    assert!(drawn("explore-map-failed", cx));
+    assert!(matches!(
+        shell.read_with(cx, |s, _| s.map_loaded(id)),
+        Some(Loaded::Failed(_))
+    ));
+    assert!(places(&shell, id, cx).is_empty());
+    shell.update(cx, |s, cx| {
+        s.set_explore_text(id, "name", "lisbon", cx).unwrap()
+    });
+    settle(&shell, cx, "the corrected filter", |s, cx| {
+        s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
+    });
+    assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
+}
+
+#[gpui::test]
+fn a_lens_change_cannot_reclassify_an_already_shown_query(cx: &mut TestAppContext) {
+    use crate::shell::tabs::explore::{lens_choice, shown_query};
+    use relatitor_core::shell::ResultSlot;
+
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_map(&shell, &path, cx);
+    let shown = shell.read_with(cx, |s, _| {
+        shown_query(s.explore_frame(id).unwrap(), lens_choice(s, id))
+            .unwrap()
+            .unwrap()
+    });
+    shell.update(cx, |s, cx| {
+        assert!(s.select_lens(id, Lens::Graph, cx));
+        shown.open(s, id, cx);
+    });
+    settle(&shell, cx, "the captured Map query", |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
+    });
+    shell.read_with(cx, |s, _| {
+        let ResultSlot::Ready(result) = s.workspace().get(id).unwrap().result() else {
+            panic!("the Map query should have run");
+        };
+        assert_eq!(result.request.statement, shown.compiled.statement);
+        assert_eq!(result.request.params, shown.compiled.params);
+    });
+}

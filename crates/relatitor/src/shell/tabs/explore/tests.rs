@@ -19,8 +19,9 @@ use relatitor_core::shell::{DatabaseId, DatabaseRef, DatabaseTab, OpenState, She
 
 use super::filter_bar::{CHOOSE_LABEL, chip_selector};
 use super::lens_arrives;
-use super::state::{ExplorePopover, KEY_RECHECK, profile_run_options};
+use super::state::{ExplorePopover, KEY_RECHECK};
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::tabs::profile_run_options;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -975,7 +976,7 @@ fn shared_dates(
         s.explore_frame(id)
             .and_then(|f| f.filter.as_ref())
             .and_then(|f| f.dates.as_ref())
-            .map(|r| (r.from.clone(), r.to.clone()))
+            .map(|r| (r.from(), r.to()))
     })
 }
 
@@ -1539,6 +1540,19 @@ fn check_equals_example(choice: ThemeChoice, cx: &mut TestAppContext) {
             assert_eq!(i.placeholder_text().as_str(), expected, "{selector}");
         });
     }
+
+    // No property click when a new label makes the old choice unavailable.
+    click("explore-add-property-on", cx);
+    type_condition(&shell, id, "draft", cx);
+    shell.update(cx, |s, cx| {
+        s.explore_frame_mut(id).unwrap().set_label("Place");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    input.read_with(cx, |i, _| {
+        assert_eq!(i.text(), "draft");
+        assert_eq!(i.placeholder_text().as_str(), "Value");
+    });
 }
 
 #[gpui::test]

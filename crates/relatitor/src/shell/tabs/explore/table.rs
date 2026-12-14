@@ -31,10 +31,10 @@ use relatitor_core::settings::{LabelColours, Lens};
 use relatitor_core::shell::DatabaseId;
 
 use super::super::query::views::table::ResultTable;
-use super::state::profile_run_options;
 use crate::icons::Icon;
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;

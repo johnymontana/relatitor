@@ -400,11 +400,11 @@ fn lens_sparkline_reads_a_citys_roads() {
 /// held in two places must multiply neither the places nor the events.
 #[test]
 fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
-    use relatitor_core::explore::calendar::summary_statement;
     use relatitor_core::explore::filter::{AreaFilter, PlaceWeight, TextMatch};
+    use relatitor_core::explore::frame::ExploreFrame;
     use relatitor_core::explore::lines::PathStep;
     use relatitor_core::explore::map::{DatePath, places_statement};
-    use relatitor_core::explore::time::{TimeProperty, month_counts, months_statement};
+    use relatitor_core::explore::time::{Ask, TimeProperty, month_counts};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("brush");
     {
@@ -423,41 +423,49 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
     }
     let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
     let dec = date(2024, 12, 31);
-    let mut filter = Filter::label("Place");
-    let places = |f: &Filter| {
+    let mut frame = ExploreFrame::new();
+    frame.set_label("Place");
+    let places = |frame: &ExploreFrame| {
+        let f = frame.filter.as_ref().unwrap();
         run(
             &session,
             &places_statement(f, "location", &PlaceWeight::Degree, 10).unwrap(),
         )
         .rows
     };
-    let count = |f: &Filter, property: &str| {
-        month_counts(&run(&session, &months_statement(f, property).unwrap()).rows)
+    let source = |frame: &ExploreFrame| {
+        let date = frame.date_path().unwrap().date;
+        let basis = frame.time_basis(session.snapshot_time(), &date, Some("location"));
+        (date, basis)
     };
-    let path = |label: &str, name: &str, kind, step| {
-        Some(DatePath {
-            point_property: "location".into(),
-            step,
-            date: TimeProperty {
-                label: label.into(),
-                property: name.into(),
-                kind,
-            },
-        })
+    let count = |frame: &ExploreFrame| {
+        let (property, basis) = source(frame);
+        month_counts(
+            &run(
+                &session,
+                &Ask::Months { property }.statement(&basis).unwrap(),
+            )
+            .rows,
+        )
     };
-    filter.date_path = path("Place", "opened", PropertyKind::Date, None);
-    filter.dates = Some(day_range("opened", dec, dec, &PropertyKind::Date));
-    let direct = places(&filter);
+    let path = |label: &str, name: &str, kind, step| DatePath {
+        step,
+        date: TimeProperty {
+            label: label.into(),
+            property: name.into(),
+            kind,
+        },
+    };
+    frame.set_date_path(path("Place", "opened", PropertyKind::Date, None));
+    frame.select_dates(day_range("opened", dec, dec, &PropertyKind::Date));
+    let direct = places(&frame);
     assert_eq!(direct.len(), 1);
     assert_eq!(
-        count(&filter, "opened")
-            .iter()
-            .map(|m| m.count)
-            .collect::<Vec<_>>(),
+        count(&frame).iter().map(|m| m.count).collect::<Vec<_>>(),
         [1, 1]
     );
 
-    filter.date_path = path(
+    frame.set_date_path(path(
         "Event",
         "at",
         ZONED,
@@ -466,45 +474,55 @@ fn brush_counts_distinct_nodes_and_keeps_the_place_conditions() {
             forward: false,
             to: "Event".into(),
         }),
-    );
-    filter.dates = Some(day_range("at", dec, dec, &ZONED));
-    assert_eq!(places(&filter).len(), 2);
+    ));
+    frame.select_dates(day_range("at", dec, dec, &ZONED));
+    assert_eq!(places(&frame).len(), 2);
     assert_eq!(
-        count(&filter, "at")
-            .iter()
-            .map(|m| m.count)
-            .collect::<Vec<_>>(),
+        count(&frame).iter().map(|m| m.count).collect::<Vec<_>>(),
         [1, 1]
     );
-    let summary = summary_statement(&filter, filter.dates.as_ref().unwrap(), "name", 5).unwrap();
+    let summary = source(&frame)
+        .1
+        .summary_statement(
+            frame.filter.as_ref().unwrap().dates.as_ref().unwrap(),
+            "name",
+            5,
+        )
+        .unwrap();
     assert_eq!(
         run(&session, &summary).rows,
         [vec![Value::String("one".into()), Value::Integer(1)]]
     );
-    filter.area = Some(AreaFilter::Box {
+    frame.filter.as_mut().unwrap().area = Some(AreaFilter::Box {
         property: "location".into(),
         west: 9.,
         east: 11.,
         south: 19.,
         north: 21.,
     });
-    filter.text = Some(TextMatch {
+    frame.filter.as_mut().unwrap().text = Some(TextMatch {
         property: Some("name".into()),
         text: "Al".into(),
         index: None,
     });
-    assert_eq!(places(&filter), direct);
+    assert_eq!(places(&frame), direct);
+    let (property, basis) = source(&frame);
     let days = day_counts(
         2024,
         &run(
             &session,
-            &year_statement(&filter, "at", &ZONED, 2024).unwrap(),
+            &Ask::Days {
+                property,
+                year: 2024,
+            }
+            .statement(&basis)
+            .unwrap(),
         )
         .rows,
     );
     assert_eq!(days.on(dec), 1);
     assert_eq!(days.total(), 1);
-    filter.text.as_mut().unwrap().text = "Beta".into();
-    assert!(places(&filter).is_empty());
-    assert!(count(&filter, "at").is_empty());
+    frame.filter.as_mut().unwrap().text.as_mut().unwrap().text = "Beta".into();
+    assert!(places(&frame).is_empty());
+    assert!(count(&frame).is_empty());
 }

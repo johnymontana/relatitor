@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::shell::tabs::profile_run_options;
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription};
 use relatitor_core::catalog::CatalogState;
 use relatitor_core::engine::{Engine, RelateEngine};
@@ -25,8 +26,8 @@ use relatitor_core::explore::frame::{
     Availability, Restore, availability_for, fallback_lens, restore_lens,
 };
 use relatitor_core::explore::{ProfileKey, TypeProfile, profile_types};
-use relatitor_core::session::{RunOptions, SessionError, SessionKind};
-use relatitor_core::settings::{Guardrails, Lens};
+use relatitor_core::session::{SessionError, SessionKind};
+use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, PreferencesState};
 
 use super::map;
@@ -108,16 +109,6 @@ pub struct ExploreTab {
     /// value choices (issue #396).
     pub(super) add: super::conditions::AddCondition,
     _subscriptions: Vec<Subscription>,
-}
-
-/// The options the profile runs with: a background read with the session's
-/// own safe mode and no row limit, since each profile statement bounds its
-/// own rows, and the timeout of the default guardrails in Settings.
-pub fn profile_run_options(defaults: &Guardrails) -> RunOptions {
-    RunOptions {
-        timeout: Some(defaults.timeout()),
-        ..RunOptions::background()
-    }
 }
 
 /// Makes the Explore tab of `id` if it has none.

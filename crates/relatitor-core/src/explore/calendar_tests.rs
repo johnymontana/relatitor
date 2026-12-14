@@ -1,4 +1,5 @@
 use super::*;
+use crate::explore::filter::compile;
 use crate::explore::profile::PropertyType;
 use crate::result::{LocalDateTime, LocalTime, Value};
 
@@ -297,9 +298,9 @@ fn a_shared_range_is_shown_with_the_mode_that_makes_it() {
 fn the_range_set_follows_the_properties_kind() {
     let chosen = (d(2024, 3, 1), d(2024, 3, 8));
     let date = date_range("on", &PropertyKind::Date, chosen);
-    assert_eq!(date.property, "on");
+    assert_eq!(date.property(), "on");
     assert_eq!(
-        (date.from.clone(), date.to.clone()),
+        (date.from(), date.to()),
         (Value::Date(d(2024, 3, 1)), Value::Date(d(2024, 3, 8)))
     );
     let midnight = LocalTime {
@@ -310,16 +311,19 @@ fn the_range_set_follows_the_properties_kind() {
     };
     let local = date_range("at", &LOCAL, chosen);
     assert_eq!(
-        local.to,
+        local.to(),
         Value::LocalDateTime(LocalDateTime {
             date: d(2024, 3, 8),
             time: midnight
         })
     );
     let zoned = date_range("startsAt", &ZONED, chosen);
-    assert_eq!(zoned.from, Value::Date(chosen.0));
-    assert_eq!(zoned.to, Value::Date(chosen.1));
-    assert!(zoned.truncate_to_day);
+    assert_eq!(zoned.from(), Value::Date(chosen.0));
+    assert_eq!(zoned.to(), Value::Date(chosen.1));
+    assert!(matches!(
+        zoned.bounds,
+        crate::explore::dates::DateBounds::ZonedDays(..)
+    ));
     // The same as the Time lens's own rule for those days.
     assert_eq!(
         zoned,
@@ -327,7 +331,7 @@ fn the_range_set_follows_the_properties_kind() {
     );
     // And it reads back as the same days.
     for range in [&date, &local, &zoned] {
-        assert_eq!(chosen_of(range, &range.property), Some(chosen));
+        assert_eq!(chosen_of(range, range.property()), Some(chosen));
     }
 }
 

@@ -15,15 +15,14 @@ use gpui::{
 };
 use relatitor_core::catalog::Catalog;
 use relatitor_core::cypher::{TokenKind, tokenize};
-use relatitor_core::explore::filter::{CompiledFilter, FilterError};
-use relatitor_core::explore::frame::{
-    ChipKind, ExploreFrame, LensChoice, chips, filter_error_words,
-};
+use relatitor_core::explore::filter::FilterError;
+use relatitor_core::explore::frame::{ChipKind, ExploreFrame, chips, filter_error_words};
 use relatitor_core::graph::style::label_slot;
-use relatitor_core::query::{RunKind, param_row};
+use relatitor_core::query::param_row;
 use relatitor_core::settings::LabelColours;
 use relatitor_core::shell::DatabaseId;
 
+use super::ShownQuery;
 use super::dates::DateControl;
 use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
@@ -52,7 +51,7 @@ pub fn filter_bar(
     catalog: Option<&Catalog>,
     colours: Option<&LabelColours>,
     popover: Option<ExplorePopover>,
-    shown: Option<&Result<CompiledFilter, FilterError>>,
+    shown: Option<Result<ShownQuery, FilterError>>,
     dates: DateControl,
     add: AnyElement,
     cx: &mut Context<Shell>,
@@ -299,7 +298,7 @@ fn condition_chip(
 fn show_cypher(
     id: DatabaseId,
     open: bool,
-    shown: Option<&Result<CompiledFilter, FilterError>>,
+    shown: Option<Result<ShownQuery, FilterError>>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -321,9 +320,9 @@ fn show_cypher(
                     .text_color(theme.warn)
                     .child(icon(Icon::Warning).size(px(14.))),
             )
-            .child(filter_error_words(err))
+            .child(filter_error_words(&err))
             .into_any_element(),
-        Some(Ok(compiled)) => compiled_view(id, compiled, theme, cx),
+        Some(Ok(query)) => compiled_view(id, query, theme, cx),
     };
     let entity = cx.entity().downgrade();
     div()
@@ -361,12 +360,11 @@ fn show_cypher(
 /// parameters as name, kind and value, then Copy and Open in Query.
 fn compiled_view(
     id: DatabaseId,
-    compiled: &CompiledFilter,
+    query: ShownQuery,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let statement = compiled.statement.clone();
-    let params = compiled.params.clone();
+    let compiled = &query.compiled;
     let lines = highlighted_lines(&compiled.statement, theme);
     let rows = compiled.params.iter().map(|(name, value)| {
         let row = param_row(name, value);
@@ -399,7 +397,7 @@ fn compiled_view(
                     .child(row.text),
             )
     });
-    let copy_text = statement.clone();
+    let copy_text = compiled.statement.clone();
     div()
         .flex()
         .flex_col()
@@ -448,13 +446,7 @@ fn compiled_view(
                             Button::new("explore-cypher-open-in-query", "Open in Query")
                                 .icon(Icon::Code)
                                 .on_click(cx.listener(move |shell, _, _, cx| {
-                                    let run =
-                                        matches!(super::lens_choice(shell, id), LensChoice::Map(_));
-                                    shell.close_explore_popover(id, cx);
-                                    shell.open_in_query(id, statement.clone(), params.clone(), cx);
-                                    if run {
-                                        shell.run_query(id, RunKind::Run, cx);
-                                    }
+                                    query.open(shell, id, cx);
                                 })),
                         ),
                 ),

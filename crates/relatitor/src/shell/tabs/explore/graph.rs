@@ -43,10 +43,10 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, PreferencesState, Selected}
 use super::super::query::views::graph::{
     FitGraph, ToggleSelectMode, ZOOM_STEP, ZoomIn, ZoomOut, graph_tools, restyle_in_place,
 };
-use super::state::profile_run_options;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::empty_state::EmptyState;

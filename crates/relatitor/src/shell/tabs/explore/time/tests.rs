@@ -5,14 +5,16 @@
 //! folder. A missing fixture skips with a message unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod inferred;
+mod spark;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::explore::PropertyKind;
 use relatitor_core::explore::time::{
-    MonthCount, SparkSeries, TimeGrain, Weekday, day_range, gap_words, spark_caption,
-    weekday_counts,
+    MonthCount, TimeGrain, Weekday, day_range, gap_words, weekday_counts,
 };
 use relatitor_core::result::{Date, Value};
 use relatitor_core::settings::{Lens, ThemeChoice};
@@ -244,8 +246,8 @@ fn dates_of(
             .and_then(|f| f.filter.as_ref())
             .and_then(|f| f.dates.as_ref())
             .map(|r| {
-                assert_eq!(r.property, "on");
-                (r.from.clone(), r.to.clone())
+                assert_eq!(r.property(), "on");
+                (r.from(), r.to())
             })
     })
 }
@@ -332,7 +334,10 @@ fn clicking_a_day_sets_the_date_filter(cx: &mut TestAppContext) {
         Some((Value::Date(day), Value::Date(d(2024, 3, 2))))
     );
     let expected = day_range("on", day, day, &PropertyKind::Date);
-    assert_eq!(dates_of(&shell, id, cx), Some((expected.from, expected.to)));
+    assert_eq!(
+        dates_of(&shell, id, cx),
+        Some((expected.from(), expected.to()))
+    );
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(drawn(cx, selected_selector(day)));
@@ -716,10 +721,14 @@ fn run_in_query(
     cx: &mut VisualTestContext,
 ) -> Vec<Vec<Value>> {
     use relatitor_core::shell::ResultSlot;
-    shell.update(cx, |s, cx| {
-        s.open_in_query(id, shown.statement.clone(), shown.params.clone(), cx);
-        s.run_query(id, relatitor_core::query::RunKind::Run, cx);
-    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("explore-cypher-open-in-query").unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.route().tab()),
+        DatabaseTab::Query
+    );
     settle(shell, cx, "the Query run", |s, cx| {
         !s.query.get(id).is_some_and(|q| q.is_busy(cx))
             && !matches!(
@@ -730,6 +739,7 @@ fn run_in_query(
     shell.read_with(cx, |s, _| match s.workspace().get(id).unwrap().result() {
         ResultSlot::Ready(result) => {
             assert_eq!(result.request.statement, shown.statement);
+            assert_eq!(result.request.params, shown.params);
             result.output.rows().expect("rows").rows.clone()
         }
         other => panic!("the run did not complete: {other:?}"),
@@ -873,304 +883,4 @@ fn open_explore_on(
     });
     shell.update(cx, |s, cx| s.set_explore_label(id, label, cx));
     id
-}
-
-fn inferred_heatmap_and_unparsed(choice: ThemeChoice, cx: &mut TestAppContext) {
-    use relatitor_core::explore::time::{INFERRED_NOTE, inferred_statement, unparsed_words};
-    let Some((_dir, path)) = fixture_copy("lens") else {
-        return;
-    };
-    let (shell, cx) = open_shell(choice, cx);
-    let id = open_explore_on(&shell, &path, "Record", cx);
-    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
-    settle(&shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
-    });
-    // The real date comes first; the text date is listed after it.
-    let first = shell.read_with(cx, |s, _| {
-        s.time_lens(id).unwrap().state.property.clone().unwrap()
-    });
-    assert_eq!(first.name(), "Record.on");
-    shell.update(cx, |s, cx| {
-        s.set_time_property_named(id, "Record.noted", cx)
-            .expect("Record.noted is listed")
-    });
-    settle(&shell, cx, "the inferred counts", |s, cx| {
-        s.time_lens(id)
-            .is_some_and(|l| !l.is_busy(cx) && l.state.inferred().is_some())
-    });
-    shell.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-
-    let (property, counts, days) = shell.read_with(cx, |s, _| {
-        let state = &s.time_lens(id).unwrap().state;
-        (
-            state.property.clone().unwrap(),
-            state.inferred().unwrap().as_ref().clone(),
-            state.days().unwrap().as_ref().clone(),
-        )
-    });
-    assert!(property.is_inferred());
-    assert_eq!(property.kind_words(), "TEXT · inferred");
-    assert_eq!(counts.total(), 18);
-    assert_eq!(counts.unparsed.count, 6);
-    assert_eq!(counts.unparsed.samples.len(), 5);
-    assert!(
-        unparsed_words(&counts.unparsed).starts_with("6 nodes hold 6 values that were not read: ")
-    );
-    // The latest year with data, on the heatmap like a real date.
-    assert_eq!(days.year, 2023);
-    assert!(days.total() > 0);
-    assert!(drawn(cx, "explore-time-heatmap".into()));
-    assert!(drawn(cx, "explore-time-inferred".into()));
-    assert!(drawn(cx, "explore-time-inferred-note".into()));
-    assert!(drawn(cx, "explore-time-unparsed".into()));
-    // No date picker: it would set a filter the engine cannot run.
-    assert!(drawn(cx, "explore-time-no-picker".into()));
-    assert!(!drawn(cx, "explore-time-picker".into()));
-    assert!(!INFERRED_NOTE.is_empty());
-
-    // The note's colours are tokens of the theme in use.
-    let theme = cx.update(|_, cx| cx.theme().clone());
-    let expected = match choice {
-        ThemeChoice::Light => Theme::light(),
-        _ => Theme::dark(),
-    };
-    assert_eq!(theme, expected);
-    assert_eq!(
-        super::inferred_colours(&theme),
-        (expected.warn, expected.raised, expected.line)
-    );
-
-    // A click on a day sets no filter and says why.
-    let (day, _) = days.by_day.iter().next().map(|(d, c)| (*d, *c)).unwrap();
-    let at = bounds(cx, cell_selector(day)).center();
-    cx.simulate_click(at, Modifiers::none());
-    cx.run_until_parked();
-    let dates = shell.read_with(cx, |s, _| {
-        s.explore_frame(id)
-            .and_then(|f| f.filter.as_ref())
-            .and_then(|f| f.dates.clone())
-    });
-    assert_eq!(dates, None);
-    shell.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    assert!(drawn(cx, "explore-time-inferred-refused".into()));
-    assert!(
-        shell
-            .update(cx, |s, cx| s.time_select_days(id, day, day, cx))
-            .is_err()
-    );
-
-    // Show Cypher shows the one statement the lens ran.
-    let frame_filter = shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().filter.clone());
-    let expected =
-        inferred_statement(&lens_filter_of(frame_filter.as_ref(), &property), "noted").unwrap();
-    let shown = shell
-        .update(cx, |s, cx| s.open_show_cypher(id, cx))
-        .expect("a label is chosen")
-        .expect("it compiles");
-    assert_eq!(shown, expected);
-}
-
-fn lens_filter_of(
-    frame: Option<&relatitor_core::explore::filter::Filter>,
-    property: &relatitor_core::explore::time::TimeProperty,
-) -> relatitor_core::explore::filter::Filter {
-    relatitor_core::explore::time::lens_filter(frame, property)
-}
-
-/// Issue #336, acceptance 1: choosing the text-date property shows the
-/// heatmap marked as inferred and lists the unparsed values; acceptance 2:
-/// the note reads its colours from tokens. Dark theme.
-#[gpui::test]
-fn choosing_the_text_date_property_shows_an_inferred_heatmap_and_the_unparsed_values(
-    cx: &mut TestAppContext,
-) {
-    inferred_heatmap_and_unparsed(ThemeChoice::Dark, cx);
-}
-
-/// The same in the light theme.
-#[gpui::test]
-fn choosing_the_text_date_property_shows_an_inferred_heatmap_in_light(cx: &mut TestAppContext) {
-    inferred_heatmap_and_unparsed(ThemeChoice::Light, cx);
-}
-
-/// A year property shows the Year grain only, and refuses the others.
-#[gpui::test]
-fn a_year_property_shows_the_year_grain_only(cx: &mut TestAppContext) {
-    let Some((_dir, path)) = fixture_copy("lens") else {
-        return;
-    };
-    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
-    let id = open_explore_on(&shell, &path, "Record", cx);
-    shell.update(cx, |s, cx| {
-        assert!(s.select_lens(id, Lens::Time, cx));
-    });
-    settle(&shell, cx, "the property", |s, _| {
-        s.time_lens(id).is_some_and(|l| l.state.property.is_some())
-    });
-    shell.update(cx, |s, cx| {
-        s.set_time_property_named(id, "Record.year", cx)
-            .expect("Record.year is listed")
-    });
-    settle(&shell, cx, "the years", |s, cx| {
-        s.time_lens(id)
-            .is_some_and(|l| !l.is_busy(cx) && l.state.inferred().is_some())
-    });
-    shell.update(cx, |s, cx| s.set_time_grain(id, TimeGrain::Day, cx));
-    cx.run_until_parked();
-    let (grain, years) = shell.read_with(cx, |s, _| {
-        let state = &s.time_lens(id).unwrap().state;
-        (state.grain, state.years().unwrap().as_ref().clone())
-    });
-    assert_eq!(grain, TimeGrain::Year);
-    assert_eq!(years.iter().map(|(_, c)| c).sum::<u64>(), 24);
-    assert!(drawn(cx, "explore-time-bars-year".into()));
-    assert!(drawn(cx, "explore-time-year-only".into()));
-    assert!(drawn(cx, "explore-time-inferred".into()));
-    assert!(!drawn(cx, "explore-time-unparsed".into()));
-}
-
-fn open_city_sparkline(
-    shell: &Entity<Shell>,
-    path: &Path,
-    cx: &mut VisualTestContext,
-) -> DatabaseId {
-    let id = open_explore_on(shell, path, "City", cx);
-    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Table, cx)));
-    settle(shell, cx, "the table", |s, cx| {
-        s.explore_lens_settled(id, cx)
-    });
-    shell
-        .update(cx, |s, cx| s.select_lens_node(id, 0, cx))
-        .expect("the table has a first city");
-    shell.update(cx, |s, cx| assert!(s.select_lens(id, Lens::Time, cx)));
-    id
-}
-
-fn read_sparkline(
-    shell: &Entity<Shell>,
-    id: DatabaseId,
-    cx: &mut VisualTestContext,
-) -> (SparkSeries, Vec<(Date, f64)>) {
-    settle(shell, cx, "the sparkline", |s, cx| {
-        let Some(lens) = s.time_lens(id) else {
-            return false;
-        };
-        !lens.spark.is_busy(cx)
-            && super::spark::wanted(s, id)
-                .and_then(|wanted| wanted.key)
-                .is_some_and(|key| lens.spark.points_for(&key).is_some())
-    });
-    shell.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    assert!(drawn(cx, "explore-time-spark-line".into()));
-    shell.read_with(cx, |s, _| {
-        let wanted = super::spark::wanted(s, id).unwrap();
-        let points = s
-            .time_lens(id)
-            .unwrap()
-            .spark
-            .points_for(&wanted.key.unwrap())
-            .unwrap()
-            .clone()
-            .expect("the sparkline is read");
-        (wanted.series, points)
-    })
-}
-
-fn sparkline_for_a_city(choice: ThemeChoice, cx: &mut TestAppContext) {
-    use super::spark::{SPARK_HEIGHT, spark_colours};
-    use relatitor_core::explore::time::spark_words;
-    let Some((_dir, path)) = fixture_copy("lens") else {
-        return;
-    };
-    let (shell, cx) = open_shell(choice, cx);
-    let id = open_city_sparkline(&shell, &path, cx);
-    let (series, points) = read_sparkline(&shell, id, cx);
-    assert!(!drawn(cx, "explore-time-series-picker".into()));
-    assert_eq!(
-        (
-            series.relationship_type.as_str(),
-            series.date_property.as_str(),
-            series.value_property.as_str()
-        ),
-        ("ROAD", "opened", "km")
-    );
-    // Every city has at least one road.
-    assert!(!points.is_empty());
-    assert!(points.windows(2).all(|w| w[0].0 <= w[1].0));
-    assert!(drawn(cx, "explore-time-spark".into()));
-    assert!(drawn(cx, "explore-time-spark-words".into()));
-    let line = bounds(cx, "explore-time-spark-line".into());
-    assert_eq!(line.size.height, px(SPARK_HEIGHT));
-    let words = spark_words(&points, &series);
-    assert!(words.contains(" ROAD relationship"), "{words}");
-    assert!(words.contains("km "), "{words}");
-    let theme = cx.update(|_, cx| cx.theme().clone());
-    assert_eq!(spark_colours(&theme), (theme.accent, theme.line));
-}
-
-/// Issue #336: a selected node with dated relationships draws a sparkline
-/// in the Time lens's right panel, with its words. Dark theme.
-#[gpui::test]
-fn a_selected_node_with_dated_relationships_draws_a_sparkline(cx: &mut TestAppContext) {
-    sparkline_for_a_city(ThemeChoice::Dark, cx);
-}
-
-/// The same in the light theme.
-#[gpui::test]
-fn a_selected_node_draws_a_sparkline_in_light(cx: &mut TestAppContext) {
-    sparkline_for_a_city(ThemeChoice::Light, cx);
-}
-
-/// Issue #457: two series on the same type, one rising and one falling.
-fn choose_series(choice: ThemeChoice, cx: &mut TestAppContext) {
-    let (_dir, path) = temporary_store("series");
-    {
-        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
-        db.connect()
-            .unwrap()
-            .query(
-                "CREATE (c:City {founded: date('2000-01-01')}), \
-                 (c)-[:ROAD {opened: date('2010-01-01'), km: 10, toll: 4.5}]->(:Town), \
-                 (c)-[:ROAD {opened: date('2020-01-01'), km: 20, toll: 1.5}]->(:Town)",
-            )
-            .unwrap();
-        db.checkpoint().unwrap();
-    }
-    let (shell, cx) = open_shell(choice, cx);
-    let id = open_city_sparkline(&shell, &path, cx);
-    let km = [(d(2010, 1, 1), 10.), (d(2020, 1, 1), 20.)];
-    let toll = [(d(2010, 1, 1), 4.5), (d(2020, 1, 1), 1.5)];
-    for (pick, caption, expected) in [
-        (None, "ROAD km over opened", km),
-        (Some(1), "ROAD toll over opened", toll),
-        (Some(0), "ROAD km over opened", km),
-    ] {
-        if let Some(at) = pick {
-            let trigger = bounds(cx, "explore-time-series-picker".into());
-            cx.simulate_click(trigger.center(), Modifiers::none());
-            cx.run_until_parked();
-            let row = bounds(cx, format!("explore-time-series-{at}"));
-            cx.simulate_click(row.center(), Modifiers::none());
-            cx.run_until_parked();
-            assert!(!drawn(cx, "explore-time-series-0".into()));
-        }
-        let (series, points) = read_sparkline(&shell, id, cx);
-        assert_eq!(spark_caption(&series), caption);
-        assert_eq!(points, expected);
-        assert!(drawn(cx, "explore-time-spark-words".into()));
-    }
-}
-
-#[gpui::test]
-fn choose_series_dark(cx: &mut TestAppContext) {
-    choose_series(ThemeChoice::Dark, cx);
-}
-
-#[gpui::test]
-fn choose_series_light(cx: &mut TestAppContext) {
-    choose_series(ThemeChoice::Light, cx);
 }

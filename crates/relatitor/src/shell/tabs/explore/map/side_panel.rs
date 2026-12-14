@@ -46,6 +46,9 @@ pub fn side_panel(
         .border_color(theme.line)
         .bg(theme.ground);
     let Some(points) = lens.points() else {
+        if matches!(lens.loaded, Some(super::Loaded::Failed(_))) {
+            return panel.into_any_element();
+        }
         return panel
             .child(
                 SMALL

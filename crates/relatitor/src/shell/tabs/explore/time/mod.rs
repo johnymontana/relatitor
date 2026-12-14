@@ -59,18 +59,17 @@ use relatitor_core::explore::frame::filter_error_words;
 use relatitor_core::explore::time::{
     Ask, Basis, Gap, INFERRED_CUT, INFERRED_NO_PICKER, INFERRED_NO_SELECTION, INFERRED_NOTE,
     MonthCount, TimeGrain, TimeLensState, TimeProperty, Weekday, YEAR_ONLY, busiest_words,
-    count_words, gap_words, gaps, grain_offered, lens_filter, lens_properties, selected_days,
-    unparsed_words,
+    count_words, gap_words, gaps, grain_offered, lens_properties, selected_days, unparsed_words,
 };
 use relatitor_core::result::{Date, ResultSet};
 use relatitor_core::shell::{DatabaseId, OpenState};
 
 pub use weekday::system_first_weekday;
 
-use super::state::profile_run_options;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, HEADING, MONO, SMALL};
 use crate::ui::button::Button;
@@ -161,13 +160,21 @@ fn profile_of(shell: &Shell, id: DatabaseId) -> Option<std::sync::Arc<TypeProfil
     }
 }
 
+/// Resolve the current point property for the brush, calendar and Time
+/// queries without writing it into the shared filter.
+pub(super) fn point_property(shell: &Shell, id: DatabaseId) -> Option<String> {
+    super::map::target(shell, id).map(|(_, property)| property)
+}
+
 /// Before a Time or Map brush frame, settle the date property for the
 /// filter, keep or drop counts for the basis, and start the next count
 /// the lens needs. Stop any count still running for something else.
 pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let defaults = shell.default_guardrails();
-    let profile = profile_of(shell, id);
-    let Some(db) = shell.route().workspace().get(id) else {
+    let Some(profile) = profile_of(shell, id) else {
+        return;
+    };
+    let Some(db) = shell.route.workspace().get(id) else {
         return;
     };
     if db.state() != &OpenState::Open {
@@ -178,64 +185,24 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     };
     let frame = &db.explore().frame;
     let brush = frame.lens == relatitor_core::settings::Lens::Map;
-    let frame_filter = frame.filter.clone();
-    let snapshot = session.snapshot_time();
+    let point = point_property(shell, id);
     let Some(tab) = shell.explore.get_mut(id) else {
         return;
     };
     let lens = &mut tab.time;
-    let Some(profile) = profile else {
-        return;
-    };
-    // A brush path can lead to a different label. Keep the place label
-    // and use the date selected on that path for every count.
-    if let Some(path) = frame_filter.as_ref().and_then(|f| f.date_path.as_ref()) {
-        lens.state.set_property(path.date.clone());
-    } else {
-        let label = frame_filter.as_ref().map(|f| f.label.as_str());
-        let properties = lens_properties(&profile, label);
-        let keep = lens
-            .state
-            .property
-            .as_ref()
-            .is_some_and(|p| Some(p.label.as_str()) == label && properties.contains(p));
-        if !keep {
-            match properties
-                .into_iter()
-                .find(|p| Some(p.label.as_str()) == label)
-            {
-                Some(p) => lens.state.set_property(p),
-                None => lens.state.property = None,
-            }
-        }
-    }
-    let Some(property) = lens.state.property.clone() else {
-        return;
-    };
-    // The engine cannot filter an inferred date: a range on it, which only a
-    // start word or a stray pick can set, is dropped.
-    if property.is_inferred()
-        && frame_filter
-            .as_ref()
-            .and_then(|f| f.dates.as_ref())
-            .is_some_and(|r| r.property == property.property)
-    {
-        lens.refused = true;
-        if let Some(f) = shell
-            .route
-            .workspace_mut()
-            .get_mut(id)
-            .and_then(|db| db.explore_mut().frame.filter.as_mut())
-        {
-            f.dates = None;
-        }
+    if lens.state.reconcile(frame, &profile) {
         cx.notify();
+    }
+    let Some(property) = lens.state.property.as_ref() else {
+        lens.runner.update(cx, |r, cx| r.stop(cx));
+        return;
+    };
+    if frame.rejects_dates(property) {
+        lens.refused = true;
+        shell.remove_explore_chip(id, relatitor_core::explore::frame::ChipKind::Dates, cx);
         return;
     }
-    let basis = Basis {
-        snapshot,
-        filter: lens_filter(frame_filter.as_ref(), &property),
-    };
+    let basis = frame.time_basis(session.snapshot_time(), property, point.as_deref());
     if lens.state.rebase(basis.clone()) {
         cx.notify();
     }
@@ -245,7 +212,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     } else {
         lens.state.next_ask()
     };
-    let wanted = next.and_then(|ask| match ask.statement(&basis.filter) {
+    let wanted = next.and_then(|ask| match ask.statement(&basis) {
         Ok(compiled) => Some((ask, compiled, basis.clone())),
         Err(err) => {
             lens.state.fail(ask, filter_error_words(&err));
@@ -263,24 +230,14 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some((ask, compiled, basis)) = wanted else {
         return;
     };
-    let Some(session) = shell
-        .route()
-        .workspace()
-        .get(id)
-        .and_then(|db| db.session())
-    else {
-        return;
-    };
     let options = profile_run_options(&defaults);
     let statement = compiled.statement.clone();
     let params = compiled.params.clone();
     let started = runner.update(cx, |r, cx| {
         run_statement(r, session, statement, params, options, cx)
     });
-    if started.is_ok()
-        && let Some(tab) = shell.explore.get_mut(id)
-    {
-        tab.time.running = Some((ask, compiled, basis));
+    if started.is_ok() {
+        lens.running = Some((ask, compiled, basis));
         cx.notify();
     }
 }
@@ -342,7 +299,7 @@ pub(super) fn render(
     let label = filter.map(|f| f.label.clone());
     let properties = lens_properties(&profile, label.as_deref());
     let selected = match (filter.and_then(|f| f.dates.as_ref()), &lens.state.property) {
-        (Some(range), Some(p)) if filter.is_some_and(|f| f.uses_date(p)) => {
+        (Some(range), Some(p)) if db.explore().frame.uses_date(p) => {
             selected_days(range, &p.property)
         }
         _ => None,
@@ -415,10 +372,11 @@ fn right_panel(
     let property = shell
         .time_lens(id)
         .and_then(|lens| lens.state.property.clone());
-    let filter = shell.explore_frame(id).and_then(|f| f.filter.as_ref());
-    let showing = property
-        .as_ref()
-        .is_some_and(|p| filter.is_some_and(|f| f.uses_date(p)));
+    let showing = property.as_ref().is_some_and(|p| {
+        shell
+            .explore_frame(id)
+            .is_some_and(|frame| frame.uses_date(p))
+    });
     let spark = spark::spark_section(shell, id, theme, window, cx);
     let inferred = property.as_ref().is_some_and(|p| p.is_inferred());
     if showing && !inferred && spark.is_none() {
@@ -921,26 +879,11 @@ impl Shell {
         property: TimeProperty,
         cx: &mut Context<Self>,
     ) {
-        // Another real date on the same path keeps the place and all
-        // non-date conditions. An unrelated label starts a new filter.
-        let filter = self.explore_frame_mut(id).and_then(|f| f.filter.as_mut());
-        if let Some(f) = filter
-            && let Some(path) = &mut f.date_path
-            && !property.is_inferred()
-            && path.date.label == property.label
-        {
-            if path.date != property {
-                path.date = property.clone();
-                f.dates = None;
-            }
-        } else {
-            self.set_explore_label(id, &property.label, cx);
-            if let Some(f) = self.explore_frame_mut(id).and_then(|f| f.filter.as_mut())
-                && f.date_path.take().is_some()
-            {
-                f.dates = None;
-            }
-        }
+        let Some(frame) = self.explore_frame_mut(id) else {
+            return;
+        };
+        frame.set_time_property(&property);
+        self.sync_explore_label(id, cx);
         if let Some(lens) = self.time_lens_mut(id) {
             lens.state.set_property(property);
             lens.picker_open = false;

@@ -343,3 +343,58 @@ fn the_property_shown_follows_the_choice_and_the_filter() {
         pair("Place", "location")
     );
 }
+
+#[test]
+fn date_paths_follow_distinct_schema_steps_and_skip_inferred_dates() {
+    use crate::explore::frame::ExploreFrame;
+    use crate::explore::{PropertyKind, PropertyType};
+
+    let entry = |label: &str, property: &str, kind| PropertyType {
+        owner: Owner::Label(label.into()),
+        property: property.into(),
+        kind,
+        sampled: 1,
+        present: 1,
+        share: 1.0,
+        date_range: None,
+    };
+    let profile = TypeProfile {
+        properties: vec![
+            entry("Place", "on", PropertyKind::Date),
+            entry("Place", "year", PropertyKind::YearInteger),
+            entry("Event", "on", PropertyKind::DateTime { zoned: true }),
+            entry("Event", "reported", PropertyKind::TextDate { unparsed: 0 }),
+            entry("Other", "day", PropertyKind::Date),
+        ],
+        ..Default::default()
+    };
+    let patterns = [
+        SchemaPattern::new("Place", "A", "Event"),
+        SchemaPattern::new("Place", "A", "Event"),
+        SchemaPattern::new("Event", "B", "Place"),
+    ];
+    let paths: Vec<_> = date_paths(&profile, &patterns, "Place").collect();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(paths[0].date.name(), "Place.on");
+    assert!(paths[0].step.is_none());
+    assert!(paths[1].step.as_ref().unwrap().forward);
+    assert!(!paths[2].step.as_ref().unwrap().forward);
+    let mut frame = ExploreFrame::new();
+    frame.set_label("Place");
+    frame.set_date_path(paths[1].clone());
+    assert!(!frame.has_conditions());
+    let filter = frame.filter.as_ref().unwrap();
+    assert!(
+        MapStatements::new(filter, "point", &PlaceWeight::Degree, 10)
+            .unwrap()
+            .filtered
+            .is_none()
+    );
+
+    let many: Vec<_> = (0..MAX_DATE_PATHS)
+        .map(|n| SchemaPattern::new("Place", &format!("R{n}"), "Event"))
+        .collect();
+    let mut paths = date_paths(&profile, &many, "Place");
+    assert_eq!(paths.by_ref().take(MAX_DATE_PATHS).count(), MAX_DATE_PATHS);
+    assert!(paths.next().is_some(), "the picker can signal truncation");
+}

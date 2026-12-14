@@ -22,10 +22,10 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::Runner;
+pub use super::dates::DatePath;
+use super::dates::{PathStep, TimeProperty};
 use super::filter::{CompiledFilter, Filter, FilterError, MAP_SRIDS, Output, PlaceWeight, compile};
-use super::lines::PathStep;
 use super::profile::TypeProfile;
-use super::time::{TimeProperty, time_properties};
 use crate::basemap::projection::{GeoBox, LonLat};
 use crate::catalog::{Catalog, Owner, SchemaPattern, base_types};
 use crate::graph::result_view::caption_keys;
@@ -310,41 +310,39 @@ pub fn resolve_property(
     })
 }
 
-/// What the map brush and the Time lens count (#415). A date can be
-/// on the place itself or one directed relationship away. The frame keeps
-/// this choice even when the user clears the range.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DatePath {
-    pub point_property: String,
-    pub step: Option<PathStep>,
-    pub date: TimeProperty,
-}
+/// The maximum number of paths shown at once in the Map picker.
+pub const MAX_DATE_PATHS: usize = 100;
 
-/// Real date properties only. Keep distinct directions and types to the
-/// same label, and never offer a path absent from the schema.
-pub fn date_paths(
-    profile: &TypeProfile,
+/// Real date properties only, direct first and then in schema-step order.
+/// Only the distinct steps are materialized. Consumers can stop after
+/// the picker limit and one extra row to detect truncation.
+pub fn date_paths<'a>(
+    profile: &'a TypeProfile,
     patterns: &[SchemaPattern],
-    label: &str,
-    point_property: &str,
-) -> Vec<DatePath> {
-    let dates = time_properties(profile, Some(label));
+    label: &'a str,
+) -> impl Iterator<Item = DatePath> + 'a {
     let steps: BTreeSet<_> = patterns
         .iter()
         .flat_map(|p| PathStep::from_pattern(p, label))
         .collect();
-    let mut paths = Vec::new();
-    for step in std::iter::once(None).chain(steps.into_iter().map(Some)) {
-        let to = step.as_ref().map_or(label, |s| s.to.as_str());
-        for date in dates.iter().filter(|p| p.label == to) {
-            paths.push(DatePath {
-                point_property: point_property.to_owned(),
-                step: step.clone(),
-                date: date.clone(),
-            });
-        }
-    }
-    paths
+    std::iter::once(None)
+        .chain(steps.into_iter().map(Some))
+        .flat_map(move |step| {
+            profile.dates().filter_map(move |p| {
+                let Owner::Label(owner) = &p.owner else {
+                    return None;
+                };
+                let to = step.as_ref().map_or(label, |s| s.to.as_str());
+                (owner == to).then(|| DatePath {
+                    step: step.clone(),
+                    date: TimeProperty {
+                        label: owner.clone(),
+                        property: p.property.clone(),
+                        kind: p.kind.clone(),
+                    },
+                })
+            })
+        })
 }
 
 /// The numeric properties of `label` in the catalog: those whose every value

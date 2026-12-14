@@ -64,10 +64,20 @@ pub fn system_first_weekday() -> Weekday {
     }
 }
 
+/// glibc stores WEEK_1STDAY in the unsigned int member of a union,
+/// but nl_langinfo_l returns the pointer member. On 64-bit systems the
+/// other four bytes can vary between reads of the same locale. Use the
+/// first four bytes in memory on both little- and big-endian machines.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
+fn linux_week_origin(raw: usize) -> u32 {
+    let [a, b, c, d, ..] = raw.to_ne_bytes();
+    u32::from_ne_bytes([a, b, c, d])
+}
+
 /// glibc's first_weekday is one-based relative to the locale's week origin
 /// (locale(5)). Most locales use Sunday, but Monday is also defined.
 #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
-fn linux_weekday(origin: usize, first: u8) -> Weekday {
+fn linux_weekday(origin: u32, first: u8) -> Weekday {
     match origin {
         19971130 => Weekday::from_sunday_one(i64::from(first)),
         19971201 if (1..=7).contains(&first) => Some(Weekday::ALL[usize::from(first - 1)]),
@@ -91,7 +101,7 @@ pub fn system_first_weekday() -> Weekday {
         if locale.is_null() {
             return Weekday::Monday;
         }
-        let origin = libc::nl_langinfo_l(WEEK_1STDAY, locale) as usize;
+        let origin = linux_week_origin(libc::nl_langinfo_l(WEEK_1STDAY, locale) as usize);
         let first = libc::nl_langinfo_l(FIRST_WEEKDAY, locale)
             .cast::<u8>()
             .as_ref()
@@ -121,6 +131,16 @@ mod tests {
         }
         assert_eq!(windows_weekday(7), Weekday::Monday);
         assert_eq!(windows_weekday(u32::MAX), Weekday::Monday);
+    }
+
+    #[test]
+    fn linux_week_start_ignores_padding_in_the_locale_word() {
+        for padding in [0, 1, 255] {
+            let mut bytes = [padding; size_of::<usize>()];
+            bytes[..4].copy_from_slice(&19971130_u32.to_ne_bytes());
+            let origin = linux_week_origin(usize::from_ne_bytes(bytes));
+            assert_eq!(linux_weekday(origin, 1), Weekday::Sunday);
+        }
     }
 
     #[test]

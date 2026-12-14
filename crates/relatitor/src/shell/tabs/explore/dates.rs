@@ -21,7 +21,7 @@
 //! - Under the grid, the summary: the range in words, how many nodes it
 //!   holds (the sum of the day counts, so it matches the shading), and the
 //!   top values of a property the person picks, counted by one bounded
-//!   statement ([`calendar::summary_statement`]).
+//!   statement ([`Basis::summary_statement`]).
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -33,12 +33,11 @@ use gpui::{
 use relatitor_core::catalog::CatalogState;
 use relatitor_core::explore::calendar::{
     self, SUMMARY_TOP, chosen_of, range_count, range_words, summary_properties, summary_rows,
-    summary_statement,
 };
 use relatitor_core::explore::filter::{CompiledFilter, Filter};
 use relatitor_core::explore::frame::{CHECKING, filter_error_words};
 use relatitor_core::explore::time::{
-    Ask, Basis, DayCounts, TimeLensState, TimeProperty, count_words, lens_filter, time_properties,
+    Ask, Basis, DayCounts, TimeLensState, TimeProperty, count_words, time_properties,
 };
 use relatitor_core::explore::{ProfileState, TypeProfile};
 use relatitor_core::query::param_row;
@@ -46,10 +45,11 @@ use relatitor_core::result::{Date, ResultSet, Value};
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
 
-use super::state::{ExplorePopover, profile_run_options};
+use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::query_runner::{QueryRunner, RunEvent, RunState, run_statement};
 use crate::shell::Shell;
+use crate::shell::tabs::profile_run_options;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{BODY, MONO, SMALL};
 use crate::ui::date_picker::{DatePicker, DatePickerEvent};
@@ -204,20 +204,12 @@ fn frame_filter(shell: &Shell, id: DatabaseId) -> Option<&Filter> {
 pub(crate) fn control_property(shell: &Shell, id: DatabaseId) -> Result<TimeProperty, String> {
     let filter = frame_filter(shell, id).ok_or_else(|| NO_LABEL.to_owned())?;
     let profile = profile_of(shell, id).ok_or_else(|| CHECKING.to_owned())?;
-    if let Some(path) = &filter.date_path {
-        return Ok(path.date.clone());
+    if let Some(path) = shell.explore_frame(id).and_then(|frame| frame.date_path()) {
+        return Ok(path.date);
     }
-    let own: Vec<TimeProperty> = time_properties(&profile, Some(&filter.label))
+    time_properties(&profile, Some(&filter.label))
         .into_iter()
-        .filter(|p| p.label == filter.label)
-        .collect();
-    let shared = filter
-        .dates
-        .as_ref()
-        .and_then(|range| own.iter().find(|p| p.property == range.property));
-    shared
-        .or(own.first())
-        .cloned()
+        .find(|p| p.label == filter.label)
         .ok_or_else(|| format!("No date property on {}", filter.label))
 }
 
@@ -236,8 +228,10 @@ fn surface_property(shell: &Shell, id: DatabaseId, surface: Surface) -> Option<T
 /// The days of the shared range, half-open, when it is on `property` and the
 /// filter is on its label.
 fn chosen_on(shell: &Shell, id: DatabaseId, property: &TimeProperty) -> Option<(Date, Date)> {
-    let filter = frame_filter(shell, id).filter(|f| f.uses_date(property))?;
-    chosen_of(filter.dates.as_ref()?, &property.property)
+    let frame = shell
+        .explore_frame(id)
+        .filter(|frame| frame.uses_date(property))?;
+    chosen_of(frame.filter.as_ref()?.dates.as_ref()?, &property.property)
 }
 
 /// The day counts a surface shades with.
@@ -338,13 +332,11 @@ pub(super) fn time_panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>)
     let Some(tab) = shell.explore.get(id) else {
         return div().into_any_element();
     };
-    let filter = frame_filter(shell, id);
-    let showing = tab
-        .time
-        .state
-        .property
-        .as_ref()
-        .is_some_and(|p| filter.is_some_and(|f| f.uses_date(p)));
+    let showing = tab.time.state.property.as_ref().is_some_and(|p| {
+        shell
+            .explore_frame(id)
+            .is_some_and(|frame| frame.uses_date(p))
+    });
     if !showing {
         return div().into_any_element();
     }
@@ -567,26 +559,21 @@ fn summary_wanted(
     surface: Surface,
 ) -> Option<(CompiledFilter, SystemTime)> {
     let property = surface_property(shell, id, surface)?;
-    let filter = frame_filter(shell, id).filter(|f| f.uses_date(&property))?;
-    let range = filter
-        .dates
-        .as_ref()
-        .filter(|r| r.property == property.property)?;
+    let frame = shell
+        .explore_frame(id)
+        .filter(|frame| frame.uses_date(&property))?;
+    let range = frame.filter.as_ref()?.dates.as_ref()?;
     let choices = by_choices(shell, id, &property);
     let by = chosen_by(shell.explore.get(id)?.dates.by.as_deref(), &choices)?;
-    let compiled = summary_statement(
-        &lens_filter(Some(filter), &property),
-        range,
-        &by,
-        SUMMARY_TOP,
-    )
-    .ok()?;
     let snapshot = shell
         .route()
         .workspace()
         .get(id)?
         .session()?
         .snapshot_time();
+    let point = super::time::point_property(shell, id);
+    let basis = frame.time_basis(snapshot, &property, point.as_deref());
+    let compiled = basis.summary_statement(range, &by, SUMMARY_TOP).ok()?;
     Some((compiled, snapshot))
 }
 
@@ -655,10 +642,11 @@ fn ensure_counts(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(session) = db.session() else {
         return;
     };
-    let basis = Basis {
-        snapshot: session.snapshot_time(),
-        filter: lens_filter(db.explore().frame.filter.as_ref(), &property),
-    };
+    let point = super::time::point_property(shell, id);
+    let basis = db
+        .explore()
+        .frame
+        .time_basis(session.snapshot_time(), &property, point.as_deref());
     let options = profile_run_options(&defaults);
     let Some(tab) = shell.explore.get_mut(id) else {
         return;
@@ -672,7 +660,7 @@ fn ensure_counts(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let wanted = dates
         .counts
         .next_ask()
-        .and_then(|ask| match ask.statement(&basis.filter) {
+        .and_then(|ask| match ask.statement(&basis) {
             Ok(compiled) => Some((ask, compiled, basis.clone())),
             Err(err) => {
                 dates.counts.fail(ask, filter_error_words(&err));
@@ -964,16 +952,13 @@ impl Shell {
             return Err("inferred dates cannot be filtered in the engine");
         }
         let range = calendar::date_range(&property.property, &property.kind, chosen);
-        let filter = self
-            .route
-            .workspace_mut()
-            .get_mut(id)
-            .and_then(|db| db.explore_mut().frame.filter.as_mut())
-            .filter(|f| f.uses_date(property))
+        let frame = self
+            .explore_frame_mut(id)
+            .filter(|frame| frame.uses_date(property))
             .ok_or("the filter is not on the property's label")?;
-        filter.dates = Some(range);
+        frame.select_dates(range);
         // A brush or popover choice may be outside the year now in view.
-        if filter.date_path.is_some()
+        if frame.has_brush()
             && let Some(tab) = self.explore.get_mut(id)
         {
             tab.time.state.year = i32::try_from(chosen.0.year).ok();
@@ -1039,7 +1024,7 @@ impl Shell {
     /// The shared date range of `id` in words, when one is set.
     pub(crate) fn explore_dates_words(&self, id: DatabaseId) -> Option<String> {
         let range = frame_filter(self, id)?.dates.as_ref()?;
-        chosen_of(range, &range.property).map(range_words)
+        chosen_of(range, range.property()).map(range_words)
     }
 
     fn toggle_dates_summary_by(&mut self, id: DatabaseId, cx: &mut Context<Self>) {

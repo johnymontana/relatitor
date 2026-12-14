@@ -10,12 +10,12 @@ use relatitor_core::explore::calendar::{chosen_of, range_words, span};
 use relatitor_core::explore::filter::Filter;
 use relatitor_core::explore::frame::ChipKind;
 use relatitor_core::explore::lines::CandidatePath;
-use relatitor_core::explore::map::{DatePath, date_paths};
+use relatitor_core::explore::map::{DatePath, MAX_DATE_PATHS, date_paths};
 use relatitor_core::explore::time::{MonthCount, all_months, count_words};
 use relatitor_core::result::Date;
 use relatitor_core::shell::DatabaseId;
 
-use super::{MapPopover, profile};
+use super::{MapPopover, profile, schema};
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -33,76 +33,52 @@ fn bounds((a, b): Drag) -> (Date, Date) {
     (a.min(b).first_day(), a.max(b).last_day())
 }
 
-/// Follow a direct range already chosen in Time. A related date always
-/// starts with an explicit choice, since several paths can lead to it.
-pub(super) fn prepare(
-    shell: &mut Shell,
-    id: DatabaseId,
-    filter: &Filter,
-    point: &str,
-    cx: &mut Context<Shell>,
-) {
-    if let Some(path) = &filter.date_path {
-        if path.point_property != point {
-            let mut next = path.clone();
-            next.point_property = point.to_owned();
-            pick(shell, id, next, cx);
-        }
-        super::super::time::ensure(shell, id, cx);
-    } else if let Some(range) = &filter.dates
-        && let Some(profile) = profile(shell, id)
-        && let Some(path) = date_paths(&profile, &[], &filter.label, point)
-            .into_iter()
-            .find(|p| p.date.property == range.property)
-    {
-        pick(shell, id, path, cx);
-    }
-}
-
 fn pick(shell: &mut Shell, id: DatabaseId, path: DatePath, cx: &mut Context<Shell>) {
-    let Some(filter) = shell.explore_frame_mut(id).and_then(|f| f.filter.as_mut()) else {
-        return;
-    };
-    let same = filter.date_path.as_ref().map_or(
-        path.step.is_none()
-            && filter
-                .dates
-                .as_ref()
-                .is_some_and(|r| r.property == path.date.property),
-        |old| old.step == path.step && old.date == path.date,
-    );
-    if !same {
-        filter.dates = None;
+    if let Some(frame) = shell.explore_frame_mut(id) {
+        frame.set_date_path(path);
+        shell.close_map_popover(id, cx);
     }
-    filter.date_path = Some(path);
-    shell.close_map_popover(id, cx);
 }
 
-pub(super) fn render(
+fn date_picker(
     shell: &Shell,
     id: DatabaseId,
-    filter: &Filter,
-    point: &str,
+    label: &str,
+    chosen: Option<&DatePath>,
+    open: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
-    let tab = shell.explore.get(id)?;
-    let paths = date_paths(
-        profile(shell, id)?.as_ref(),
-        tab.map.lines.patterns()?,
-        &filter.label,
-        point,
-    );
-    if paths.is_empty() {
+    let profile = profile(shell, id)?;
+    let schema = schema::patterns(shell, id);
+    // Direct dates come from the profile even before we know which
+    // relationships exist, or if the schema could not be read.
+    let patterns = schema.and_then(Result::ok).unwrap_or_default();
+    let mut paths = date_paths(&profile, patterns, label).peekable();
+    if chosen.is_none() && !matches!(schema, Some(Err(_))) && paths.peek().is_none() {
         return None;
     }
-    let chosen = filter.date_path.as_ref();
+    // The closed picker only needs to know whether any choice exists.
+    let offered: Vec<_> = paths
+        .by_ref()
+        .take(if open { MAX_DATE_PATHS } else { 0 })
+        .collect();
+    let truncated = open && paths.next().is_some();
+    let schema_status = match schema {
+        Some(Ok(_)) => None,
+        Some(Err(why)) => Some(schema::failure(why, theme)),
+        None => Some(
+            ListRow::new("map-date-reading", "Reading related dates…")
+                .disabled(true)
+                .into_any_element(),
+        ),
+    };
     let trigger = chosen.map_or_else(|| "Choose a date path".to_owned(), |p| p.date.name());
-    let rows = paths.into_iter().enumerate().map(|(at, path)| {
+    let rows = offered.into_iter().enumerate().map(|(at, path)| {
         let label = match &path.step {
             Some(step) => {
                 let route = CandidatePath {
-                    from: filter.label.clone(),
+                    from: label.to_owned(),
                     steps: vec![step.clone()],
                 };
                 format!("{}.{}", route.words(), path.date.property)
@@ -120,7 +96,7 @@ pub(super) fn render(
             )
     });
     let entity = cx.entity().downgrade();
-    let picker = Popover::new("map-date-path", tab.map.popover == Some(MapPopover::Dates))
+    let picker = Popover::new("map-date-path", open)
         .trigger(
             Pill::new("map-date-trigger", trigger)
                 .icon(Icon::Calendar)
@@ -135,6 +111,18 @@ pub(super) fn render(
                 .max_h(px(300.))
                 .overflow_y_scroll()
                 .child(SectionCaption::new("Date path"))
+                .children(schema_status)
+                .when(truncated, |this| {
+                    this.child(
+                        div().debug_selector(|| "map-date-limit".into()).child(
+                            ListRow::new(
+                                "map-date-limit",
+                                format!("Showing the first {MAX_DATE_PATHS} date paths"),
+                            )
+                            .disabled(true),
+                        ),
+                    )
+                })
                 .children(rows),
         )
         .on_dismiss(move |_, cx| {
@@ -142,26 +130,46 @@ pub(super) fn render(
                 .update(cx, |shell, cx| shell.close_map_popover(id, cx))
                 .ok();
         });
+    Some(picker.into_any_element())
+}
 
+pub(super) fn render(
+    shell: &Shell,
+    id: DatabaseId,
+    filter: &Filter,
+    point: &str,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let tab = shell.explore.get(id)?;
+    let frame = shell.explore_frame(id)?;
+    let chosen = frame.date_path();
+    let picker = date_picker(
+        shell,
+        id,
+        &filter.label,
+        chosen.as_ref(),
+        tab.map.popover == Some(MapPopover::Dates),
+        theme,
+        cx,
+    )?;
     let selected = tab
         .map
         .brush_drag
         .map(bounds)
         .map(|(a, b)| span(a, b))
-        .or_else(|| chosen_of(filter.dates.as_ref()?, &chosen?.date.property));
-    let state = &tab.time.state;
-    let months = chosen
-        .filter(|path| {
-            state
-                .basis()
-                .is_some_and(|b| b.filter.date_path.as_ref() == Some(*path))
-        })
-        .and_then(|_| state.months());
-    let caption = match (chosen, months) {
+        .or_else(|| chosen_of(filter.dates.as_ref()?, &chosen.as_ref()?.date.property));
+    let months = chosen.as_ref().and_then(|path| {
+        let snapshot = shell.route.workspace().get(id)?.session()?.snapshot_time();
+        let basis = frame.time_basis(snapshot, &path.date, Some(point));
+        tab.time.state.months_for(&basis)
+    });
+    let caption = match (&chosen, months) {
         (None, _) => "Filter the map by date".to_owned(),
-        (_, None) => state.months_failure().unwrap_or("Counting…").to_owned(),
-        (_, Some(data)) if data.is_empty() => "No dates for these places".to_owned(),
-        (_, Some(data)) => selected.map_or_else(
+        (_, None) => "Counting…".to_owned(),
+        (_, Some(Err(why))) => why.to_owned(),
+        (_, Some(Ok([]))) => "No dates for these places".to_owned(),
+        (_, Some(Ok(data))) => selected.map_or_else(
             || {
                 format!(
                     "{} – {} · Drag to select months",
@@ -208,6 +216,7 @@ pub(super) fn render(
             )
             .children(
                 months
+                    .and_then(Result::ok)
                     .filter(|m| !m.is_empty())
                     .map(|m| bars(id, m, selected, theme, cx)),
             )

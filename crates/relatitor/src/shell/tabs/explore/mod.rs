@@ -56,6 +56,7 @@ use relatitor_core::explore::frame::{
     Availability, ChipKind, ExploreFrame, LensChoice, availability_in, filter_error_words,
     lens_builder, lens_title, show_cypher_for,
 };
+use relatitor_core::query::RunKind;
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope, Selected};
 
@@ -195,7 +196,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         CatalogState::Loaded(catalog) => Some(catalog.as_ref()),
         _ => None,
     };
-    let shown = show_cypher_for(frame, &lens_choice(shell, id));
+    let shown = shown_query(frame, lens_choice(shell, id));
     let lenses = lens_row::lens_row(id, &row, frame.lens, cx);
     let bar = filter_bar::filter_bar(
         id,
@@ -203,7 +204,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         catalog,
         db.label_colours(),
         tab.popover,
-        shown.as_ref(),
+        shown,
         dates::date_control(shell, id, window, cx),
         conditions::add_control(shell, id, window, cx),
         cx,
@@ -373,10 +374,44 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
                     property: state.property.clone()?,
                     grain: state.grain,
                     year: state.year_shown(),
+                    point: time::point_property(shell, id),
                 })
             })
             .unwrap_or(LensChoice::Nodes),
         _ => LensChoice::Nodes,
+    }
+}
+
+/// The statement and its Open in Query action come from the same lens
+/// choice, even if that choice changes before the click is handled.
+struct ShownQuery {
+    compiled: CompiledFilter,
+    run: bool,
+}
+
+fn shown_query(
+    frame: &ExploreFrame,
+    choice: LensChoice,
+) -> Option<Result<ShownQuery, FilterError>> {
+    let run = match choice {
+        LensChoice::Nodes => false,
+        LensChoice::Map(_) | LensChoice::Time { .. } => true,
+    };
+    Some(show_cypher_for(frame, &choice)?.map(|compiled| ShownQuery { compiled, run }))
+}
+
+impl ShownQuery {
+    fn open(&self, shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+        shell.close_explore_popover(id, cx);
+        shell.open_in_query(
+            id,
+            self.compiled.statement.clone(),
+            self.compiled.params.clone(),
+            cx,
+        );
+        if self.run {
+            shell.run_query(id, RunKind::Run, cx);
+        }
     }
 }
 
@@ -442,13 +477,21 @@ impl Shell {
         if let Some(frame) = self.explore_frame_mut(id) {
             frame.set_label(label);
         }
-        // Another label drops a search hit's node, whichever lens shows
-        // (issue #437).
-        if let Some(tab) = self.explore.get_mut(id) {
-            tab.graph.forget_include_unless(label);
+        self.sync_explore_label(id, cx);
+    }
+
+    /// Keep the UI in sync after a label or date-property choice (#437).
+    fn sync_explore_label(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if let Some(filter) = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.explore().frame.filter.as_ref())
+            && let Some(tab) = self.explore.get_mut(id)
+        {
+            tab.graph.forget_include_unless(&filter.label);
         }
         self.close_explore_popover(id, cx);
-        cx.notify();
     }
 
     /// Keeps the nodes whose `property` contains `text`, ignoring case.
@@ -584,9 +627,7 @@ impl Shell {
             tab.popover = Some(ExplorePopover::Cypher);
         }
         cx.notify();
-        let choice = lens_choice(self, id);
-        self.explore_frame(id)
-            .and_then(|frame| show_cypher_for(frame, &choice))
+        Some(shown_query(self.explore_frame(id)?, lens_choice(self, id))?.map(|q| q.compiled))
     }
 }
 

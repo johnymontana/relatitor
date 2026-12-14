@@ -15,11 +15,14 @@
 //!   output is not built), the count statement on Time (issue #410), and
 //!   the places statement on Map (issue #417).
 
+use std::time::SystemTime;
+
 use super::TypeProfile;
+use super::dates::{DatePath, DateRange, DateRead, DateTarget};
 use super::filter::{AreaFilter, CompiledFilter, Filter, FilterError, Output, compile};
 use super::map::{MAP_POINT_LIMIT, MapChoice, MapStatements};
 use super::state::{ProfileKey, ProfileState};
-use super::time::{self, TimeGrain, TimeProperty};
+use super::time::{self, Ask, Basis, TimeGrain, TimeProperty};
 use crate::query::param_row;
 use crate::result::Value;
 use crate::settings::Lens;
@@ -235,6 +238,9 @@ pub struct ExploreFrame {
     pub lens: Lens,
     /// The shared filter; `None` until a label is chosen.
     pub filter: Option<Filter>,
+    /// The brush keeps its choice when the range is cleared. The shared
+    /// filter itself contains only active constraints.
+    brush: Option<DatePath>,
 }
 
 impl Default for ExploreFrame {
@@ -242,6 +248,7 @@ impl Default for ExploreFrame {
         Self {
             lens: Lens::Graph,
             filter: None,
+            brush: None,
         }
     }
 }
@@ -259,6 +266,139 @@ impl ExploreFrame {
             return;
         }
         self.filter = Some(Filter::label(label));
+        self.brush = None;
+    }
+
+    pub fn has_brush(&self) -> bool {
+        self.brush.is_some()
+    }
+
+    /// An existing direct range is visible on Map without changing it.
+    pub fn date_path(&self) -> Option<DatePath> {
+        let filter = self.filter.as_ref()?;
+        filter
+            .dates
+            .as_ref()
+            .map(|r| r.path(&filter.label))
+            .or_else(|| self.brush.clone())
+    }
+
+    /// Map and Time keep the same range only for the same date and
+    /// directed step. Switching the point property does not change either.
+    fn change_date_path(&mut self, path: Option<DatePath>) {
+        if let Some(filter) = &mut self.filter
+            && filter
+                .dates
+                .as_ref()
+                .is_some_and(|r| Some(&r.path(&filter.label)) != path.as_ref())
+        {
+            filter.dates = None;
+        }
+        self.brush = path;
+    }
+
+    pub fn set_date_path(&mut self, path: DatePath) {
+        self.change_date_path(Some(path));
+    }
+
+    /// Real dates on the same traversal retain the place and its other
+    /// conditions. An unrelated or inferred property follows its own label.
+    pub fn set_time_property(&mut self, property: &TimeProperty) {
+        if let Some(mut path) = self.brush.clone()
+            && !property.is_inferred()
+            && path.date.label == property.label
+        {
+            path.date = property.clone();
+            self.set_date_path(path);
+        } else {
+            self.set_label(&property.label);
+            if self
+                .date_path()
+                .is_some_and(|path| path.step.is_some() || path.date != *property)
+            {
+                self.change_date_path(None);
+            }
+        }
+    }
+
+    /// The picker and brush supply the bounds. The frame owns the route
+    /// to the dated node, even after clearing and reselecting a range.
+    pub fn select_dates(&mut self, mut range: DateRange) {
+        let Some(filter) = &mut self.filter else {
+            return;
+        };
+        if let Some(path) = &self.brush
+            && path.date.property == range.property()
+            && let Some(step) = &path.step
+        {
+            range.target = DateTarget::Related {
+                step: step.clone(),
+                property: range.property().to_owned(),
+            };
+        }
+        if self.lens == Lens::Map || self.brush.is_some() || range.step().is_some() {
+            self.brush = Some(range.path(&filter.label));
+        }
+        filter.dates = Some(range);
+    }
+
+    pub fn uses_date(&self, property: &TimeProperty) -> bool {
+        self.date_path().map_or_else(
+            || {
+                self.filter
+                    .as_ref()
+                    .is_some_and(|f| f.label == property.label)
+            },
+            |path| path.date == *property,
+        )
+    }
+
+    /// An inferred property can be viewed but cannot be filtered (#336).
+    pub fn rejects_dates(&self, property: &TimeProperty) -> bool {
+        property.is_inferred()
+            && self.filter.as_ref().is_some_and(|filter| {
+                filter.dates.as_ref().is_some_and(|range| {
+                    let date = range.path(&filter.label).date;
+                    date.label == property.label && date.property == property.property
+                })
+            })
+    }
+
+    /// The same source for counts, picker summaries and Show Cypher.
+    /// Time by itself counts the whole label. A brush counts only places
+    /// with a WGS-84 point in the resolved property.
+    fn time_source(
+        &self,
+        property: &TimeProperty,
+        point: Option<&str>,
+    ) -> (Filter, Option<DateRead>) {
+        let path = self.date_path().filter(|path| path.date == *property);
+        let read = path
+            .filter(|path| path.step.is_some() || self.brush.is_some() || self.lens == Lens::Map)
+            .map(|path| DateRead {
+                path,
+                point: point.map(str::to_owned),
+            });
+        let mut filter = match (&self.filter, &read) {
+            (Some(f), Some(_)) => f.clone(),
+            _ => time::lens_filter(self.filter.as_ref(), property),
+        };
+        filter.dates = None;
+        (filter, read)
+    }
+
+    pub fn time_basis(
+        &self,
+        snapshot: SystemTime,
+        property: &TimeProperty,
+        point: Option<&str>,
+    ) -> Basis {
+        let (filter, read) = self.time_source(property, point);
+        Basis {
+            snapshot,
+            filter,
+            read,
+        }
     }
 
     pub fn remove_area(&mut self) {
@@ -268,6 +408,9 @@ impl ExploreFrame {
     }
 
     pub fn remove_dates(&mut self) {
+        if self.lens == Lens::Map {
+            self.brush = self.date_path();
+        }
         if let Some(filter) = &mut self.filter {
             filter.dates = None;
         }
@@ -299,9 +442,9 @@ impl ExploreFrame {
 
     /// Removes every condition. The label stays.
     pub fn clear(&mut self) {
+        self.remove_dates();
         if let Some(filter) = &mut self.filter {
             filter.area = None;
-            filter.dates = None;
             filter.text = None;
             filter.equals = None;
         }
@@ -355,12 +498,12 @@ pub fn chips(filter: &Filter) -> Vec<Chip> {
             kind: ChipKind::Dates,
             text: format!(
                 "{} from {} to {}",
-                filter
-                    .date_path
-                    .as_ref()
-                    .map_or_else(|| dates.property.clone(), |path| path.date.name()),
-                value_words(&dates.from),
-                value_words(&dates.to)
+                dates.step().map_or_else(
+                    || dates.property().to_owned(),
+                    |step| format!("{}.{}", step.to, dates.property())
+                ),
+                value_words(&dates.from()),
+                value_words(&dates.to())
             ),
         });
     }
@@ -470,6 +613,7 @@ pub enum LensChoice {
     /// The Time lens: its property, its grain and the year shown, `None`
     /// until the years are read.
     Time {
+        point: Option<String>,
         property: TimeProperty,
         grain: TimeGrain,
         year: Option<i32>,
@@ -501,12 +645,13 @@ pub fn show_cypher_for(
                 .map(|statements| statements.shown().clone())
         }
         LensChoice::Time {
+            point,
             property,
             grain,
             year,
         } => {
-            let f = time::lens_filter(Some(filter), property);
-            time::lens_statement(&f, property, *grain, *year)
+            let (filter, read) = frame.time_source(property, point.as_deref());
+            Ask::for_lens(property, *grain, *year).on_read(&filter, read.as_ref())
         }
     })
 }
