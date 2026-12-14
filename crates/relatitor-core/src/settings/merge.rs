@@ -41,6 +41,7 @@ pub(super) fn merge_app(
         theme,
         recents,
         watched_folders,
+        connections,
         default_guardrails,
         model,
         shell,
@@ -55,6 +56,19 @@ pub(super) fn merge_app(
             &base.watched_folders,
             watched_folders,
         ),
+        connections: {
+            // Profiles are immutable once added. Only remove ids that this
+            // handle observed. Concurrent additions from other windows survive.
+            let mut result = stored.connections.clone();
+            result.retain(|c| !base.connections.contains(c) || connections.contains(c));
+            result.extend(
+                connections
+                    .iter()
+                    .filter(|c| !base.connections.contains(c) && !stored.connections.contains(c))
+                    .cloned(),
+            );
+            result
+        },
         default_guardrails: pick(
             &stored.default_guardrails,
             &base.default_guardrails,
@@ -277,11 +291,22 @@ mod tests {
     type AppEdit = fn(&mut AppSettings);
 
     /// One edit per field, each to a value other than the default.
-    const APP_EDITS: [(&str, AppEdit); 8] = [
+    const APP_EDITS: [(&str, AppEdit); 9] = [
         ("theme", |a| a.theme = ThemeChoice::Light),
         ("recents", |a| a.push_recent("/data/a.rl")),
         ("watched_folders", |a| {
             a.watch_folder("/data");
+        }),
+        ("connections", |a| {
+            a.connections.push(crate::operate::sync::Connection {
+                id: 3,
+                name: "Example".into(),
+                uri: "https://example.org".into(),
+                username: "neo4j".into(),
+                database: None,
+                plain: false,
+                saved: false,
+            });
         }),
         ("default_guardrails", |a| a.default_guardrails.row_limit = 9),
         ("model", |a| {

@@ -28,6 +28,9 @@ pub struct AppSettings {
     pub recents: Vec<PathBuf>,
     /// Folders watched for databases (ADR-0037).
     pub watched_folders: Vec<PathBuf>,
+    /// Sanitized Neo4j/Aura profiles. Credentials are held separately (ADR-0052).
+    #[serde(skip)]
+    pub connections: Vec<crate::operate::sync::Connection>,
     /// The guardrails a new query session starts with (ADR-0031).
     pub default_guardrails: Guardrails,
     /// The chosen model provider and model, if any. Never the key (ADR-0034).
@@ -49,6 +52,7 @@ impl Default for AppSettings {
             theme: ThemeChoice::default(),
             recents: Vec::new(),
             watched_folders: Vec::new(),
+            connections: Vec::new(),
             default_guardrails: Guardrails::default(),
             model: None,
             shell: ShellLayout::default(),

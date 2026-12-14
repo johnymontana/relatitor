@@ -20,6 +20,8 @@ pub enum SecretKey {
     ServeCredential,
     /// An explicitly entered credential for a local HTTP port (#78).
     ServedHttp(u16),
+    /// A Neo4j or Aura password, keyed only by the generated connection id.
+    Neo4j(u128),
 }
 
 impl SecretKey {
@@ -28,6 +30,7 @@ impl SecretKey {
         match self {
             Self::ApiKey(provider) => format!("api-key/{}", provider.as_str()),
             Self::ServeCredential => "serve/credential".to_owned(),
+            Self::Neo4j(id) => format!("neo4j-password/{id:032x}"),
             Self::ServedHttp(port) => format!("remote/127.0.0.1/{port}"),
         }
     }

@@ -166,6 +166,14 @@ The core's `src/basemap/` reads and prepares the basemap, with no UI: `rbt.rs`, 
 
 Fan-out remains to be built.
 
+### Sync with Neo4j and Aura
+
+The Sync panel (#86) saves each connection as a `Neo4jConnection` node in settings schema 8. Its random id identifies the keychain account. A password stays in session memory unless the user chooses the keychain. Importing an Aura download reads the file once as data. The app discards the path. The subprocess receives credentials through the controlled child environment (ADR-0052 and ADR-0053).
+
+A pull binds starting labels and a row limit as parameters. The returned rows include outgoing relationships and their endpoints. Relate 1.6 still prints human text for pull even with the global JSON flag. The app uses only the exit status, then reopens the result read-only to count it. It publishes the verified file using a hard link to a new destination on the same volume. The destination must support hard links.
+
+A push clones committed data to a private temporary file. The JSON dry run lists the merge keys, proposed batches, skips and statements. The confirmation consumes the preview once, checks the same executable and snapshot, and runs that plan. Changes made to the original database after the preview stay local. If a push fails, some remote batches may already have committed. Neither operation retries automatically.
+
 ### File import
 
 Operate imports local files into a new store (#85). The UI collects labels, relationship types and typed headers. The core streams each comma-separated CSV with its new header into a private temporary folder. It copies Parquet files alongside two-record mapping files. Only a successful `relate import --check --json` creates a preview. Confirmation consumes it, rechecks the CLI, prepared files and destination, and compares final counts and schema with the preview. All file work and CLI calls run off the UI thread. Save mappings exports only headers and source-column mappings.

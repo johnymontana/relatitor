@@ -14,6 +14,7 @@ mod backup;
 mod engine_settings;
 mod import;
 mod serve;
+mod sync;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,6 +37,7 @@ actions!(
         /// Show the Back up and convert panel of the database showing.
         BackUp,
         Import,
+        Neo4jSync,
         /// Show the Serve panel of the database showing.
         Serve,
     ]
@@ -51,6 +53,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Back up or convert the database",
         ActionScope::Database,
         MapsTo::Relate("relate clone"),
+    ))?;
+    r.register(ActionEntry::new::<Neo4jSync>(
+        "operate.sync",
+        "Sync with Neo4j or Aura…",
+        ActionScope::Database,
+        MapsTo::Relate("relate pull · relate push --dry-run"),
     ))?;
     r.register(ActionEntry::new::<Import>(
         "operate.import",
@@ -135,9 +143,10 @@ impl Shell {
 
 /// The root debug selectors of the Operate tab's panels, top to bottom: the
 /// names the start word `scroll:` takes on this tab (issue #392).
-pub(crate) const OPERATE_PANELS: [&str; 4] = [
+pub(crate) const OPERATE_PANELS: [&str; 5] = [
     "serve-panel",
     "backup-panel",
+    "sync-panel",
     "import-panel",
     "limits-panel",
 ];
@@ -158,7 +167,7 @@ pub struct OperateScroll {
     /// The panels' bounds on the last frame, top to bottom, as drawn there
     /// (moved by the scroll position).
     panels: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    show_import: Rc<Cell<bool>>,
+    requested_panel: Rc<Cell<Option<&'static str>>>,
     /// How many frames have drawn the panels.
     frames: Rc<Cell<u64>>,
 }
@@ -241,6 +250,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     if shell.operate.get(id).is_none()
         || shell.serve.get(id).is_none()
         || !shell.operate.imports.contains_key(&id)
+        || !shell.operate.sync.panels.contains_key(&id)
     {
         let entity = cx.entity();
         window.defer(cx, move |_, cx| {
@@ -248,12 +258,13 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 backup::ensure(shell, id, cx);
                 serve::ensure(shell, id, cx);
                 import::ensure(shell, id, cx);
+                sync::ensure(shell, id, cx);
                 cx.notify();
             });
         });
     }
     let scroll = &shell.operate.scroll;
-    let show_import = scroll.show_import.clone();
+    let requested_panel = scroll.requested_panel.clone();
     let entity = cx.weak_entity();
     let (panels, frames) = (scroll.panels.clone(), scroll.frames.clone());
     div()
@@ -272,12 +283,12 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 // Where each panel is, for the start word `scroll:`.
                 .on_children_prepainted(move |bounds, window, cx| {
                     *panels.borrow_mut() = bounds;
-                    if show_import.replace(false) {
+                    if let Some(name) = requested_panel.take() {
                         let entity = entity.clone();
                         window.defer(cx, move |_, cx| {
                             entity
                                 .update(cx, |shell, cx| {
-                                    let _ = shell.scroll_operate_to("import-panel", cx);
+                                    let _ = shell.scroll_operate_to(name, cx);
                                 })
                                 .ok();
                         });
@@ -286,6 +297,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 })
                 .child(serve::panel(shell, id, cx))
                 .child(backup::panel(shell, id, cx))
+                .child(sync::panel(shell, id, cx))
                 .child(import::panel(shell, id, cx))
                 .child(engine_settings::panel(shell, id, window, cx)),
         )

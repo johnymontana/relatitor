@@ -300,7 +300,7 @@ fn run(runner: &dyn CliRunner, command: &CliCommand, checking: bool) -> Result<R
 
 // Revalidate the prepared inputs, including Parquet mapping files, before
 // the new database is created. The wizard shows their paths in the command.
-fn stamps(folder: &TempDir) -> Result<Vec<(PathBuf, [u8; 32])>> {
+pub(super) fn stamps(folder: &TempDir) -> Result<Vec<(PathBuf, [u8; 32])>> {
     use sha2::{Digest, Sha256};
     use std::io::{BufRead, BufReader};
     let mut stamps = Vec::new();

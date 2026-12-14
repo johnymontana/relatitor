@@ -27,6 +27,7 @@
 //!
 //! ```text
 //! (:SettingsSchema {version})                 one node; absent means version 0
+//! (:Neo4jConnection {id, name, uri, username, database, plain, saved, order})
 //! (:AppSettings {theme, timeout_secs, safe_mode, row_limit,
 //!                model_provider, model_name, history_stores_values,
 //!                window_x, window_y, window_width, window_height, window_maximized,

@@ -24,6 +24,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_5,
     to_version_6,
     to_version_7,
+    to_version_8,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -101,6 +102,11 @@ pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
     statements
 }
 
+/// Neo4j connection profiles (#86). Existing stores have no profiles.
+fn to_version_8() -> Vec<Statement> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,8 +116,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_seven() {
-        assert_eq!(SCHEMA_VERSION, 7);
+    fn the_schema_is_at_eight() {
+        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(statements(7, MIGRATIONS).len(), 1, "only the version");
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
         assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
@@ -306,8 +313,8 @@ mod tests {
         writer
             .run_in_transaction(
                 vec![(
-                    "CREATE (:SettingsSchema {version: 8})".to_owned(),
-                    Params::new(),
+                    "CREATE (:SettingsSchema {version: $future})".to_owned(),
+                    Params::from([("future".into(), Value::Integer((SCHEMA_VERSION + 1) as i64))]),
                 )],
                 run_options(),
             )
@@ -320,9 +327,9 @@ mod tests {
         assert!(matches!(
             store.notice(),
             Some(SettingsNotice::NewerApp {
-                found: 8,
-                supported: 7
-            })
+                found,
+                supported: SCHEMA_VERSION
+            }) if found == SCHEMA_VERSION + 1
         ));
         assert!(store.load_library().unwrap().is_empty());
         store.save_library(&[]);

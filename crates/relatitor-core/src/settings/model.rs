@@ -82,6 +82,9 @@ const READ_APP: &str = "MATCH (a:AppSettings) RETURN a.theme, a.timeout_secs, a.
      a.sidebar_collapsed, a.inspector_width, a.inspector_collapsed, \
      a.saved_query_keeps_values LIMIT 1";
 const READ_RECENTS: &str = "MATCH (r:Recent) RETURN r.path ORDER BY r.order";
+const READ_CONNECTIONS: &str = "MATCH (c:Neo4jConnection) RETURN c.id,c.name,c.uri,c.username,c.database,c.plain,c.saved ORDER BY c.order";
+const DELETE_CONNECTIONS: &str = "MATCH (c:Neo4jConnection) DETACH DELETE c";
+const CREATE_CONNECTIONS: &str = "UNWIND $items AS item CREATE (:Neo4jConnection {id:item.id, name:item.name, uri:item.uri, username:item.username, database:item.database, plain:item.plain, saved:item.saved, order:item.order})";
 const READ_WATCHED: &str = "MATCH (w:WatchedFolder) RETURN w.path ORDER BY w.order";
 
 const DELETE_APP: &str = "MATCH (a:AppSettings) DETACH DELETE a";
@@ -146,6 +149,26 @@ pub(super) fn read_app(session: &dyn Rows) -> Result<AppSettings, SessionError> 
     }
     app.recents = paths(session.rows(READ_RECENTS, Params::new())?);
     app.watched_folders = paths(session.rows(READ_WATCHED, Params::new())?);
+    app.connections = session
+        .rows(READ_CONNECTIONS, Params::new())?
+        .into_iter()
+        .filter_map(|row| {
+            let [id, name, uri, username, database, plain, saved] = row.as_slice() else {
+                return None;
+            };
+            let connection = crate::operate::sync::Connection {
+                id: u128::from_str_radix(&text(id)?, 16).ok()?,
+                name: text(name)?,
+                uri: text(uri)?,
+                username: text(username)?,
+                database: text(database),
+                plain: boolean(plain)?,
+                saved: boolean(saved)?,
+            };
+            connection.validate().ok()?;
+            Some(connection)
+        })
+        .collect();
     Ok(app)
 }
 
@@ -182,6 +205,34 @@ pub(super) fn app_statements(app: &AppSettings) -> Vec<Statement> {
         statement(DELETE_APP, []),
         statement(DELETE_RECENTS, []),
         statement(DELETE_WATCHED, []),
+        statement(DELETE_CONNECTIONS, []),
+        statement(
+            CREATE_CONNECTIONS,
+            [(
+                "items",
+                Value::List(
+                    app.connections
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            map([
+                                ("id", Value::String(format!("{:032x}", c.id))),
+                                ("name", Value::String(c.name.clone())),
+                                ("uri", Value::String(c.uri.clone())),
+                                ("username", Value::String(c.username.clone())),
+                                (
+                                    "database",
+                                    c.database.clone().map(Value::String).unwrap_or(Value::Null),
+                                ),
+                                ("plain", Value::Boolean(c.plain)),
+                                ("saved", Value::Boolean(c.saved)),
+                                ("order", Value::Integer(i as i64)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )],
+        ),
         statement(
             CREATE_APP,
             [
