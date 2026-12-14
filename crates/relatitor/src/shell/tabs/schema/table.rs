@@ -36,7 +36,9 @@ pub const COLUMNS: [(&str, f32); 6] = [
 
 /// The narrowest the Profile column gets. Below the room for the fixed
 /// columns and this, the table scrolls sideways.
-pub const PROFILE_MIN_WIDTH: f32 = 300.;
+pub const PROFILE_MIN_WIDTH: f32 = 180.;
+/// A two-line preview fits beside the row's actions from this width.
+const PROFILE_PREVIEW_WIDTH: f32 = 300.;
 
 /// The width of each column in a table `available` wide: the first five as
 /// [`COLUMNS`] gives them, and Profile the rest, never less than
@@ -202,6 +204,8 @@ pub fn table(
     });
     // Zoned date-times in a profile read on the device's clock (issue #294).
     let zone = crate::device_zone::zone(cx);
+    let details = tab.details;
+    let preview = column_widths(available)[5] >= PROFILE_PREVIEW_WIDTH;
     let columns: Vec<Column> = COLUMNS
         .iter()
         .zip(column_widths(available))
@@ -314,30 +318,66 @@ pub fn table(
                                         ),
                                     )
                             });
-                        let open = ended.then(|| open_in_query_button(id, at, entity));
+                        let open = ended.then(|| open_in_query_button(id, at, entity.clone()));
                         let found = match s.profiles.get(&at) {
                             Some(Ok(p)) => {
                                 let count =
                                     s.rows.counts.get(at).copied().unwrap_or(Count::Unknown);
                                 let words = found_words(p, &row.owner, count, zone);
+                                let showing = details == Some(at);
+                                let (glyph, title) = if showing {
+                                    (Icon::ChevronDown, "Hide profile details")
+                                } else {
+                                    (Icon::ChevronRight, "Show profile details")
+                                };
                                 Some(
                                     div()
                                         .id(("schema-found", at))
                                         .debug_selector(move || format!("schema-found-{at}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
                                         .flex_1()
                                         .min_w_0()
                                         .tooltip(Tooltip::text(words.clone(), None))
-                                        // Up to two lines, then an ellipsis;
-                                        // the tooltip holds the whole line.
                                         .child(
-                                            SMALL
-                                                .apply(div())
-                                                .min_w_0()
-                                                .whitespace_normal()
-                                                .line_clamp(2)
-                                                .text_ellipsis()
-                                                .child(words),
+                                            div()
+                                                .flex_none()
+                                                .debug_selector(move || {
+                                                    format!("schema-disclosure-{at}")
+                                                })
+                                                .child(
+                                                    Button::icon_only(
+                                                        ("schema-disclosure", at),
+                                                        glyph,
+                                                        title,
+                                                    )
+                                                    .on_click(move |_, _, cx| {
+                                                        entity
+                                                            .update(cx, |shell, cx| {
+                                                                if let Some(tab) =
+                                                                    shell.schema.get_mut(id)
+                                                                {
+                                                                    tab.details =
+                                                                        (!showing).then_some(at);
+                                                                    cx.notify();
+                                                                }
+                                                            })
+                                                            .ok();
+                                                    }),
+                                                ),
                                         )
+                                        .when(preview, |this| {
+                                            this.child(
+                                                SMALL
+                                                    .apply(div())
+                                                    .min_w_0()
+                                                    .whitespace_normal()
+                                                    .line_clamp(2)
+                                                    .text_ellipsis()
+                                                    .child(words),
+                                            )
+                                        })
                                         .into_any_element(),
                                 )
                             }

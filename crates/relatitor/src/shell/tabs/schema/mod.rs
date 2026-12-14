@@ -110,9 +110,7 @@ impl Shell {
             .is_none_or(|tab| tab.profiling.is_none())
     }
 
-    /// What row `at` of the Schema tab of `id` shows once profiled, as the
-    /// table draws it, on the device's clock; `None` before it has finished.
-    /// The start word prints it, since a long line is cut in the window.
+    /// The full profile for row `at`, on the device's clock.
     pub(crate) fn schema_found_words(
         &self,
         id: DatabaseId,
@@ -354,6 +352,54 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     } else {
         table::table(id, tab, centre_width(shell, window), cx)
     };
+    // Keep the full result outside the scrolling table. A long range can
+    // wrap without changing the height of any virtualized row (#549).
+    let details = tab.details.and_then(|at| {
+        let row = tab.rows().get(at)?;
+        let words = shell.schema_found_words(id, at, cx)?;
+        Some(
+            div()
+                .debug_selector(|| "schema-details".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(theme.raised)
+                .border_b_1()
+                .border_color(theme.line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            crate::typography::MONO
+                                .apply(div())
+                                .truncate()
+                                .child(format!("{}.{}", row.owner.display(), row.property)),
+                        )
+                        .child(
+                            SMALL
+                                .apply(div())
+                                .debug_selector(|| "schema-details-text".into())
+                                .whitespace_normal()
+                                .child(words),
+                        ),
+                )
+                .child(
+                    Button::icon_only("schema-details-close", Icon::Close, "Close profile details")
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(tab) = shell.schema.get_mut(id) {
+                                tab.details = None;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+    });
 
     div()
         .id("schema")
@@ -362,6 +408,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .flex()
         .flex_col()
         .child(toolbar)
+        .children(details)
         .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }
