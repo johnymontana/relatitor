@@ -45,6 +45,7 @@ impl Engine for BrowserEngine<'_> {
     ) -> Result<Box<dyn EngineSession>, SessionError> {
         if !config.may_open()
             || config.kind != SessionKind::Snapshot
+            || config.limits != crate::session::LimitChoices::default()
             || !config.safe_mode
             || store != &self.describe(&store.location)?
         {

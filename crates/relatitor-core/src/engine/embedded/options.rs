@@ -5,7 +5,28 @@ use std::env::{self, VarError};
 
 use relate::{OpenMode, OpenOptions, PreviewFeature, PreviewFeatures};
 
-use crate::session::{OpenConfig, OpenLimit, OpenLimits};
+use crate::session::{LimitChoices, OpenConfig, OpenLimit, OpenLimits, SessionError};
+
+impl LimitChoices {
+    /// Parse fields with the same grammar and bounds as the engine. Blank
+    /// fields follow the environment and do not freeze today's resolved values.
+    pub fn parse(
+        graph: &str,
+        depth: &str,
+        expression: &str,
+        workspace: &str,
+    ) -> Result<Self, SessionError> {
+        let parse = || -> Result<Self, relate::Error> {
+            Ok(Self {
+                graph_bytes: relate::logical_graph_size_limit_from_setting(Ok(graph.into()))?,
+                traversal_depth: relate::max_traversal_depth_from_setting(Ok(depth.into()))?,
+                expression_bytes: relate::expression_limit_from_setting(Ok(expression.into()))?,
+                workspace_bytes: relate::workspace_limit_from_setting(Ok(workspace.into()))?,
+            })
+        };
+        parse().map_err(|err| super::session_error(&err, None))
+    }
+}
 
 pub(super) fn for_open(
     mode: OpenMode,
@@ -14,11 +35,22 @@ pub(super) fn for_open(
     resolve(mode, config, |name| env::var(name))
 }
 
-fn limit<T>(setting: Option<T>, default: T) -> OpenLimit<T> {
-    OpenLimit {
+fn limit<T>(
+    chosen: Option<T>,
+    environment: impl FnOnce() -> Result<Option<T>, relate::Error>,
+    default: T,
+) -> Result<OpenLimit<T>, relate::Error> {
+    if let Some(value) = chosen {
+        return Ok(OpenLimit {
+            value,
+            from_environment: false,
+        });
+    }
+    let setting = environment()?;
+    Ok(OpenLimit {
         from_environment: setting.is_some(),
         value: setting.unwrap_or(default),
-    }
+    })
 }
 
 fn resolve(
@@ -26,22 +58,37 @@ fn resolve(
     config: OpenConfig,
     mut read: impl FnMut(&str) -> Result<String, VarError>,
 ) -> Result<(OpenOptions, OpenLimits), relate::Error> {
-    let workspace =
-        relate::workspace_limit_from_setting(read("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT"))?;
+    let choices = config.limits;
     let limits = OpenLimits {
+        choices,
         graph_bytes: limit(
-            relate::logical_graph_size_limit_from_setting(read("RELATE_LOGICAL_GRAPH_SIZE_LIMIT"))?,
+            choices.graph_bytes,
+            || {
+                relate::logical_graph_size_limit_from_setting(read(
+                    "RELATE_LOGICAL_GRAPH_SIZE_LIMIT",
+                ))
+            },
             0,
-        ),
+        )?,
         traversal_depth: limit(
-            relate::max_traversal_depth_from_setting(read("RELATE_MAX_TRAVERSAL_DEPTH"))?,
+            choices.traversal_depth,
+            || relate::max_traversal_depth_from_setting(read("RELATE_MAX_TRAVERSAL_DEPTH")),
             relate::MAX_TRAVERSAL_DEPTH,
-        ),
+        )?,
         expression_bytes: limit(
-            relate::expression_limit_from_setting(read("RELATE_EXPRESSION_MEMORY_LIMIT"))?,
+            choices.expression_bytes,
+            || relate::expression_limit_from_setting(read("RELATE_EXPRESSION_MEMORY_LIMIT")),
             relate::EXPRESSION_BUDGET_BYTES,
-        ),
-        workspace_bytes: limit(workspace, 0),
+        )?,
+        workspace_bytes: limit(
+            choices.workspace_bytes,
+            || {
+                relate::workspace_limit_from_setting(read(
+                    "RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT",
+                ))
+            },
+            0,
+        )?,
     };
     let options = OpenOptions {
         safe_mode: config.safe_mode,
@@ -55,7 +102,12 @@ fn resolve(
         expression_memory_limit: Some(limits.expression_bytes.value),
         // Relate 1.6.0 represents an uncapped workspace with None and
         // rejects Some(0), unlike the graph and expression limits.
-        concurrent_logical_workspace_limit: workspace,
+        concurrent_logical_workspace_limit: choices.workspace_bytes.or_else(|| {
+            limits
+                .workspace_bytes
+                .from_environment
+                .then_some(limits.workspace_bytes.value)
+        }),
         ..OpenOptions::with_mode(mode)
     };
     Ok((options, limits))

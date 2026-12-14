@@ -36,6 +36,7 @@ mod edit;
 mod home;
 mod images;
 mod inspector;
+mod limits;
 mod open;
 mod pages;
 mod palette;
@@ -66,7 +67,7 @@ use relatitor_core::session::Session;
 use relatitor_core::settings::{Guardrails, SettingsStore};
 use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenState, Rect, RightPanel, Route,
-    SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session_with,
+    SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session_with_limits,
 };
 
 use crate::theme::ActiveTheme;
@@ -195,6 +196,7 @@ pub struct Shell {
     /// The Serve panel of each open database, and the serve children (issue #332).
     serve: tabs::ServePanels,
     provider: provider_settings::ProviderSettings,
+    limits: limits::Editors,
     remote: Option<remote::Form>,
     images: images::Images,
     ask: tabs::ask::AskTabs,
@@ -282,6 +284,7 @@ impl Shell {
             operate: tabs::OperateTabs::new(),
             serve: tabs::ServePanels::new(),
             provider: provider_settings::ProviderSettings::new(store.as_ref(), cx),
+            limits: limits::Editors::default(),
             remote: None,
             images: images::Images::new(store.as_ref()),
             ask: Default::default(),
@@ -304,6 +307,7 @@ impl Shell {
         // The store was read before the window opened: a notice from that read
         // shows from the first frame (issue #164).
         shell.read_settings_notice();
+        shell.start_cli_check(cx);
         shell
     }
 
@@ -345,7 +349,14 @@ impl Shell {
         }
         let id = self.route.workspace_mut().begin_open(database.clone());
         let path = database.path().to_path_buf();
-        let default_safe_mode = self.default_guardrails().safe_mode;
+        let defaults = self
+            .persist
+            .store
+            .as_ref()
+            .map(|s| s.load_app())
+            .unwrap_or_default();
+        let default_safe_mode = defaults.default_guardrails.safe_mode;
+        let limits = defaults.default_limits;
         let settings = self.persist.store.clone();
         let opening = cx.background_spawn(async move {
             // The pills chosen for this database (issues #276, #321), safe
@@ -361,8 +372,13 @@ impl Shell {
             let safe_mode = remembered
                 .and_then(|g| g.safe_mode)
                 .unwrap_or(default_safe_mode);
-            let session =
-                open_session_with(&RelateEngine, &database, Mode::ReadOnlySnapshot, safe_mode);
+            let session = open_session_with_limits(
+                &RelateEngine,
+                &database,
+                Mode::ReadOnlySnapshot,
+                safe_mode,
+                limits,
+            );
             (session, remembered)
         });
         cx.spawn(async move |this, cx| {
@@ -427,6 +443,7 @@ impl Shell {
         self.ontology.drop_for(id);
         self.explore.drop_for(id);
         self.operate.drop_for(id);
+        self.limits.drop_for(id);
         self.serve.drop_for(id);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
@@ -813,6 +830,12 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &images::ClearImageCache, _, cx| this.clear_image_cache(cx)),
         )
+        .on_action(cx.listener(|this, _: &limits::SessionLimits, window, cx| {
+            this.show_session_limits(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &limits::DefaultLimits, window, cx| {
+            this.show_default_limits(window, cx)
+        }))
         .on_action(cx.listener(|this, _: &ShowAbout, _, cx| {
             this.navigate(cx, Route::show_settings);
             this.palette

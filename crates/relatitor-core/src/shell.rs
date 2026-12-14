@@ -33,5 +33,5 @@ pub use start::{
 pub use viewports::{Viewport, Viewports};
 pub use workspace::{
     DatabaseId, OpenDatabase, OpenState, PreferencesState, ResultSlot, Workspace, open_session,
-    open_session_as, open_session_with,
+    open_session_as, open_session_with, open_session_with_limits,
 };

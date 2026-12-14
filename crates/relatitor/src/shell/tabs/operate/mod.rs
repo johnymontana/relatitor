@@ -200,6 +200,13 @@ impl OperateScroll {
 }
 
 impl Shell {
+    pub(crate) fn request_limits_panel(&self) {
+        self.operate
+            .scroll
+            .requested_panel
+            .set(Some("limits-panel"));
+    }
+
     /// Debug aid for the start word `scroll:` (issue #392): scrolls the
     /// Operate tab so panel `name`, one of [`OPERATE_PANELS`], is in view on
     /// the next frame. An unknown name, or panels not drawn yet, is an error

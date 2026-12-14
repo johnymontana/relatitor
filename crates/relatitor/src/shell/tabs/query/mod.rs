@@ -280,7 +280,11 @@ fn rows_for(params: &Params) -> Vec<query::ParamRow> {
 
 impl Shell {
     /// Makes database `id`'s Query tab if it has none, when it is open.
-    fn ensure_query_tab(&mut self, id: DatabaseId, cx: &mut Context<Shell>) -> bool {
+    pub(in crate::shell) fn ensure_query_tab(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Shell>,
+    ) -> bool {
         if self.query.get(id).is_some() {
             return true;
         }
@@ -661,7 +665,12 @@ impl Shell {
 
     /// Sets database `id`'s statement timeout. The core refuses zero and too
     /// long; the timeout cannot be removed (ADR-0048).
-    fn set_query_timeout(&mut self, id: DatabaseId, timeout: Duration, cx: &mut Context<Shell>) {
+    pub(in crate::shell) fn set_query_timeout(
+        &mut self,
+        id: DatabaseId,
+        timeout: Duration,
+        cx: &mut Context<Shell>,
+    ) {
         let mut changed = false;
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_timeout(timeout) {
@@ -694,7 +703,12 @@ impl Shell {
 
     /// Sets database `id`'s row limit: the first N rows or all of them. A
     /// display limit only (ADR-0048); the timeout is untouched.
-    fn set_query_row_limit(&mut self, id: DatabaseId, limit: RowLimit, cx: &mut Context<Shell>) {
+    pub(in crate::shell) fn set_query_row_limit(
+        &mut self,
+        id: DatabaseId,
+        limit: RowLimit,
+        cx: &mut Context<Shell>,
+    ) {
         let mut changed = false;
         self.update_query_tab(id, cx, |tab, _| {
             match tab.guardrails.with_row_limit(limit) {

@@ -28,6 +28,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_9,
     to_version_10,
     to_version_11,
+    to_version_12,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -125,6 +126,11 @@ fn to_version_11() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 11 to 12 (issue #88). Missing resource limits use the engine defaults.
+fn to_version_12() -> Vec<Statement> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,8 +140,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_eleven() {
-        assert_eq!(SCHEMA_VERSION, 11);
+    fn the_schema_is_at_twelve() {
+        assert_eq!(SCHEMA_VERSION, 12);
+        assert_eq!(statements(11, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(10, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(9, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(8, MIGRATIONS).len(), 1, "only the version");

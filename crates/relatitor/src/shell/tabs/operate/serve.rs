@@ -326,6 +326,14 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
     );
 }
 
+impl Shell {
+    /// The bar and Serve share a single version probe, even when the
+    /// first page opened is Operate. No global means a headless test.
+    pub(crate) fn start_cli_check(&mut self, cx: &mut Context<Self>) {
+        look_for_cli(self, cx);
+    }
+}
+
 /// Looks for the CLI once, off the UI thread, when this run can.
 fn look_for_cli(shell: &mut Shell, cx: &mut Context<Shell>) {
     if shell.serve.cli != CliState::NotLookedFor {
@@ -335,10 +343,12 @@ fn look_for_cli(shell: &mut Shell, cx: &mut Context<Shell>) {
         return;
     };
     shell.serve.cli = CliState::Checking;
+    shell.status.cli(None);
     let checking = cx.background_spawn(async move { check() });
     cx.spawn(async move |this, cx| {
         let status = checking.await;
         this.update(cx, |shell, cx| {
+            shell.status.cli(Some(&status));
             shell.serve.cli = CliState::Known(status);
             cx.notify();
         })

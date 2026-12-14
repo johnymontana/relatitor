@@ -19,13 +19,13 @@
 //! The bar is drawn in every scope and is [`STATUS_BAR_HEIGHT`] tall, a fixed
 //! height that is not saved with the layout.
 
-// The item and message API is for issues #88 and #137, which are not built yet;
-// until then only the tests call most of it.
+// A few item and message helpers are reserved for issue #137.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt;
 
 use gpui::{Context, ElementId, SharedString, div, prelude::*, px};
+use relatitor_core::cli::CliStatus;
 use relatitor_core::settings::{SettingsNotice, SettingsStore};
 use relatitor_core::shell::STATUS_BAR_HEIGHT;
 
@@ -55,6 +55,7 @@ pub struct StatusItem {
     /// The id of a registered action that a click runs. None makes the item a
     /// label that takes no input.
     pub action: Option<&'static str>,
+    detail: Option<SharedString>,
 }
 
 impl StatusItem {
@@ -65,7 +66,13 @@ impl StatusItem {
             label: label.into(),
             icon: None,
             action: None,
+            detail: None,
         }
+    }
+
+    fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -128,6 +135,44 @@ impl Default for StatusBar {
 }
 
 impl StatusBar {
+    /// Relate 1.6.0 offers machine output for --version only. Both tool
+    /// checks print prose even with global --json. A successful skill check
+    /// can mean no skill was installed. Do not infer either status (ADR-0046).
+    pub(super) fn cli(&mut self, status: Option<&CliStatus>) {
+        for id in ["cli-version", "upgrade", "skill"] {
+            self.remove_item(id);
+        }
+        let Some(status) = status else {
+            self.items
+                .push(StatusItem::new("cli-version", "Checking CLI…"));
+            return;
+        };
+        let label = match status {
+            CliStatus::Ready { version, .. } => format!("CLI v{version}"),
+            CliStatus::Mismatch { found, .. } => format!("CLI v{found} · mismatch"),
+            CliStatus::Unreadable { .. } => "CLI unreadable".into(),
+            CliStatus::Missing => "CLI missing".into(),
+        };
+        self.items
+            .push(StatusItem::new("cli-version", label).detail(status.message()));
+        for (id, label, command) in [
+            (
+                "upgrade",
+                "Upgrade status unknown",
+                "relate upgrade --check",
+            ),
+            ("skill", "Skill status unknown", "relate skill check"),
+        ] {
+            let reason = match status {
+                CliStatus::Ready { .. } => {
+                    format!("No machine-readable status. Check in a terminal with {command}.")
+                }
+                _ => format!("A matching relate CLI is needed for {command}."),
+            };
+            self.items.push(StatusItem::new(id, label).detail(reason));
+        }
+    }
+
     /// A bar with no message and the engine version item.
     pub fn new() -> Self {
         Self {
@@ -317,6 +362,9 @@ fn item_element(item: &StatusItem) -> impl IntoElement + use<> {
         .id(ElementId::Name(format!("status-item-{id}").into()))
         .debug_selector(move || format!("status-item-{id}"))
         .flex_none()
+        .when_some(item.detail.clone(), |this, text| {
+            this.tooltip(Tooltip::text(text, None))
+        })
         .when_some(entry, |this, entry| {
             this.tooltip(Tooltip::text(
                 entry.title,

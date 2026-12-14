@@ -52,11 +52,13 @@ impl Session {
         let reader_kind = self.kind;
         let safe = self.safe_mode();
         let preview = self.ontology_preview;
+        let limits = self.limit_choices();
         // A .rl writer excludes even its own reader. Keep a directory
         // reader until the lease is ours so a refusal loses no snapshot.
         let reader = (self.store.form != StoreForm::Bundle).then_some(self);
         let config = OpenConfig::editor()
             .with_safe_mode(safe)
+            .with_limits(limits)
             .with_ontology_preview(preview);
         match Self::open_existing_writer(&RelateEngine, &location, config) {
             Ok(mut editor) => {
@@ -72,6 +74,7 @@ impl Session {
                         &location,
                         OpenConfig::new(reader_kind)
                             .with_safe_mode(safe)
+                            .with_limits(limits)
                             .with_ontology_preview(preview),
                     ),
                 },
@@ -88,6 +91,7 @@ impl Session {
         };
         let location = self.store.location.clone();
         let config = OpenConfig::new(kind)
+            .with_limits(self.limit_choices())
             .with_safe_mode(self.safe_mode())
             .with_ontology_preview(self.ontology_preview);
         drop(self);

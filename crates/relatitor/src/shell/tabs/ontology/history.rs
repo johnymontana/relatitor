@@ -15,7 +15,7 @@ use relatitor_core::{
     query::history::store_identity,
     session::RunOptions,
     settings::OntologyVersion,
-    shell::{DatabaseId, Mode, open_session_with},
+    shell::{DatabaseId, Mode, open_session_with_limits},
 };
 
 use super::{History, Save, Shell, Slot, Studio, TAB};
@@ -230,12 +230,14 @@ impl Shell {
             .set_mode(Mode::Editing);
         let mut options = RunOptions::from(&self.default_guardrails());
         let safe_mode = session.safe_mode();
+        let limits = session.limit_choices();
         options.safe_mode = Some(safe_mode);
         cx.notify();
         let pending = cx.background_spawn(async move {
             drop(session);
             let saved = review.confirm(&store_identity(&database), &settings, options);
-            let reopened = open_session_with(&RelateEngine, &database, mode, safe_mode);
+            let reopened =
+                open_session_with_limits(&RelateEngine, &database, mode, safe_mode, limits);
             // On a stale review, keep the unsaved editor text but compare it
             // against the fresh reader on the next attempt.
             let latest = if matches!(saved, Err(SaveError::Database(_))) {

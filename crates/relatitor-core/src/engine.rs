@@ -151,6 +151,14 @@ pub trait EngineSession: Send {
         None
     }
 
+    /// Change the opening limits only on an engine that owns its local reader.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_limits(&mut self, _: crate::session::LimitChoices) -> Result<(), SessionError> {
+        Err(SessionError::Unsupported {
+            message: "Only a local reader can reopen with new limits.".into(),
+        })
+    }
+
     /// Whether safe mode is on for the store as it is open now.
     fn safe_mode(&self) -> bool;
 

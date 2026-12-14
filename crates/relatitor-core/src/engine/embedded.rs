@@ -488,6 +488,23 @@ impl EngineSession for RelateSession {
         self.handle.as_ref().map(|handle| handle.limits)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_limits(&mut self, limits: crate::session::LimitChoices) -> Result<(), SessionError> {
+        if !self.reopenable() || self.reading {
+            return Err(SessionError::Unsupported {
+                message: "Finish editing or reading before changing the opening limits.".into(),
+            });
+        }
+        let config = self.config.with_limits(limits);
+        // Keep the existing reader until the proposed handle has loaded. In
+        // particular a graph cap smaller than this graph must not strand it.
+        let handle = Handle::open(&self.store, config)?;
+        self.handle = Some(handle);
+        self.config = config;
+        self.loaded_at = SystemTime::now();
+        Ok(())
+    }
+
     fn safe_mode(&self) -> bool {
         self.config.safe_mode
     }

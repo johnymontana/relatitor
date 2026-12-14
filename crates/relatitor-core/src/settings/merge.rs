@@ -43,6 +43,7 @@ pub(super) fn merge_app(
         watched_folders,
         connections,
         default_guardrails,
+        default_limits,
         model,
         shell,
         history_stores_values,
@@ -74,6 +75,7 @@ pub(super) fn merge_app(
             &base.default_guardrails,
             default_guardrails,
         ),
+        default_limits: pick(&stored.default_limits, &base.default_limits, default_limits),
         model: pick(&stored.model, &base.model, model),
         shell: pick(&stored.shell, &base.shell, shell),
         history_stores_values: pick(
@@ -310,7 +312,7 @@ mod tests {
     type AppEdit = fn(&mut AppSettings);
 
     /// One edit per field, each to a value other than the default.
-    const APP_EDITS: [(&str, AppEdit); 9] = [
+    const APP_EDITS: [(&str, AppEdit); 10] = [
         ("theme", |a| a.theme = ThemeChoice::Light),
         ("recents", |a| a.push_recent("/data/a.rl")),
         ("watched_folders", |a| {
@@ -326,6 +328,9 @@ mod tests {
                 plain: false,
                 saved: false,
             });
+        }),
+        ("default_limits", |a| {
+            a.default_limits.traversal_depth = Some(16)
         }),
         ("default_guardrails", |a| a.default_guardrails.row_limit = 9),
         ("model", |a| {

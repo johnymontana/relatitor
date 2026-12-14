@@ -25,7 +25,7 @@ use crate::engine::Engine;
 use crate::explore::ExploreState;
 use crate::graph::GraphModel;
 use crate::query::{QueryFailure, QueryResult};
-use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
+use crate::session::{LimitChoices, Location, OpenConfig, Session, SessionError, SessionKind};
 use crate::settings::{DatabasePreferences, LabelColours, Lens};
 
 /// One open database, for as long as it is open. Ids are never reused within a
@@ -588,13 +588,28 @@ pub fn open_session_with(
     mode: Mode,
     safe_mode: bool,
 ) -> Result<Session, SessionError> {
+    open_session_with_limits(engine, database, mode, safe_mode, LimitChoices::default())
+}
+
+/// Read-only open with a consistent set of session guardrails and limits.
+pub fn open_session_with_limits(
+    engine: &dyn Engine,
+    database: &DatabaseRef,
+    mode: Mode,
+    safe_mode: bool,
+    limits: LimitChoices,
+) -> Result<Session, SessionError> {
     if database.served_port().is_some() {
         return Err(SessionError::Unsupported {
             message: "A served connection cannot fall back to opening local files.".into(),
         });
     }
     let location = Location::Path(database.path.clone());
-    let config = |kind| OpenConfig::new(kind).with_safe_mode(safe_mode);
+    let config = |kind| {
+        OpenConfig::new(kind)
+            .with_safe_mode(safe_mode)
+            .with_limits(limits)
+    };
     match mode {
         Mode::ReadOnlySnapshot => Session::open(engine, &location, config(SessionKind::Snapshot)),
         Mode::ReadOnlyLive => Session::open(engine, &location, config(SessionKind::Live)),

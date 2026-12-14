@@ -13,7 +13,7 @@
 //! session's own safe mode, so the store is not opened again. The panel reads
 //! them when it is first drawn, and again when the session's snapshot time
 //! changes (a safe-mode reopen, or a switch between a snapshot and live), as
-//! the Overview keys its load. Nothing here changes a setting.
+//! the Overview keys its load. The independent limit editor reopens the reader, leaving SHOW SETTINGS read-only.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -261,9 +261,11 @@ pub(super) fn byte_limit(bytes: u64) -> String {
 
 /// Draw from the current handle even if SHOW SETTINGS has not returned.
 fn opening_lines(session: &Session, theme: &Theme) -> Vec<AnyElement> {
-    let line = |words, value: String, from_environment: Option<bool>| {
-        let source = from_environment.map(|supplied| {
-            if supplied {
+    let line = |words, value: String, source: Option<(bool, bool)>| {
+        let source = source.map(|(chosen, supplied)| {
+            if chosen {
+                "Session"
+            } else if supplied {
                 "Environment"
             } else {
                 "Engine default"
@@ -295,18 +297,37 @@ fn opening_lines(session: &Session, theme: &Theme) -> Vec<AnyElement> {
         ),
     ];
     if let Some(limits) = session.open_limits() {
-        let bytes = |words, limit: OpenLimit<u64>| {
-            line(words, byte_limit(limit.value), Some(limit.from_environment))
+        let bytes = |words, limit: OpenLimit<u64>, chosen: Option<u64>| {
+            line(
+                words,
+                byte_limit(limit.value),
+                Some((chosen.is_some(), limit.from_environment)),
+            )
         };
         lines.extend([
-            bytes("Graph size limit", limits.graph_bytes),
+            bytes(
+                "Graph size limit",
+                limits.graph_bytes,
+                limits.choices.graph_bytes,
+            ),
             line(
                 "Max traversal depth",
                 limits.traversal_depth.value.to_string(),
-                Some(limits.traversal_depth.from_environment),
+                Some((
+                    limits.choices.traversal_depth.is_some(),
+                    limits.traversal_depth.from_environment,
+                )),
             ),
-            bytes("Memory per expression value", limits.expression_bytes),
-            bytes("Concurrent workspace limit", limits.workspace_bytes),
+            bytes(
+                "Memory per expression value",
+                limits.expression_bytes,
+                limits.choices.expression_bytes,
+            ),
+            bytes(
+                "Concurrent workspace limit",
+                limits.workspace_bytes,
+                limits.choices.workspace_bytes,
+            ),
         ]);
     } else {
         lines.push(line("Opening limits", "unavailable".into(), None));
@@ -423,6 +444,7 @@ pub fn panel(
                 .child("Opening options for this session"),
         )
         .children(opening_lines(session, &theme))
+        .child(crate::shell::limits::session(shell, id, cx))
     })
     .child(
         SMALL

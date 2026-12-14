@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::LimitChoices;
 use crate::shell::ShellLayout;
 
 /// How many recently opened databases are remembered.
@@ -31,6 +32,8 @@ pub struct AppSettings {
     pub connections: Vec<crate::operate::sync::Connection>,
     /// The guardrails a new query session starts with (ADR-0031).
     pub default_guardrails: Guardrails,
+    /// Local database opening limits. Settings store sessions ignore these.
+    pub default_limits: LimitChoices,
     /// The chosen model provider and model, if any. Never the key (ADR-0034).
     pub model: Option<ModelChoice>,
     /// Where the main window was and how wide its panels are (issue #11).
@@ -52,6 +55,7 @@ impl Default for AppSettings {
             watched_folders: Vec::new(),
             connections: Vec::new(),
             default_guardrails: Guardrails::default(),
+            default_limits: LimitChoices::default(),
             model: None,
             shell: ShellLayout::default(),
             history_stores_values: false,

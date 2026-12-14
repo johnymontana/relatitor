@@ -338,6 +338,7 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
                 .child(history)
                 .child(super::images::settings(shell, cx))
                 .child(super::provider_settings::section(shell, cx))
+                .child(super::limits::defaults(shell, cx))
                 .child(super::about::section())
                 // Child SHORTCUTS_ITEM of the body, for Show the keyboard shortcuts.
                 .child(super::shortcuts::section(cx)),
@@ -347,7 +348,8 @@ pub fn settings(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + us
 /// Child indices in the settings scroll handle, after Appearance and history.
 pub const IMAGES_ITEM: usize = 4;
 pub const MODEL_ITEM: usize = IMAGES_ITEM + 1;
-pub const ABOUT_ITEM: usize = MODEL_ITEM + 1;
+pub const LIMITS_ITEM: usize = MODEL_ITEM + 1;
+pub const ABOUT_ITEM: usize = LIMITS_ITEM + 1;
 pub const SHORTCUTS_ITEM: usize = ABOUT_ITEM + 1;
 
 /// The sidebar inside Query: the labels, relationship types and saved
