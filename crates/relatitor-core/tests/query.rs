@@ -450,3 +450,47 @@ fn time_param_rows_bind_as_zoned_and_local_time() {
         Err((0, relatitor_core::query::ParamError::NotATime))
     );
 }
+
+/// Compare the parameter value returned by the engine with the same
+/// engine's constructor. Both inputs are bound parameters (#352).
+fn compare_named_datetime(text: &str) {
+    use relatitor_core::query::{ParamKind, parse_param};
+
+    let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+    let mut r = request(
+        "RETURN $p AS p, datetime($text) AS d",
+        RunKind::Run,
+        QueryGuardrails::default(),
+    );
+    let value = parse_param(ParamKind::Datetime, text).expect("reads");
+    r.params.insert("p".into(), value);
+    r.params.insert("text".into(), Value::String(text.into()));
+    let Ok(QueryOutput::Rows(rows)) = run(&session, &r) else {
+        panic!("{text} did not run");
+    };
+    let [row] = rows.rows.as_slice() else {
+        panic!("expected one row for {text}");
+    };
+    assert_eq!(row[0], r.params["p"], "{text}: RETURN $p changed the value");
+    assert_eq!(row[0], row[1], "{text}: RETURN $p and datetime() differ");
+}
+
+#[test]
+fn a_named_zone_matches_datetime_at_an_ordinary_time() {
+    compare_named_datetime("2024-05-01T09:30[Europe/Berlin]");
+    compare_named_datetime("2024-05-01T09:30:15.123456789[Asia/Kathmandu]");
+}
+
+#[test]
+fn a_repeated_time_matches_datetime_on_the_first_occurrence() {
+    compare_named_datetime("2024-10-27T02:30[Europe/Berlin]");
+    compare_named_datetime("2024-11-03T01:30[America/New_York]");
+}
+
+#[test]
+fn a_skipped_time_moves_forward_as_in_datetime() {
+    compare_named_datetime("2024-03-31T02:30[Europe/Berlin]");
+    compare_named_datetime("2024-03-10T02:30[America/New_York]");
+    compare_named_datetime("2024-10-06T02:15[Australia/Lord_Howe]");
+    compare_named_datetime("2011-12-30T12:00[Pacific/Apia]");
+}

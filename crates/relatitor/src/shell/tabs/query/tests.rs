@@ -334,6 +334,45 @@ fn a_missing_parameter_is_reported_and_nothing_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn params_show_a_skipped_time_only_while_it_needs_moving(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    set_statement(&shell, id, "RETURN $p", cx);
+    let skipped = "2024-03-31T02:30[Europe/Berlin]";
+    let field = shell.update(cx, |s, cx| {
+        let params = &mut s.query.get_mut(id).unwrap().params;
+        params.set_open(true);
+        params.set_kind(0, query::ParamKind::Datetime, cx);
+        params.rows()[0].value.clone()
+    });
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        redraw(&shell, cx);
+        field.update(cx, |input, cx| input.set_text(skipped, cx));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("query-params-panel").unwrap();
+        let notice = cx
+            .debug_bounds("param-moved-0")
+            .expect("time change notice");
+        assert!(notice.size.height > px(0.));
+        assert!(panel.contains(&notice.origin) && panel.contains(&notice.bottom_right()));
+        assert_eq!(
+            field.read_with(cx, |input, _| input.text().to_owned()),
+            skipped
+        );
+
+        field.update(cx, |input, cx| {
+            input.set_text("2024-10-27T02:30[Europe/Berlin]", cx)
+        });
+        cx.run_until_parked();
+        assert!(!drawn("param-moved-0", cx));
+    }
+}
+
+#[gpui::test]
 fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;

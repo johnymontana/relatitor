@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::cypher::{TokenKind, tokenize};
-use crate::result::{Map, Value};
+use crate::result::{DateTime, Map, Value};
 use crate::session::Params;
 
 mod temporal_text;
@@ -65,8 +65,7 @@ pub enum ParamKind {
     /// A calendar date, such as `2024-05-01`.
     Date,
     /// A date and a time of day, such as `2024-05-01T09:30:00+02:00`: zoned
-    /// with `Z` or an offset, and a zone's name in brackets after it if
-    /// wanted; local without.
+    /// with `Z`, an offset or a zone name in brackets, local otherwise.
     Datetime,
     /// A time of day, such as `09:30:00+02:00`: zoned with `Z` or an offset,
     /// local without. A time zone's name is refused, since a time of day has
@@ -95,6 +94,18 @@ impl ParamKind {
         ParamKind::Null,
         ParamKind::Json,
     ];
+
+    /// The adjusted time to show beside a Datetime row when the clocks
+    /// skipped the time the user typed. The field keeps its original text.
+    pub fn moved_datetime(self, text: &str) -> Option<DateTime> {
+        if self != Self::Datetime {
+            return None;
+        }
+        match temporal_text::resolve_datetime(text.trim()) {
+            Ok((Value::DateTime(dt), true)) => Some(dt),
+            _ => None,
+        }
+    }
 
     /// The word the panel shows.
     pub fn title(self) -> &'static str {
@@ -137,7 +148,7 @@ pub enum ParamError {
     NotADuration,
     /// A datetime names a time zone that is not in the IANA database.
     UnknownZone(String),
-    /// A datetime names a time zone but gives no offset.
+    /// The date is beyond the range where the zone's offset can be found.
     ZoneWithoutOffset,
     /// A datetime's offset is not one its time zone uses at that date and
     /// time.
@@ -162,7 +173,7 @@ impl fmt::Display for ParamError {
             Self::NotADuration => example(f, "a duration", ParamKind::Duration),
             Self::UnknownZone(zone) => write!(f, "names an unknown time zone, {zone}"),
             Self::ZoneWithoutOffset => f.write_str(
-                "names a time zone without an offset; give both, such as \
+                "is outside the range of the time zone rules. Give an offset, such as \
                  2024-05-01T09:30:00+02:00[Europe/Berlin]",
             ),
             Self::ZoneOffsetMismatch(zone) => {

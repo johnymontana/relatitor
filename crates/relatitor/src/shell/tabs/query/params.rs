@@ -6,9 +6,10 @@
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{ParamKind, ParamRow};
+use relatitor_core::result::readable_datetime;
 use relatitor_core::shell::DatabaseId;
 
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
@@ -167,6 +168,7 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                         .ok();
                 }
             });
+            let moved = row.kind.moved_datetime(row.value.read(cx).text());
             // Ten kinds are wider than the room beside a name and a value, so
             // they take their own line under the row, from its left edge
             // (issues #193, #351).
@@ -192,6 +194,22 @@ pub fn panel(id: DatabaseId, params: &ParamsPanel, cx: &mut Context<Shell>) -> i
                             )),
                         ),
                 )
+                .when_some(moved, |this, dt| {
+                    this.child(
+                        SMALL
+                            .apply(div())
+                            .debug_selector(move || format!("param-moved-{at}"))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(theme.warn)
+                            .child(icon(Icon::Warning).size(px(12.)))
+                            .child(format!(
+                                "Clocks skipped this time. Moved forward to {}.",
+                                readable_datetime(&dt)
+                            )),
+                    )
+                })
                 // Ten kinds are wider than the narrowest Query tab, so the
                 // line scrolls sideways inside the panel there rather than
                 // running past it (issue #351).
