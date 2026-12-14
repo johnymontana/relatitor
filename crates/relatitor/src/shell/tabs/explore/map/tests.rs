@@ -150,7 +150,7 @@ fn open_map(shell: &Entity<Shell>, path: &Path, cx: &mut VisualTestContext) -> D
         s.explore_profile_settled(id)
     });
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
-    settle(shell, cx, "the places", |s, cx| s.map_settled(id, cx));
+    settle(shell, cx, "the places", |s, _| s.map_settled(id));
     // One more frame draws the dots.
     settle(shell, cx, "the dots", |s, cx| {
         s.map_view(id)
@@ -360,17 +360,17 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     assert_eq!(places(&shell, id, cx).len(), 11);
     assert!(drawn("explore-map-not-mappable", cx));
     match shell.read_with(cx, |s, _| s.map_presentation(id)) {
-        Some(Presentation::Ready { points, .. }) => {
-            assert_eq!(points.not_mappable, 1);
-            assert_eq!(points.mappable_total, 11);
+        Some(Presentation::Ready(read)) => {
+            assert_eq!(read.points.not_mappable, 1);
+            assert_eq!(read.points.mappable_total, 11);
         }
         other => panic!("{other:?}"),
     }
     shell
         .update(cx, |s, cx| s.set_explore_text(id, "name", "lisbon", cx))
         .expect("a label is chosen");
-    settle(&shell, cx, "the filtered places", |s, cx| {
-        s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| !p.in_filter).count() == 10
+    settle(&shell, cx, "the filtered places", |s, _| {
+        s.map_settled(id) && s.map_places(id).iter().filter(|p| !p.in_filter).count() == 10
     });
     settle(&shell, cx, "the faded dots", |s, cx| {
         s.map_view(id).is_some_and(|map| {
@@ -535,8 +535,8 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     for (got, want) in [(west, -30.), (south, 30.), (east, 40.), (north, 70.)] {
         assert!((got - want).abs() < 1., "{got} is not near {want}");
     }
-    settle(&shell, cx, "the places in the box", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the box", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon", "Reykjavik"]);
     settle(&shell, cx, "the faded dots", |s, cx| {
@@ -610,8 +610,8 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     for (got, want) in [(west, -30.), (south, -10.), (east, 80.), (north, 70.)] {
         assert!((got - want).abs() < 1., "{got} is not near {want}");
     }
-    settle(&shell, cx, "the places in the larger box", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the larger box", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(
         in_filter_names(&shell, id, cx),
@@ -641,7 +641,7 @@ fn a_box_drawn_on_the_map_filters_every_lens(cx: &mut TestAppContext) {
     });
     assert_eq!(frame_area(&shell, id, cx), None);
     settle(&shell, cx, "the map without an area", |s, cx| {
-        s.map_view(id).is_some_and(|m| m.read(cx).area().is_none()) && s.map_area_settled(id, cx)
+        s.map_view(id).is_some_and(|m| m.read(cx).area().is_none()) && s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx).len(), 8);
 }
@@ -675,8 +675,8 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
         (metres - want).abs() < want * 0.05,
         "{metres} is not near {want}"
     );
-    settle(&shell, cx, "the places in the circle", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places in the circle", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
 
@@ -686,8 +686,8 @@ fn a_circle_and_a_box_across_the_antimeridian(cx: &mut TestAppContext) {
             s.map_area_changed(id, Shape::Box(GeoBox::new(130., -40., -70., 50.)), cx)
         })
         .expect("the box is set");
-    settle(&shell, cx, "the places across the antimeridian", |s, cx| {
-        s.map_area_settled(id, cx)
+    settle(&shell, cx, "the places across the antimeridian", |s, _| {
+        s.map_settled(id)
     });
     assert_eq!(
         in_filter_names(&shell, id, cx),

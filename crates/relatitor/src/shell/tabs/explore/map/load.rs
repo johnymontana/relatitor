@@ -1,5 +1,6 @@
 //! Reconcile the Map lens's places read for a filter and snapshot.
 
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use gpui::Context;
@@ -9,7 +10,7 @@ use relatitor_core::explore::map::{MAP_POINT_LIMIT, MapStatements, fit_box, load
 use relatitor_core::session::SessionError;
 use relatitor_core::shell::DatabaseId;
 
-use super::{MapLens, Presentation, draw, target};
+use super::{MapLens, PlacesRead, Presentation, draw, target};
 use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::shell::tabs::profile_run_options;
@@ -66,7 +67,7 @@ pub(super) fn start(
         Ok((statements, _)) => {
             // Publish the replacement even while the previous read stops.
             // The next frame starts it once the runner is free.
-            lens.loading(statements, cx);
+            lens.publish(lens.presentation.loading(&statements.places), cx);
             if busy {
                 return;
             }
@@ -83,7 +84,6 @@ pub(super) fn start(
         }
     }
     lens.load = Some(wanted);
-    cx.notify();
 }
 
 fn current(shell: &Shell, id: DatabaseId) -> Option<Result<Request, String>> {
@@ -111,15 +111,19 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .runner
         .update(cx, |r, _| (r.state().clone(), r.take_result()));
     cx.notify();
-    if !matches!(lens.load, Some(Ok(_))) {
+    let Some(Ok((sent, _))) = &lens.load else {
         return;
-    }
+    };
     if current != lens.load {
         lens.load = None;
         return;
     }
     let presentation = match (state, result) {
-        (RunState::Finished { took }, Some(points)) => Presentation::Ready { points, took },
+        (RunState::Finished { took }, Some(points)) => Presentation::Ready(Rc::new(PlacesRead {
+            source: Rc::new(sent.places.clone()),
+            points,
+            took,
+        })),
         (RunState::Failed(err), _) => Presentation::Failed(failure_words(&err)),
         (RunState::TimedOut { limit }, _) => {
             Presentation::Failed(failure_words(&SessionError::TimedOut { limit }))
@@ -134,35 +138,20 @@ pub(super) fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 
 impl MapLens {
-    fn loading(&mut self, statements: &MapStatements, cx: &mut Context<Shell>) {
-        let same_places = self.fitted.as_ref() == Some(&statements.places);
-        if self.is_loading() && (same_places || self.places().is_empty()) {
+    fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
+        if self.presentation == presentation {
             return;
         }
-        // A new filter only changes which dots fade. A different place
-        // property or weight must not display the previous set of dots.
-        let loading = Presentation::Loading { previous: None };
-        match std::mem::replace(&mut self.presentation, loading) {
-            Presentation::Ready { points, .. } if same_places => {
-                self.presentation = Presentation::Loading {
-                    previous: Some(points),
-                };
-            }
-            _ => self.publish(Presentation::Loading { previous: None }, cx),
-        }
-        cx.notify();
-    }
-
-    fn publish(&mut self, presentation: Presentation, cx: &mut Context<Shell>) {
-        // Keep the view while drawing an area. Fit only a new set of places.
         self.presentation = presentation;
-        let fit = self.points().and_then(|points| fit_box(&points.places));
+        cx.notify();
+
+        // Keep the view while drawing an area. Fit only a new set of places.
+        let fit = fit_box(self.places());
         let mut refit = false;
-        if let Some(Ok((statements, _))) = &self.load
-            && self.points().is_some()
-            && self.fitted.as_ref() != Some(&statements.places)
+        if let Presentation::Ready(read) = &self.presentation
+            && self.fitted.as_ref() != Some(&read.source)
         {
-            self.fitted = Some(statements.places.clone());
+            self.fitted = Some(read.source.clone());
             refit = true;
         }
         self.generation += 1;

@@ -68,7 +68,7 @@ pub fn side_panel(
                 )
                 .into_any_element();
         }
-        Presentation::Ready { points, took } => (points, took),
+        Presentation::Ready(read) => (&read.points, read.took),
     };
     let statement = points.statement.statement.clone();
     let lines = highlighted_lines(&statement, theme);

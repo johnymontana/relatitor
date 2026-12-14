@@ -90,15 +90,15 @@ fn check_brush(choice: ThemeChoice, cx: &mut TestAppContext) {
         Some((date(2, 8), date(2, 9)))
     );
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
-    settle(&shell, cx, "the February event", |s, cx| {
-        s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
+    settle(&shell, cx, "the February event", |s, _| {
+        s.map_settled(id) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Nairobi"]);
     assert!(drawn("map-selected-2024-02", cx));
     assert!(!drawn("map-selected-2024-01", cx));
     click("map-brush-clear", cx);
-    settle(&shell, cx, "the clear", |s, cx| {
-        s.map_settled(id, cx) && s.map_places(id).iter().all(|p| p.in_filter)
+    settle(&shell, cx, "the clear", |s, _| {
+        s.map_settled(id) && s.map_places(id).iter().all(|p| p.in_filter)
     });
     assert!(drawn("map-brush", cx));
     assert!(!drawn("explore-chip-dates", cx));
@@ -137,17 +137,13 @@ fn check_brush(choice: ThemeChoice, cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
-    settle(&shell, cx, "the narrowed places", |s, cx| {
-        s.map_area_settled(id, cx)
-    });
+    settle(&shell, cx, "the narrowed places", |s, _| s.map_settled(id));
     assert_eq!(in_filter_names(&shell, id, cx), ["Nairobi"]);
     assert!(drawn("map-selected-2024-02", cx));
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Time, cx)));
     shell.update(cx, |s, cx| s.remove_explore_chip(id, ChipKind::Dates, cx));
     assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Map, cx)));
-    settle(&shell, cx, "only area and text", |s, cx| {
-        s.map_area_settled(id, cx)
-    });
+    settle(&shell, cx, "only area and text", |s, _| s.map_settled(id));
     assert_eq!(in_filter_names(&shell, id, cx), ["Nairobi", "Reykjavik"]);
     assert!(!drawn("map-selected-2024-02", cx));
 }
@@ -204,8 +200,8 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
         )
         .unwrap();
     });
-    settle(&shell, cx, "direct month counts", |s, cx| {
-        s.map_area_settled(id, cx) && s.time_lens(id).unwrap().state.months().is_some()
+    settle(&shell, cx, "direct month counts", |s, _| {
+        s.map_settled(id) && s.time_lens(id).unwrap().state.months().is_some()
     });
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
@@ -215,9 +211,7 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
     let jan = cx.debug_bounds("map-brush-2024-01").unwrap().center();
     let mar = cx.debug_bounds("map-brush-2024-03").unwrap().center();
     drag(jan, mar, cx);
-    settle(&shell, cx, "three dated places", |s, cx| {
-        s.map_area_settled(id, cx)
-    });
+    settle(&shell, cx, "three dated places", |s, _| s.map_settled(id));
     assert_eq!(
         in_filter_names(&shell, id, cx),
         ["Lisbon", "Nairobi", "Tokyo"]
@@ -233,8 +227,8 @@ fn map_brush_on_a_dated_place(cx: &mut TestAppContext) {
             Presentation::Loading { previous: None }
         ));
     });
-    settle(&shell, cx, "two places with a second point", |s, cx| {
-        s.map_settled(id, cx)
+    settle(&shell, cx, "two places with a second point", |s, _| {
+        s.map_settled(id)
             && s.time_lens(id)
                 .unwrap()
                 .state

@@ -12,19 +12,15 @@ pub(super) fn check_places_query(
 ) {
     use relatitor_core::shell::ResultSlot;
 
-    settle(shell, cx, "the current places", |s, cx| {
-        s.map_area_settled(id, cx)
-    });
-    let Some(Presentation::Ready { points, .. }) =
-        shell.read_with(cx, |s, _| s.map_presentation(id))
-    else {
+    settle(shell, cx, "the current places", |s, _| s.map_settled(id));
+    let Some(Presentation::Ready(read)) = shell.read_with(cx, |s, _| s.map_presentation(id)) else {
         panic!("no places");
     };
     let shown = shell
         .update(cx, |s, cx| s.open_show_cypher(id, cx))
         .expect("a label is chosen")
         .expect("the places statement compiles");
-    assert_eq!(shown, points.statement);
+    assert_eq!(shown, read.points.statement);
     cx.run_until_parked();
     assert!(drawn("explore-cypher-statement", cx));
     assert!(drawn("explore-cypher-params", cx));
@@ -82,6 +78,38 @@ fn show_cypher_runs_the_places_by_property(cx: &mut TestAppContext) {
     check_city_queries(ThemeChoice::Light, PlaceWeight::Property("id".into()), cx);
 }
 
+#[gpui::test]
+fn a_refresh_retains_dots_by_source_even_without_a_camera_fit(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_map(&shell, &path, cx);
+    shell.update(cx, |s, cx| {
+        let lens = s.map_lens_mut(id).unwrap();
+        lens.fitted = None;
+        let original = lens.presentation.retained().unwrap().clone();
+
+        // Keep the same result through two filter changes in one turn,
+        // including the time the first refresh takes to stop.
+        for text in ["lisbon", "tokyo"] {
+            s.set_explore_text(id, "name", text, cx).unwrap();
+            super::super::prepare(s, id, cx);
+            let current = s.map_lens_mut(id).unwrap().presentation.retained().unwrap();
+            assert!(std::rc::Rc::ptr_eq(current, &original));
+        }
+        s.set_map_weight(id, PlaceWeight::Property("id".into()), cx);
+        super::super::prepare(s, id, cx);
+        assert!(
+            s.map_lens_mut(id)
+                .unwrap()
+                .presentation
+                .retained()
+                .is_none()
+        );
+    });
+}
+
 fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
     let Some((_dir, path)) = copy_of("typed") else {
         return;
@@ -107,7 +135,7 @@ fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
         ));
     });
     settle(&shell, cx, "the old read to stop", |s, cx| {
-        s.map_settled(id, cx) && !s.explore.get(id).unwrap().map.runner.read(cx).is_busy()
+        s.map_settled(id) && !s.explore.get(id).unwrap().map.runner.read(cx).is_busy()
     });
     assert!(drawn("explore-map-failed", cx));
     assert!(drawn("explore-map-side-failed", cx));
@@ -130,8 +158,8 @@ fn check_invalid_filter(theme: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("explore-map-loading", cx));
     assert!(drawn("explore-map-side-loading", cx));
     assert!(!drawn("explore-map-side-failed", cx));
-    settle(&shell, cx, "the corrected filter", |s, cx| {
-        s.map_settled(id, cx) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
+    settle(&shell, cx, "the corrected filter", |s, _| {
+        s.map_settled(id) && s.map_places(id).iter().filter(|p| p.in_filter).count() == 1
     });
     assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
     assert!(drawn("explore-map-statement", cx));

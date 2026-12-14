@@ -282,3 +282,34 @@ fn replacing_an_inferred_read_replaces_every_derived_chart() {
     assert_eq!(state.days(), None);
     assert_eq!(state.years().unwrap().as_slice(), [(2025, 4)]);
 }
+
+#[test]
+fn replacing_one_day_read_keeps_other_years_and_properties() {
+    let mut state = TimeLensState::new();
+    let on = prop("Event", "on", PropertyKind::Date);
+    let at = prop("Event", "at", ZONED);
+    for (property, year, count) in [(&on, 2024, 1), (&on, 2025, 2), (&at, 2024, 3)] {
+        state.store(
+            &Ask::Days {
+                property: property.clone(),
+                year,
+            },
+            &[row(d(i64::from(year), 1, 1), count)],
+        );
+    }
+    state.fail(
+        Ask::Days {
+            property: on.clone(),
+            year: 2024,
+        },
+        "timeout",
+    );
+    state.set_property(at);
+    state.year = Some(2024);
+    assert_eq!(state.days().unwrap().total(), 3);
+    state.set_property(on);
+    state.year = Some(2024);
+    assert_eq!(state.days(), None);
+    state.year = Some(2025);
+    assert_eq!(state.days().unwrap().total(), 2);
+}

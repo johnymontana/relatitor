@@ -41,6 +41,7 @@ mod load;
 mod schema;
 mod side_panel;
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -129,13 +130,40 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     }))
 }
 
+/// The unfiltered statement identifies the dots independently of which
+/// ones pass the current filter (the statement shown by the side panel).
+#[derive(Debug, Clone, PartialEq)]
+struct PlacesRead {
+    source: Rc<CompiledFilter>,
+    points: MapPoints,
+    took: Duration,
+}
+
 /// What the map and its side panel show for the current target.
 /// A refresh keeps the dots visible but has no new counts or statement yet.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Presentation {
-    Loading { previous: Option<MapPoints> },
-    Ready { points: MapPoints, took: Duration },
+enum Presentation {
+    Loading { previous: Option<Rc<PlacesRead>> },
+    Ready(Rc<PlacesRead>),
     Failed(String),
+}
+
+impl Presentation {
+    fn retained(&self) -> Option<&Rc<PlacesRead>> {
+        match self {
+            Self::Ready(read) => Some(read),
+            Self::Loading { previous } => previous.as_ref(),
+            Self::Failed(_) => None,
+        }
+    }
+
+    fn loading(&self, source: &CompiledFilter) -> Self {
+        let previous = self
+            .retained()
+            .filter(|read| read.source.as_ref() == source)
+            .cloned();
+        Self::Loading { previous }
+    }
 }
 
 /// Which popover of the lens bar is open.
@@ -166,7 +194,7 @@ pub struct MapLens {
     brush_drag: Option<brush::Drag>,
     /// The label's places statement the view was last fitted for: a new area
     /// reads again but keeps the view.
-    fitted: Option<CompiledFilter>,
+    fitted: Option<Rc<CompiledFilter>>,
     schema: schema::Schema,
     /// Lines between places (issue #51).
     pub(super) lines: lines::LinesLens,
@@ -208,18 +236,14 @@ impl MapLens {
 
     /// While refreshing, only the dots use the previous result.
     fn places(&self) -> &[Place] {
-        match &self.presentation {
-            Presentation::Ready { points, .. }
-            | Presentation::Loading {
-                previous: Some(points),
-            } => &points.places,
-            _ => &[],
-        }
+        self.presentation
+            .retained()
+            .map_or(&[], |read| &read.points.places)
     }
 
     fn points(&self) -> Option<&MapPoints> {
         match &self.presentation {
-            Presentation::Ready { points, .. } => Some(points),
+            Presentation::Ready(read) => Some(&read.points),
             _ => None,
         }
     }
@@ -552,7 +576,7 @@ fn map_area(
                 .child(words.clone())
                 .into_any_element(),
         ),
-        Presentation::Ready { points, .. } if points.places.is_empty() => Some(
+        Presentation::Ready(read) if read.points.places.is_empty() => Some(
             SMALL
                 .apply(div())
                 .debug_selector(|| "explore-map-empty".into())
@@ -563,7 +587,7 @@ fn map_area(
                 ))
                 .into_any_element(),
         ),
-        Presentation::Ready { .. } => None,
+        Presentation::Ready(_) => None,
     };
     div()
         .id("explore-map")
@@ -611,7 +635,7 @@ impl Shell {
     }
 
     /// Whether the Map lens has a result or error for the current target.
-    pub(crate) fn map_settled(&self, id: DatabaseId, _cx: &gpui::App) -> bool {
+    pub(crate) fn map_settled(&self, id: DatabaseId) -> bool {
         load::settled(self, id)
     }
 
@@ -621,7 +645,8 @@ impl Shell {
         let (filter, property) = target(self, id)?;
         let words = match &self.explore.get(id)?.map.presentation {
             Presentation::Loading { .. } => return None,
-            Presentation::Ready { points, .. } => {
+            Presentation::Ready(read) => {
+                let points = &read.points;
                 let count = bar::count_words(points, filter.area.is_some());
                 let mut words = format!("{}.{property}: {count}", filter.label);
                 if let Some(off) = not_mappable_words(points.not_mappable) {
@@ -805,21 +830,15 @@ impl Shell {
         self.remove_explore_chip(id, ChipKind::Area, cx);
     }
 
-    /// Whether the Map lens of `id` has read the places for the filter as it
-    /// is now, its area included, and is not reading again.
-    pub(crate) fn map_area_settled(&self, id: DatabaseId, cx: &gpui::App) -> bool {
-        self.map_settled(id, cx)
-    }
-
     /// What the Map lens of `id` says about its area, for the start words:
     /// "3 places, 12 ms", or why the places were not read.
     pub(crate) fn map_area_summary(&self, id: DatabaseId) -> Option<String> {
         let lens = &self.explore.get(id)?.map;
         match &lens.presentation {
             Presentation::Loading { .. } => None,
-            Presentation::Ready { points, took } => {
-                let n = side_panel::in_area(&points.places);
-                let ms = took.as_millis();
+            Presentation::Ready(read) => {
+                let n = side_panel::in_area(&read.points.places);
+                let ms = read.took.as_millis();
                 Some(format!("{}, {ms} ms", side_panel::place_count_words(n)))
             }
             Presentation::Failed(why) => Some(why.clone()),

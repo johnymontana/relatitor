@@ -594,20 +594,6 @@ fn a_group_opened_by_hand_notices_rows_changed_with_the_same_count(cx: &mut Test
     cx.run_until_parked();
 }
 
-#[test]
-fn invalidating_a_quiet_read_preserves_a_click_on_another_group() {
-    use super::super::state::NeighbourRead;
-    let check = |pending| NeighbourRead::Check {
-        g: 1,
-        count: 50,
-        pending,
-    };
-    assert_eq!(check(None).invalidate(), None);
-    let queued = check(Some(3));
-    assert_eq!(queued.invalidate(), Some(queued));
-    assert_eq!(NeighbourRead::Append { g: 2, skip: 50 }.invalidate(), None);
-}
-
 #[gpui::test]
 fn show_more_during_a_check_reads_the_next_page(cx: &mut TestAppContext) {
     let (_dir, path) = hub_store();

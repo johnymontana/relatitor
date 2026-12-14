@@ -53,6 +53,15 @@ pub enum Ask {
 }
 
 impl Ask {
+    fn property(&self) -> &TimeProperty {
+        match self {
+            Self::Years { property }
+            | Self::Days { property, .. }
+            | Self::Months { property }
+            | Self::Inferred { property } => property,
+        }
+    }
+
     /// The query shown in Show Cypher and read by the main chart.
     pub(in crate::explore) fn for_lens(
         property: &TimeProperty,
@@ -124,12 +133,22 @@ impl InferredRead {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Counts {
-    Years(Arc<Vec<(i32, u64)>>),
-    Days(Arc<DayCounts>),
-    Months(Arc<Vec<MonthCount>>),
-    Inferred(Arc<InferredRead>),
+type Outcome<T> = Result<Arc<T>, String>;
+
+/// Each completed request has one typed slot. The days of different
+/// years and the reads of different properties survive a change of view.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct PropertyCounts {
+    years: Option<Outcome<Vec<(i32, u64)>>>,
+    days: HashMap<i32, Outcome<DayCounts>>,
+    months: Option<Outcome<Vec<MonthCount>>>,
+    inferred: Option<Outcome<InferredRead>>,
+}
+
+impl PropertyCounts {
+    fn inferred(&self) -> Option<&InferredRead> {
+        self.inferred.as_ref()?.as_deref().ok()
+    }
 }
 
 /// The Time lens of one open database: the property, year and grain shown,
@@ -142,7 +161,7 @@ pub struct TimeLensState {
     pub grain: TimeGrain,
     basis: Option<Basis>,
     /// One completed outcome per request on this basis (#438).
-    outcomes: HashMap<Ask, Result<Counts, String>>,
+    outcomes: HashMap<TimeProperty, PropertyCounts>,
 }
 
 impl TimeLensState {
@@ -206,28 +225,12 @@ impl TimeLensState {
         true
     }
 
-    /// Resolve every view of an inferred property through its one request.
-    fn counts(&self, direct: impl FnOnce(TimeProperty) -> Ask) -> Option<&Counts> {
-        let property = self.property.clone()?;
-        let ask = if property.is_inferred() {
-            Ask::Inferred { property }
-        } else {
-            direct(property)
-        };
-        self.outcomes.get(&ask)?.as_ref().ok()
+    fn current(&self) -> Option<&PropertyCounts> {
+        self.outcomes.get(self.property.as_ref()?)
     }
 
     pub fn inferred(&self) -> Option<&Arc<InferredCounts>> {
-        let property = self.property.as_ref().filter(|p| p.is_inferred())?.clone();
-        match self
-            .outcomes
-            .get(&Ask::Inferred { property })?
-            .as_ref()
-            .ok()?
-        {
-            Counts::Inferred(read) => Some(&read.parsed),
-            _ => None,
-        }
+        Some(&self.current()?.inferred()?.parsed)
     }
 
     /// Keeps the counts when `basis` is the one they were made over, else
@@ -247,11 +250,11 @@ impl TimeLensState {
 
     /// The years with data of the property shown, once read.
     pub fn years(&self) -> Option<&Arc<Vec<(i32, u64)>>> {
-        match self.counts(|property| Ask::Years { property })? {
-            Counts::Years(years) => Some(years),
-            Counts::Inferred(read) => Some(&read.years),
-            _ => None,
+        let counts = self.current()?;
+        if let Some(read) = counts.inferred() {
+            return Some(&read.years);
         }
+        counts.years.as_ref()?.as_ref().ok()
     }
 
     /// The year shown: the one chosen, else the latest with data.
@@ -263,20 +266,20 @@ impl TimeLensState {
     /// The day counts of the year shown, once read.
     pub fn days(&self) -> Option<&Arc<DayCounts>> {
         let year = self.year_shown()?;
-        match self.counts(|property| Ask::Days { property, year })? {
-            Counts::Days(days) => Some(days),
-            Counts::Inferred(read) => read.days.get(&year),
-            _ => None,
+        let counts = self.current()?;
+        if let Some(read) = counts.inferred() {
+            return read.days.get(&year);
         }
+        counts.days.get(&year)?.as_ref().ok()
     }
 
     /// The months with data of the property shown, oldest first, once read.
     pub fn months(&self) -> Option<&Arc<Vec<MonthCount>>> {
-        match self.counts(|property| Ask::Months { property })? {
-            Counts::Months(months) => Some(months),
-            Counts::Inferred(read) => read.months.as_ref(),
-            _ => None,
+        let counts = self.current()?;
+        if let Some(read) = counts.inferred() {
+            return read.months.as_ref();
         }
+        counts.months.as_ref()?.as_ref().ok()
     }
 
     /// A pending brush refresh must not display previous counts or errors.
@@ -296,12 +299,19 @@ impl TimeLensState {
     }
 
     fn failure_of(&self, ask: &Ask) -> Option<&str> {
-        self.outcomes.get(ask)?.as_ref().err().map(String::as_str)
+        let counts = self.outcomes.get(ask.property())?;
+        match ask {
+            Ask::Years { .. } => counts.years.as_ref()?.as_ref().err(),
+            Ask::Days { year, .. } => counts.days.get(year)?.as_ref().err(),
+            Ask::Months { .. } => counts.months.as_ref()?.as_ref().err(),
+            Ask::Inferred { .. } => counts.inferred.as_ref()?.as_ref().err(),
+        }
+        .map(String::as_str)
     }
 
     fn monthly_request(&self) -> Option<Ask> {
         let property = self.property.as_ref()?;
-        (!property.is_inferred()).then(|| Ask::Months {
+        (!property.is_inferred() && self.months().is_none()).then(|| Ask::Months {
             property: property.clone(),
         })
     }
@@ -312,7 +322,7 @@ impl TimeLensState {
 
     pub fn months_ask(&self) -> Option<Ask> {
         self.monthly_request()
-            .filter(|ask| !self.outcomes.contains_key(ask))
+            .filter(|ask| self.failure_of(ask).is_none())
     }
 
     /// The main chart needs years, then the days of the year shown.
@@ -320,7 +330,7 @@ impl TimeLensState {
     fn chart_request(&self) -> Option<Ask> {
         let property = self.property.as_ref()?;
         if property.is_inferred() {
-            return Some(Ask::Inferred {
+            return self.inferred().is_none().then(|| Ask::Inferred {
                 property: property.clone(),
             });
         }
@@ -344,27 +354,37 @@ impl TimeLensState {
     /// Ask for months after the main chart and only if there are years.
     pub fn next_ask(&self) -> Option<Ask> {
         if let Some(ask) = self.chart_request() {
-            return (!self.outcomes.contains_key(&ask)).then_some(ask);
+            return self.failure_of(&ask).is_none().then_some(ask);
         }
         self.year_shown()?;
         self.months_ask()
     }
 
-    /// Replacing a request's outcome also replaces any previous failure.
     pub fn store(&mut self, ask: &Ask, rows: &[Vec<Value>]) {
-        let counts = match ask {
-            Ask::Years { .. } => Counts::Years(Arc::new(year_counts(rows))),
-            Ask::Days { year, .. } => Counts::Days(Arc::new(day_counts(*year, rows))),
-            Ask::Months { .. } => Counts::Months(Arc::new(month_counts(rows))),
-            Ask::Inferred { property } => {
-                Counts::Inferred(Arc::new(InferredRead::new(property, rows)))
-            }
-        };
-        self.outcomes.insert(ask.clone(), Ok(counts));
+        self.finish(ask, Ok(rows));
     }
 
     pub fn fail(&mut self, ask: Ask, why: impl Into<String>) {
-        self.outcomes.insert(ask, Err(why.into()));
+        self.finish(&ask, Err(why.into()));
+    }
+
+    fn finish(&mut self, ask: &Ask, rows: Result<&[Vec<Value>], String>) {
+        let counts = self.outcomes.entry(ask.property().clone()).or_default();
+        match ask {
+            Ask::Years { .. } => counts.years = Some(rows.map(|rows| Arc::new(year_counts(rows)))),
+            Ask::Days { year, .. } => {
+                counts
+                    .days
+                    .insert(*year, rows.map(|rows| Arc::new(day_counts(*year, rows))));
+            }
+            Ask::Months { .. } => {
+                counts.months = Some(rows.map(|rows| Arc::new(month_counts(rows))))
+            }
+            Ask::Inferred { property } => {
+                counts.inferred =
+                    Some(rows.map(|rows| Arc::new(InferredRead::new(property, rows))));
+            }
+        }
     }
 
     /// The first and last year with data.

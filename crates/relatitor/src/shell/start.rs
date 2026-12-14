@@ -1228,10 +1228,8 @@ async fn map_area(
     if !matches!(set, Outcome::Done) {
         return set;
     }
-    let read = until(this, cx, |shell, _, cx| {
-        shell
-            .open_showing()
-            .is_none_or(|id| shell.map_area_settled(id, cx))
+    let read = until(this, cx, |shell, _, _| {
+        shell.open_showing().is_none_or(|id| shell.map_settled(id))
     })
     .await;
     if !read {
@@ -1260,10 +1258,8 @@ async fn map_settled(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> O
     if !matches!(showing, Outcome::Done) {
         return showing;
     }
-    let settled = until(this, cx, |shell, _, cx| {
-        shell
-            .open_showing()
-            .is_none_or(|id| shell.map_settled(id, cx))
+    let settled = until(this, cx, |shell, _, _| {
+        shell.open_showing().is_none_or(|id| shell.map_settled(id))
     })
     .await;
     if !settled {

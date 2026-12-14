@@ -20,6 +20,8 @@
 //! reopened (issue #369).
 
 mod refresh;
+#[cfg(test)]
+mod tests;
 
 use refresh::RefreshRound;
 pub(super) use refresh::reload_count;
@@ -203,7 +205,7 @@ pub fn relationship_rows(groups: &[GroupView], failed: Option<usize>) -> Vec<Rel
 /// The neighbour runner has exactly one owner until it completes. A quiet
 /// check can yield to a single manual request while cancellation is pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NeighbourRead {
+enum NeighbourRead {
     Append {
         g: usize,
         skip: usize,
@@ -227,7 +229,7 @@ impl NeighbourRead {
     }
 
     /// Discard an obsolete read without losing a queued manual request.
-    pub(super) fn invalidate(self) -> Option<Self> {
+    fn invalidate(self) -> Option<Self> {
         match self {
             Self::Check {
                 pending: Some(_), ..
