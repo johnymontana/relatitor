@@ -56,6 +56,27 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
     ] {
         assert!(drawn(selector, cx), "{selector}");
     }
+    assert!(drawn("reader-chunk-total", cx));
+    for (title, first, third) in [
+        (
+            "reader-position-title",
+            "reader-position-0",
+            "reader-position-2",
+        ),
+        (
+            "reader-entities-title",
+            "reader-entities-0",
+            "reader-entities-2",
+        ),
+        ("reader-cosine-title", "reader-cosine-0", "reader-cosine-2"),
+    ] {
+        let heading = cx.debug_bounds(title).unwrap();
+        for selector in [first, third] {
+            let value = cx.debug_bounds(selector).unwrap();
+            assert_eq!(heading.left(), value.left());
+            assert_eq!(heading.right(), value.right());
+        }
+    }
     click("reader-entity-0", cx);
     assert!(!drawn("reader-unlink", cx));
     click("reader-next", cx);
@@ -285,4 +306,10 @@ fn mapping_is_reachable_when_detection_did_not_offer_the_lens(cx: &mut TestAppCo
         shell.read_with(cx, |s, _| s.explore_frame(id).unwrap().lens),
         Lens::Reader
     );
+}
+
+#[test]
+fn chunk_total_uses_singular_and_groups_thousands() {
+    assert_eq!(view::chunk_total(1), "1 chunk");
+    assert_eq!(view::chunk_total(1200), "1,200 chunks");
 }
