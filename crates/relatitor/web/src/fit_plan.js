@@ -132,6 +132,22 @@ export function fitZoom({ bounds, radius = 0, width, height, margin = FIT_MARGIN
   return { zoom, panX: (bounds.minX + bounds.maxX) / 2, panY: (bounds.minY + bounds.maxY) / 2 }
 }
 
+// A quarter turn swaps the spans, so swapping the view's dimensions gives
+// exactly the zoom after the turn. Keep the layout if both fits reach the
+// cap, or if the view or graph is square (issue #435).
+export function fitLayout({ positions, layout, fresh, pinned, ...frame }) {
+  const bounds = fitBounds(positions)
+  const view = fitZoom({ ...frame, bounds })
+  if (fresh && layout === 'forceDirected' && !pinned && view && view.zoom < FIT_MAX_ZOOM &&
+      positions.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))) {
+    const turned = fitZoom({ ...frame, bounds, width: frame.height, height: frame.width })
+    if (turned.zoom > view.zoom) {
+      return { zoom: turned.zoom, positions: positions.map(({ id, x, y }) => ({ id, x: -y, y: x })) }
+    }
+  }
+  return { zoom: view?.zoom, positions: null }
+}
+
 /** The moments at which the page may fit. */
 export const FIT_MOMENTS = Object.freeze(['layoutDone', 'timer', 'resize'])
 
