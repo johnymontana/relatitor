@@ -19,16 +19,18 @@
 //!   is caught: it then writes `clean-exit` next to itself and exits with code 0.
 //! - `serve-stubborn` serves the same way but ignores the clean stop, so only a
 //!   forced one ends it.
-//! - `serve-listen`, for tests/serve.rs, stands in for `relate serve`: it writes
-//!   its arguments, whether `RELATE_AUTH` was set (never its value) and whether
-//!   `--auth` was given to the record file, then listens on 127.0.0.1 only, on
-//!   each port given after `--http`, `--bolt` and `--mcp`. It answers every
-//!   connection with `HTTP/1.1 200 OK` and a short body, and on a clean stop
+//! - `serve-listen`, for tests/serve.rs, listens only on 127.0.0.1 for each
+//!   port given after `--http`, `--bolt` and `--mcp` (zero lets the OS choose).
+//!   It records the bound ports, arguments, whether `RELATE_AUTH` was set
+//!   (never its value) and whether `--auth` was given. It answers complete
+//!   requests with `HTTP/1.1 200 OK` and a short body, and on a clean stop
 //!   writes `clean-exit` and exits with code 0.
 //!
 //! Std, serde_json, and libc (Unix) or windows (Windows) for the signal handler.
 //! Only `serve-listen` opens sockets, and only on loopback (ADR-0040).
 
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -108,12 +110,6 @@ fn main() {
                 .filter(|pair| matches!(pair[0].as_str(), "--http" | "--bolt" | "--mcp"))
                 .filter_map(|pair| pair[1].parse().ok())
                 .collect();
-            let record = serde_json::json!({
-                "args": args,
-                "relate_auth_set": std::env::var_os("RELATE_AUTH").is_some(),
-                "auth_flag": args.iter().any(|arg| arg == "--auth"),
-            });
-            std::fs::write(text("record"), record.to_string()).expect("the record file");
             let listeners: Vec<std::net::TcpListener> = ports
                 .iter()
                 .map(|port| {
@@ -125,6 +121,17 @@ fn main() {
                     listener
                 })
                 .collect();
+            let ports: Vec<_> = listeners
+                .iter()
+                .map(|listener| listener.local_addr().expect("the bound address").port())
+                .collect();
+            let record = serde_json::json!({
+                "args": args,
+                "ports": ports,
+                "relate_auth_set": std::env::var_os("RELATE_AUTH").is_some(),
+                "auth_flag": args.iter().any(|arg| arg == "--auth"),
+            });
+            std::fs::write(text("record"), record.to_string()).expect("the record file");
             println!("stub: listening on 127.0.0.1 ports {ports:?}");
             loop {
                 if STOP.load(Ordering::SeqCst) {
@@ -133,19 +140,10 @@ fn main() {
                     std::process::exit(0);
                 }
                 for listener in &listeners {
-                    if let Ok((mut stream, _)) = listener.accept() {
-                        use std::io::{Read, Write};
-                        // Read what the client sent first, if anything (a
-                        // readiness probe sends nothing), so closing does not
-                        // reset the connection before the reply is read.
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        let mut request = [0u8; 1024];
-                        let _ = stream.read(&mut request);
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstub serve",
-                        );
-                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                    if let Ok((stream, _)) = listener.accept()
+                        && let Err(error) = answer_http(stream)
+                    {
+                        eprintln!("stub: HTTP request failed: {error:?}");
                     }
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -156,6 +154,26 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+// #459: one TCP read can return just the request line. The old stub replied
+// and closed immediately, so sending the rest could reset the connection.
+// Wait for the blank line, keeping the stub's original request size limit.
+fn answer_http(mut stream: TcpStream) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(&stream).take(1024);
+    let mut request = String::new();
+    while !request.ends_with("\r\n\r\n") {
+        if reader.read_line(&mut request)? == 0 {
+            if request.is_empty() {
+                return Ok(()); // The readiness probe only connects and closes.
+            }
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstub serve")
 }
 
 /// Writes the heartbeat until a clean stop is asked, then writes `clean-exit` and
