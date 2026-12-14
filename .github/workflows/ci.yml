@@ -116,8 +116,10 @@ jobs:
 
           # The old Windows archive was 6.52 GB and took 8m07s to save
           # (36m31s job on 0a1da9e, #458). Keep it out of fallback restores too.
+          # Linux ran out of space linking the app tests after restoring an
+          # 8 GB archive (#496). Use the same smaller dependency cache there.
           prefix="cargo-$RUNNER_OS-$channel"
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == Linux ]]; then
             echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
             prefix="$prefix-deps"
           fi
@@ -197,8 +199,8 @@ jobs:
       # On a miss, save compiled dependencies without the app, fixtures builder
       # or test binaries. Cargo reports the bytes removed. The post step logs
       # the compressed archive size and GitHub records both step and job times.
-      - name: Trim and measure the Windows cargo cache
-        if: runner.os == 'Windows' && steps.cargo-cache.outputs.cache-hit != 'true'
+      - name: Trim and measure the Windows and Linux cargo caches
+        if: (runner.os == 'Windows' || runner.os == 'Linux') && steps.cargo-cache.outputs.cache-hit != 'true'
         run: |
           cargo clean --workspace --locked
           echo "Cache contents before compression (MiB)"
