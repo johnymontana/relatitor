@@ -102,35 +102,65 @@ impl<F: Fn(usize)> Runner<'_, F> {
     }
 }
 
+/// The property definitions used by the catalog and Ask. Owners without
+/// properties still have an entry. Reading these needs no count queries.
+#[derive(Default)]
+pub(crate) struct SchemaProperties {
+    pub nodes: BTreeMap<String, Vec<PropertyEntry>>,
+    pub relationships: BTreeMap<String, Vec<PropertyEntry>>,
+}
+
+pub(crate) fn read_properties(
+    mut run: impl FnMut(&str) -> Result<ResultSet, SessionError>,
+) -> Result<SchemaProperties, SessionError> {
+    let labels = names(&run(LABELS)?, LABELS, "label")?;
+    let types = names(
+        &run(RELATIONSHIP_TYPES)?,
+        RELATIONSHIP_TYPES,
+        "relationshipType",
+    )?;
+    let mut nodes = node_properties(&run(NODE_PROPERTIES)?)?;
+    let mut relationships = relationship_properties(&run(RELATIONSHIP_PROPERTIES)?)?;
+    for label in labels {
+        nodes.entry(label).or_default();
+    }
+    for name in types {
+        relationships.entry(name).or_default();
+    }
+    Ok(SchemaProperties {
+        nodes,
+        relationships,
+    })
+}
+
+pub(crate) fn read_indexes(
+    run: impl FnOnce(&str) -> Result<ResultSet, SessionError>,
+) -> Result<Vec<IndexEntry>, SessionError> {
+    let mut entries = indexes(&run(INDEXES)?)?;
+    entries.retain(|index| index.kind != IndexKind::Lookup);
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
+}
+
 /// Every statement in turn. The catalog is built only after the last one, so
 /// an error or a cancel leaves none.
 fn load_on<F: Fn(usize)>(runner: &mut Runner<'_, F>) -> Result<Catalog, SessionError> {
-    let mut label_names: BTreeSet<String> = names(&runner.run(LABELS)?, LABELS, "label")?
-        .into_iter()
-        .collect();
-    let mut type_names: BTreeSet<String> = names(
-        &runner.run(RELATIONSHIP_TYPES)?,
-        RELATIONSHIP_TYPES,
-        "relationshipType",
-    )?
-    .into_iter()
-    .collect();
-    let node_properties = node_properties(&runner.run(NODE_PROPERTIES)?)?;
-    let relationship_properties = relationship_properties(&runner.run(RELATIONSHIP_PROPERTIES)?)?;
-    let indexes = indexes(&runner.run(INDEXES)?)?;
+    let SchemaProperties {
+        nodes: node_properties,
+        relationships: relationship_properties,
+    } = read_properties(|statement| runner.run(statement))?;
+    let indexes = read_indexes(|statement| runner.run(statement))?;
     let constraints = constraints(&runner.run(CONSTRAINTS)?)?;
     let nodes = runner.count(ALL_NODES)?;
     let relationships = runner.count(ALL_RELATIONSHIPS)?;
 
-    label_names.extend(node_properties.keys().cloned());
-    type_names.extend(relationship_properties.keys().cloned());
-    let mut label_counts = Vec::with_capacity(label_names.len());
-    for label in &label_names {
-        label_counts.push(runner.count(&label_count(label))?);
+    let mut labels = Vec::with_capacity(node_properties.len());
+    for label in node_properties.keys() {
+        labels.push((label.clone(), runner.count(&label_count(label))?));
     }
-    let mut type_counts = Vec::with_capacity(type_names.len());
-    for relationship_type in &type_names {
-        type_counts.push(runner.count(&type_count(relationship_type))?);
+    let mut relationship_types = Vec::with_capacity(relationship_properties.len());
+    for name in relationship_properties.keys() {
+        relationship_types.push((name.clone(), runner.count(&type_count(name))?));
     }
     if runner.cancel.is_cancelled() {
         return Err(SessionError::Cancelled);
@@ -139,8 +169,8 @@ fn load_on<F: Fn(usize)>(runner: &mut Runner<'_, F>) -> Result<Catalog, SessionE
     Ok(build(Parts {
         nodes,
         relationships,
-        labels: label_names.into_iter().zip(label_counts).collect(),
-        relationship_types: type_names.into_iter().zip(type_counts).collect(),
+        labels,
+        relationship_types,
         node_properties,
         relationship_properties,
         indexes,
@@ -184,9 +214,6 @@ pub(super) fn build(mut parts: Parts) -> Catalog {
         })
         .collect();
     relationship_types.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut indexes = parts.indexes;
-    indexes.retain(|index| index.kind != IndexKind::Lookup);
-    indexes.sort_by(|a, b| a.name.cmp(&b.name));
     let mut constraints = parts.constraints;
     constraints.sort_by(|a, b| a.name.cmp(&b.name));
     Catalog {
@@ -195,7 +222,7 @@ pub(super) fn build(mut parts: Parts) -> Catalog {
         relationships: parts.relationships,
         labels,
         relationship_types,
-        indexes,
+        indexes: parts.indexes,
         constraints,
     }
 }

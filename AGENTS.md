@@ -183,6 +183,7 @@ crates/
     src/session.rs, session/ open a store, run and explain statements on a session thread
     src/result.rs, result/   the typed result model: values, result sets, plans, notifications, table sort and export
     src/cypher.rs, cypher/   Cypher for the editor: the highlighting tokenizer, bracket matching, error positions, completion, quoting names
+    src/ask.rs, ask/         the Ask context, with the two data switches per database (#59)
     src/catalog.rs, catalog/ the schema catalog, cold reads, findings, the schema graph's patterns, property profiles
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
