@@ -8,10 +8,11 @@
 //! Cypher: the value goes to the engine as a parameter.
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone};
+use chrono_tz::GapInfo;
 
 use super::ParamError;
 use crate::result::{
-    Date, DateTime, Duration, LocalDateTime, LocalTime, Time, Tz, Value, parse_zone,
+    Date, DateTime, Duration, LocalDateTime, LocalTime, Time, Tz, Value, parse_zone, to_zone,
 };
 
 /// The widest year Cypher allows, either side of year 0.
@@ -52,11 +53,14 @@ pub(super) fn parse_date(text: &str) -> Option<Date> {
 /// optionally `Z` or an offset (`+02:00`, `-05:30`, `+05:45:30`), then
 /// optionally a time zone's name in brackets.
 ///
-/// With `Z` or an offset it is a zoned datetime; without, a local one. A zone
-/// needs an offset, and the offset must be one the zone uses at that date and
-/// time, as Cypher's `datetime()` requires; a zone with no offset is refused
-/// for now rather than given one.
+/// Without a zone or an offset the value stays local. With both, the
+/// offset must be one the zone uses at the given date and time.
 pub(super) fn parse_datetime(text: &str) -> Result<Value, ParamError> {
+    resolve_datetime(text).map(|(value, _)| value)
+}
+
+/// The value and whether the clock skipped the time given (#352).
+pub(super) fn resolve_datetime(text: &str) -> Result<(Value, bool), ParamError> {
     let (rest, zone) = match text.strip_suffix(']') {
         Some(inner) => {
             let (rest, zone) = inner.rsplit_once('[').ok_or(ParamError::NotADatetime)?;
@@ -75,8 +79,8 @@ pub(super) fn parse_datetime(text: &str) -> Result<Value, ParamError> {
     };
     let Some((offset_seconds, utc_zone)) = offset else {
         return match zone {
-            Some(_) => Err(ParamError::ZoneWithoutOffset),
-            None => Ok(Value::LocalDateTime(LocalDateTime { date, time })),
+            Some(name) => named_datetime(name, date, time),
+            None => Ok((Value::LocalDateTime(LocalDateTime { date, time }), false)),
         };
     };
     let zone = match zone {
@@ -90,12 +94,46 @@ pub(super) fn parse_datetime(text: &str) -> Result<Value, ParamError> {
         // `Z` keeps the zone `Z`, as the engine's `datetime()` reads it.
         None => utc_zone,
     };
-    Ok(Value::DateTime(DateTime {
+    Ok((
+        Value::DateTime(DateTime {
+            date,
+            time,
+            offset_seconds,
+            zone,
+        }),
+        false,
+    ))
+}
+
+/// Resolve a name without an explicit offset as the engine's `datetime()`
+/// does. The first occurrence wins when the same clock time occurs twice.
+fn named_datetime(name: &str, date: Date, time: LocalTime) -> Result<(Value, bool), ParamError> {
+    let tz = parse_zone(name).ok_or_else(|| ParamError::UnknownZone(name.to_owned()))?;
+    let wall = naive(&date, &time).ok_or(ParamError::ZoneWithoutOffset)?;
+    if let Some(offset) = tz.offset_from_local_datetime(&wall).earliest() {
+        let dt = DateTime {
+            date,
+            time,
+            offset_seconds: offset.fix().local_minus_utc(),
+            zone: Some(name.to_owned()),
+        };
+        return Ok((Value::DateTime(dt), false));
+    }
+
+    // Read the skipped time on the old offset, then put that instant on
+    // the zone's clock. This moves it by the actual gap, even for a
+    // half-hour change or a skipped date.
+    let (_, before) = GapInfo::new(&wall, &tz)
+        .and_then(|gap| gap.begin)
+        .ok_or(ParamError::ZoneWithoutOffset)?;
+    let old = DateTime {
         date,
         time,
-        offset_seconds,
-        zone,
-    }))
+        offset_seconds: before.fix().local_minus_utc(),
+        zone: None,
+    };
+    let moved = to_zone(&old, tz).ok_or(ParamError::ZoneWithoutOffset)?;
+    Ok((Value::DateTime(moved), true))
 }
 
 /// A time of day such as `09:30:00+02:00` (issue #351): `HH:MM`, `HH:MM:SS`

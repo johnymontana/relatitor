@@ -147,11 +147,7 @@ fn malformed_datetimes_are_refused() {
 }
 
 #[test]
-fn a_zone_needs_an_offset_and_a_real_name_that_uses_it() {
-    assert_eq!(
-        parse_datetime("2024-05-01T09:30[Europe/Berlin]"),
-        Err(ParamError::ZoneWithoutOffset)
-    );
+fn a_zone_needs_a_real_name_that_uses_its_offset() {
     assert_eq!(
         parse_datetime("2024-05-01T09:30+02:00[Mars/Olympus]"),
         Err(ParamError::UnknownZone("Mars/Olympus".into()))
@@ -170,6 +166,88 @@ fn a_zone_needs_an_offset_and_a_real_name_that_uses_it() {
         parse_datetime("2024-03-31T02:30+01:00[Europe/Berlin]"),
         Err(ParamError::ZoneOffsetMismatch("Europe/Berlin".into()))
     );
+}
+
+#[test]
+fn a_named_zone_needs_a_real_name_and_a_date_in_range() {
+    assert_eq!(
+        parse_datetime("2024-05-01T09:30[Mars/Olympus]"),
+        Err(ParamError::UnknownZone("Mars/Olympus".into()))
+    );
+    assert_eq!(
+        parse_datetime("2024-05-01T09:30[]"),
+        Err(ParamError::UnknownZone(String::new()))
+    );
+    assert_eq!(
+        parse_datetime("+999999-05-01T09:30[Europe/Berlin]"),
+        Err(ParamError::ZoneWithoutOffset)
+    );
+}
+
+#[test]
+fn a_zone_without_offset_round_trips_with_its_offset() {
+    use crate::query::ParamKind;
+
+    for (text, expected, moved) in [
+        (
+            "2024-05-01T09:30[Europe/Berlin]",
+            "2024-05-01T09:30:00+02:00[Europe/Berlin]",
+            false,
+        ),
+        (
+            "2024-01-15T09:30[Europe/Berlin]",
+            "2024-01-15T09:30:00+01:00[Europe/Berlin]",
+            false,
+        ),
+        (
+            "2024-10-27T02:30[Europe/Berlin]",
+            "2024-10-27T02:30:00+02:00[Europe/Berlin]",
+            false,
+        ),
+        (
+            "2024-03-31T02:00[Europe/Berlin]",
+            "2024-03-31T03:00:00+02:00[Europe/Berlin]",
+            true,
+        ),
+        (
+            "2024-03-31T02:30[Europe/Berlin]",
+            "2024-03-31T03:30:00+02:00[Europe/Berlin]",
+            true,
+        ),
+        (
+            "2024-03-31T02:59:59.999999999[Europe/Berlin]",
+            "2024-03-31T03:59:59.999999999+02:00[Europe/Berlin]",
+            true,
+        ),
+        (
+            "2024-03-31T03:00[Europe/Berlin]",
+            "2024-03-31T03:00:00+02:00[Europe/Berlin]",
+            false,
+        ),
+        (
+            "2024-10-06T02:15[Australia/Lord_Howe]",
+            "2024-10-06T02:45:00+11:00[Australia/Lord_Howe]",
+            true,
+        ),
+        (
+            "2011-12-30T12:00[Pacific/Apia]",
+            "2011-12-31T12:00:00+14:00[Pacific/Apia]",
+            true,
+        ),
+    ] {
+        let value = parse_datetime(text).expect("reads");
+        let Value::DateTime(dt) = &value else {
+            panic!("{text} read as {value:?}");
+        };
+        assert_eq!(dt.to_string(), expected);
+        assert_eq!(
+            ParamKind::Datetime.moved_datetime(text).as_ref(),
+            moved.then_some(dt),
+            "{text}"
+        );
+        assert_eq!(parse_datetime(expected), Ok(value), "{expected}");
+        assert_eq!(ParamKind::Datetime.moved_datetime(expected), None);
+    }
 }
 
 #[test]
