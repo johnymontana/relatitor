@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Shell, Tool};
+use super::{Shell, Tool, content};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, SMALL};
@@ -19,6 +19,8 @@ use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
 
 pub(super) struct CompareTab {
     pub comparison: Comparison,
+    pub targets: Vec<Row>,
+    pub content: Option<Box<content::ContentTab>>,
     pub filter: Filter,
     visible: Vec<usize>,
     list: VirtualListState,
@@ -54,6 +56,8 @@ impl CompareTab {
         });
         let mut tab = Self {
             comparison,
+            targets: rows.to_vec(),
+            content: None,
             filter: Filter::default(),
             visible: Vec::new(),
             list: VirtualListState::fixed(0, px(44.)),
@@ -76,6 +80,9 @@ impl CompareTab {
     }
 
     pub fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+        if let Some(contents) = &self.content {
+            return contents.render(&self.targets, cx);
+        }
         let theme = cx.theme().clone();
         let columns = self.comparison.columns();
         let reference = self.comparison.reference();
@@ -143,6 +150,13 @@ impl CompareTab {
                         ),
                     )
                     .child(HEADING.text(format!("Compare schemas · {}", columns.len())))
+                    .child(
+                        div().debug_selector(|| "compare-content".into()).child(
+                            Button::new("compare-content", "Contents")
+                                .disabled(self.comparison.busy())
+                                .on_click(cx.listener(|s, _, _, cx| content::show(s, cx))),
+                        ),
+                    )
                     .child(div().flex_1())
                     .child(self.pill("compare-differences", "Only differences", None, cx))
                     .child(self.pill("compare-labels", "Only labels", Some(Section::Labels), cx))

@@ -451,3 +451,67 @@ fn checkpoint_preview_waits_for_confirmation_in_both_themes(cx: &mut TestAppCont
         fs::remove_dir_all(root).ok();
     }
 }
+
+#[gpui::test]
+fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out");
+    let recents = vec![
+        root.join("basic.rl"),
+        root.join("typed.rl"),
+        root.join("vectors.rl"),
+    ];
+    if recents.iter().any(|p| !p.is_file()) {
+        assert!(
+            !std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1"),
+            "build fixtures first"
+        );
+        eprintln!("SKIPPED: content comparison fixtures missing");
+        return;
+    }
+    let discovered = relatitor_core::fleet::Registry::default().scan(&Sources {
+        recents,
+        ..Sources::default()
+    });
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(discovered.clone(), cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-1", false);
+        click(cx, "fleet-check-2", false);
+        click(cx, "fleet-compare", false);
+        for _ in 0..300 {
+            cx.executor().advance_clock(Duration::from_millis(80));
+            cx.run_until_parked();
+            if shell.read_with(
+                cx,
+                |s, _| matches!(&s.fleet.tool,Some(Tool::Compare(tab)) if !tab.comparison.busy()),
+            ) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        click(cx, "compare-content", false);
+        click(cx, "content-run", false);
+        assert!(cx.debug_bounds("content-row-0-0").is_some());
+        assert!(cx.debug_bounds("content-pair-2-1").is_some());
+        click(cx, "content-pair-0-0", false);
+        click(cx, "content-group-1", false);
+        assert!(cx.debug_bounds("content-row-0-0").is_some());
+        click(cx, "content-group-2", false);
+        assert!(cx.debug_bounds("content-row-0-0").is_none());
+        click(cx, "content-queries", false);
+        assert!(cx.debug_bounds("content-trace-0").is_some());
+        assert!(cx.debug_bounds("content-trace-2").is_some());
+        click(cx, "content-queries", false);
+        click(cx, "content-fields", false);
+        click(cx, "content-mode-1", false);
+        click(cx, "content-run", false);
+        click(cx, "content-queries", false);
+        assert!(cx.debug_bounds("content-trace-0").is_some());
+        click(cx, "content-back", false);
+        click(cx, "compare-back", false);
+        assert!(shell.read_with(cx, |s, _| s.workspace().is_empty()));
+    }
+}

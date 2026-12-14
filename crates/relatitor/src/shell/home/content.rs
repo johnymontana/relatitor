@@ -1,0 +1,331 @@
+//! Read-only, user-initiated content comparisons. The schema comparison
+//! supplies defaults. Changing a pair only rearranges in-memory results.
+
+mod view;
+
+use super::{Shell, Tool};
+use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::ui::text_input::TextInput;
+use crate::ui::virtual_list::VirtualListState;
+use gpui::{App, Context, Entity, Task, actions, prelude::*, px};
+use relatitor_core::fleet::{
+    Row, compare,
+    content::{self, Detail, Group, Mapping, Mode, Report},
+};
+use relatitor_core::session::CancelToken;
+use std::sync::Arc;
+
+actions!(
+    fleet,
+    [
+        CompareContents,
+        RunComparison,
+        StopComparison,
+        ComparisonQueries
+    ]
+);
+
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Fleet;
+    r.register(ActionEntry::new::<CompareContents>(
+        "fleet.compare_contents",
+        "Choose fields to compare",
+        Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<RunComparison>(
+        "fleet.run_comparison",
+        "Compare database contents",
+        Fleet,
+        MapsTo::Relate("relate query --read-only"),
+    ))?;
+    r.register(ActionEntry::new::<StopComparison>(
+        "fleet.stop_comparison",
+        "Stop comparing database contents",
+        Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ComparisonQueries>(
+        "fleet.comparison_queries",
+        "Show content comparison queries",
+        Fleet,
+        MapsTo::AppOnly,
+    ))
+}
+
+pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(cx.listener(|s, _: &CompareContents, _, cx| show(s, cx)))
+        .on_action(cx.listener(|s, _: &RunComparison, _, cx| run(s, cx)))
+        .on_action(cx.listener(|s, _: &StopComparison, _, cx| stop(s, cx)))
+        .on_action(cx.listener(|s, _: &ComparisonQueries, _, cx| queries(s, cx)))
+}
+
+struct Fields {
+    label: Entity<TextInput>,
+    name: Entity<TextInput>,
+    property: Entity<TextInput>,
+}
+
+impl Fields {
+    fn new(column: &compare::Column, cx: &mut Context<Shell>) -> Self {
+        let labels = column.catalog().map_or(&[][..], |c| c.labels.as_slice());
+        let label = labels
+            .iter()
+            .find(|l| l.properties.iter().any(|p| p.name == "name"))
+            .or_else(|| labels.first());
+        let properties = label.map_or(&[][..], |l| l.properties.as_slice());
+        let name = properties
+            .iter()
+            .find(|p| p.name == "name")
+            .or_else(|| {
+                properties
+                    .iter()
+                    .find(|p| p.types.iter().any(|t| t.starts_with("STRING")))
+            })
+            .map_or("name", |p| p.name.as_str());
+        let label = label.map_or("", |l| l.name.as_str());
+        Self {
+            label: cx.new(|cx| TextInput::new(cx).placeholder("Label").text_value(label)),
+            name: cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder("Name property")
+                    .text_value(name)
+            }),
+            property: cx.new(|cx| TextInput::new(cx).placeholder("Property")),
+        }
+    }
+
+    fn read(&self, cx: &App) -> Mapping {
+        Mapping {
+            label: self.label.read(cx).text().into(),
+            name: self.name.read(cx).text().into(),
+            property: self.property.read(cx).text().into(),
+        }
+    }
+}
+
+type Pair = (usize, usize);
+
+#[derive(Default)]
+struct Rows {
+    pair: Pair,
+    all: Vec<Detail>,
+    shared: Vec<usize>,
+    left: Vec<usize>,
+    right: Vec<usize>,
+}
+
+impl Rows {
+    fn new(report: &Report, pair: Pair) -> Self {
+        let mut rows = Self {
+            pair,
+            all: report.details(pair.0, pair.1),
+            ..Self::default()
+        };
+        for (i, row) in rows.all.iter().enumerate() {
+            match row.group {
+                Group::Shared => rows.shared.push(i),
+                Group::LeftOnly => rows.left.push(i),
+                Group::RightOnly => rows.right.push(i),
+            }
+        }
+        rows
+    }
+
+    fn indices(&self, group: Option<Group>) -> Option<&[usize]> {
+        match group? {
+            Group::Shared => Some(&self.shared),
+            Group::LeftOnly => Some(&self.left),
+            Group::RightOnly => Some(&self.right),
+        }
+    }
+}
+
+pub(super) struct ContentTab {
+    fields: Vec<Fields>,
+    mode: Mode,
+    report: Option<Arc<Report>>,
+    rows: Rows,
+    filter: Option<Group>,
+    list: VirtualListState,
+    show_queries: bool,
+    error: Option<String>,
+    cancel: Option<CancelToken>,
+    task: Option<Task<()>>,
+}
+
+impl Drop for ContentTab {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+fn current(s: &Shell) -> Option<&ContentTab> {
+    let Tool::Compare(tab) = s.fleet.tool.as_ref()? else {
+        return None;
+    };
+    tab.content.as_deref()
+}
+
+fn current_mut(s: &mut Shell) -> Option<&mut ContentTab> {
+    let Tool::Compare(tab) = s.fleet.tool.as_mut()? else {
+        return None;
+    };
+    tab.content.as_deref_mut()
+}
+
+pub(super) fn show(s: &mut Shell, cx: &mut Context<Shell>) {
+    if let Some(Tool::Compare(tab)) = &mut s.fleet.tool
+        && !tab.comparison.busy()
+        && tab.content.is_none()
+    {
+        tab.content = Some(Box::new(ContentTab {
+            fields: tab
+                .comparison
+                .columns()
+                .iter()
+                .map(|c| Fields::new(c, cx))
+                .collect(),
+            mode: Mode::Names,
+            report: None,
+            rows: Rows::default(),
+            filter: None,
+            list: VirtualListState::fixed(0, px(32.)),
+            show_queries: false,
+            error: None,
+            cancel: None,
+            task: None,
+        }));
+        cx.notify();
+    }
+}
+
+fn stop(s: &mut Shell, cx: &mut Context<Shell>) {
+    if let Some(tab) = current_mut(s)
+        && let Some(cancel) = tab.cancel.take()
+    {
+        cancel.cancel();
+        tab.task = None;
+        tab.error = Some("Stopped.".into());
+        cx.notify();
+    }
+}
+
+fn queries(s: &mut Shell, cx: &mut Context<Shell>) {
+    if let Some(tab) = current_mut(s)
+        && tab.report.is_some()
+    {
+        tab.show_queries = !tab.show_queries;
+        cx.notify();
+    }
+}
+
+fn run(s: &mut Shell, cx: &mut Context<Shell>) {
+    if !super::showing(&s.route) {
+        return;
+    }
+    let Some(Tool::Compare(parent)) = &mut s.fleet.tool else {
+        return;
+    };
+    let Some(tab) = parent.content.as_deref_mut() else {
+        return;
+    };
+    if tab.cancel.is_some() || tab.report.is_some() {
+        return;
+    }
+    let mut targets = parent.targets.clone();
+    let latest = &s.fleet.table.snapshot().rows;
+    for target in &mut targets {
+        if let Some(row) = latest.iter().find(|r| r.path == target.path) {
+            target.status = row.status.clone();
+        }
+    }
+    let settings = s.fleet.sources.settings_path.clone();
+    let mappings = tab.fields.iter().map(|f| f.read(cx)).collect();
+    let mode = tab.mode;
+    let cancel = CancelToken::new();
+    tab.cancel = Some(cancel.clone());
+    tab.error = None;
+    let work = cx.background_spawn(async move {
+        let report = content::compare(&targets, mappings, mode, settings.as_deref(), &cancel)?;
+        let mut readable = report
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.facts.is_ok())
+            .map(|(i, _)| i);
+        let pair = match (readable.next(), readable.next()) {
+            (Some(i), Some(j)) => (i, j),
+            _ => (0, 1),
+        };
+        let rows = Rows::new(&report, pair);
+        Ok::<_, String>((Arc::new(report), rows))
+    });
+    tab.task = Some(cx.spawn(async move |this, cx| {
+        let result = work.await;
+        let _ = this.update(cx, |s, cx| {
+            if let Some(tab) = current_mut(s) {
+                tab.cancel = None;
+                match result {
+                    Ok((report, rows)) => {
+                        tab.report = Some(report);
+                        tab.rows = rows;
+                        tab.filter(None);
+                    }
+                    Err(e) => tab.error = Some(e),
+                }
+                cx.notify();
+            }
+        });
+    }));
+    cx.notify();
+}
+
+impl ContentTab {
+    fn setup(&mut self, mode: Mode, cx: &mut Context<Shell>) {
+        if self.cancel.is_some() {
+            return;
+        }
+        self.mode = mode;
+        self.error = None;
+        self.task = None;
+        self.report = None;
+        self.rows = Rows::default();
+        self.show_queries = false;
+        cx.notify();
+    }
+
+    fn filter(&mut self, group: Option<Group>) {
+        self.filter = group;
+        let count = self.count(group);
+        self.list.set_count(count);
+        if count > 0 {
+            self.list.scroll_to(0);
+        }
+    }
+
+    fn count(&self, group: Option<Group>) -> usize {
+        self.rows
+            .indices(group)
+            .map_or(self.rows.all.len(), |r| r.len())
+    }
+
+    fn select(&mut self, pair: Pair, cx: &mut Context<Shell>) {
+        let Some(report) = self.report.clone() else {
+            return;
+        };
+        let work = cx.background_spawn(async move { Rows::new(&report, pair) });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let rows = work.await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(tab) = current_mut(s) {
+                    tab.rows = rows;
+                    tab.filter(None);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+}

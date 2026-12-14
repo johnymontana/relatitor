@@ -7,6 +7,7 @@ The milestone column says when a row is planned, not that it is built; what is b
 | Relate | In Relatitor | Milestone |
 |---|---|---|
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH` | Fleet Compare (`fleet.compare`, #79). Load read-only snapshots of two to eight databases, compare counts, labels and types, properties, indexes and constraints. A locked or failed column keeps available checkpoint facts. | M5 |
+| `relate query --read-only` | Compare contents (`fleet.run_comparison`, #80). Read chosen fields in independent snapshots, with the statements and parameters available for each database. | M5 |
 | `relate query --read-only` | Query across (`fleet.run_across`, #81). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
@@ -91,6 +92,9 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.watch_folder` | Add a watched folder | none |
 | `fleet.reveal` | Reveal the previewed database | none |
 | `fleet.tag` | Tag selected databases | none |
+| `fleet.compare_contents` | Choose fields for the content comparison | none |
+| `fleet.stop_comparison` | Stop content comparison reads | none |
+| `fleet.comparison_queries` | Show the statements and parameters for the comparison | none |
 | `fleet.query_across` | Choose query targets | none |
 | `fleet.stop_across` | Cancel queued and active fleet reads | none |
 | `fleet.group_across` | Group result rows by database | none |

@@ -1,0 +1,331 @@
+//! Explicit comparisons of selected database contents (#80, ADR-0039).
+//! Each store supplies its own label and property names. Queries read only
+//! the selected fields, in pages of a single stable snapshot.
+
+mod details;
+pub use details::{Detail, Group, Score};
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::{
+    Row,
+    compare::RANGE,
+    read::{Event, Reads},
+};
+use crate::cypher::quote_name;
+use crate::engine::EngineSession;
+use crate::result::{Value, table::cell_text};
+use crate::session::{CancelToken, Params, RunOptions, SessionError};
+
+pub const NORMALIZATION: &str = "Names are lowercased. Leading and trailing whitespace is removed and internal whitespace becomes one space. Blank or non-text names are excluded.";
+const PAGE: usize = 512;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Names,
+    Relationships,
+    Values,
+    Vectors,
+}
+
+impl Mode {
+    pub const ALL: [Self; 4] = [
+        Self::Names,
+        Self::Relationships,
+        Self::Values,
+        Self::Vectors,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Names => "Names",
+            Self::Relationships => "Relationships",
+            Self::Values => "Values",
+            Self::Vectors => "Vectors",
+        }
+    }
+    pub fn rule(self) -> &'static str {
+        match self {
+            Self::Names => "Overlap is shared distinct names divided by their union.",
+            Self::Relationships => {
+                "Overlap is shared distinct directed triples divided by their union. Both endpoints use the chosen label. Types keep their case."
+            }
+            Self::Values => {
+                "Frequencies include missing values as null. Overlap is shared distinct typed values divided by their union."
+            }
+            Self::Vectors => {
+                "Mean similarity uses (cosine + 1) / 2 per shared name. Skip duplicate names, unequal dimensions and zero vectors. Sparsity is the share of zero coordinates."
+            }
+        }
+    }
+    pub fn needs_property(self) -> bool {
+        matches!(self, Self::Values | Self::Vectors)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Mapping {
+    pub label: String,
+    pub name: String,
+    pub property: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Query {
+    pub statement: String,
+    pub params: Params,
+}
+
+#[derive(Default, Debug)]
+pub struct Profile {
+    pub nodes: usize,
+    pub unnamed: usize,
+    pub duplicates: BTreeMap<String, usize>,
+    pub dimensions: BTreeMap<usize, usize>,
+    pub zeros: usize,
+    pub coordinates: usize,
+    pub skipped_vectors: usize,
+    pub skipped_edges: usize,
+}
+
+impl Profile {
+    pub fn sparsity(&self) -> Option<f64> {
+        (self.coordinates > 0).then(|| self.zeros as f64 / self.coordinates as f64)
+    }
+}
+
+#[derive(Default)]
+struct Named {
+    count: usize,
+    vector: Option<Vec<f64>>,
+}
+
+type Triple = (String, String, String);
+
+#[derive(Default)]
+pub struct Facts {
+    pub profile: Profile,
+    names: BTreeMap<String, Named>,
+    edges: BTreeMap<Triple, usize>,
+    values: BTreeMap<String, (String, usize)>,
+}
+
+pub struct Column {
+    pub name: String,
+    pub path: PathBuf,
+    pub queries: Vec<Query>,
+    pub facts: Result<Facts, SessionError>,
+}
+
+pub struct Report {
+    pub mode: Mode,
+    pub columns: Vec<Column>,
+    pub matrix: Vec<Vec<Option<Score>>>,
+}
+
+/// Block on a background executor only. Failed reads produce their own
+/// unavailable columns. Never compare a partial or failed page as complete.
+pub fn compare(
+    targets: &[Row],
+    mappings: Vec<Mapping>,
+    mode: Mode,
+    settings: Option<&Path>,
+    cancel: &CancelToken,
+) -> Result<Report, String> {
+    if !RANGE.contains(&targets.len()) || targets.len() != mappings.len() {
+        return Err("Choose two to eight databases and one mapping per database.".into());
+    }
+    if mappings.iter().any(|m| {
+        m.label.trim().is_empty()
+            || m.name.trim().is_empty()
+            || (mode.needs_property() && m.property.trim().is_empty())
+    }) {
+        return Err("Fill in the label and property names for each database.".into());
+    }
+    if cancel.is_cancelled() {
+        return Err("Stopped.".into());
+    }
+    let logs: Vec<_> = targets
+        .iter()
+        .map(|_| Arc::new(Mutex::new(Vec::new())))
+        .collect();
+    let traces = logs.clone();
+    let readers = Reads::start_indexed(targets, settings, move |i, session| {
+        let mapping = mappings[i].clone();
+        let trace = traces[i].clone();
+        session.submit(move |engine, cancel| {
+            let mut facts = Facts::default();
+            let mut run = |edges: bool| {
+                let mut offset = 0;
+                loop {
+                    if cancel.is_cancelled() {
+                        return Err(SessionError::Cancelled);
+                    }
+                    let request = query(&mapping, mode, edges, offset);
+                    trace
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(request.clone());
+                    let data = page(engine, &request, cancel)?;
+                    let count = data.len();
+                    for row in data {
+                        if cancel.is_cancelled() {
+                            return Err(SessionError::Cancelled);
+                        }
+                        facts.add(mode, edges, &row)?;
+                    }
+                    if count < PAGE {
+                        break;
+                    }
+                    offset += PAGE as i64;
+                }
+                Ok(())
+            };
+            run(false)?;
+            if mode == Mode::Relationships {
+                run(true)?;
+            }
+            Ok(facts)
+        })
+    })
+    .map_err(|e| format!("Could not start content reads. {e}"))?;
+    let mut columns: Vec<_> = targets
+        .iter()
+        .map(|row| Column {
+            path: row.path.clone(),
+            name: row.name(),
+            queries: vec![],
+            facts: Err(SessionError::Closed),
+        })
+        .collect();
+    while let Some(event) = readers.wait(cancel).map_err(|e| e.to_string())? {
+        if let Event::Done(i, facts) = event {
+            columns[i].facts = facts;
+        }
+    }
+    for (column, log) in columns.iter_mut().zip(logs) {
+        column.queries = std::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+    let matrix = details::matrix(&columns, mode, cancel)?;
+    Ok(Report {
+        columns,
+        mode,
+        matrix,
+    })
+}
+
+fn page(
+    engine: &mut dyn EngineSession,
+    query: &Query,
+    cancel: &CancelToken,
+) -> Result<Vec<Vec<Value>>, SessionError> {
+    let result = engine.run(
+        &query.statement,
+        &query.params,
+        &RunOptions::background(),
+        cancel,
+    )?;
+    Ok(result.rows)
+}
+
+fn query(mapping: &Mapping, mode: Mode, edges: bool, offset: i64) -> Query {
+    let label = quote_name(&mapping.label);
+    let mut params = Params::from([
+        ("name".into(), Value::String(mapping.name.clone())),
+        ("offset".into(), Value::Integer(offset)),
+        ("limit".into(), Value::Integer(PAGE as i64)),
+    ]);
+    let statement = if edges {
+        format!(
+            "MATCH (a:{label})-[r]->(b:{label}) RETURN a[$name], type(r), b[$name] ORDER BY id(r) SKIP $offset LIMIT $limit"
+        )
+    } else {
+        let extra = if mode.needs_property() {
+            params.insert("property".into(), Value::String(mapping.property.clone()));
+            ", n[$property]"
+        } else {
+            ""
+        };
+        format!("MATCH (n:{label}) RETURN n[$name]{extra} ORDER BY id(n) SKIP $offset LIMIT $limit")
+    };
+    Query { statement, params }
+}
+
+fn normalize(value: &Value) -> Option<String> {
+    let Value::String(text) = value else {
+        return None;
+    };
+    let name = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
+fn invalid() -> SessionError {
+    SessionError::Engine {
+        message: "Unexpected content comparison row.".into(),
+    }
+}
+
+impl Facts {
+    fn add(&mut self, mode: Mode, edges: bool, row: &[Value]) -> Result<(), SessionError> {
+        if edges {
+            let [start, Value::String(kind), end] = row else {
+                return Err(invalid());
+            };
+            if let (Some(start), Some(end)) = (normalize(start), normalize(end)) {
+                *self.edges.entry((start, kind.clone(), end)).or_default() += 1;
+            } else {
+                self.profile.skipped_edges += 1;
+            }
+            return Ok(());
+        }
+        self.profile.nodes += 1;
+        let mut vector = None;
+        if mode.needs_property() {
+            let field = row.get(1).ok_or_else(invalid)?;
+            if mode == Mode::Values {
+                let key = serde_json::to_string(field).map_err(|_| invalid())?;
+                self.values
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let text = if matches!(field, Value::Null) {
+                            "NULL".into()
+                        } else {
+                            format!("{} · {}", field.type_name(), cell_text(field))
+                        };
+                        (text, 0)
+                    })
+                    .1 += 1;
+            } else if let Some(values) = field
+                .vector_coordinates()
+                .filter(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
+            {
+                *self.profile.dimensions.entry(values.len()).or_default() += 1;
+                self.profile.coordinates += values.len();
+                self.profile.zeros += values.iter().filter(|&&v| v == 0.).count();
+                vector = Some(values);
+            } else {
+                self.profile.skipped_vectors += 1;
+            }
+        }
+        let Some(name) = normalize(row.first().ok_or_else(invalid)?) else {
+            self.profile.unnamed += 1;
+            return Ok(());
+        };
+        let entry = self.names.entry(name.clone()).or_default();
+        entry.count += 1;
+        if entry.count > 1 {
+            self.profile.duplicates.insert(name, entry.count);
+            entry.vector = None;
+        } else {
+            entry.vector = vector;
+        }
+        Ok(())
+    }
+}
