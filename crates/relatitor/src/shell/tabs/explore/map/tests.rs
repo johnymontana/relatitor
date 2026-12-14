@@ -1240,3 +1240,36 @@ fn matched_country_replaces_the_dot_and_anchors_its_roads(cx: &mut TestAppContex
         });
     }
 }
+
+/// #554: wrap the point predicate and the weight expression in the narrow
+/// side panel, but copy the original statement without soft line breaks.
+#[gpui::test]
+fn map_preview_wraps_long_clauses_and_copies_the_original(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("typed") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_map(&shell, &path, cx);
+    let Some(Presentation::Ready(read)) = shell.read_with(cx, |s, _| s.map_presentation(id)) else {
+        panic!("no places");
+    };
+    let statement = &read.points.statement.statement;
+    assert!(statement.contains("place.srid"));
+    assert!(statement.contains("AS weight"));
+    let count = statement.lines().count() as f32;
+    let height = crate::typography::MONO.line_height_px();
+    let minimum = px(18. + (count - 1.) * 3. + (count + 2.) * height);
+    for width in [1172., 1600.] {
+        cx.simulate_resize(size(px(width), px(762.)));
+        cx.run_until_parked();
+        let preview = cx.debug_bounds("explore-map-statement").unwrap();
+        let side = cx.debug_bounds("explore-map-side").unwrap();
+        assert!(preview.right() < side.right());
+        assert!(preview.size.height >= minimum, "{preview:?}");
+    }
+    let copy = cx.debug_bounds("explore-map-copy").unwrap();
+    cx.simulate_click(copy.center(), Modifiers::none());
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_ref(), Some(statement));
+}
