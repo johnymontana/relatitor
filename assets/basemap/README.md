@@ -8,7 +8,7 @@ The basemap the Map lens draws, in three tiers (ADR-0021, ADR-0022, ADR-0055). B
 | `tier-b.rbt` | 3 to below 6 | `min_zoom` below 6; no counties | 0.0055 degrees | 0.0001 degrees | 2,373,927 |
 | `tier-c.rbt` | 6 and above | all | full detail | 0.0001 degrees | 8,441,075 |
 
-Total 11,073,075 bytes. `manifest.json` gives each tier's bytes and SHA-256, and per layer the feature count, the bytes of the layer's own section, and the features at or below each integer zoom the tier serves.
+Total 11,073,075 bytes. `manifest.json` gives each tier's bytes and SHA-256, and per layer the feature count, the bytes of the layer's own section, and the features at or below each integer zoom the tier serves. Each polygon layer also records the count and locations of unresolved intersections on its final grid. See [polygon intersections](../../docs/design/basemap.md#polygon-intersections-356) for the build limits and effects on shading.
 
 ## Format
 

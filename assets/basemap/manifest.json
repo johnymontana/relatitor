@@ -32,7 +32,29 @@
             "0": 244,
             "1": 244,
             "2": 244
-          }
+          },
+          "intersections": 19,
+          "intersection_locations": [
+            "self-crossing 13.198059, -8.822978",
+            "crossing between rings -77.847040, 2.648087",
+            "crossing between rings -77.846858, 2.647927",
+            "self-touch 107.026000, 10.535000",
+            "self-touch 110.636000, 21.370000",
+            "self-crossing 119.458304, 25.981970",
+            "self-crossing 119.465302, 25.989236",
+            "self-touch -76.730000, 36.182000",
+            "self-touch 6.034000, 58.905000",
+            "self-crossing 178.282728, 64.353869",
+            "self-crossing -84.323020, 66.776149",
+            "self-crossing -84.322265, 66.775888",
+            "self-crossing 15.009150, 67.563787",
+            "self-crossing 15.008403, 67.563589",
+            "crossing between rings -71.860509, 71.078893",
+            "crossing between rings -71.859135, 71.078848",
+            "self-crossing -111.623367, 75.163173",
+            "self-crossing 113.432370, 75.540000",
+            "self-crossing 113.426723, 75.540439"
+          ]
         },
         {
           "name": "admin1",
@@ -42,7 +64,20 @@
             "0": 0,
             "1": 0,
             "2": 75
-          }
+          },
+          "intersections": 10,
+          "intersection_locations": [
+            "self-crossing -89.565077, 30.189135",
+            "self-crossing -89.564762, 30.189166",
+            "self-touch -76.730000, 36.182000",
+            "self-touch -57.101000, 51.419000",
+            "self-touch -57.101000, 51.419000",
+            "self-crossing -84.323020, 66.776149",
+            "self-crossing -84.322265, 66.775888",
+            "crossing between rings -71.860509, 71.078893",
+            "crossing between rings -71.859135, 71.078848",
+            "self-crossing -111.623367, 75.163173"
+          ]
         },
         {
           "name": "admin1_lines",
@@ -62,7 +97,9 @@
             "0": 0,
             "1": 19,
             "2": 46
-          }
+          },
+          "intersections": 0,
+          "intersection_locations": []
         },
         {
           "name": "rivers",
@@ -106,7 +143,15 @@
             "3": 244,
             "4": 245,
             "5": 249
-          }
+          },
+          "intersections": 5,
+          "intersection_locations": [
+            "self-touch 175.943100, -1.284800",
+            "self-touch 99.213700, 6.574900",
+            "self-touch -77.921600, 58.332800",
+            "self-touch -79.545900, 62.417600",
+            "self-touch -33.647200, 67.097600"
+          ]
         },
         {
           "name": "admin1",
@@ -116,7 +161,12 @@
             "3": 151,
             "4": 151,
             "5": 355
-          }
+          },
+          "intersections": 2,
+          "intersection_locations": [
+            "self-touch -77.921600, 58.332800",
+            "self-touch -79.545900, 62.417600"
+          ]
         },
         {
           "name": "admin1_lines",
@@ -136,7 +186,16 @@
             "3": 88,
             "4": 183,
             "5": 434
-          }
+          },
+          "intersections": 6,
+          "intersection_locations": [
+            "self-touch 47.571700, 30.730300",
+            "self-touch 81.430400, 30.566300",
+            "crossing between rings -81.722407, 45.611522",
+            "crossing between rings -83.497269, 45.970929",
+            "crossing between rings -81.950675, 46.113627",
+            "crossing between rings -84.784258, 47.000334"
+          ]
         },
         {
           "name": "rivers",
@@ -191,7 +250,22 @@
             "7": 258,
             "8": 258,
             "9": 258
-          }
+          },
+          "intersections": 12,
+          "intersection_locations": [
+            "self-crossing 73.753030, 3.446459",
+            "self-crossing 73.477055, 3.941957",
+            "self-touch 73.702600, 4.452900",
+            "self-touch 72.860000, 5.237800",
+            "self-crossing 72.982892, 5.762689",
+            "self-crossing 73.251912, 6.111141",
+            "self-touch 72.690800, 6.411600",
+            "self-crossing 73.029147, 6.219030",
+            "self-crossing 73.218725, 6.172175",
+            "self-crossing 80.094163, 9.644731",
+            "self-crossing 39.951006, 15.893892",
+            "self-touch -23.162600, 73.655700"
+          ]
         },
         {
           "name": "admin1",
@@ -202,7 +276,26 @@
             "7": 1375,
             "8": 2603,
             "9": 3249
-          }
+          },
+          "intersections": 16,
+          "intersection_locations": [
+            "self-crossing 73.753030, 3.446459",
+            "self-crossing 73.477055, 3.941957",
+            "self-crossing 100.840722, 3.842910",
+            "self-touch 73.702600, 4.452900",
+            "self-crossing 8.299083, 4.782403",
+            "self-touch 72.860000, 5.237800",
+            "self-crossing 72.982892, 5.762689",
+            "self-crossing 73.251912, 6.111141",
+            "self-touch 72.690800, 6.411600",
+            "self-crossing 73.029147, 6.219030",
+            "self-crossing 73.218725, 6.172175",
+            "self-crossing 80.094163, 9.644731",
+            "self-crossing 39.951006, 15.893892",
+            "self-crossing 25.666086, 57.914347",
+            "self-crossing -24.606892, 71.625877",
+            "self-touch -23.162600, 73.655700"
+          ]
         },
         {
           "name": "admin1_lines",
@@ -224,7 +317,13 @@
             "7": 3224,
             "8": 3224,
             "9": 3224
-          }
+          },
+          "intersections": 3,
+          "intersection_locations": [
+            "touch between rings -81.522500, 29.622700",
+            "self-crossing -153.454412, 58.727102",
+            "self-crossing -153.454300, 58.727149"
+          ]
         },
         {
           "name": "lakes",
@@ -235,7 +334,24 @@
             "7": 1355,
             "8": 1355,
             "9": 1355
-          }
+          },
+          "intersections": 14,
+          "intersection_locations": [
+            "self-crossing 114.646477, 30.243059",
+            "crossing between rings 68.020294, 41.060995",
+            "crossing between rings -81.722407, 45.611522",
+            "crossing between rings -83.497269, 45.970929",
+            "crossing between rings -81.950675, 46.113627",
+            "crossing between rings -81.911690, 46.002481",
+            "crossing between rings -84.784258, 47.000334",
+            "crossing between rings -100.268717, 53.625765",
+            "self-crossing -65.443235, 53.926500",
+            "self-touch -66.477800, 54.331800",
+            "self-crossing -66.491100, 54.509307",
+            "self-crossing -66.115000, 54.488428",
+            "crossing between rings 99.129518, 72.353100",
+            "crossing between rings 99.129900, 72.353319"
+          ]
         },
         {
           "name": "rivers",
