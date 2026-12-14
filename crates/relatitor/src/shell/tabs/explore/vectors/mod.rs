@@ -204,12 +204,17 @@ fn request(shell: &Shell, id: DatabaseId) -> Option<Request> {
         .or_else(|| properties.iter().find(|p| Some(p.label.as_str()) == label))
         .or_else(|| properties.first())?
         .clone();
-    let colour = if tab.vectors.property.as_ref() == Some(&property) {
+    // Reuse an explicit choice, including Label, while the projected
+    // label is unchanged. A new label gets its own sampled default.
+    let colour = if tab
+        .vectors
+        .request
+        .as_ref()
+        .is_some_and(|r| r.property.label == property.label)
+    {
         tab.vectors.colour.clone()
     } else {
-        scatter::colours(profile, &property.label)
-            .into_iter()
-            .find(|name| !matches!(name.as_str(), "id" | "name" | "title"))
+        scatter::default_colour(profile, &property.label)
     };
     let filter = frame
         .filter()

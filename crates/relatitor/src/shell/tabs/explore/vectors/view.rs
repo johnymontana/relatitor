@@ -12,6 +12,7 @@ use crate::{
         popover::{Popover, popover_panel},
         progress::InlineProgress,
         section_caption::SectionCaption,
+        tooltip::Tooltip,
         value_view::{ValueView, Variant},
     },
 };
@@ -89,7 +90,6 @@ fn picker(
                             match &choice {
                                 Choice::Property(p, _) => {
                                     v.property = Some(p.clone());
-                                    v.colour = None;
                                     shell.set_explore_label(id, &p.label, cx);
                                 }
                                 Choice::Colour(c) => v.colour = c.clone(),
@@ -283,8 +283,10 @@ pub(in crate::shell::tabs::explore) fn render(
                 .border_1()
                 .border_color(theme.line_strong)
                 .bg(theme.raised)
-                .child(div().size(px(8.)).rounded_full().bg(colour))
-                .child(text)
+                .child(div().size(px(8.)).flex_none().rounded_full().bg(colour))
+                .child(div().max_w(px(146.)).truncate().child(chip.value.clone()))
+                .child(div().flex_none().child(chip.count.to_string()))
+                .tooltip(Tooltip::text(text, None))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(plot) = s.vector_view(id).and_then(|v| v.plot.as_ref()) {
                         let ids = plot

@@ -429,6 +429,7 @@ fn the_summary_groups_by_a_caption_first_and_skips_dates_vectors_and_long_text()
         sampled: 1,
         present: 1,
         share: 1.,
+        category_coverage: 0.,
         date_range: None,
     };
     let profile = TypeProfile {

@@ -58,6 +58,21 @@ pub fn colours(profile: &TypeProfile, label: &str) -> Vec<String> {
         .collect()
 }
 
+/// Prefer a compact category covering a meaningful share of the label.
+/// The explicit picker still offers all colour properties and Label.
+pub fn default_colour(profile: &TypeProfile, label: &str) -> Option<String> {
+    profile
+        .properties
+        .iter()
+        .filter(|p| {
+            matches!(&p.owner, Owner::Label(l) if l == label) && p.kind == PropertyKind::Plain
+        })
+        .map(|p| (p, p.category_coverage * p.share))
+        .filter(|(_, coverage)| *coverage >= 0.25)
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(p, _)| p.property.clone())
+}
+
 /// One point's colour is a group, never the magnitude of an amount.
 #[derive(Debug, Clone)]
 pub struct Dot {

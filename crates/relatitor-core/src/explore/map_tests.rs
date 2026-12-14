@@ -356,6 +356,7 @@ fn date_paths_follow_distinct_schema_steps_and_skip_inferred_dates() {
         sampled: 1,
         present: 1,
         share: 1.0,
+        category_coverage: 0.,
         date_range: None,
     };
     let profile = TypeProfile {

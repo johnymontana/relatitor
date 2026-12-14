@@ -462,6 +462,7 @@ fn the_picker_lists_the_labels_date_properties_first() {
         sampled: 1,
         present: 1,
         share: 1.0,
+        category_coverage: 0.,
         date_range: None,
     };
     let profile = TypeProfile {
@@ -813,6 +814,7 @@ fn typed_entry(owner: Owner, property: &str, kind: PropertyKind) -> PropertyType
         sampled: 1,
         present: 1,
         share: 1.0,
+        category_coverage: 0.,
         date_range: None,
     }
 }
