@@ -401,6 +401,15 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
             cx,
         )
     });
+    // The query result can supply the property row before the ends arrive.
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        let cells = &s.inspector.get(id).unwrap().cells;
+        assert_eq!(
+            cell_pairs(cells),
+            vec![("weight".into(), rel.properties["weight"].clone())]
+        );
+    });
     read(&shell, id, cx);
     let Details::Relationship(d) = details(&shell, id, cx) else {
         panic!("a relationship reads as one");
@@ -1962,10 +1971,40 @@ fn a_live_store_updates_the_rows_and_what_copy_copies(cx: &mut TestAppContext) {
         cx,
     );
     read(&shell, id, cx);
+    let since = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let cells = s.inspector.get(id).unwrap().cells.cells();
+            assert_eq!(cells[0].key.as_ref(), "since");
+            cells[0].value.clone()
+        })
+    };
+    let before = since(cx);
+    assert_eq!(*before, Value::Integer(2020));
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        redraw(&shell, cx);
+        assert!(Rc::ptr_eq(&before, &since(cx)));
+        clear_clipboard(cx, "");
+        click("inspector-copy-value-since".into(), cx);
+        assert_eq!(clipboard(cx), cell_text(&before));
+    }
+
+    // An unchanged live read keeps the cell. A changed read replaces it.
+    cx.executor().advance_clock(LIVE_REFRESH);
+    cx.run_until_parked();
+    read(&shell, id, cx);
+    assert!(Rc::ptr_eq(&before, &since(cx)));
+    write(&writer, "MATCH ()-[k:KNOWS]->() SET k.since = 2021");
+    refreshed_until(&shell, id, cx, "the new year", |d| {
+        property(d, "since") == Some(Value::Integer(2021))
+    });
+    let after = since(cx);
+    assert!(!Rc::ptr_eq(&before, &after));
+    assert_eq!(*after, Value::Integer(2021));
     redraw(&shell, cx);
     clear_clipboard(cx, "");
     click("inspector-copy-value-since".into(), cx);
-    assert_eq!(clipboard(cx), cell_text(&Value::Integer(2020)));
+    assert_eq!(clipboard(cx), cell_text(&after));
 
     // The writer goes before the reader.
     drop(writer);
