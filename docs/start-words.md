@@ -90,7 +90,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `serve:<bolt|http|mcp>:<port>` shows the Operate tab and turns that surface of the Serve panel on, with that port (issue #332)
 - `serve-start` starts serving the database showing read-only, as the Serve panel's Start button does, waits until every port answers or it fails, and prints `relatitor: start: serve: running on 127.0.0.1:<ports>` or why not; `serve-start:read-only` is the same as `serve-start`, and `serve-start:read-write` serves read-write, the word standing in for the confirmation. It runs only with `RELATITOR_SECRETS=memory`, so a start word never touches the keychain, and it never prints the credential
 - `serve-stop` stops serving the database showing, waits and prints how it ended
-- `scroll:<panel>` scrolls the tab showing until the panel is in view, for capturing panels below the fold, once the panels above it have their content; on the Operate tab the panels are `serve-panel`, `backup-panel`, `import-panel` and `limits-panel`; any other name, or a tab with no panels to scroll to, is skipped with the list (issue #392)
+- `scroll:<panel>` scrolls the tab showing until the panel is in view, for capturing panels below the fold, once the panels above it have their content; on the Operate tab the panels are `serve-panel`, `backup-panel`, `sync-panel`, `import-panel` and `limits-panel`; any other name, or a tab with no panels to scroll to, is skipped with the list (issue #392)
 
 ## Elsewhere
 

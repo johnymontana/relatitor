@@ -109,7 +109,10 @@ impl Shell {
             return;
         }
         ensure(self, id, cx);
-        self.operate.scroll.show_import.set(true);
+        self.operate
+            .scroll
+            .requested_panel
+            .set(Some("import-panel"));
         cx.notify();
     }
 }

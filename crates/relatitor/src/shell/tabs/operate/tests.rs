@@ -745,12 +745,13 @@ fn the_scroll_word_names_the_panels_top_to_bottom() {
     use super::{OPERATE_PANELS, operate_panel_index};
     assert_eq!(operate_panel_index("serve-panel"), Some(0));
     assert_eq!(operate_panel_index("backup-panel"), Some(1));
-    assert_eq!(operate_panel_index("import-panel"), Some(2));
-    assert_eq!(operate_panel_index("limits-panel"), Some(3));
-    assert_eq!(operate_panel_index("Limits-Panel"), Some(3));
+    assert_eq!(operate_panel_index("sync-panel"), Some(2));
+    assert_eq!(operate_panel_index("import-panel"), Some(3));
+    assert_eq!(operate_panel_index("limits-panel"), Some(4));
+    assert_eq!(operate_panel_index("Limits-Panel"), Some(4));
     assert_eq!(operate_panel_index("nope"), None);
     assert_eq!(operate_panel_index(""), None);
-    assert_eq!(OPERATE_PANELS.len(), 4);
+    assert_eq!(OPERATE_PANELS.len(), 5);
 }
 
 /// Issue #392: the start word `scroll:` brings the Limits and durability
@@ -783,7 +784,7 @@ fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
         let why = refused.expect_err("an unknown panel is refused");
         assert!(why.contains("no panel named nope"), "{why}");
         assert!(
-            why.contains("serve-panel, backup-panel, import-panel, limits-panel"),
+            why.contains("serve-panel, backup-panel, sync-panel, import-panel, limits-panel"),
             "{why}"
         );
 
@@ -855,5 +856,33 @@ fn import_checks_before_writing_in_both_themes(cx: &mut TestAppContext) {
         redraw(&shell, cx);
         assert!(drawn("import-open", cx));
         assert!(target.is_file());
+    }
+}
+
+#[gpui::test]
+fn sync_needs_a_review_before_confirmation(cx: &mut TestAppContext) {
+    use super::sync;
+    use relatitor_core::cli::{CliRunner, SystemCli};
+    let installed = SystemCli::find().status().is_ready();
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_tmp, store)) = copy_of("basic") else {
+            return;
+        };
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| s.show_sync(cx));
+        redraw(&shell, cx);
+        assert!(drawn("sync-use-new", cx));
+        assert!(!drawn("sync-confirm", cx));
+        shell.update(cx, |s, cx| sync::preview_for_test(s, id, installed, cx));
+        if installed {
+            settle(&shell, cx, "dry run", |s, _| sync::preview_ready(s, id));
+            redraw(&shell, cx);
+            assert!(drawn("sync-confirm", cx));
+        } else {
+            redraw(&shell, cx);
+            assert!(drawn("sync-preview", cx));
+            assert!(!drawn("sync-confirm", cx));
+        }
     }
 }
