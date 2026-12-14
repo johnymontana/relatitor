@@ -344,6 +344,11 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
             cx.listener(|shell, _: &super::tabs::OperateImport, _, cx| shell.show_import(cx)),
         )
         .on_action(cx.listener(|shell, _: &super::tabs::OperateSync, _, cx| shell.show_sync(cx)))
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::OperateExtensions, _, cx| {
+                shell.show_extensions(cx)
+            }),
+        )
         // Shows the Operate tab's Serve panel from anywhere (#332).
         .on_action(
             cx.listener(|shell, _: &super::tabs::OperateServe, window, cx| {

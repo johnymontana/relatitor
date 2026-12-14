@@ -117,6 +117,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Back up and convert copies the database showing to a new path, as a directory or a `.rl` file, keeping its snapshot format or converting it to Parquet, JSON or Markdown, with the embedded engine's clone; it shows the equivalent `relate clone` command and the time passed, checks the counts of the copy against the source, and never overwrites an existing path (#56).
 - Sync reviews Neo4j and Aura pulls and push plans. Push uses a private copy and requires confirmation. Connections live in settings and passwords in session memory or the keychain (#86).
 - Import maps CSV and Parquet files, checks the proposed schema and counts, then imports the reviewed copies into a new database through the installed CLI (#85).
+- Extensions builds argument forms from installed command manifests and runs the reviewed command into a new verified store (#87).
 - The Limits and durability panel shows the engine settings read-only: the checkpoint and format settings, the preview features that are on, and every setting from `SHOW SETTINGS` in the same searchable viewer as the namespace popover (#232).
 
 **Settings and diagnostics**

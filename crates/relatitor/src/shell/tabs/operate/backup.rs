@@ -62,6 +62,7 @@ pub const NO_STOP: &str = "Relate's clone has no progress and cannot be stopped 
 #[derive(Default)]
 pub struct OperateTabs {
     by_database: HashMap<DatabaseId, BackupPanel>,
+    pub(super) extensions: HashMap<DatabaseId, super::extensions::Panel>,
     pub(super) sync: super::sync::Tabs,
     pub(super) imports: HashMap<DatabaseId, super::import::Panel>,
     /// The Limits and durability panel of every open database (issue #232).
@@ -90,6 +91,7 @@ impl OperateTabs {
         self.by_database.remove(&id);
         self.imports.remove(&id);
         self.sync.panels.remove(&id);
+        self.extensions.remove(&id);
         self.engine_settings.drop_for(id);
     }
 }

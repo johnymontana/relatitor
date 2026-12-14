@@ -29,6 +29,19 @@ pub trait CliRunner: Send + Sync {
     /// not an error here, since `--mode envelope` reports failures as machine
     /// output: see [`CliOutput::require_success`].
     fn run(&self, command: &CliCommand, timeout: Duration) -> Result<CliOutput, CliError>;
+
+    /// Stream JSON object events when available. None is a progress tick
+    /// independent of the program's output format. Never interpret prose.
+    fn run_events(
+        &self,
+        command: &CliCommand,
+        timeout: Duration,
+        notify: &mut dyn FnMut(Option<serde_json::Value>),
+    ) -> Result<Option<i32>, CliError> {
+        let output = self.run(command, timeout)?;
+        notify(output.json().ok().filter(serde_json::Value::is_object));
+        Ok(output.code)
+    }
 }
 
 /// What a finished run wrote. Both texts have every secret of the command
@@ -171,6 +184,36 @@ impl CliRunner for SystemCli {
     fn run(&self, command: &CliCommand, timeout: Duration) -> Result<CliOutput, CliError> {
         let program = self.program.as_deref().ok_or(CliError::Missing)?;
         run_command(program, command, timeout)
+    }
+
+    fn run_events(
+        &self,
+        command: &CliCommand,
+        timeout: Duration,
+        notify: &mut dyn FnMut(Option<serde_json::Value>),
+    ) -> Result<Option<i32>, CliError> {
+        let supervisor = Supervisor::new();
+        let id = self.start(&supervisor, command)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let running = supervisor.is_running(id);
+            notify(None);
+            for line in supervisor.take_output_lines(id) {
+                if let Ok(value @ serde_json::Value::Object(_)) = serde_json::from_str(&line) {
+                    notify(Some(value))
+                }
+            }
+            if !running {
+                return Ok(supervisor
+                    .stop(id, TIMEOUT_GRACE)
+                    .and_then(|exit| exit.code));
+            }
+            if Instant::now() >= deadline {
+                supervisor.stop(id, TIMEOUT_GRACE);
+                return Err(CliError::TimedOut(timeout));
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
     }
 }
 

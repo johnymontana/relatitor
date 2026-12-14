@@ -8,5 +8,6 @@
 
 pub mod clone;
 
+pub mod extensions;
 pub mod import;
 pub mod sync;
