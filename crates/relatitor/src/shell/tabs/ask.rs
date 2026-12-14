@@ -22,9 +22,15 @@ use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::ui::text_input::{InputEvent, TextInput};
 
-actions!(ask, [NewQuestion, SendQuestion, StopAsk]);
+actions!(ask, [NewQuestion, SendQuestion, StopAsk, ReviewWrite]);
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ReviewWrite>(
+        "ask.review_write",
+        "Review the generated write in edit mode",
+        ActionScope::Database,
+        MapsTo::Relate("EXPLAIN"),
+    ))?;
     registry.register(ActionEntry::new::<NewQuestion>(
         "ask.new",
         "Ask a new question",
@@ -276,6 +282,34 @@ impl Shell {
         });
         self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
         cx.notify();
+    }
+
+    pub(in crate::shell) fn review_ask_write(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.route.workspace().active() else {
+            return;
+        };
+        let id = db.id();
+        let Some(answer) = self
+            .ask
+            .threads
+            .get(&id)
+            .and_then(|thread| thread.answer.as_ref())
+        else {
+            return;
+        };
+        if !matches!(answer.outcome, Ok(Outcome::NeedsApproval))
+            || !db
+                .session()
+                .is_some_and(|s| answer.conversation.belongs_to(s))
+        {
+            return;
+        }
+        let Some(draft) = answer.trace.final_draft().cloned() else {
+            return;
+        };
+        let options = answer.trace.options;
+        self.activate_database(id, cx);
+        self.switch_edit(Some((draft, options)), cx);
     }
 
     fn open_ask_in_query(&mut self, id: DatabaseId, cx: &mut Context<Self>) {

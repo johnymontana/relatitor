@@ -942,3 +942,97 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[gpui::test]
+fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::{
+        edit::{Change, ElementId},
+        result::{Map, Value},
+        session::RunOptions,
+    };
+    let dir = scratch("review-failure");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        let read = |statement: &'static str, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                s.workspace()
+                    .get(id)
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .run(statement, Default::default(), RunOptions::default())
+                    .wait()
+                    .unwrap()
+                    .rows
+            })
+        };
+        let rows = read("MATCH (n)-[]->() RETURN id(n) LIMIT 1", cx);
+        let Value::Integer(n) = rows[0][0] else {
+            panic!("a node with an edge")
+        };
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.create_node(vec!["Transient".into()], Map::new());
+            stage.push(Change::DeleteNode {
+                id: ElementId::Stored(n),
+                detach: false,
+            });
+            cx.notify();
+        });
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        redraw(&shell, cx);
+        click("review-open", cx);
+        assert!(shell.read_with(cx, |s, _| s.edits.checkpoint_for_test(id)));
+        click("review-checkpoint", cx);
+        assert!(!shell.read_with(cx, |s, _| s.edits.checkpoint_for_test(id)));
+        click("review-undo", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+        click("review-redo", cx);
+        wait_until(&shell, cx, "checked again", |s| {
+            s.edits.validation(id).is_some()
+        });
+        assert!(shell.read_with(cx, |s, _| s.edits.checkpoint_for_test(id)));
+        redraw(&shell, cx);
+        click("review-commit", cx);
+        wait_until(&shell, cx, "failed", |s| !s.edits.busy(id));
+        redraw(&shell, cx);
+        assert!(drawn("review-failed-1", cx), "the failing change is marked");
+        assert_eq!(
+            read("MATCH (p:Transient) RETURN count(p)", cx),
+            [[Value::Integer(0)]]
+        );
+        click("review-remove-1", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+        click("review-discard", cx);
+        click("review-keep", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(shell.read_with(cx, |s, _| {
+            let stage = s.edits.stage(id).unwrap();
+            stage.is_empty() && !stage.can_undo() && !stage.can_redo()
+        }));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

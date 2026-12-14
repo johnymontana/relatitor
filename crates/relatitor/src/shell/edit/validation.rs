@@ -37,8 +37,11 @@ impl EditModes {
         self.check(id)?.outcome.as_ref()?.as_ref().ok()
     }
 
+    pub(super) fn approved(&self, id: DatabaseId) -> bool {
+        self.check(id).is_some_and(|check| check.approved)
+    }
+
     // The review dialog takes this snapshot at Commit (#72).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::shell) fn approval(&self, id: DatabaseId) -> Option<Validation> {
         self.check(id)?
             .approved
@@ -99,7 +102,8 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
 
 impl Shell {
     fn toggle_approval(&mut self, id: DatabaseId, revision: u64, cx: &mut Context<Self>) {
-        if self.route.workspace().active_id() == Some(id)
+        if !self.edits.busy(id)
+            && self.route.workspace().active_id() == Some(id)
             && let Some(lease) = self.edits.0.get_mut(&id)
             && lease.stage.revision() == revision
             && let Some(current) = lease.check.as_mut()
@@ -197,6 +201,7 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<Di
                     "Override ontology warnings"
                 };
                 let button = Button::new("edit-override", label)
+                    .disabled(shell.edits.busy(id))
                     .on_click(cx.listener(move |s, _, _, cx| s.toggle_approval(id, revision, cx)));
                 row = row.child(
                     div()

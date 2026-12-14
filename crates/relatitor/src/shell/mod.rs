@@ -670,6 +670,7 @@ impl Render for Shell {
         tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);
         edit::validation::prepare(self, cx);
+        edit::review::prepare(self);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
@@ -747,6 +748,7 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
         .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))
         .on_action(cx.listener(|this, _: &tabs::ask::SendQuestion, _, cx| this.send_question(cx)))
+        .on_action(cx.listener(|this, _: &tabs::ask::ReviewWrite, _, cx| this.review_ask_write(cx)))
         .on_action(cx.listener(|this, _: &ShowAsk, _, cx| this.select_tab(DatabaseTab::Ask, cx)))
         .on_action(
             cx.listener(|this, _: &ShowExplore, _, cx| this.select_tab(DatabaseTab::Explore, cx)),
@@ -799,6 +801,7 @@ impl Render for Shell {
             }),
         )
         .map(|this| home::on_actions(this, cx))
+        .map(|this| edit::review::on_actions(this, cx))
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).

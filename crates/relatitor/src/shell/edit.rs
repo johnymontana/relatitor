@@ -2,6 +2,7 @@
 //! The session itself holds the lease. A timer only offers to release it.
 
 pub(super) mod bulk;
+pub(super) mod review;
 pub(super) mod validation;
 
 use std::collections::HashMap;
@@ -48,6 +49,7 @@ struct Lease {
     timer: Option<Task<()>>,
     /// The staged changes belong to this lease, never to the visible tab.
     stage: Stage,
+    review: review::State,
     check: Option<validation::Check>,
     bulk: Option<bulk::Panel>,
 }
@@ -59,7 +61,10 @@ impl EditModes {
 
     // Inspector editing (#68) and canvas proposals (#70) use this.
     pub(super) fn stage_mut(&mut self, id: DatabaseId) -> Option<&mut Stage> {
-        self.0.get_mut(&id).map(|lease| &mut lease.stage)
+        self.0
+            .get_mut(&id)
+            .filter(|lease| !lease.review.busy)
+            .map(|lease| &mut lease.stage)
     }
 
     pub(super) fn drop_for(&mut self, id: DatabaseId) {
@@ -81,6 +86,10 @@ impl Shell {
     /// Called by Leave, Release and Close. An idle invitation never bypasses
     /// the same check as leaving from the header.
     pub(super) fn can_leave_edit(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+        if self.edits.busy(id) {
+            self.edit_warning("Wait for the current edit to finish.", cx);
+            return false;
+        }
         if self.edits.stage(id).is_some_and(|stage| !stage.is_empty()) {
             self.activate_database(id, cx);
             self.edit_warning(
@@ -93,6 +102,17 @@ impl Shell {
     }
 
     pub(super) fn toggle_edit(&mut self, cx: &mut Context<Self>) {
+        self.switch_edit(None, cx);
+    }
+
+    pub(super) fn switch_edit(
+        &mut self,
+        ask: Option<(
+            relatitor_core::ask::Draft,
+            relatitor_core::session::RunOptions,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
@@ -101,6 +121,9 @@ impl Shell {
         }
         let id = db.id();
         let entering = db.mode().is_read_only();
+        if ask.is_some() && !entering {
+            return;
+        }
         if self.serve.served_read_write(id) {
             self.edit_warning("Stop read-write serving in Operate before editing.", cx);
             return;
@@ -137,6 +160,9 @@ impl Shell {
                     if db.mode() == Mode::Editing {
                         shell.edits.0.insert(id, Lease::default());
                         shell.keep_editing(id, cx);
+                        if let Some((draft,options))=ask {
+                            shell.resolve_ask_write(id,draft,options,cx);
+                        }
                     }
                     if let Some(reason) = refused {
                         let message = match reason {

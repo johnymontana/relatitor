@@ -144,6 +144,9 @@ impl Shell {
             return;
         };
         let id = db.id();
+        if self.edits.busy(id) {
+            return;
+        }
         if self.edits.stage(id).is_none() {
             self.edit_warning("Enter edit mode to make a bulk edit.", cx);
             return;
@@ -236,6 +239,9 @@ impl Shell {
     }
 
     fn stage_bulk(&mut self, id: DatabaseId, confirm: bool, cx: &mut Context<Self>) {
+        if self.edits.busy(id) {
+            return;
+        }
         let Some(db) = self.route.workspace().active().filter(|db| db.id() == id) else {
             return;
         };
@@ -273,6 +279,9 @@ impl Shell {
     }
 
     fn close_bulk(&mut self, id: DatabaseId, remove: bool, cx: &mut Context<Self>) {
+        if self.edits.busy(id) {
+            return;
+        }
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
@@ -297,6 +306,9 @@ fn tagged(name: &'static str, button: Button) -> gpui::Div {
 pub(in crate::shell) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
     let db = shell.route.workspace().active()?;
     shell.edits.stage(db.id())?;
+    if shell.edits.busy(db.id()) {
+        return None;
+    }
     let selected = selection(db);
     if !selected && filter(db).is_none() {
         return None;
@@ -315,6 +327,9 @@ pub(in crate::shell) fn panel(
     let db = shell.route.workspace().active()?;
     let id = db.id();
     let lease = shell.edits.0.get(&id)?;
+    if shell.edits.busy(id) {
+        return None;
+    }
     let panel = lease.bulk.as_ref()?;
     let theme = cx.theme().clone();
     let mut body = SMALL

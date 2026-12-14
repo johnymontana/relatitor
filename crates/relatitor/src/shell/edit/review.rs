@@ -1,0 +1,382 @@
+//! One review belongs to the writer lease. Keep a submitted batch frozen
+//! until its transaction ends, even if the user switches tabs or databases.
+
+mod view;
+pub(in crate::shell) use view::panel;
+
+use super::{EditModes, Lease, Shell};
+use crate::{
+    icons::Icon,
+    shell::{
+        StatusMessage,
+        registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
+        tabs,
+    },
+    ui::{pill::PillTone, virtual_list::VirtualListState},
+};
+use gpui::{AppContext as _, ClipboardItem, Context, actions};
+use relatitor_core::{
+    ask::Draft,
+    edit::{CommitFailure, Counts, GroupId, Stage},
+    graph::GraphModel,
+    session::RunOptions,
+    shell::{DatabaseId, DatabaseTab, ResultSlot},
+};
+
+actions!(
+    edit,
+    [
+        Review,
+        UndoChange,
+        RedoChange,
+        CopyScript,
+        DiscardChanges,
+        CommitChanges
+    ]
+);
+
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    use ActionScope::Database;
+    use MapsTo::{AppOnly, Relate};
+    registry.register(ActionEntry::new::<Review>(
+        "edit.review",
+        "Review staged changes",
+        Database,
+        AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<UndoChange>(
+        "edit.undo",
+        "Undo the last staged edit",
+        Database,
+        AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<RedoChange>(
+        "edit.redo",
+        "Redo the last staged edit",
+        Database,
+        AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<CopyScript>(
+        "edit.copy_script",
+        "Copy staged changes as a script",
+        Database,
+        AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<DiscardChanges>(
+        "edit.discard",
+        "Discard staged changes…",
+        Database,
+        AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<CommitChanges>(
+        "edit.commit",
+        "Commit reviewed changes",
+        Database,
+        Relate(".begin · .commit · .rollback · .checkpoint"),
+    ))
+}
+
+pub(in crate::shell) fn on_actions<E: gpui::InteractiveElement>(
+    this: E,
+    cx: &mut Context<Shell>,
+) -> E {
+    this.on_action(cx.listener(|s, _: &Review, _, cx| s.active_review(Op::Open, cx)))
+        .on_action(cx.listener(|s, _: &UndoChange, _, cx| s.active_review(Op::Undo, cx)))
+        .on_action(cx.listener(|s, _: &RedoChange, _, cx| s.active_review(Op::Redo, cx)))
+        .on_action(cx.listener(|s, _: &CopyScript, _, cx| s.active_review(Op::Copy, cx)))
+        .on_action(cx.listener(|s, _: &DiscardChanges, _, cx| s.active_review(Op::Discard, cx)))
+        .on_action(cx.listener(|s, _: &CommitChanges, _, cx| s.active_review(Op::Commit, cx)))
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    open: bool,
+    pub(super) busy: bool,
+    ask: bool,
+    error: Option<CommitFailure>,
+    summary: Option<Summary>,
+    discarding: bool,
+}
+
+struct Summary {
+    revision: u64,
+    counts: Counts,
+    rows: VirtualListState,
+    checkpoint: bool,
+}
+
+impl EditModes {
+    pub(in crate::shell) fn busy(&self, id: DatabaseId) -> bool {
+        self.0.get(&id).is_some_and(|lease| lease.review.busy)
+    }
+
+    fn can_commit(&self, id: DatabaseId) -> bool {
+        self.validation(id)
+            .is_some_and(|v| !v.blocked() && (v.problems().is_empty() || self.approved(id)))
+    }
+}
+
+pub(in crate::shell) fn prepare(shell: &mut Shell) {
+    let Some(id) = shell.route.workspace().active_id() else {
+        return;
+    };
+    let Some(lease) = shell.edits.0.get_mut(&id) else {
+        return;
+    };
+    let stage = &lease.stage;
+    let review = &mut lease.review;
+    let revision = stage.revision();
+    if review
+        .summary
+        .as_ref()
+        .is_some_and(|s| s.revision == revision)
+    {
+        return;
+    }
+    if review.summary.is_some() {
+        review.error = None;
+    }
+    review.discarding = false;
+    review.summary = Some(Summary {
+        revision,
+        counts: stage.counts(),
+        rows: VirtualListState::measured(stage.len()),
+        checkpoint: stage.checkpoint_by_default(),
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Open,
+    Close,
+    Copy,
+    Undo,
+    Redo,
+    Remove(usize),
+    RemoveGroup(GroupId),
+    Checkpoint(bool),
+    Discard,
+    Keep,
+    ConfirmDiscard,
+    Commit,
+}
+
+impl Shell {
+    fn active_review(&mut self, op: Op, cx: &mut Context<Self>) {
+        let Some(id) = self.route.workspace().active_id() else {
+            return;
+        };
+        if let Some(stage) = self.edits.stage(id) {
+            self.review_action(id, stage.revision(), op, cx);
+        } else {
+            self.edit_warning("Enter edit mode to review staged changes.", cx);
+        }
+    }
+
+    pub(in crate::shell) fn open_review(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if let Some(lease) = self.edits.0.get_mut(&id) {
+            lease.review.open = true;
+            cx.notify();
+        }
+    }
+
+    fn review_action(&mut self, id: DatabaseId, revision: u64, op: Op, cx: &mut Context<Self>) {
+        if self.route.workspace().active_id() != Some(id) {
+            return;
+        }
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        if lease.stage.revision() != revision || lease.review.busy {
+            return;
+        }
+        let review = &mut lease.review;
+        let Some(summary) = review.summary.as_mut().filter(|s| s.revision == revision) else {
+            return;
+        };
+        cx.notify();
+        match op {
+            Op::Open => self.open_review(id, cx),
+            Op::Close => {
+                review.open = false;
+                review.discarding = false;
+            }
+            Op::Copy => {
+                if !lease.stage.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(lease.stage.script()));
+                }
+            }
+            Op::Undo => {
+                lease.stage.undo();
+            }
+            Op::Redo => {
+                lease.stage.redo();
+            }
+            Op::Remove(i) => {
+                lease.stage.remove(i);
+            }
+            Op::RemoveGroup(group) => {
+                lease.stage.remove_group(group);
+            }
+            Op::Checkpoint(on) => summary.checkpoint = on,
+            Op::Discard => {
+                review.open = true;
+                review.discarding = true;
+            }
+            Op::Keep => review.discarding = false,
+            Op::ConfirmDiscard if review.discarding => {
+                *lease = Lease::default();
+                self.keep_editing(id, cx);
+            }
+            Op::Commit if !review.open => self.open_review(id, cx),
+            Op::Commit if !review.discarding && !lease.stage.is_empty() => {
+                let checkpoint = summary.checkpoint;
+                self.commit_review(id, checkpoint, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Called only after a successful transition to the writer. A draft
+    /// travels with that transition, never with whichever tab is now active.
+    pub(super) fn resolve_ask_write(
+        &mut self,
+        id: DatabaseId,
+        draft: Draft,
+        options: RunOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        if !lease.stage.is_empty() || lease.review.busy {
+            return;
+        }
+        let pending = Stage::from_ask(session, draft, options);
+        lease.review.open = true;
+        lease.review.ask = true;
+        lease.review.busy = true;
+        let job = cx.background_spawn(async move { pending.wait() });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |s, cx| {
+                let Some(lease) = s.edits.0.get_mut(&id) else {
+                    return;
+                };
+                lease.review.busy = false;
+                match result {
+                    Ok(stage) => lease.stage = stage,
+                    Err(error) => {
+                        lease.review.ask = false;
+                        lease.review.error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn commit_review(&mut self, id: DatabaseId, checkpoint: bool, cx: &mut Context<Self>) {
+        if !self.edits.can_commit(id) {
+            return;
+        }
+        if self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
+            self.edit_warning("Wait for Query to finish before committing.", cx);
+            return;
+        }
+        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        let options = self.ask_guardrails(id).run_options();
+        let approval = self.edits.approval(id);
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        let commit = lease
+            .stage
+            .commit_reviewed(session, checkpoint, options, approval);
+        lease.review.busy = true;
+        lease.review.error = None;
+        let job = cx.background_spawn(async move { commit.wait() });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |s, cx| {
+                let Some(lease) = s.edits.0.get_mut(&id) else {
+                    return;
+                };
+                match result {
+                    Ok(changes) => {
+                        *lease = Lease::default();
+                        s.keep_editing(id, cx);
+                        s.refresh_committed(id, cx);
+                        if s.route.workspace().active_id() == Some(id) {
+                            s.update_status_bar(cx, |bar| {
+                                bar.set_message(Some(StatusMessage {
+                                    text: format!("Committed {} changes.", changes.len()).into(),
+                                    icon: Icon::Check,
+                                    tone: PillTone::Confirmed,
+                                }))
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        lease.review.busy = false;
+                        if let (Some(index), Some(summary)) =
+                            (error.index, lease.review.summary.as_mut())
+                        {
+                            summary.rows = VirtualListState::measured(lease.stage.len());
+                            summary.rows.scroll_to(index);
+                        }
+                        lease.review.error = Some(error);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_committed(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        // Do not silently rerun a user query, or replace the text they
+        // are editing. Pinned results remain historical snapshots.
+        if let Some(db) = self.route.workspace_mut().get_mut(id) {
+            db.select(None);
+            db.set_result(ResultSlot::Empty);
+            let frame = db.explore().frame.clone();
+            *db.explore_mut() = Default::default();
+            db.explore_mut().frame = frame;
+        }
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.summary = None;
+            tab.last_request = None;
+            tab.views = Default::default();
+        }
+        self.inspector.drop_for(id);
+        self.similar.drop_for(id);
+        self.explore.drop_for(id);
+        self.schema.drop_for(id);
+        self.ask.drop_for(id);
+        for tab in [
+            DatabaseTab::Query,
+            DatabaseTab::Overview,
+            DatabaseTab::Explore,
+            DatabaseTab::Ask,
+        ] {
+            self.set_graph(id, tab, GraphModel::new(), cx);
+        }
+        tabs::reload_overview(self, id, cx);
+    }
+}
+#[cfg(test)]
+impl EditModes {
+    pub(in crate::shell) fn checkpoint_for_test(&self, id: DatabaseId) -> bool {
+        self.0[&id].review.summary.as_ref().unwrap().checkpoint
+    }
+}
