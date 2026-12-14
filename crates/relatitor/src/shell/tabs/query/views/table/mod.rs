@@ -553,36 +553,64 @@ impl Render for ResultTable {
         });
 
         let note = truncation_line(&self.result);
+        // The same table is used in the narrow Ask rail. Keep the note
+        // readable and let whole actions flow to the next line in tab order.
         let bar = div()
             .flex_none()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .child(div().flex_1().min_w_0().when_some(note, |this, note| {
-                this.debug_selector(|| "table-truncation-note".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_color(theme.muted)
-                    .child(icon(Icon::Info).size(px(14.)))
-                    .child(SMALL.apply(div()).min_w_0().child(note))
-            }))
+            .when_some(note, |bar, note| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "table-truncation-note".into())
+                        .flex_1()
+                        .min_w(px(152.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(theme.muted)
+                        .child(icon(Icon::Info).size(px(14.)))
+                        .child(SMALL.apply(div()).min_w_0().child(note)),
+                )
+            })
             .child(
-                Button::new("table-copy", "Copy")
-                    .icon(Icon::Copy)
-                    .on_click(cx.listener(|table, _, _, cx| table.copy(true, cx))),
+                div()
+                    .debug_selector(|| "table-copy-control".into())
+                    .flex_none()
+                    .child(
+                        Button::new("table-copy", "Copy")
+                            .icon(Icon::Copy)
+                            .on_click(cx.listener(|table, _, _, cx| table.copy(true, cx))),
+                    ),
             )
             .child(
-                Button::new("table-export-csv", "Export CSV")
-                    .icon(Icon::Download)
-                    .on_click(cx.listener(|table, _, _, cx| table.export(ExportFormat::Csv, cx))),
+                div()
+                    .debug_selector(|| "table-csv-control".into())
+                    .flex_none()
+                    .child(
+                        Button::new("table-export-csv", "Export CSV")
+                            .icon(Icon::Download)
+                            .on_click(
+                                cx.listener(|table, _, _, cx| table.export(ExportFormat::Csv, cx)),
+                            ),
+                    ),
             )
             .child(
-                Button::new("table-export-json", "Export JSON")
-                    .icon(Icon::Download)
-                    .on_click(cx.listener(|table, _, _, cx| table.export(ExportFormat::Json, cx))),
+                div()
+                    .debug_selector(|| "table-json-control".into())
+                    .flex_none()
+                    .child(
+                        Button::new("table-export-json", "Export JSON")
+                            .icon(Icon::Download)
+                            .on_click(
+                                cx.listener(|table, _, _, cx| table.export(ExportFormat::Json, cx)),
+                            ),
+                    ),
             );
 
         let empty = self.result.rows.is_empty();

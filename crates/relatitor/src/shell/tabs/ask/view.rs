@@ -129,6 +129,9 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         .pr(px(8.))
         .overflow_y_scroll()
         .flex_none()
+        .when(panel && thread.table.is_some(), |el| {
+            el.flex_shrink_1().min_h_0()
+        })
         .max_h(gpui::relative(if thread.table.is_some() {
             0.60
         } else {
@@ -279,7 +282,16 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         } else {
             table.clone().into_any_element()
         };
-        body = body.child(div().flex_1().min_h_0().min_w_0().child(result));
+        // At minimum rail width all three export actions can occupy
+        // separate lines. Leave room for them, a header and a result row.
+        body = body.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .when(panel, |el| el.min_h(px(190.)))
+                .min_w_0()
+                .child(result),
+        );
     }
     body.into_any_element()
 }

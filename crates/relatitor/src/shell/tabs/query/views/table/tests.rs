@@ -43,8 +43,7 @@ struct Harness {
 impl Render for Harness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(1000.))
-            .h(px(600.))
+            .size_full()
             .flex()
             .flex_col()
             .children(self.table.clone())
@@ -849,4 +848,36 @@ fn select_rows_of_highlights_the_rows_of_the_nodes(cx: &mut TestAppContext) {
         table.read_with(cx, |t, _| t.selection().clone()),
         TableSelection::None
     );
+}
+
+#[gpui::test]
+fn export_actions_wrap_inside_the_ask_rail(cx: &mut TestAppContext) {
+    let (_harness, table, _id, cx) = show(cx, people());
+    for width in [267., 195., 1000.] {
+        cx.simulate_resize(size(px(width), px(600.)));
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("result-table").unwrap();
+        let [copy, csv, json] = [
+            "table-copy-control",
+            "table-csv-control",
+            "table-json-control",
+        ]
+        .map(|selector| cx.debug_bounds(selector).unwrap());
+        for control in [copy, csv, json] {
+            assert!(control.left() >= frame.left() + px(12.));
+            assert!(control.right() <= frame.right() - px(12.));
+            assert!(control.size.height >= px(26.));
+        }
+        assert!(copy.top() <= csv.top() && csv.top() <= json.top());
+        if width < 300. {
+            assert!(copy.bottom() < json.top());
+        } else {
+            assert_eq!(copy.top(), json.top());
+        }
+        click("table-copy-control", Modifiers::none(), cx);
+        assert_eq!(
+            clipboard(cx),
+            Some(table.read_with(cx, |table, _| table.all_text()))
+        );
+    }
 }
