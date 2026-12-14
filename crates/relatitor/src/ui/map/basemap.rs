@@ -28,7 +28,7 @@ use relatitor_core::basemap::geometry::{
     Frame, FrameLabel, LayerRole, ZoomGeometry, build, cache_zoom,
 };
 use relatitor_core::basemap::labels::{LabelCandidate, place_labels, place_priority};
-use relatitor_core::basemap::scale::{ScaleBar, metres_per_pixel, scale_bar};
+use relatitor_core::basemap::scale::{ScaleBar, ScaleUnits, metres_per_pixel, scale_bar};
 use relatitor_core::basemap::tiers::{TierId, tier_for_zoom};
 use relatitor_core::basemap::viewport::Viewport;
 
@@ -476,16 +476,11 @@ pub fn furniture_rects(width: f64, height: f64) -> [[f64; 4]; 2] {
     ]
 }
 
-/// The scale bar for the viewport: a round distance that fits in
-/// [`SCALE_MAX_PX`] at the centre's latitude.
-pub fn viewport_scale_bar(viewport: &Viewport) -> Option<ScaleBar> {
-    scale_bar(metres_per_pixel(viewport), SCALE_MAX_PX)
-}
-
 /// Paints the scale bar at the bottom left and the credit at the bottom
 /// right. Returns the scale bar, for the tests.
 pub fn paint_furniture(
     viewport: &Viewport,
+    units: ScaleUnits,
     bounds: Bounds<Pixels>,
     theme: &Theme,
     window: &mut Window,
@@ -543,7 +538,7 @@ pub fn paint_furniture(
     }
 
     // The scale bar: its label above a line with end ticks.
-    let bar = viewport_scale_bar(viewport)?;
+    let bar = scale_bar(metres_per_pixel(viewport), SCALE_MAX_PX, units)?;
     let label_size = px(10.5);
     let label_height = px(14.);
     let text = SharedString::from(bar.label.clone());

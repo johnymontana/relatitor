@@ -374,12 +374,18 @@ fn labels_never_overlap_each_other_or_the_data(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_scale_bar_reads_round_distances(cx: &mut TestAppContext) {
     let (map, cx) = open(cx);
-    for (lat, zoom, label) in [
-        (0., 2., "2,000 km"),
-        (40.4, 6., "100 km"),
-        (40.4, 8., "20 km"),
+    for (units, lat, zoom, label) in [
+        (ScaleUnits::Metric, 0., 2., "2,000 km"),
+        (ScaleUnits::Metric, 40.4, 6., "100 km"),
+        (ScaleUnits::Metric, 40.4, 8., "20 km"),
+        (ScaleUnits::Imperial, 0., 2., "2,000 mi"),
+        (ScaleUnits::Imperial, 40.4, 6., "100 mi"),
+        (ScaleUnits::Imperial, 40.4, 8., "20 mi"),
     ] {
-        map.update(cx, |m, cx| m.set_view(LonLat::new(-3.7, lat), zoom, cx));
+        map.update(cx, |m, cx| {
+            m.scale_units = units;
+            m.set_view(LonLat::new(-3.7, lat), zoom, cx);
+        });
         cx.run_until_parked();
         assert_eq!(
             map.read_with(cx, |m, _| m.painted_scale()).as_deref(),
