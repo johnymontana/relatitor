@@ -33,6 +33,8 @@ use super::child_frame::{ChildFrame, PhysicalRect};
 use super::web_view;
 
 pub struct ChildHost {
+    #[cfg(target_os = "linux")]
+    pub keyboard: super::linux::keyboard::Keyboard,
     web: wry::WebView,
     assets: Arc<AssetLog>,
     /// The bounds and visibility last applied to the child window.
@@ -49,6 +51,7 @@ impl ChildHost {
         tx: UnboundedSender<String>,
         drops: UnboundedSender<super::FileDrag>,
         window: &mut Window,
+        #[cfg(target_os = "linux")] cx: &mut gpui::Context<super::GraphSurface>,
     ) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
         use wry::WebViewBuilderExtWindows as _;
@@ -62,6 +65,8 @@ impl ChildHost {
         let web = builder.build_as_child(&super::linux::Parent(window));
         let web = web.map_err(|err| format!("could not create the graph web view: {err}"))?;
         let host = Self {
+            #[cfg(target_os = "linux")]
+            keyboard: super::linux::keyboard::Keyboard::install(&web, window, cx)?,
             web,
             assets,
             frame: RefCell::new(ChildFrame::default()),
@@ -180,7 +185,9 @@ impl ChildHost {
             if visible {
                 child.show_unraised();
                 page.show_all();
+                self.keyboard.show();
             } else {
+                self.keyboard.release();
                 page.hide();
                 child.hide();
             }
