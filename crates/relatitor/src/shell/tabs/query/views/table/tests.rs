@@ -8,7 +8,7 @@
 //! tab; it skips with a message when the fixtures are not built, unless
 //! `RELATITOR_REQUIRE_FIXTURES=1` (CI sets it).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use super::export::{ExportFormat, contents, outcome_message, write};
 use super::*;
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::tabs::query::ResultView;
+use crate::shell::tabs::query::tests::basic_copy;
 use crate::shell::{SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -719,38 +720,6 @@ fn the_table_actions_are_registered_with_their_relate_commands() {
 }
 
 // The Query tab, on a copy of the `basic` fixture.
-
-/// A temporary folder, removed when dropped.
-struct TempFolder(PathBuf);
-
-impl Drop for TempFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A copy of `basic.rl` in a temporary folder, or None, with a message, when
-/// the fixtures are not built.
-fn basic_copy() -> Option<(TempFolder, PathBuf)> {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/basic.rl");
-    if !fixture.exists() {
-        let reason = "fixture `basic.rl` has not been built; run scripts/build-fixtures.sh";
-        if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
-            panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
-        }
-        eprintln!("SKIPPED: {reason}");
-        return None;
-    }
-    let dir = std::env::temp_dir().join(format!(
-        "relatitor-table-test-{}-{}",
-        std::process::id(),
-        line!()
-    ));
-    std::fs::create_dir_all(&dir).expect("a temporary folder");
-    let path = dir.join("basic.rl");
-    std::fs::copy(&fixture, &path).expect("copy the fixture");
-    Some((TempFolder(dir), path))
-}
 
 #[gpui::test]
 fn a_statement_returning_nodes_fills_the_table_view(cx: &mut TestAppContext) {
