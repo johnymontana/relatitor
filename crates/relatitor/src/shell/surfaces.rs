@@ -256,6 +256,18 @@ impl Shell {
                 .shown(tab, held.surface.read(cx).graph_request());
         }
         note_viewport(&mut held.viewports, event);
+        // A native web view can handle input without GPUI seeing a click.
+        if self.route.workspace().active_id() == Some(id)
+            && matches!(
+                event,
+                FromPage::SelectionChanged { .. }
+                    | FromPage::NodesMoved { .. }
+                    | FromPage::NodeDoubleClick { .. }
+                    | FromPage::Viewport { .. }
+            )
+        {
+            self.edit_activity(cx);
+        }
         self.handle_page_event(id, tab, event, cx);
     }
 

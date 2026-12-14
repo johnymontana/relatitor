@@ -11,7 +11,7 @@
 //!
 //! Dropping a [`Session`] cancels its running statement and releases the store
 //! before `drop` returns (`docs/architecture.md`, "Sessions"). Every database
-//! opens as a read-only snapshot (ADR-0006); nothing here takes a writer lease.
+//! opens as a read-only snapshot (ADR-0006). Only an explicit change takes a writer lease.
 //!
 //! The workspace holds no UI type (ADR-0004). The app keeps one graph surface per
 //! open database beside it, keyed by [`DatabaseId`] (ADR-0047).
@@ -147,8 +147,7 @@ impl OpenDatabase {
         self.session.as_ref()
     }
 
-    /// The mode the database is open in: a read-only snapshot until edit mode
-    /// exists (ADR-0006).
+    /// The current mode. Every database starts as a read-only snapshot (ADR-0006).
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -532,7 +531,14 @@ impl Workspace {
         session: Session,
         mode: Mode,
     ) -> Result<Option<Session>, Box<Session>> {
-        let Some(db) = self.get_mut(id).filter(|db| db.state == OpenState::Open) else {
+        // A late switch between snapshot and live must never replace an
+        // editor. Changing the lease goes through begin_session_change.
+        let Some(db) = self.get_mut(id).filter(|db| {
+            db.state == OpenState::Open
+                && db.mode.is_read_only()
+                && mode.is_read_only()
+                && session.kind().is_read_only()
+        }) else {
             return Err(Box::new(session));
         };
         db.mode = mode;
@@ -571,8 +577,8 @@ pub fn open_session_as(
 /// Opens `database` in `mode` with `engine` and safe mode on or off: a
 /// snapshot, or read-only following its writer live, which the engine allows only for a directory store (it
 /// refuses a `.rl` file with [`SessionError::Unsupported`]). Edit mode is refused
-/// with [`SessionError::Unsupported`]: it is not built, and only it may take the
-/// writer lease (ADR-0006).
+/// with [`SessionError::Unsupported`]: only [`Session::enter_edit`] may take
+/// the writer lease from an open reader (ADR-0006).
 ///
 /// This blocks while the store loads: call it off the UI thread.
 pub fn open_session_with(
@@ -587,7 +593,7 @@ pub fn open_session_with(
         Mode::ReadOnlySnapshot => Session::open(engine, &location, config(SessionKind::Snapshot)),
         Mode::ReadOnlyLive => Session::open(engine, &location, config(SessionKind::Live)),
         Mode::Editing => Err(SessionError::Unsupported {
-            message: "edit mode is not built yet; every store opens read-only (ADR-0006)".into(),
+            message: "Open read-only first, then enter edit mode (ADR-0006).".into(),
         }),
     }
 }

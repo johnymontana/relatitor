@@ -1,0 +1,241 @@
+//! The database header's Edit control and per-store writer leases (#66).
+//! The session itself holds the lease. A timer only offers to release it.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui::{AppContext as _, Context, Task, actions, div, prelude::*, px};
+use relatitor_core::session::SessionError;
+use relatitor_core::shell::{DatabaseId, Mode, OpenState, Scope};
+
+use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use super::{Shell, StatusMessage};
+use crate::icons::Icon;
+use crate::theme::ActiveTheme;
+use crate::typography::SMALL;
+use crate::ui::button::Button;
+use crate::ui::pill::PillTone;
+
+actions!(database, [ToggleEdit]);
+
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ToggleEdit>(
+        "database.toggle_edit",
+        "Enter or leave edit mode",
+        ActionScope::Database,
+        MapsTo::Relate("OpenMode::Writable"),
+    ))
+}
+
+pub(super) const IDLE: Duration = Duration::from_mins(15);
+
+#[derive(Default)]
+pub(super) struct EditModes(HashMap<DatabaseId, Lease>);
+
+#[derive(Default)]
+struct Lease {
+    /// None while the user is deciding whether to keep editing.
+    timer: Option<Task<()>>,
+    /// The stage (#67) owns the changes. An unresolved stage must keep the
+    /// lease until the user has committed or discarded it (#72).
+    staged: bool,
+}
+
+impl EditModes {
+    #[cfg(test)]
+    pub(super) fn set_staged(&mut self, id: DatabaseId, staged: bool) {
+        self.0.get_mut(&id).unwrap().staged = staged;
+    }
+
+    pub(super) fn drop_for(&mut self, id: DatabaseId) {
+        self.0.remove(&id);
+    }
+}
+
+impl Shell {
+    fn edit_warning(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.update_status_bar(cx, |bar| {
+            bar.set_message(Some(StatusMessage {
+                text: message.into().into(),
+                icon: Icon::Warning,
+                tone: PillTone::Warning,
+            }));
+        });
+    }
+
+    /// Called by Leave, Release and Close. An idle invitation never bypasses
+    /// the same check as leaving from the header.
+    pub(super) fn can_leave_edit(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+        if self.edits.0.get(&id).is_some_and(|lease| lease.staged) {
+            self.activate_database(id, cx);
+            self.edit_warning(
+                "Commit or discard the staged changes before leaving edit mode.",
+                cx,
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn toggle_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.route.workspace().active() else {
+            return;
+        };
+        if self.route.scope() != Scope::Database || db.state() != &OpenState::Open {
+            return;
+        }
+        let id = db.id();
+        let entering = db.mode().is_read_only();
+        if self.serve.served_read_write(id) {
+            self.edit_warning("Stop read-write serving in Operate before editing.", cx);
+            return;
+        }
+        if self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
+            self.edit_warning("Wait for Query to finish before changing edit mode.", cx);
+            return;
+        }
+        if !entering && !self.can_leave_edit(id, cx) {
+            return;
+        }
+        let Some(old) = self.route.workspace_mut().begin_session_change(id) else {
+            return;
+        };
+        self.edits.drop_for(id);
+        cx.notify();
+        let change = cx.background_spawn(async move {
+            if entering {
+                match old.enter_edit() {
+                    Ok(session) => (Ok(session), None),
+                    Err(refusal) => (refusal.reader, Some(refusal.reason)),
+                }
+            } else {
+                (old.leave_edit(), None)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, refused) = change.await;
+            let mut result = Some(result);
+            let unwanted = this.update(cx, |shell, cx| {
+                let workspace = shell.route.workspace_mut();
+                let unwanted = workspace.finish_open(id, result.take().expect("taken once"));
+                if let Some(db) = workspace.get(id).filter(|db| db.state() == &OpenState::Open) {
+                    if db.mode() == Mode::Editing {
+                        shell.edits.0.insert(id, Lease::default());
+                        shell.keep_editing(id, cx);
+                    }
+                    if let Some(reason) = refused {
+                        let message = match reason {
+                            SessionError::Locked { .. } =>
+                                "Another process holds the writer lease. The database remains read-only.".to_owned(),
+                            other => format!("Cannot edit this database. It remains read-only. {other}"),
+                        };
+                        shell.edit_warning(message, cx);
+                    } else {
+                        shell.update_status_bar(cx, |bar| bar.set_message(None));
+                    }
+                }
+                cx.notify();
+                unwanted
+            }).ok().flatten().or_else(|| result.take().and_then(Result::ok));
+            // The window or database closed while the engine was opening.
+            if let Some(session) = unwanted {
+                cx.background_spawn(async move { drop(session) }).detach();
+            }
+        }).detach();
+    }
+
+    /// Activity in one database never postpones the offer in another.
+    pub(super) fn edit_activity(&mut self, cx: &mut Context<Self>) {
+        if self.route.scope() == Scope::Database
+            && let Some(id) = self.route.workspace().active_id()
+            && self
+                .edits
+                .0
+                .get(&id)
+                .is_some_and(|lease| lease.timer.is_some())
+        {
+            self.keep_editing(id, cx);
+        }
+    }
+
+    fn keep_editing(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        let timer = cx.background_executor().timer(IDLE);
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |shell, cx| {
+                if let Some(lease) = shell.edits.0.get_mut(&id) {
+                    lease.timer = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        if lease.timer.replace(task).is_none() {
+            cx.notify();
+        }
+    }
+
+    /// The window can outlive the quit callback. Release now, including a
+    /// lease held by a database in a background tab.
+    pub(super) fn release_editors(&mut self) {
+        for id in self.edits.0.drain().map(|(id, _)| id) {
+            drop(self.route.workspace_mut().begin_close(id));
+        }
+    }
+}
+
+pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
+    let db = shell.route.workspace().active()?;
+    let editing = db.mode() == Mode::Editing;
+    let label = if editing { "Leave edit mode" } else { "Edit" };
+    Some(
+        div().debug_selector(|| "edit-toggle".into()).child(
+            Button::new("edit-toggle", label)
+                .disabled(db.state() != &OpenState::Open)
+                .on_click(cx.listener(|shell, _, _, cx| shell.toggle_edit(cx))),
+        ),
+    )
+}
+
+pub(super) fn idle_offer(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
+    let id = shell.route.workspace().active_id()?;
+    if shell.edits.0.get(&id)?.timer.is_some() {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    Some(
+        SMALL
+            .apply(div())
+            .debug_selector(|| "edit-idle".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(6.))
+            .bg(theme.ground)
+            .border_b_1()
+            .border_color(theme.line)
+            .child("Idle for 15 minutes. Release the writer lease?")
+            .child(div().debug_selector(|| "edit-release".into()).child(
+                Button::new("edit-release", "Release").on_click(cx.listener(
+                    |shell, _, window, cx| {
+                        window.focus(&shell.focus_handle, cx);
+                        shell.toggle_edit(cx);
+                    },
+                )),
+            ))
+            .child(div().debug_selector(|| "edit-keep".into()).child(
+                Button::new("edit-keep", "Keep editing").on_click(cx.listener(
+                    move |shell, _, window, cx| {
+                        window.focus(&shell.focus_handle, cx);
+                        shell.keep_editing(id, cx);
+                    },
+                )),
+            )),
+    )
+}
