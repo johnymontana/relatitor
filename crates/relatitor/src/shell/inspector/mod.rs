@@ -14,12 +14,15 @@
 //!   through a vector index on one of its labels.
 //! - A relationship ([`relationship`]): its type, its two ends as chips and
 //!   its properties.
+//! - In edit mode [`fields`] stages properties and labels for a single
+//!   node or properties for a single relationship (#68).
 //! - A label or relationship type ([`schema_type`]): from the catalog, with
 //!   Show on schema graph and Open in Schema (issue #252).
 //! - Several elements ([`many`]): a count and a list; a click narrows to one.
 //!
 //! Reading happens off the UI thread ([`state`]).
 
+pub(super) mod fields;
 mod many;
 mod node;
 mod relationship;

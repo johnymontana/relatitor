@@ -282,6 +282,7 @@ fn engine_version_matches_the_lockfile() {
         "relate-model",
         "relate-storage",
         "relate-ontology",
+        "relate-parser",
     ] {
         let entry = format!("name = \"{name}\"\nversion = \"{ENGINE_VERSION}\"\n");
         assert!(

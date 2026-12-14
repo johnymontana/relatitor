@@ -6,6 +6,7 @@ mod commit;
 mod compile;
 mod validation;
 pub use validation::{Problem, Validation};
+pub mod fields;
 #[cfg(test)]
 mod tests;
 

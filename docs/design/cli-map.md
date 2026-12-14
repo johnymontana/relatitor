@@ -130,6 +130,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 | Action id | Title | Shortcut |
 |---|---|---|
+| `inspector.add_property` | Open the typed editor for a new property on the selected node or relationship in edit mode. Add, change, remove and revert affect the stage only (#68) | none |
+| `inspector.add_label` | Open the label input for the selected node in edit mode. Add, remove and revert affect the stage only (#68) | none |
 | `inspector.copy_json` | Copy the selected element as JSON: a node or relationship in the typed form the Raw tab shows, or a label or type with its count, properties, indexes and constraints | none |
 | `inspector.copy_cypher` | Copy a statement that matches the selected node or relationship by its id, written into the statement so it runs as pasted | none |
 | `inspector.open_in_query` | Open a statement that matches the selected node or relationship in the Query tab, with its id as the `$id` parameter in the Params panel; runs nothing (issue #243) | none |

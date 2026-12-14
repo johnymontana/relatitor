@@ -1,0 +1,396 @@
+//! One open editor belongs to one selection. Preview and Stage both validate
+//! against the current element and the stage, including changes made by undo.
+
+use super::{Element, Field, Shell};
+use crate::{
+    shell::tabs::system_first_weekday,
+    theme::ActiveTheme,
+    typography::{BODY, SMALL},
+    ui::{
+        button::{Button, ButtonKind},
+        date_picker::{DatePicker, DatePickerEvent},
+        segmented::{Segment, SegmentedControl},
+        text_input::{InputEvent, TextInput},
+    },
+};
+use gpui::{App, Context, Div, Entity, Focusable, Subscription, Window, div, prelude::*};
+use relatitor_core::{
+    edit::{
+        Change, Target,
+        fields::{Changes, Kind, editable, warning},
+    },
+    explore::calendar::today,
+    result::Value,
+    shell::DatabaseId,
+};
+
+pub(in crate::shell::inspector) struct Form {
+    field: Field,
+    target: Target,
+    kind: Kind,
+    key: Entity<TextInput>,
+    value: Entity<TextInput>,
+    longitude: Entity<TextInput>,
+    picker: Entity<DatePicker>,
+    calendar: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn date_of(text: &str) -> Option<relatitor_core::result::Date> {
+    match Kind::Date.parse(text.split(['T', ' ']).next()?, "").ok()? {
+        Value::Date(date) => Some(date),
+        _ => None,
+    }
+}
+
+impl Shell {
+    pub(super) fn edit_field(
+        &mut self,
+        id: DatabaseId,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(element) = self.inspector.get(id).and_then(Element::read) else {
+            return;
+        };
+        let Some(stage) = self.edits.stage(id) else {
+            return;
+        };
+        let changes = Changes::for_target(stage, element.target);
+        if changes.deleted {
+            return;
+        }
+        let label = matches!(field, Field::NewLabel);
+        if label && !matches!(element.target, Target::Node(_)) {
+            return;
+        }
+        let (kind, text, lon) = match &field {
+            Field::Property(name) => {
+                let Some(value) = changes
+                    .properties
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or_else(|| element.properties.get(name))
+                    .filter(|v| editable(v))
+                else {
+                    return;
+                };
+                Kind::initial(value)
+            }
+            Field::NewLabel | Field::NewProperty => (Kind::Text, String::new(), String::new()),
+            Field::Label(_) => return,
+        };
+        let key = cx.new(|cx| {
+            TextInput::new(cx).placeholder(if label { "Label name" } else { "Property name" })
+        });
+        let value = cx.new(|cx| TextInput::new(cx).text_value(&text));
+        let longitude = cx.new(|cx| TextInput::new(cx).placeholder("Longitude").text_value(&lon));
+        let cursor = date_of(&text).unwrap_or_else(today);
+        let picker = cx.new(|cx| {
+            DatePicker::new("inspector-field-date", cursor, system_first_weekday(), cx).day_only()
+        });
+        let mut subscriptions = Vec::new();
+        for input in [&key, &value, &longitude] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |shell, _, event, window, cx| match event {
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Submitted => shell.stage_field(id, window, cx),
+                },
+            ));
+        }
+        subscriptions.push(
+            cx.subscribe_in(&picker, window, move |shell, _, event, window, cx| {
+                if let DatePickerEvent::Chosen((date, _)) = event
+                    && let Some(form) = shell.field_form(id)
+                {
+                    let text = form.kind.with_date(form.value.read(cx).text(), *date);
+                    form.value.update(cx, |v, cx| v.set_text(&text, cx));
+                    form.calendar = false;
+                    window.focus(&form.value.focus_handle(cx), cx);
+                    cx.notify();
+                }
+            }),
+        );
+        let input = if matches!(field, Field::Property(_)) {
+            &value
+        } else {
+            &key
+        };
+        if kind == Kind::Boolean {
+            window.focus(&self.focus_handle, cx);
+        } else {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        let form = Form {
+            field,
+            target: element.target,
+            kind,
+            key,
+            value,
+            longitude,
+            picker,
+            calendar: false,
+            _subscriptions: subscriptions,
+        };
+        if let Some(state) = self.inspector.get_mut(id) {
+            state.form = Some(form);
+        }
+        cx.notify();
+    }
+
+    fn field_form(&mut self, id: DatabaseId) -> Option<&mut Form> {
+        self.inspector.get_mut(id)?.form.as_mut()
+    }
+
+    fn stage_field(&mut self, id: DatabaseId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.inspector.get(id) else {
+            return;
+        };
+        let (Some(element), Some(form), Some(stage)) =
+            (Element::read(state), &state.form, self.edits.stage_mut(id))
+        else {
+            return;
+        };
+        let changes = Changes::for_target(stage, element.target);
+        if let Ok((change, _)) = form.proposal(&element, &changes, cx) {
+            stage.push(change);
+            window.focus(&self.focus_handle, cx);
+            if let Some(state) = self.inspector.get_mut(id) {
+                state.form = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn choose_field_kind(
+        &mut self,
+        id: DatabaseId,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == Kind::Boolean {
+            // The value input is replaced by the Boolean control.
+            window.focus(&self.focus_handle, cx);
+        }
+        let Some(form) = self.field_form(id) else {
+            return;
+        };
+        form.kind = kind;
+        form.calendar = false;
+        if kind == Kind::Boolean {
+            if kind.parse(form.value.read(cx).text(), "").is_err() {
+                form.value.update(cx, |v, cx| v.set_text("false", cx));
+            }
+        } else {
+            window.focus(&form.value.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Form {
+    fn proposal(
+        &self,
+        element: &Element,
+        changes: &Changes,
+        cx: &App,
+    ) -> Result<(Change, Option<String>), String> {
+        if self.target != element.target || changes.deleted {
+            return Err("Select an element to edit.".into());
+        }
+        let name = self.key.read(cx).text().trim();
+        let key = match &self.field {
+            Field::Property(key) => key,
+            Field::NewLabel => {
+                let Target::Node(id) = self.target else {
+                    return Err("Only a node has labels.".into());
+                };
+                if name.is_empty() {
+                    return Err("Enter a label.".into());
+                }
+                if element.labels.iter().any(|l| l == name) || changes.labels.contains_key(name) {
+                    return Err("This label is already listed.".into());
+                }
+                return Ok((
+                    Change::AddLabel {
+                        id,
+                        label: name.to_owned(),
+                    },
+                    None,
+                ));
+            }
+            Field::NewProperty => {
+                if name.is_empty() {
+                    return Err("Enter a property name.".into());
+                }
+                if element.properties.contains_key(name) || changes.properties.contains_key(name) {
+                    return Err("This property is already listed.".into());
+                }
+                name
+            }
+            Field::Label(_) => return Err("Labels can be added or removed.".into()),
+        };
+        let observed = element.properties.get(key);
+        if observed.is_some_and(|v| !editable(v)) {
+            return Err("Vector properties are read-only.".into());
+        }
+        let value = self
+            .kind
+            .parse(self.value.read(cx).text(), self.longitude.read(cx).text())?;
+        let warning = observed.and_then(|original| warning(original, &value));
+        Ok((
+            Change::SetProperty {
+                target: self.target,
+                key: key.to_owned(),
+                value,
+            },
+            warning,
+        ))
+    }
+
+    pub(super) fn render(
+        &self,
+        id: DatabaseId,
+        element: &Element,
+        changes: &Changes,
+        cx: &mut Context<Shell>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let mut body = div().flex().flex_col().gap_2().px_3().py_2();
+        body = match &self.field {
+            Field::Property(key) => body.child(BODY.apply(div()).child(format!("Edit {key}"))),
+            _ => body.child(self.key.clone()),
+        };
+        if !matches!(self.field, Field::NewLabel) {
+            body = body.child(self.value_editor(id, cx));
+        }
+        let result = self.proposal(element, changes, cx);
+        let disabled = result.is_err();
+        let message = match result {
+            Err(reason) => Some(reason),
+            Ok((_, warning)) => warning,
+        };
+        if let Some(text) = message {
+            body = body.child(
+                SMALL
+                    .apply(div())
+                    .debug_selector(|| "inspector-field-message".into())
+                    .text_color(theme.warn)
+                    .child(text),
+            );
+        }
+        body.child(
+            div()
+                .flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("inspector-cancel", "Cancel").on_click(cx.listener(
+                        move |shell, _, window, cx| {
+                            window.focus(&shell.focus_handle, cx);
+                            if let Some(state) = shell.inspector.get_mut(id) {
+                                state.form = None;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    div().debug_selector(|| "inspector-stage".into()).child(
+                        Button::new("inspector-stage", "Stage")
+                            .kind(ButtonKind::Primary)
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.stage_field(id, window, cx)
+                            })),
+                    ),
+                ),
+        )
+    }
+
+    fn value_editor(&self, id: DatabaseId, cx: &mut Context<Shell>) -> Div {
+        let options = Kind::ALL.into_iter().fold(
+            SegmentedControl::new("inspector-field-kind"),
+            |options, k| options.option(Segment::new(k.title())),
+        );
+        let mut body = div().flex().flex_col().gap_2().child(
+            options
+                .wrap()
+                .selected(Kind::ALL.iter().position(|k| *k == self.kind).unwrap_or(0))
+                .on_select(cx.listener(move |shell, at: &usize, w, cx| {
+                    shell.choose_field_kind(id, Kind::ALL[*at], w, cx)
+                })),
+        );
+        if self.kind == Kind::Boolean {
+            let yes = matches!(
+                Kind::Boolean.parse(self.value.read(cx).text(), ""),
+                Ok(Value::Boolean(true))
+            );
+            return body.child(
+                SegmentedControl::new("inspector-boolean")
+                    .option(Segment::new("False"))
+                    .option(Segment::new("True"))
+                    .selected(usize::from(yes))
+                    .on_select(cx.listener(move |shell, at: &usize, _, cx| {
+                        if let Some(form) = shell.field_form(id) {
+                            form.value.update(cx, |value, cx| {
+                                value.set_text(if *at == 1 { "true" } else { "false" }, cx)
+                            });
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let title = match self.kind {
+            Kind::Point => "Latitude",
+            Kind::List => "List of scalar values",
+            Kind::Literal => "Cypher literal",
+            Kind::Datetime => "Date and time with optional offset",
+            _ => "Value",
+        };
+        body = body
+            .child(SMALL.apply(div()).child(title))
+            .child(self.value.clone());
+        if self.kind == Kind::Point {
+            body = body
+                .child(SMALL.apply(div()).child("Longitude"))
+                .child(self.longitude.clone());
+        }
+        if matches!(self.kind, Kind::Date | Kind::Datetime) {
+            body = body
+                .child(
+                    div().debug_selector(|| "inspector-calendar".into()).child(
+                        Button::new(
+                            "inspector-calendar",
+                            if self.calendar {
+                                "Hide calendar"
+                            } else {
+                                "Choose day…"
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                if let Some(form) = shell.field_form(id) {
+                                    form.calendar = !form.calendar;
+                                    if form.calendar {
+                                        if let Some(day) = date_of(form.value.read(cx).text()) {
+                                            form.picker
+                                                .update(cx, |picker, cx| picker.move_to(day, cx));
+                                        }
+                                        window.focus(&form.picker.focus_handle(cx), cx);
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+                )
+                .when(self.calendar, |body| body.child(self.picker.clone()));
+        }
+        body
+    }
+}

@@ -56,7 +56,6 @@ impl EditModes {
     }
 
     // Inspector editing (#68) and canvas proposals (#70) use this.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn stage_mut(&mut self, id: DatabaseId) -> Option<&mut Stage> {
         self.0.get_mut(&id).map(|lease| &mut lease.stage)
     }
@@ -67,7 +66,7 @@ impl EditModes {
 }
 
 impl Shell {
-    fn edit_warning(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn edit_warning(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.update_status_bar(cx, |bar| {
             bar.set_message(Some(StatusMessage {
                 text: message.into().into(),

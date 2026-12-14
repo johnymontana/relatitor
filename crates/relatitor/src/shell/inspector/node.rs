@@ -24,9 +24,6 @@ use crate::ui::tooltip::Tooltip;
 use crate::ui::value_view::{ValueView, Variant};
 use crate::ui::virtual_list::VirtualList;
 
-/// What the action not built yet says, and the milestone that builds it.
-pub const EDIT_LATER: &str = "Arrives in M4 · Editing";
-
 /// The words a group's heading shows: `→ LINKS` or `← OWNS`.
 pub fn group_title(group: &GroupView) -> String {
     let arrow = if group.group.outgoing { "→" } else { "←" };
@@ -78,14 +75,18 @@ pub fn render(
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
         .child(actions(db, node, cx))
         .children(similar::render(shell, id, node, &theme, cx))
-        .child(properties(
-            id,
-            state.cells.cells(),
-            &node.properties,
-            &state.open_values,
-            &theme,
-            cx,
-        ))
+        .child(
+            super::fields::render(shell, db, state, cx).unwrap_or_else(|| {
+                properties(
+                    id,
+                    state.cells.cells(),
+                    &node.properties,
+                    &state.open_values,
+                    &theme,
+                    cx,
+                )
+            }),
+        )
         .child(relationships(shell, db, node, loaded, &theme, cx))
         .into_any_element()
 }
@@ -179,11 +180,13 @@ impl Shell {
         key: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = self
-            .inspector
-            .get(id)
-            .and_then(|state| shown_properties(state.details()))
-            .and_then(|properties| properties.get(key))
+        let Some(text) = super::fields::proposed(self, id, key)
+            .or_else(|| {
+                self.inspector
+                    .get(id)
+                    .and_then(|state| shown_properties(state.details()))
+                    .and_then(|properties| properties.get(key))
+            })
             .map(result::table::cell_text)
         else {
             return;
@@ -219,20 +222,6 @@ fn header(db: &OpenDatabase, node: &result::Node, theme: &Theme) -> Div {
                 .text_color(theme.text)
                 .child(caption(node)),
         )
-}
-
-/// A button that is not built yet, with what builds it on hover.
-fn later(
-    id: &'static str,
-    label: &'static str,
-    glyph: Icon,
-    why: &'static str,
-) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("{id}-tip")))
-        .debug_selector(move || id.into())
-        .tooltip(Tooltip::text(why, None))
-        .child(Button::new(id, label).icon(glyph).disabled(true))
 }
 
 /// The Find similar button (issue #52): on when a vector index covers one of
@@ -278,7 +267,6 @@ fn actions(db: &OpenDatabase, node: &result::Node, cx: &mut Context<Shell>) -> D
             ),
         )
         .child(find_similar_button(db, node, cx))
-        .child(later("inspector-edit", "Edit", Icon::Edit, EDIT_LATER))
         .child(
             div().debug_selector(|| "inspector-copy-json".into()).child(
                 Button::new("inspector-copy-json", "Copy as JSON")
@@ -330,7 +318,6 @@ pub(super) fn properties(
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
-    let notes = identical_notes(properties);
     div()
         .flex()
         .flex_col()
@@ -347,20 +334,27 @@ pub(super) fn properties(
                 .collect();
             rows
         })
-        .children(notes.into_iter().map(|text| {
-            div()
-                .debug_selector(|| "inspector-identical".into())
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(12.))
-                .text_color(theme.muted)
-                .child(icon(Icon::Info).size(px(13.)))
-                .child(SMALL.apply(div()).child(text))
-        }))
+        .children(vector_notes(properties, theme))
 }
 
-fn property_row(
+pub(super) fn vector_notes<'a>(
+    properties: &Map,
+    theme: &'a Theme,
+) -> impl Iterator<Item = Div> + 'a {
+    identical_notes(properties).into_iter().map(move |text| {
+        div()
+            .debug_selector(|| "inspector-identical".into())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(12.))
+            .text_color(theme.muted)
+            .child(icon(Icon::Info).size(px(13.)))
+            .child(SMALL.apply(div()).child(text))
+    })
+}
+
+pub(super) fn property_row(
     id: DatabaseId,
     index: usize,
     cell: &PropertyCell,

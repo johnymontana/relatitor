@@ -100,14 +100,18 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 )
                 .child(super::node::open_in_query_button(cx)),
         )
-        .child(super::node::properties(
-            id,
-            state.cells.cells(),
-            &rel.properties,
-            &state.open_values,
-            &theme,
-            cx,
-        ))
+        .child(
+            super::fields::render(shell, db, state, cx).unwrap_or_else(|| {
+                super::node::properties(
+                    id,
+                    state.cells.cells(),
+                    &rel.properties,
+                    &state.open_values,
+                    &theme,
+                    cx,
+                )
+            }),
+        )
         .into_any_element()
 }
 

@@ -47,6 +47,7 @@ mod map;
 mod state;
 mod table;
 mod time;
+pub(in crate::shell) use time::system_first_weekday;
 mod value_counts;
 
 use gpui::{AnyElement, Context, Window, actions, div, prelude::*};
