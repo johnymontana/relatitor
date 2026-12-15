@@ -1,6 +1,6 @@
 # Agent context in Fleet
 
-**Draft for review.** The [user stories](user-stories.md) follow a release decision across three agents, from choosing databases to reviewing a clarification.
+**Approved on 14 December 2026.** The [user stories](user-stories.md) follow a release decision across three agents, from choosing databases to reviewing a clarification.
 
 ## Destination
 
@@ -18,16 +18,17 @@ I can search my agents' databases individually or by shared ontology name, follo
 | Include text, graph connections and semantic similarity in the first version (AF2–AF4, AF16) | A task may use “export API” while the decision calls it a “legacy download endpoint”. A source can be linked without matching either phrase. | A first version limited to exact wording or links from literal matches |
 | Use each database's stored ontology alongside its schema, suggested and manual mappings, and generic graph browsing (AF11, AF17, AF18) | The ontology can explain what a relationship means. The developer can correct a suggestion or keep exploring without a mapping. | Guessing from label names alone, requiring an ontology, or supporting only known schemas |
 | Add a clarification linked to the destination record and cite the source (AF12–AF15) | The agent's original task remains available for inspection. The developer can see why the clarification was added. | Overwriting the task or copying the entire source conversation |
-| Group Fleet databases by the name of their stored ontology (AF22) | Agents using the same vocabulary can be found together even when their projects and file names differ. | Relying on the database filename, a tag or a manually maintained list |
+| Group by the stored ontology name, matching case across versions (AF22) | Developers can compare versions together while keeping names that differ only in capitalisation distinct. | Ignoring case or splitting groups by version |
+| Check ontology names only at the user's request and cache the results (AF22) | The name requires a database read. Browsing Fleet can reuse the results while leaving agents' stores closed. | Opening databases automatically when listing or regrouping them |
 | Offer guided setup when semantic search is unavailable (AF19) | The developer can keep investigating while learning what that database needs for search by meaning. | A silent fallback or automatic indexing of every database |
 | Keep the source reference and a short reviewed excerpt with the clarification (AF20) | The evidence remains readable after a temporary run disappears. The developer chooses what leaves the source context. | A fragile link alone or a full copy of the source |
 | Offer an existing mapping first, then a separately approved new node type and relationship (AF21) | The developer can adapt a destination with no suitable place for notes while retaining control of its ontology. | Requiring an existing mapping in every case or silently changing the ontology when saving a note |
 
 ## Scope
 
-The leading stories cover choosing local contexts in desktop Fleet by agent or named ontology, searching them by text and meaning, following evidence through local graph relationships and reviewing a cited clarification in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
+The 17 stories in scope (AF1–AF5 and AF11–AF22) cover choosing local contexts in desktop Fleet by agent or named ontology, searching them by text and meaning, following evidence through local graph relationships and reviewing a cited clarification in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
 
-Activity monitoring, tracing what a run retrieved, clipboard handoffs, bulk corrections and archiving are separate candidates. Agent orchestration, continuous synchronisation and a merged graph fall outside this proposed workflow.
+Activity monitoring, tracing what a run retrieved, clipboard handoffs, bulk corrections and archiving are five candidates for later work (AF6–AF10). Agent orchestration, continuous synchronisation and a merged graph fall outside this workflow.
 
 ## The problem
 
@@ -69,10 +70,10 @@ Choose **Group by → Ontology name** in Fleet to see databases that share the s
 | Agent Memory (2) | `docs.rl` and `exporter.rl` | The first uses version 1.2 and the second uses 1.3. |
 | Test Results (1) | `run-81.rl` | The test agent uses different terms for observations and sources. |
 
-**Proposed defaults for review**
+**Grouping and refresh rules**
 
-- Keep filename grouping available. Use the stored top-level `name` as the group key after trimming surrounding whitespace, preserving case. Show version and identifier per database when available. An unsaved ontology draft leaves membership unchanged.
-- Listing uses names already read, showing when they were last checked. Offer **Check ontology names** as an explicit read-only action on the chosen databases, with the scope visible before the read. Refresh membership after a successful check or a confirmed ontology save. A changed or unverified database needs a fresh check before Fleet counts it as a verified member.
+- Keep filename grouping available. Trim surrounding whitespace from the stored top-level `name` and use a case-sensitive match. `Agent Memory` and `Agent memory` form separate groups. Versions of `Agent Memory` belong together. Show version and identifier per database when available. An unsaved ontology draft leaves membership unchanged.
+- Opening Fleet or switching grouping uses cached results and shows when each name was last checked. Neither action opens a database. The user chooses the databases and runs **Check ontology names**. Show the scope before the read-only check, cache the results and refresh the groups. A confirmed ontology save can update the cached name directly. If Fleet detects an external change, mark the entry as needing a fresh check.
 - Distinguish a checked database with **No ontology** or an **Unnamed ontology** from **Not checked** or an unavailable read with a reason. Show an earlier name only as a hint if a refresh fails. Other databases can still be grouped.
 - Group selection respects filters and includes only the displayed members. Show the actual targets before search, Compare or Query across. A shared name alone says nothing about matching definitions or embedding models. Mapping and validation stay per database. A proposed clarification always has one chosen destination.
 
@@ -123,12 +124,7 @@ First offer to map the clarification and citation to an existing type and relati
 
 Recheck the chosen task when entering edit mode. A busy database or a changed task calls for a fresh look. [Validation](../../../crates/relatitor-core/src/edit/validation.rs) blocks constraint violations and requires acknowledgement of ontology warnings for the reviewed revision. Committing the note and link together leaves the task intact. It does not establish whether an agent has read the note.
 
-## Open for review
-
-- Should names that differ only in case share a group? The draft preserves case and keeps different versions with the same name together.
-- Should Fleet offer a separate read to check names, or offer that read when the developer first chooses ontology grouping? Either way, opening Fleet alone leaves stores closed.
-
-## Questions to verify later
+## Research questions for planning
 
 - Which changes can invalidate an earlier ontology name without a detectable change to the checkpoint metadata? Verify behaviour when a database is replaced, renamed or locked.
 - Which setup steps can Relatitor guide directly for existing vectors, missing vectors and unsupported models? Verify the path to a usable index without implicit writes or sharing stored text.

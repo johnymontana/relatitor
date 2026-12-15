@@ -2,7 +2,7 @@
 
 As a developer working with several local agents, I want to choose contexts by agent or shared ontology name, find what each recorded about a topic and check the sources. I can then propose a linked clarification in another agent's context and decide whether to commit it.
 
-The [design](design.md) records the agreed direction. The stories below explore how it could work. They extend the [existing Fleet stories](../user-stories.md) and retain the earlier story IDs.
+The [approved design](design.md) covers 17 stories (AF1–AF5 and AF11–AF22). Five [other candidates](#other-candidates) remain for later work. These stories extend the [existing Fleet stories](../user-stories.md).
 
 ## Find the right contexts
 
@@ -11,7 +11,7 @@ My docs agent has years of conversations. My coding agent keeps separate project
 | Id | I want to | So that |
 |---|---|---|
 | AF1 | check and correct the agent, project or run names that Fleet suggests from paths and metadata | I can select the right contexts and leave out backups and unrelated projects |
-| AF22 | group Fleet databases by the name of their stored ontology and select a group for search or comparison | I can find related contexts across projects even when every database has a different filename |
+| AF22 | check ontology names on demand and use the cached groups for search or comparison | I can find related contexts across projects even when every database has a different filename |
 | AF2 | search those contexts once for “export API” and see the matching passage, agent and database together | I can find the discussion without knowing what each graph calls a decision |
 | AF3 | see which databases supported text, connected evidence and search by meaning, and where a read was limited or skipped | I know whether the test agent had no matches or its database was busy |
 | AF16 | find a reference to the “legacy download endpoint” when I search for “export API”, and see why it matched | I can investigate the same concept under different names |
@@ -57,7 +57,8 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 
 ## Cases to try against the stories
 
-- **One ontology name, two versions (AF22).** I find Agent Memory 1.2 and 1.3 in one group. I can see each version and select both. A database with the same filename and a different ontology stays outside the group.
+- **One ontology name, two versions (AF22).** I find versions 1.2 and 1.3 of `Agent Memory` in one group and can select both. `Agent memory` stays in a separate group because names are case-sensitive.
+- **Read-only check (AF22).** I choose two databases and run **Check ontology names**. Fleet reads just those databases without changing them. Reopening Fleet or switching grouping shows cached results and the last check time without opening any databases.
 - **Unknown membership (AF22).** I can distinguish a database with no stored ontology from one Fleet could not check. I can retry a locked database later. A confirmed rename moves that database to the new group after refresh.
 - **Missing vector index (AF19).** The test run still returns a text match. I can open the setup guide, see what is missing and close it without losing results or changing the database.
 - **Partial search (AF3).** The test agent holds its `.rl` file open. The other two contexts return results. I can tell that the tests remain unchecked. A search limited to titles also states that limit.
