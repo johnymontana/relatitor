@@ -16,6 +16,7 @@ use relatitor_core::{
     session::Pending,
     shell::Mode,
 };
+use std::rc::Rc;
 
 pub(in crate::shell) fn problem(issue: Issue) -> &'static str {
     match issue {
@@ -40,16 +41,50 @@ pub(super) struct Form {
     reference: Entity<TextInput>,
     excerpt: Entity<TextInput>,
     wording: Entity<TextInput>,
-    vocabulary: Option<Vocabulary>,
-    link: Option<PathStep>,
+    step: Step,
     label: Entity<TextInput>,
     kind: Entity<TextInput>,
     forward: bool,
     properties: [Entity<TextInput>; 3],
-    preview: Option<Box<Preview>>,
-    acknowledged: bool,
-    waiting: bool,
-    needs_destination: bool,
+}
+
+enum Step {
+    Destination,
+    Draft,
+    Mapping {
+        vocabulary: Box<Vocabulary>,
+        link: Option<PathStep>,
+    },
+    Pending(Rc<Request>),
+    Preview {
+        preview: Box<Preview>,
+        acknowledged: bool,
+    },
+}
+
+enum Work {
+    Inspect,
+    Preview,
+    Types,
+}
+
+struct Request {
+    owner: gpui::EntityId,
+    destination: DatabaseId,
+    work: Work,
+}
+
+impl Step {
+    fn blocked(&self) -> bool {
+        match self {
+            Self::Pending(_) => true,
+            Self::Preview {
+                preview,
+                acknowledged,
+            } => !acknowledged && preview.duplicates().next().is_some(),
+            _ => false,
+        }
+    }
 }
 
 fn first_excerpt(text: &str) -> String {
@@ -97,37 +132,44 @@ impl Investigation {
             reference: input(&reference),
             excerpt: input(&first_excerpt(record.text(field).unwrap())),
             wording: input(""),
-            vocabulary: None,
-            link: None,
+            step: Step::Draft,
             label: input("Clarification"),
             kind: input("CLARIFIES"),
             forward: false,
             properties: ["text", "citation", "excerpt"].map(input),
-            preview: None,
-            acknowledged: false,
-            waiting: false,
-            needs_destination: false,
         }));
     }
 }
 
 impl Form {
     fn clear_destination(&mut self) {
-        self.needs_destination = true;
-        self.preview = None;
-        self.vocabulary = None;
-        self.link = None;
-        self.acknowledged = false;
+        self.step = Step::Destination;
+    }
+
+    fn begin(&mut self, work: Work) -> (Rc<Request>, Step) {
+        let request = Rc::new(Request {
+            owner: self.wording.entity_id(),
+            destination: self.id,
+            work,
+        });
+        let previous = std::mem::replace(&mut self.step, Step::Pending(request.clone()));
+        (request, previous)
+    }
+
+    fn owns(&self, request: &Rc<Request>) -> bool {
+        self.wording.entity_id() == request.owner
+            && self.id == request.destination
+            && matches!(&self.step, Step::Pending(active) if Rc::ptr_eq(active, request))
     }
 
     pub(super) fn reselect(&mut self, id: DatabaseId, task: RecordRef) {
         self.id = id;
         self.task = task;
-        self.needs_destination = false;
+        self.step = Step::Draft;
     }
 
     pub(super) fn destination_pending(&self) -> Option<gpui::EntityId> {
-        self.needs_destination.then(|| self.wording.entity_id())
+        matches!(self.step, Step::Destination).then(|| self.wording.entity_id())
     }
 
     fn original(&self) -> &str {
@@ -166,13 +208,13 @@ impl Form {
         })
     }
 
-    fn mapping(&self, cx: &App) -> NoteMapping {
+    fn mapping(&self, link: Option<PathStep>, cx: &App) -> NoteMapping {
         let [text, citation, excerpt] = self
             .properties
             .each_ref()
             .map(|input| input.read(cx).text().to_owned());
         NoteMapping {
-            link: self.link.clone().unwrap_or_else(|| PathStep {
+            link: link.unwrap_or_else(|| PathStep {
                 to: self.label.read(cx).text().into(),
                 rel_type: self.kind.read(cx).text().into(),
                 forward: self.forward,
@@ -185,8 +227,10 @@ impl Form {
 
     fn show_preview(&mut self, preview: Box<Preview>) {
         self.task = preview.draft().task.clone();
-        self.preview = Some(preview);
-        self.acknowledged = false;
+        self.step = Step::Preview {
+            preview,
+            acknowledged: false,
+        };
     }
 }
 
@@ -226,17 +270,28 @@ impl Shell {
         Some(form)
     }
 
+    // Studio resolves a pending type review itself, including a confirmed
+    // save that finishes after close. Other reads lose ownership immediately.
+    pub(in crate::shell) fn close_clarification_destination(&mut self, id: DatabaseId) {
+        if let Some(form) = self.form()
+            && form.id == id
+            && !matches!(&form.step, Step::Pending(request) if matches!(request.work, Work::Types))
+        {
+            form.clear_destination();
+        }
+    }
+
     // Only the initiating form can consume this read. A cancelled search
     // or a new draft for the same database cannot inherit it.
     fn read_clarification<T: Send + 'static>(
         &mut self,
+        work: Work,
         pending: Pending<Result<T, Issue>>,
         apply: impl FnOnce(&mut Form, T) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(form) = self.form() else { return };
-        form.waiting = true;
-        let owner = form.wording.clone();
+        let (request, previous) = form.begin(work);
         let read = cx.background_spawn(async move {
             pending
                 .wait()
@@ -247,9 +302,9 @@ impl Shell {
             let result = read.await;
             this.update(cx, |s, cx| {
                 if let Some(form) = s.form()
-                    && form.wording == owner
+                    && form.owns(&request)
                 {
-                    form.waiting = false;
+                    form.step = previous;
                     match result {
                         Ok(value) => apply(form, value),
                         Err(e) => s.fleet.investigation_mut().unwrap().notice = Some(e),
@@ -269,10 +324,10 @@ impl Shell {
         let Page::Clarification(form) = &mut tab.page else {
             return;
         };
-        if form.waiting {
+        if form.step.blocked() {
             return;
         }
-        if form.needs_destination {
+        if matches!(form.step, Step::Destination) {
             if let Some(task) = tab.task {
                 self.open_record(task, true, cx);
             }
@@ -292,88 +347,114 @@ impl Shell {
             );
             return;
         };
-        if let Some(preview) = &form.preview {
-            if !form.acknowledged && preview.duplicates().next().is_some() {
-                return;
+        match &form.step {
+            Step::Pending(_) | Step::Destination => {}
+            Step::Preview { preview, .. } => {
+                let proposal = Proposal::Clarification {
+                    preview: preview.clone(),
+                    source: Box::new(form.source.clone()),
+                    owner: form.wording.entity_id(),
+                };
+                self.activate_database(id, cx);
+                self.switch_edit(Some(proposal), cx);
             }
-            let proposal = Proposal::Clarification {
-                preview: preview.clone(),
-                source: Box::new(form.source.clone()),
-                owner: form.wording.entity_id(),
-            };
-            self.activate_database(id, cx);
-            self.switch_edit(Some(proposal), cx);
+            Step::Draft | Step::Mapping { .. } => {
+                let draft = match form.draft(cx) {
+                    Ok(draft) => draft,
+                    Err(e) => {
+                        tab.notice = Some(e);
+                        return;
+                    }
+                };
+                if matches!(form.step, Step::Draft) {
+                    let read = draft.inspect(session);
+                    self.read_clarification(
+                        Work::Inspect,
+                        read,
+                        |f, vocab| {
+                            let link = vocab
+                                .links
+                                .iter()
+                                .find(|(_, properties)| properties.len() >= 3)
+                                .map(|(step, _)| step.clone());
+                            f.step = Step::Mapping {
+                                vocabulary: Box::new(vocab),
+                                link,
+                            };
+                        },
+                        cx,
+                    );
+                } else if let Step::Mapping {
+                    link: Some(link), ..
+                } = &form.step
+                {
+                    let read = draft.preview(session, form.mapping(Some(link.clone()), cx));
+                    self.read_clarification(
+                        Work::Preview,
+                        read,
+                        |f, preview| f.show_preview(Box::new(preview)),
+                        cx,
+                    );
+                } else {
+                    let mapping = form.mapping(None, cx);
+                    let (request, previous) = form.begin(Work::Types);
+                    self.review_clarification_types(
+                        id,
+                        &draft,
+                        &mapping,
+                        move |shell, id, result, cx| {
+                            shell.finish_type_review(id, request, previous, result, cx);
+                        },
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn finish_type_review(
+        &mut self,
+        id: DatabaseId,
+        request: Rc<Request>,
+        previous: Step,
+        result: TypeReview,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = self
+            .workspace()
+            .get(id)
+            .and_then(|db| db.session())
+            .is_none();
+        let Some(tab) = self.fleet.investigation_mut() else {
+            return;
+        };
+        let Page::Clarification(f) = &mut tab.page else {
+            return;
+        };
+        if f.id != id || !f.owns(&request) {
             return;
         }
-        let draft = match form.draft(cx) {
-            Ok(draft) => draft,
-            Err(e) => {
-                tab.notice = Some(e);
-                return;
-            }
-        };
-        if form.vocabulary.is_none() {
-            let read = draft.inspect(session);
-            self.read_clarification(
-                read,
-                |f, vocab| {
-                    f.link = vocab
-                        .links
-                        .iter()
-                        .find(|(_, properties)| properties.len() >= 3)
-                        .map(|(step, _)| step.clone());
-                    f.vocabulary = Some(vocab);
-                },
-                cx,
-            );
-        } else if form.link.is_some() {
-            let read = draft.preview(session, form.mapping(cx));
-            self.read_clarification(read, |f, preview| f.show_preview(Box::new(preview)), cx);
-        } else {
-            let mapping = form.mapping(cx);
-            form.waiting = true;
-            let owner = form.wording.clone();
-            self.review_clarification_types(
-                id,
-                &draft,
-                &mapping,
-                move |shell, id, result, cx| {
-                    let closed = shell
-                        .workspace()
-                        .get(id)
-                        .and_then(|db| db.session())
-                        .is_none();
-                    let Some(tab) = shell.fleet.investigation_mut() else {
-                        return;
-                    };
-                    let Page::Clarification(f) = &mut tab.page else {
-                        return;
-                    };
-                    if f.id != id || f.wording != owner {
-                        return;
-                    }
-                    f.waiting = false;
-                    if closed || matches!(result, TypeReview::DestinationClosed) {
-                        f.clear_destination();
-                    }
-                    tab.notice = Some(match result {
-                        TypeReview::DestinationClosed => {
-                            "Select the destination task again.".into()
-                        }
-                        TypeReview::Declined => {
-                            "Ontology unchanged. Choose another mapping or revise the proposal."
-                                .into()
-                        }
-                        TypeReview::Conflict(e) | TypeReview::Saved(Err(e)) => e,
-                        TypeReview::Saved(Ok(preview)) => {
-                            f.show_preview(preview);
-                            "Ontology saved. Review and commit the clarification separately.".into()
-                        }
-                    });
-                    cx.notify();
-                },
-                cx,
-            );
+        f.step = previous;
+        if closed || matches!(result, TypeReview::DestinationClosed) {
+            f.clear_destination();
         }
+        tab.notice = Some(match result {
+            TypeReview::DestinationClosed => "Select the destination task again.".into(),
+            TypeReview::Declined => {
+                "Ontology unchanged. Choose another mapping or revise the proposal.".into()
+            }
+            TypeReview::Conflict(e) => e,
+            TypeReview::Saved(Err(e)) => {
+                f.clear_destination();
+                e
+            }
+            TypeReview::Saved(Ok(preview)) => {
+                if !closed {
+                    f.show_preview(preview);
+                }
+                "Ontology saved. Review and commit the clarification separately.".into()
+            }
+        });
+        cx.notify();
     }
 }

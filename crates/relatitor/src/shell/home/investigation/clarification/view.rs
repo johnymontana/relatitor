@@ -53,94 +53,106 @@ impl Form {
                 .child(format!("Original task · {}", cell_text(self.task.value()))),
         );
         let mut actions = row();
-        let (selector, action) = if self.waiting {
-            ("clarification-wait", "Review in progress…")
-        } else if self.needs_destination {
-            content = content.child(self.compose_view(shell));
-            ("clarification-reselect", "Select destination task again")
-        } else if let Some(preview) = &self.preview {
-            content = content.child(shared_fields(preview));
-            let notes = preview.target().notes();
-            content = content
-                .child(HEADING.text(format!("Existing notes on this link · {}", notes.len())));
-            for (i, note) in notes.iter().enumerate() {
-                content = content.child(
-                    div()
-                        .debug_selector(move || format!("clarification-note-{i}"))
-                        .child(format!(
-                            "#{} · {}",
-                            note.node.id,
-                            cell_text(&Value::Node(note.node.clone()))
-                        )),
-                );
+        let (selector, action) = match &self.step {
+            Step::Pending(_) => ("clarification-wait", "Review in progress…"),
+            Step::Destination => {
+                content = content.child(self.compose_view(shell));
+                ("clarification-reselect", "Select destination task again")
             }
-            actions = actions.child(control(
-                shell,
-                "clarification-revise",
-                "Revise draft",
-                false,
-                |s, _| {
-                    if let Some(form) = s.form() {
-                        form.preview = None;
-                        form.vocabulary = None;
-                    }
-                },
-            ));
-            if preview.duplicates().next().is_some() {
-                content = content.child(div().text_color(cx.theme().warn).child(
-                    "Possible duplicate · An existing note has the same wording or reference.",
-                ));
+            Step::Preview {
+                preview,
+                acknowledged,
+            } => {
+                content = content.child(shared_fields(preview));
+                let notes = preview.target().notes();
+                content = content
+                    .child(HEADING.text(format!("Existing notes on this link · {}", notes.len())));
+                for (i, note) in notes.iter().enumerate() {
+                    content = content.child(
+                        div()
+                            .debug_selector(move || format!("clarification-note-{i}"))
+                            .child(format!(
+                                "#{} · {}",
+                                note.node.id,
+                                cell_text(&Value::Node(note.node.clone()))
+                            )),
+                    );
+                }
                 actions = actions.child(control(
                     shell,
-                    "clarification-duplicate",
-                    if self.acknowledged {
-                        "Duplicate reviewed"
-                    } else {
-                        "I reviewed the duplicate"
-                    },
-                    self.acknowledged,
+                    "clarification-revise",
+                    "Revise draft",
+                    false,
                     |s, _| {
                         if let Some(form) = s.form()
-                            && let Some(preview) = form.preview.as_mut()
+                            && matches!(form.step, Step::Preview { .. })
                         {
-                            preview.acknowledge_duplicates();
-                            form.acknowledged = true;
+                            form.step = Step::Draft;
                         }
                     },
                 ));
+                if preview.duplicates().next().is_some() {
+                    content = content.child(div().text_color(cx.theme().warn).child(
+                        "Possible duplicate · An existing note has the same wording or reference.",
+                    ));
+                    actions = actions.child(control(
+                        shell,
+                        "clarification-duplicate",
+                        if *acknowledged {
+                            "Duplicate reviewed"
+                        } else {
+                            "I reviewed the duplicate"
+                        },
+                        *acknowledged,
+                        |s, _| {
+                            if let Some(form) = s.form()
+                                && let Step::Preview {
+                                    preview,
+                                    acknowledged,
+                                } = &mut form.step
+                            {
+                                preview.acknowledge_duplicates();
+                                *acknowledged = true;
+                            }
+                        },
+                    ));
+                }
+                ("clarification-stage", "Enter Edit mode and review")
             }
-            ("clarification-stage", "Enter Edit mode and review")
-        } else if let Some(vocab) = &self.vocabulary {
-            actions = actions.child(control(
-                shell,
-                "clarification-back",
-                "Back to wording",
-                false,
-                |s, _| {
-                    if let Some(form) = s.form() {
-                        form.vocabulary = None;
-                    }
-                },
-            ));
-            content = content.child(self.mapping_view(vocab, shell));
-            if self.link.is_some() {
-                ("clarification-preview", "Preview note and link")
-            } else {
-                ("clarification-types-review", "Review ontology proposal…")
+            Step::Mapping {
+                vocabulary: vocab,
+                link,
+            } => {
+                actions = actions.child(control(
+                    shell,
+                    "clarification-back",
+                    "Back to wording",
+                    false,
+                    |s, _| {
+                        if let Some(form) = s.form()
+                            && matches!(form.step, Step::Mapping { .. })
+                        {
+                            form.step = Step::Draft;
+                        }
+                    },
+                ));
+                content = content.child(self.mapping_view(vocab, link.as_ref(), shell));
+                if link.is_some() {
+                    ("clarification-preview", "Preview note and link")
+                } else {
+                    ("clarification-types-review", "Review ontology proposal…")
+                }
             }
-        } else {
-            content = content.child(self.compose_view(shell));
-            ("clarification-map", "Choose destination mapping")
+            Step::Draft => {
+                content = content.child(self.compose_view(shell));
+                ("clarification-map", "Choose destination mapping")
+            }
         };
-        let duplicate = self
-            .preview
-            .as_ref()
-            .is_some_and(|p| p.duplicates().next().is_some() && !self.acknowledged);
         actions = actions.child(div().flex_1()).child(control(
             shell,
             selector,
             action,
-            self.waiting || duplicate,
+            self.step.blocked(),
             Shell::advance_clarification,
         ));
         column()
@@ -150,7 +162,7 @@ impl Form {
             .child(
                 div()
                     .debug_selector(|| "clarification-destination".into())
-                    .child(if self.needs_destination {
+                    .child(if matches!(self.step, Step::Destination) {
                         "Destination selection required".to_owned()
                     } else {
                         format!("Destination · {path}")
@@ -183,7 +195,9 @@ impl Form {
                     key.clone(),
                     self.field == *key,
                     move |s, cx| {
-                        if let Some(form) = s.form() {
+                        if let Some(form) = s.form()
+                            && matches!(form.step, Step::Draft | Step::Destination)
+                        {
                             form.field = name.clone();
                             let excerpt = first_excerpt(form.original());
                             form.excerpt
@@ -219,7 +233,12 @@ impl Form {
             .child(SMALL.text(guidance))
     }
 
-    fn mapping_view(&self, vocab: &Vocabulary, shell: &Entity<Shell>) -> Div {
+    fn mapping_view(
+        &self,
+        vocab: &Vocabulary,
+        selected: Option<&PathStep>,
+        shell: &Entity<Shell>,
+    ) -> Div {
         let mut panel = column().child(HEADING.text("Destination vocabulary"));
         if vocab.links.is_empty() {
             panel = panel.child("No existing relationships found for this label.");
@@ -233,10 +252,12 @@ impl Form {
                         shell,
                         format!("clarification-link-{i}"),
                         direction(&vocab.task_label, step),
-                        self.link.as_ref() == Some(step),
+                        selected == Some(step),
                         move |s, _| {
-                            if let Some(f) = s.form() {
-                                f.link = Some(link.clone());
+                            if let Some(f) = s.form()
+                                && let Step::Mapping { link: current, .. } = &mut f.step
+                            {
+                                *current = Some(link.clone());
                             }
                         },
                     ))
@@ -247,14 +268,16 @@ impl Form {
             shell,
             "clarification-propose",
             "Propose new types",
-            self.link.is_none(),
+            selected.is_none(),
             |s, _| {
-                if let Some(f) = s.form() {
-                    f.link = None;
+                if let Some(f) = s.form()
+                    && let Step::Mapping { link, .. } = &mut f.step
+                {
+                    *link = None;
                 }
             },
         )));
-        if let Some(step) = &self.link {
+        if let Some(step) = selected {
             panel = panel.child(format!(
                 "Selected link · {}",
                 direction(&vocab.task_label, step)
@@ -276,7 +299,9 @@ impl Form {
                             },
                             false,
                             |s, _| {
-                                if let Some(f) = s.form() {
+                                if let Some(f) = s.form()
+                                    && matches!(f.step, Step::Mapping { link: None, .. })
+                                {
                                     f.forward = !f.forward;
                                 }
                             },

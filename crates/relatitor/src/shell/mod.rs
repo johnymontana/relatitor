@@ -487,6 +487,7 @@ impl Shell {
         self.similar.drop_for(id);
         let session = self.route.workspace_mut().begin_close(id);
         self.close_ontology_panel(id, cx);
+        self.close_clarification_destination(id);
         let Some(session) = session else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.

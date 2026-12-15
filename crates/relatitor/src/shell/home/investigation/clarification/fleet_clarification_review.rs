@@ -221,7 +221,9 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
             };
             assert_eq!(s.route.scope(), Scope::Fleet);
             assert_eq!(form.task.origin().path(), d.dest.canonicalize().unwrap());
-            let preview = form.preview.as_ref().unwrap();
+            let Step::Preview { preview, .. } = &form.step else {
+                panic!()
+            };
             let map = preview.mapping();
             assert_eq!(map.link.to, "Note");
             assert_eq!(map.link.rel_type, "ABOUT");
@@ -342,6 +344,15 @@ fn duplicate_constraint_and_discard(cx: &mut TestAppContext) {
         d.shell
             .read_with(d.ui, |s, _| assert_eq!(s.route.scope(), Scope::Fleet));
         d.click("clarification-duplicate");
+        d.click("clarification-revise");
+        d.wait("clarification-map");
+        d.click("clarification-map");
+        d.wait("clarification-preview");
+        d.preview();
+        d.click("clarification-stage");
+        d.shell
+            .read_with(d.ui, |s, _| assert_eq!(s.route.scope(), Scope::Fleet));
+        d.click("clarification-duplicate");
         d.click("clarification-stage");
         d.wait("edit-problem");
         d.click("review-commit");
@@ -407,6 +418,42 @@ impl Demo<'_> {
                 fleet::one(session, "MATCH ()-[r:CLARIFIES]->() RETURN count(r)"),
                 Value::Integer(0)
             );
+        });
+    }
+}
+
+#[gpui::test]
+fn late_review_cannot_replace_a_new_form(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut d = demo(theme, &mut app, "");
+        d.map(WORDING);
+        d.click("clarification-propose");
+        d.click("clarification-types-review");
+        d.wait("clarification-types");
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            let id = form.id;
+            let Step::Pending(request) = &form.step else {
+                panic!()
+            };
+            let request = request.clone();
+            s.advance_clarification(cx);
+            assert!(s.form().unwrap().owns(&request));
+            let tab = s.fleet.investigation_mut().unwrap();
+            tab.compose(id, cx);
+            tab.notice = None;
+        });
+        d.click("ontology-dismiss");
+        d.wait("clarification-wording");
+        d.shell.read_with(d.ui, |s, cx| {
+            let tab = s.fleet.investigation().unwrap();
+            assert!(tab.notice.is_none());
+            let Page::Clarification(form) = &tab.page else {
+                panic!()
+            };
+            assert!(matches!(form.step, Step::Draft));
+            assert!(form.wording.read(cx).text().is_empty());
         });
     }
 }
