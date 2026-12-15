@@ -101,6 +101,26 @@ impl Origin {
         Ok(())
     }
 
+    /// Writes require positive file identity, even for a keyless selection.
+    /// Check the active settings path too, including when the original read
+    /// had no settings store.
+    pub(crate) fn check_destination(
+        &self,
+        path: &Path,
+        settings: &Path,
+    ) -> Result<(), SessionError> {
+        if self.file.is_none()
+            || self.path() != path
+            || is_settings(path, Some(settings))
+            || self.check_path().is_err()
+        {
+            return Err(SessionError::Unsupported {
+                message: "The destination changed. Select the task again.".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Bind a data-namespace element from this read, with every property
     /// of its mapped key. Pass no keys for a snapshot-only reference.
     pub fn record(&self, owner: Owner, value: Value, keys: &[String]) -> Result<RecordRef, Issue> {

@@ -14,7 +14,7 @@ use relatitor_core::{
     engine::RelateEngine,
     ontology::{Document, Review, SaveError},
     query::history::store_identity,
-    session::{RunOptions, SessionError},
+    session::RunOptions,
     settings::OntologyVersion,
     shell::{DatabaseId, Mode, open_session_with_limits},
 };
@@ -275,13 +275,8 @@ impl Shell {
         let pending = cx.background_spawn(async move {
             drop(session);
             let identity = store_identity(&database);
-            let saved = if refresh.as_ref().is_some_and(|(draft, _)| {
-                let origin = draft.task.origin();
-                origin.path() != identity.path || origin.check_path().is_err()
-            }) {
-                Err(SaveError::Database(SessionError::Unsupported {
-                    message: "The destination changed. Select the task again.".into(),
-                }))
+            let saved = if let Some((draft, _)) = &refresh {
+                review.confirm_for_task(&identity, &settings, options, draft.task.origin())
             } else {
                 review.confirm(&identity, &settings, options)
             };
