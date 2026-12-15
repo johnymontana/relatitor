@@ -59,6 +59,32 @@ fn wait(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: DatabaseId, selec
     }
 }
 
+#[path = "clarification_tests.rs"]
+mod clarification_tests;
+
+fn window<'a>(
+    choice: ThemeChoice,
+    settings: &SettingsStore,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init_for_tests(choice, cx);
+        ui::init(cx);
+        cx.bind_keys(key_bindings());
+    });
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(
+            ShellLayout::default(),
+            Some(settings.clone()),
+            SurfacePolicy::Never,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1280.), px(840.)));
+    (shell, cx)
+}
+
 fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out/ontology.rl");
     if !fixture.exists() {
@@ -79,22 +105,7 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     std::fs::copy(fixture, &path).unwrap();
     let identity = StoreIdentity::from_path(&path, None);
     let settings = SettingsStore::at(&dir.0);
-    cx.update(|cx| {
-        theme::init_for_tests(choice, cx);
-        ui::init(cx);
-        cx.bind_keys(key_bindings());
-    });
-    let test_settings = settings.clone();
-    let (shell, cx) = cx.add_window_view(|window, cx| {
-        Shell::new(
-            ShellLayout::default(),
-            Some(test_settings),
-            SurfacePolicy::Never,
-            window,
-            cx,
-        )
-    });
-    cx.simulate_resize(size(px(1280.), px(840.)));
+    let (shell, cx) = window(choice, &settings, cx);
     let id = shell.update(cx, |s, cx| {
         let id = s.open_database(DatabaseRef::from_path(&path), cx);
         s.select_tab(TAB, cx);
@@ -183,21 +194,7 @@ fn first_save(choice: ThemeChoice, cx: &mut TestAppContext) {
         model: "offline".into(),
     };
     settings.update_app(|app| app.model = Some(model.clone()));
-    cx.update(|cx| {
-        theme::init_for_tests(choice, cx);
-        ui::init(cx);
-        cx.bind_keys(key_bindings());
-    });
-    let (shell, cx) = cx.add_window_view(|window, cx| {
-        Shell::new(
-            ShellLayout::default(),
-            Some(settings.clone()),
-            SurfacePolicy::Never,
-            window,
-            cx,
-        )
-    });
-    cx.simulate_resize(size(px(1280.), px(840.)));
+    let (shell, cx) = window(choice, &settings, cx);
     for assisted in [false, true] {
         let path = dir
             .0
