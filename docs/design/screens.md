@@ -51,7 +51,7 @@ The first screen. Every database Relatitor knows about, with facts read from sto
 The summary of one store, with no query typed. ADR-0041.
 
 - Headline counts: nodes, relationships, labels, relationship types, indexes, constraints, size, format. For a JSON or Markdown codec store the counts show as unknown until the store is opened (ADR-0037).
-- Schema graph: labels as nodes and relationship types as edges, drawn on the graph surface.
+- The schema graph shows labels as nodes and relationship types as edges. Drag the grip below the graph to change its height. With the grip focused, the arrow keys adjust the height in 16 px steps. Double-click the grip or press Enter to restore the initial 280 px height. Each database remembers its height until closed. Resizing preserves zoom and pan. Use Fit to fill the new space (#541).
 - Catalog: indexes (range, point, vector, fulltext) and constraints, with their state.
 - Findings panel in four groups: duplicates and near-duplicates, misplaced or missing data, query and index health, structure oddities. Each finding names what it found, how many, and offers a query that shows the evidence.
 - Full property profiles are in the Schema tab.

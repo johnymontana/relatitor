@@ -73,6 +73,8 @@ pub struct OverviewTab {
     /// Reads the schema's patterns once the catalog is in, for the schema
     /// graph.
     pub(super) schema: Entity<QueryRunner<Vec<SchemaPattern>>>,
+    /// Preferred height in logical pixels, kept until this database closes.
+    pub(super) graph_height: f32,
     /// The schema's patterns, once read.
     pub(super) patterns: Option<Vec<SchemaPattern>>,
     /// What the schema graph in the workspace was last built from
@@ -175,6 +177,10 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     shell.overview.insert(
         id,
         OverviewTab {
+            graph_height: shell
+                .overview
+                .get(id)
+                .map_or(super::resize::DEFAULT_HEIGHT, |tab| tab.graph_height),
             runner: runner.clone(),
             checks,
             schema,

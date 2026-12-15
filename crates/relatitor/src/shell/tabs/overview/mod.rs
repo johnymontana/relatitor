@@ -18,10 +18,11 @@
 mod catalog_list;
 mod findings;
 mod headline;
+mod resize;
 mod schema_graph;
 mod state;
 
-use gpui::{AnyElement, Context, Window, actions, div, prelude::*, px};
+use gpui::{AnyElement, Context, ScrollHandle, Window, actions, div, prelude::*, px};
 use relatitor_core::catalog::{Catalog, CatalogSource, CatalogState, Count, headline};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
 
@@ -30,7 +31,6 @@ pub use state::OverviewTabs;
 use super::super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::icons::Icon;
 use crate::shell::Shell;
-use crate::theme::ActiveTheme;
 use crate::ui::button::Button;
 
 actions!(
@@ -125,8 +125,7 @@ fn nothing_yet() -> Catalog {
     }
 }
 
-pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
-    let theme = cx.theme().clone();
+pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route().workspace().active() else {
         return super::not_built(DatabaseTab::Overview);
     };
@@ -145,14 +144,22 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
     };
     let strip = headline::strip(id, busy, notice, cx);
 
-    let schema_graph = div()
-        .debug_selector(|| "overview-schema-graph".into())
-        .h(px(280.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.line)
-        .overflow_hidden()
-        .child(schema_graph::slot(shell, id, cx));
+    // Keep scrolling local to this visit so Show on schema graph doesn't
+    // return to a position far down the catalog.
+    let scroll = window
+        .use_keyed_state(("overview-scroll", id.get()), cx, |_, _| {
+            ScrollHandle::new()
+        })
+        .read(cx)
+        .clone();
+    let (schema_graph, grip) = resize::panel(
+        id,
+        tab.graph_height,
+        schema_graph::slot(shell, id, cx),
+        &scroll,
+        window,
+        cx,
+    );
 
     let lists = catalog_list::labels_and_types(catalog, &tab.labels, &tab.types, cx);
     let entries = catalog_list::catalog_entries(catalog, cx);
@@ -168,12 +175,17 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
         .on_action(cx.listener(move |shell, _: &Reload, _, cx| reload(shell, id, cx)))
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .flex()
+        .flex_col()
+        .p(px(16.))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .p(px(16.))
+                .mb(px(16.))
+                .flex_none()
                 .child(
                     div()
                         .flex()
@@ -188,24 +200,26 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                         ),
                 )
                 .children(strip)
-                .children(super::ontology::drift::summary(shell, id, cx))
-                .child(schema_graph)
+                .children(super::ontology::drift::summary(shell, id, cx)),
+        )
+        .child(schema_graph)
+        .child(grip)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .gap(px(24.))
+                .child(div().flex_1().min_w(px(280.)).child(lists))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(320.))
                         .flex()
-                        .flex_wrap()
+                        .flex_col()
                         .gap(px(24.))
-                        .child(div().flex_1().min_w(px(280.)).child(lists))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(320.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(24.))
-                                .child(findings)
-                                .child(entries),
-                        ),
+                        .child(findings)
+                        .child(entries),
                 ),
         )
         .into_any_element()
