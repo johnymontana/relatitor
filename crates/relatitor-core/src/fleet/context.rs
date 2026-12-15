@@ -1,0 +1,369 @@
+//! Agent contexts (AF1, AF22). A name describes a database, never identifies
+//! it. Listing, filtering and regrouping operate on the rows in memory.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Registry, Row, Sources, Status,
+    discover::Stamp,
+    read::{Event, Reads},
+};
+use crate::{
+    engine::StoreMetadata,
+    ontology::{self, Document},
+    session::{CancelToken, RunOptions, SessionError, StoreForm},
+    settings::StoreIdentity,
+};
+
+fn trimmed(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+impl Row {
+    /// Registry paths are already canonical. Never resolve a link again to
+    /// attribute an earlier result to its new destination.
+    pub fn identity(&self) -> StoreIdentity {
+        StoreIdentity::new(&self.path, None)
+    }
+
+    pub fn suggested_name(&self) -> String {
+        let name = if self.form == StoreForm::Bundle {
+            self.path.file_stem()
+        } else {
+            self.path.file_name()
+        };
+        let name = name.unwrap_or_default().to_string_lossy();
+        let parent = self.path.parent().and_then(Path::file_name);
+        match parent {
+            Some(parent) if name.eq_ignore_ascii_case("memory") => {
+                parent.to_string_lossy().into_owned()
+            }
+            Some(parent) => format!("{} · {name}", parent.to_string_lossy()),
+            None => name.into_owned(),
+        }
+    }
+
+    pub fn context_name(&self) -> String {
+        self.context
+            .correction
+            .clone()
+            .unwrap_or_else(|| self.suggested_name())
+    }
+
+    pub fn same_store(&self, earlier: &Row) -> bool {
+        self.path == earlier.path
+            && self.context.file_id == earlier.context.file_id
+            && self.context.arrived <= earlier.context.arrived
+    }
+
+    /// Reattach a settings record only to the path and file it came from.
+    /// Returns false on replacement so the caller can drop the selection.
+    pub fn restore_context(&mut self, key: &StoreIdentity, saved: &Context) -> bool {
+        if key.path != self.path || key.store_id.is_some() || saved.file_id != self.context.file_id
+        {
+            return false;
+        }
+        let current = &self.context;
+        let mut next = saved.clone();
+        let changed = saved.stamp != current.stamp
+            || current.writer_seen.is_some_and(|seen| {
+                Some(seen) > saved.writer_seen && Some(seen) > saved.checked_at
+            });
+        next.stamp = current.stamp;
+        next.writer_seen = current.writer_seen;
+        next.arrived = current.arrived;
+        if changed {
+            next.invalidate();
+        }
+        next.status(&self.status);
+        self.context = next;
+        true
+    }
+}
+
+/// Version and id are per store. Only a current, trimmed name is a group key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OntologyName {
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub version: Option<String>,
+}
+
+impl From<&Document> for OntologyName {
+    fn from(document: &Document) -> Self {
+        let model = document.model();
+        Self {
+            name: trimmed(&model.name),
+            id: trimmed(&model.id),
+            version: trimmed(&model.version),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    #[default]
+    NotChecked,
+    Named,
+    Unnamed,
+    NoOntology,
+    NeedsCheck,
+    Busy,
+    Failed(String),
+}
+
+/// Persist under the full StoreIdentity. A stamp is a change detector,
+/// never proof that nothing happened between observations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    pub correction: Option<String>,
+    pub state: State,
+    /// Last success, including a dated hint after a failed or stale read.
+    pub last: Option<OntologyName>,
+    pub checked_at: Option<SystemTime>,
+    pub attempted_at: Option<SystemTime>,
+    file_id: Option<(u64, u64)>,
+    stamp: u64,
+    writer_seen: Option<SystemTime>,
+    #[serde(skip)]
+    request: Option<Arc<()>>,
+    #[serde(skip)]
+    arrived: Option<SystemTime>,
+}
+
+impl Context {
+    pub(super) fn observed(
+        stamp: &Stamp,
+        facts: &StoreMetadata,
+        writer_seen: Option<SystemTime>,
+        arrived: Option<SystemTime>,
+    ) -> Self {
+        // A change in Rust's hash encoding merely asks for a fresh check.
+        // Avoid persisting a directory listing for each Markdown vault.
+        let mut hash = DefaultHasher::new();
+        stamp.hash(&mut hash);
+        facts.store.snapshot_format.hash(&mut hash);
+        facts.store.format_version.hash(&mut hash);
+        facts.store.bundle_version.hash(&mut hash);
+        facts.total_bytes.hash(&mut hash);
+        facts.wal_segments.hash(&mut hash);
+        facts.checkpoint_lsn.hash(&mut hash);
+        facts.commit_ts.hash(&mut hash);
+        Self {
+            file_id: stamp.file_id,
+            stamp: hash.finish(),
+            writer_seen,
+            arrived,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn status(&mut self, status: &Status) {
+        match status {
+            Status::WriterActive => {
+                self.request = None;
+                self.state = State::Busy;
+            }
+            Status::Unknown => {
+                self.request = None;
+                self.state = State::Failed("Writer state is unavailable.".into());
+            }
+            _ if self.state == State::Busy => self.invalidate(),
+            _ => {}
+        }
+    }
+
+    pub fn group_name(&self) -> Option<&str> {
+        if self.state == State::Named {
+            self.last.as_ref()?.name.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn group_label(&self) -> &str {
+        match self.state {
+            State::Named => self.group_name().unwrap_or("Needs fresh check"),
+            State::NotChecked => "Not checked",
+            State::NoOntology => "No ontology",
+            State::Unnamed => "Unnamed ontology",
+            State::NeedsCheck => "Needs fresh check",
+            State::Busy => "Busy",
+            State::Failed(_) => "Check failed",
+        }
+    }
+
+    pub(super) fn correct(&mut self, name: &str) {
+        self.correction = trimmed(name);
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.request = None;
+        self.state = if self.checked_at.is_some() {
+            State::NeedsCheck
+        } else {
+            State::NotChecked
+        };
+    }
+
+    pub(super) fn confirmed(&mut self, value: Option<OntologyName>, at: SystemTime) {
+        self.request = None;
+        self.state = match &value {
+            None => State::NoOntology,
+            Some(doc) if doc.name.is_none() => State::Unnamed,
+            Some(_) => State::Named,
+        };
+        self.last = value;
+        self.checked_at = Some(at);
+        self.attempted_at = Some(at);
+    }
+
+    pub(super) fn apply(&mut self, check: Checked) {
+        if self
+            .request
+            .as_ref()
+            .is_none_or(|id| !Arc::ptr_eq(id, &check.request))
+        {
+            return;
+        }
+        self.request = None;
+        self.attempted_at = Some(check.at);
+        match check.result {
+            Ok(value) => self.confirmed(value, check.at),
+            Err(SessionError::Locked { .. }) => self.state = State::Busy,
+            Err(error) => self.state = State::Failed(error.to_string()),
+        }
+    }
+}
+
+/// The exact selection shown before confirmation. Creating it performs no I/O.
+pub struct OntologyCheck {
+    targets: Arc<Vec<Row>>,
+    request: Arc<()>,
+}
+
+pub struct Checked {
+    pub identity: StoreIdentity,
+    pub at: SystemTime,
+    pub result: Result<Option<OntologyName>, SessionError>,
+    request: Arc<()>,
+}
+
+impl OntologyCheck {
+    pub(super) fn freeze<'a>(rows: impl Iterator<Item = &'a mut Row>) -> Self {
+        let request = Arc::new(());
+        let targets = rows
+            .map(|row| {
+                row.context.request = Some(request.clone());
+                row.clone()
+            })
+            .collect();
+        Self {
+            targets: Arc::new(targets),
+            request,
+        }
+    }
+
+    pub fn targets(&self) -> &[Row] {
+        &self.targets
+    }
+
+    /// Blocking. Run only after confirmation, on a background thread.
+    /// Unstarted targets stay untouched if stopped. Running reads report
+    /// cancellation individually and retain any earlier success as a hint.
+    pub fn run(
+        self,
+        settings: Option<&Path>,
+        cancel: &CancelToken,
+    ) -> std::io::Result<Vec<Checked>> {
+        if cancel.is_cancelled() {
+            return Ok(vec![]);
+        }
+        let targets = self.targets.clone();
+        let settings_path = settings.map(Path::to_owned);
+        let reads = Reads::start_verified(
+            &self.targets,
+            settings,
+            move |index| verify(&targets[index], settings_path.clone()),
+            |_, session| ontology::get(session, RunOptions::background()),
+        )?;
+        let mut results = Vec::new();
+        let mut running = std::collections::BTreeSet::new();
+        let checked = |i: usize, result| Checked {
+            identity: self.targets[i].identity(),
+            at: SystemTime::now(),
+            result,
+            request: self.request.clone(),
+        };
+        while let Ok(Some(event)) = reads.wait(cancel) {
+            match event {
+                Event::Started(i) => {
+                    running.insert(i);
+                }
+                Event::Done(i, result) => {
+                    running.remove(&i);
+                    results.push(checked(
+                        i,
+                        result.and_then(|yaml| yaml.map(parse).transpose()),
+                    ));
+                }
+            }
+        }
+        for i in running {
+            results.push(checked(
+                i,
+                Err(if cancel.is_cancelled() {
+                    SessionError::Cancelled
+                } else {
+                    SessionError::Closed
+                }),
+            ));
+        }
+        Ok(results)
+    }
+}
+
+fn parse(yaml: String) -> Result<OntologyName, SessionError> {
+    Document::parse(yaml)
+        .map(|doc| OntologyName::from(&doc))
+        .map_err(|_| SessionError::Engine {
+            message: "The stored ontology is invalid.".into(),
+        })
+}
+
+fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(), SessionError> {
+    let path = &expected.path;
+    let current = Registry::default().scan(&Sources {
+        recents: vec![path.clone()],
+        settings_path,
+        ..Default::default()
+    });
+    if let Some(row) = current.rows.first().filter(|row| row.path == *path) {
+        match row.status {
+            Status::WriterActive => return Err(SessionError::Locked { path: path.clone() }),
+            Status::Unknown => {
+                return Err(SessionError::Unsupported {
+                    message: "Writer state is unavailable.".into(),
+                });
+            }
+            _ => {}
+        }
+        if row.context.file_id.is_some()
+            && row.context.stamp == expected.context.stamp
+            && path.canonicalize().ok().as_ref() == Some(path)
+        {
+            return Ok(());
+        }
+    }
+    Err(SessionError::Unsupported {
+        message:
+            "The selected database changed or is unavailable. Refresh Fleet and select it again."
+                .into(),
+    })
+}

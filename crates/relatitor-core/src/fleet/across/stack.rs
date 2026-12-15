@@ -278,6 +278,7 @@ mod tests {
             tags: vec![],
             metadata: None,
             cached_while_locked: false,
+            context: Default::default(),
         }
     }
 
