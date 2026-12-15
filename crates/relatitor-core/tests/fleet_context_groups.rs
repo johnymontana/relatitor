@@ -434,6 +434,27 @@ fn a_confirmed_change_beats_an_older_read_and_replacement_clears_attribution() {
 }
 
 #[test]
+fn a_fresh_read_keeps_the_arrival_time_of_a_newly_watched_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("store.rl");
+    let sources = watched(temp.path());
+    let mut registry = Registry::default();
+    assert!(registry.scan(&sources).rows.is_empty());
+    make(&path, Some("Agent Memory"));
+    let selected = registry.scan(&sources).rows.remove(0);
+    let reviewed = selected.refreshed(None).unwrap();
+    make(&temp.path().join("other.rl"), None);
+    let next = registry.scan(&sources);
+    assert_eq!(next.rows.len(), 2);
+    assert!(next.rows[1].same_observation(&reviewed));
+    let away = temp.path().join("away");
+    fs::rename(&path, &away).unwrap();
+    assert_eq!(registry.scan(&sources).rows.len(), 1);
+    fs::rename(&away, path).unwrap();
+    assert!(!registry.scan(&sources).rows[1].same_observation(&reviewed));
+}
+
+#[test]
 fn a_missing_path_that_returns_during_debounce_requires_fresh_selection() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("store.rl");

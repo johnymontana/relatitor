@@ -334,24 +334,12 @@ impl Run {
         }
         while let Stage::Reading(pool) = &self.stage {
             match pool.take() {
-                Ok(Event::Started(i)) => self.databases[i].state = State::Reading,
-                Ok(Event::Done(i, result)) => {
-                    let db = &mut self.databases[i];
-                    db.state = match result {
-                        Ok(report) => {
-                            let state = report.state();
-                            db.report = Some(report);
-                            state
-                        }
-                        Err(SessionError::Locked { .. }) => State::Busy,
-                        Err(SessionError::Cancelled) => State::Stopped,
-                        Err(error) => State::Failed(error.to_string()),
-                    };
-                    self.pending -= 1;
-                    if self.pending == 0 {
-                        self.stage = Stage::Finished;
+                Ok(Event::Started(i)) => {
+                    if self.databases[i].state == State::Waiting {
+                        self.databases[i].state = State::Reading;
                     }
                 }
+                Ok(Event::Done(i, result)) => self.finish(i, result),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     return self.end(State::Failed(SessionError::Closed.to_string()));
@@ -360,6 +348,43 @@ impl Run {
             changed = true;
         }
         changed
+    }
+
+    /// A watcher can lose a selected store while its read is queued or
+    /// running. Keep completed snapshots and ignore late worker events.
+    pub fn withdraw(&mut self, index: usize, writer: bool) {
+        let Some(db) = self.databases.get(index) else {
+            return;
+        };
+        let error = if writer {
+            SessionError::Locked {
+                path: db.row.path.clone(),
+            }
+        } else {
+            context::changed()
+        };
+        self.finish(index, Err(error));
+    }
+
+    fn finish(&mut self, index: usize, result: Result<Report, SessionError>) {
+        let db = &mut self.databases[index];
+        if !matches!(db.state, State::Waiting | State::Reading) {
+            return;
+        }
+        db.state = match result {
+            Ok(report) => {
+                let state = report.state();
+                db.report = Some(report);
+                state
+            }
+            Err(SessionError::Locked { .. }) => State::Busy,
+            Err(SessionError::Cancelled) => State::Stopped,
+            Err(error) => State::Failed(error.to_string()),
+        };
+        self.pending -= 1;
+        if self.pending == 0 {
+            self.stage = Stage::Finished;
+        }
     }
 
     fn end(&mut self, state: State) -> bool {

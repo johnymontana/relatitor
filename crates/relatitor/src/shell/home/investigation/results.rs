@@ -17,7 +17,7 @@ enum Position {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pick {
-    db: usize,
+    pub(super) db: usize,
     hit: usize,
     position: Position,
 }
@@ -226,7 +226,7 @@ impl Investigation {
         let Some(report) = &db.report else {
             return block.child("Text, graph and meaning · No results delivered");
         };
-        let disabled = self.stale || self.busy();
+        let disabled = self.unavailable.contains_key(&i) || self.busy();
         block
             .child(
                 row()
@@ -260,7 +260,7 @@ impl Investigation {
                 shell,
                 format!("fleet-inspect-{suffix}"),
                 "Show in graph",
-                self.busy() || self.stale,
+                self.busy() || self.unavailable.contains_key(&pick.db),
                 move |s, cx| s.inspect_evidence(pick, cx),
             ))
             .child(control(
@@ -435,7 +435,7 @@ impl Investigation {
                     shell,
                     format!("fleet-compare-inspect-{i}"),
                     "Show in graph",
-                    self.stale || self.busy(),
+                    self.unavailable.contains_key(&pick.db) || self.busy(),
                     move |s, cx| s.inspect_evidence(pick, cx),
                 ))
                 .child(control(
