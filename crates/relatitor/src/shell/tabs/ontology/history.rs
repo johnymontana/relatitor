@@ -303,13 +303,19 @@ impl Shell {
                     .map_err(|error| error.to_string())
                     .and_then(|reader| clarification::refresh(reader, &settings, draft, mapping))
             });
-            (saved, reopened, review, latest, preview)
+            (saved, reopened, review, latest, preview, identity)
         });
         cx.spawn(async move |this, cx| {
-            let (saved, reopened, review, latest, preview) = pending.await;
+            let (saved, reopened, review, latest, preview, identity) = pending.await;
             let mut result = Some(reopened);
             let unwanted = this
                 .update(cx, |shell, cx| {
+                    if matches!(
+                        saved,
+                        Ok(()) | Err(SaveError::SavedWithoutHistory(_) | SaveError::Database(_))
+                    ) {
+                        shell.invalidate_fleet_ontology(identity, cx);
+                    }
                     let unwanted = shell
                         .route
                         .workspace_mut()

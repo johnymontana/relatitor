@@ -58,6 +58,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
 pub(super) struct QueryTab {
     rows: Vec<Row>,
     checked: BTreeSet<usize>,
+    unavailable: BTreeSet<usize>,
     progress: Vec<Option<usize>>,
     pub editor: Entity<CodeEditor>,
     pub params: Entity<TextInput>,
@@ -95,6 +96,7 @@ impl QueryTab {
             targets: VirtualListState::fixed(rows.len(), px(46.)),
             progress: vec![None; rows.len()],
             checked: (0..selected.len()).collect(),
+            unavailable: BTreeSet::new(),
             rows,
             editor,
             params,
@@ -110,11 +112,18 @@ impl QueryTab {
     /// Keep the chosen paths and their order. A new writer observation
     /// should affect the next Run even if this editor stayed open.
     pub(super) fn refresh(&mut self, rows: &[Row]) {
-        let latest: std::collections::BTreeMap<_, _> =
-            rows.iter().map(|r| (&r.path, &r.status)).collect();
-        for candidate in &mut self.rows {
-            if let Some(status) = latest.get(&candidate.path) {
-                candidate.status = (*status).clone();
+        let latest: std::collections::BTreeMap<_, _> = rows.iter().map(|r| (&r.path, r)).collect();
+        for (i, candidate) in self.rows.iter_mut().enumerate() {
+            if let Some(row) = latest
+                .get(&candidate.path)
+                .filter(|r| r.same_store(candidate))
+            {
+                candidate.status = row.status.clone();
+            } else {
+                self.unavailable.insert(i);
+                if self.checked.remove(&i) {
+                    self.error = Some("A selected database changed or disappeared. Return to Fleet and select it again.".into());
+                }
             }
         }
     }
@@ -132,7 +141,7 @@ impl QueryTab {
     }
 
     fn toggle(&mut self, index: usize, cx: &mut Context<Shell>) {
-        if self.busy() {
+        if self.busy() || self.unavailable.contains(&index) {
             return;
         }
         if !self.checked.remove(&index) {
@@ -162,8 +171,13 @@ impl QueryTab {
             let theme = cx.theme();
             let checked = tab.checked.contains(&i);
             let progress = tab.progress(i);
-            let label = progress.map_or_else(|| row.status_name(), Progress::label);
-            let problem = progress.is_some_and(Progress::problem);
+            let unavailable = tab.unavailable.contains(&i);
+            let label = if unavailable {
+                "Unavailable · select again in Fleet".to_owned()
+            } else {
+                progress.map_or_else(|| row.status_name(), Progress::label)
+            };
+            let problem = unavailable || progress.is_some_and(Progress::problem);
             div()
                 .id(("fleet-query-target", i))
                 .debug_selector(move || format!("fleet-query-target-{i}"))
@@ -174,7 +188,7 @@ impl QueryTab {
                 .px(px(8.))
                 .border_b_1()
                 .border_color(theme.line)
-                .when(!tab.busy(), |d| d.cursor_pointer())
+                .when(!tab.busy() && !unavailable, |d| d.cursor_pointer())
                 .tooltip(Tooltip::text(
                     format!("{} · {label}", row.path.display()),
                     None,
@@ -201,7 +215,7 @@ impl QueryTab {
                         .flex()
                         .flex_col()
                         .min_w_0()
-                        .child(div().truncate().child(row.name()))
+                        .child(div().truncate().child(row.context_name()))
                         .child(
                             SMALL
                                 .apply(div())
