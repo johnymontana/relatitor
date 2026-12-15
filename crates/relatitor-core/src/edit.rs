@@ -122,6 +122,8 @@ struct Patch {
 
 #[derive(Debug, Clone, Default)]
 pub struct Stage {
+    // A Fleet clarification is one indivisible group bound to its editor.
+    pub(crate) clarification: Option<std::sync::Arc<crate::fleet::clarification::Lease>>,
     entries: Vec<Entry>,
     undo: Vec<Patch>,
     redo: Vec<Patch>,
@@ -233,6 +235,11 @@ impl Stage {
         if index >= self.len() {
             return false;
         }
+        if let Some(lease) = &self.clarification
+            && self.group(index) == Some(lease.group)
+        {
+            return self.remove_group(lease.group);
+        }
         self.replace(index, 1, Vec::new());
         true
     }
@@ -336,6 +343,7 @@ impl Stage {
     /// no longer be able to bring back a change that already ran.
     pub fn clear(&mut self) {
         self.revision += 1;
+        self.clarification = None;
         self.entries.clear();
         self.undo.clear();
         self.redo.clear();

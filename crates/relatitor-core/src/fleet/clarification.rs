@@ -1,0 +1,250 @@
+//! A clarification crosses databases only as reviewed text (AF12–15, AF20–21).
+//! The caller supplies the destination session. No operation here takes a lease,
+//! saves an ontology, or writes the stage.
+
+mod vocabulary;
+pub use vocabulary::Vocabulary;
+
+use std::sync::Arc;
+
+use super::references::{Citation, Issue, Origin, RecordRef, TaskRef};
+use crate::edit::{Change, ElementId, GroupId, Stage};
+use crate::engine::EngineSession;
+use crate::explore::lines::PathStep;
+use crate::inspect::Neighbour;
+use crate::result::{Map, Value};
+use crate::session::{CancelToken, Pending, Session, SessionError};
+
+/// The step starts at the task. For (Note)-[:ABOUT]->(Task), forward is false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    pub link: PathStep,
+    pub text: String,
+    pub citation: String,
+    pub excerpt: String,
+}
+
+impl Mapping {
+    fn fields(&self) -> [&str; 3] {
+        [&self.text, &self.citation, &self.excerpt]
+    }
+
+    fn check_names(&self) -> Result<(), String> {
+        let fields = self.fields();
+        for (i, name) in fields.iter().enumerate() {
+            if name.trim().is_empty() || fields[..i].contains(name) {
+                return Err(
+                    "Choose three distinct properties for wording, citation and excerpt.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn unsupported(message: impl Into<String>) -> SessionError {
+    SessionError::Unsupported {
+        message: message.into(),
+    }
+}
+
+/// Keep this while reviewing or declining an independent ontology proposal.
+/// After a save, select the task in the new snapshot and preview again.
+#[derive(Clone, Debug)]
+pub struct Draft {
+    pub task: RecordRef,
+    pub wording: String,
+    pub citation: Citation,
+}
+
+impl Draft {
+    pub fn inspect(&self, session: &Session) -> Pending<Result<Vocabulary, Issue>> {
+        let separate = self.citation.separate_from(self.task.origin());
+        self.task.checked(session, move |record, engine, cancel| {
+            if !separate || !matches!(record.value(), Value::Node(_)) {
+                return Ok(Err(Issue::Unverifiable));
+            }
+            Vocabulary::read(engine, cancel, record.owner().name()).map(Ok)
+        })
+    }
+
+    /// Bind the immutable review to the chosen task, all its mapped notes and
+    /// links, the exact document, and the three values the developer approved.
+    pub fn preview(&self, session: &Session, mapping: Mapping) -> Pending<Result<Preview, Issue>> {
+        let draft = self.clone();
+        self.task.checked(session, move |record, engine, cancel| {
+            if !draft.citation.separate_from(record.origin())
+                || !matches!(record.value(), Value::Node(_))
+            {
+                return Ok(Err(Issue::Unverifiable));
+            }
+            if draft.wording.trim().is_empty() {
+                return Err(unsupported("Enter the clarification wording."));
+            }
+            let vocabulary = Vocabulary::read(engine, cancel, record.owner().name())?;
+            vocabulary.validate(&mapping).map_err(unsupported)?;
+            let target = TaskRef::read(record, mapping.link.clone(), engine, cancel)?;
+            Ok(target.map(|target| Preview {
+                draft,
+                target,
+                mapping,
+                ontology: vocabulary.digest(),
+                duplicates_reviewed: false,
+            }))
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Preview {
+    draft: Draft,
+    target: TaskRef,
+    mapping: Mapping,
+    ontology: Option<[u8; 32]>,
+    duplicates_reviewed: bool,
+}
+
+impl Preview {
+    pub fn draft(&self) -> &Draft {
+        &self.draft
+    }
+
+    pub fn target(&self) -> &TaskRef {
+        &self.target
+    }
+
+    pub fn mapping(&self) -> &Mapping {
+        &self.mapping
+    }
+
+    /// Same wording or same source may repeat earlier guidance. Show all
+    /// mapped notes as well so the developer can check for other conflicts.
+    pub fn duplicates(&self) -> impl Iterator<Item = &Neighbour> {
+        self.target.notes().iter().filter(|note| {
+            let same = |key: &str, text: &str| {
+                matches!(note.node.properties.get(key), Some(Value::String(value)) if value == text)
+            };
+            same(&self.mapping.text, &self.draft.wording)
+                || same(&self.mapping.citation, self.draft.citation.reference())
+        })
+    }
+
+    /// Only this immutable preview can receive the explicit acknowledgement.
+    pub fn acknowledge_duplicates(&mut self) {
+        self.duplicates_reviewed = true;
+    }
+
+    /// A new stage for the destination's existing edit review. Never append
+    /// this proposal to an unrelated set of changes.
+    pub fn stage(&self, session: &Session) -> Pending<Result<Stage, Issue>> {
+        let editing = session.is_editor();
+        let current = self.target.record().current(session);
+        let preview = self.clone();
+        session.submit(move |engine, cancel| {
+            if !editing {
+                return Err(unsupported("Enter edit mode in the destination first."));
+            }
+            let editor = match current {
+                Ok(editor) => editor,
+                Err(issue) => return Ok(Err(issue)),
+            };
+            let id = match preview.recheck(&editor, engine, cancel)? {
+                Ok(id) => id,
+                Err(issue) => return Ok(Err(issue)),
+            };
+            if !preview.duplicates_reviewed && preview.duplicates().next().is_some() {
+                return Err(unsupported(
+                    "Review the existing notes with this wording or citation first.",
+                ));
+            }
+            let mut stage = Stage::new();
+            let note = stage.temporary_id();
+            let edge = stage.temporary_id();
+            let task = ElementId::Stored(id);
+            let new = ElementId::Temporary(note);
+            let map = &preview.mapping;
+            let (start, end) = if map.link.forward {
+                (task, new)
+            } else {
+                (new, task)
+            };
+            let citation = &preview.draft.citation;
+            let properties = Map::from([
+                (
+                    map.text.clone(),
+                    Value::String(preview.draft.wording.clone()),
+                ),
+                (
+                    map.citation.clone(),
+                    Value::String(citation.reference().into()),
+                ),
+                (
+                    map.excerpt.clone(),
+                    Value::String(citation.excerpt().into()),
+                ),
+            ]);
+            let group = stage
+                .push_group([
+                    Change::CreateNode {
+                        temporary: note,
+                        labels: vec![map.link.to.clone()],
+                        properties,
+                    },
+                    Change::CreateRelationship {
+                        temporary: edge,
+                        start,
+                        end,
+                        kind: map.link.rel_type.clone(),
+                        properties: Map::new(),
+                    },
+                ])
+                .expect("two changes");
+            stage.clarification = Some(Arc::new(Lease {
+                group,
+                editor,
+                preview,
+            }));
+            Ok(Ok(stage))
+        })
+    }
+
+    fn recheck(
+        &self,
+        editor: &Origin,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+    ) -> Result<Result<i64, Issue>, SessionError> {
+        let id = self.target.recheck_on(Ok(editor.clone()), engine, cancel)?;
+        if id.is_ok() {
+            let vocabulary = Vocabulary::read(engine, cancel, self.target.record().owner().name())?;
+            if vocabulary.digest() != self.ontology || vocabulary.validate(&self.mapping).is_err() {
+                return Ok(Err(Issue::Changed));
+            }
+        }
+        Ok(id)
+    }
+}
+
+/// Recheck on the same writer thread immediately before the transaction.
+/// Even a second commit queued on this lease must see the first one's note.
+#[derive(Debug)]
+pub(crate) struct Lease {
+    pub(crate) group: GroupId,
+    editor: Origin,
+    preview: Preview,
+}
+
+impl Lease {
+    pub(crate) fn check(
+        &self,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+    ) -> Result<(), SessionError> {
+        self.preview
+            .recheck(&self.editor, engine, cancel)?
+            .map(|_| ())
+            .map_err(|_| {
+                unsupported("Review the destination, task and notes again before committing.")
+            })
+    }
+}

@@ -85,6 +85,11 @@ impl Stage {
         let revision = self.revision();
         let changes = self.checked_plan();
         let editing = session.is_editor();
+        let clarification = self.clarification.clone().filter(|lease| {
+            self.entries
+                .iter()
+                .any(|entry| entry.group == Some(lease.group))
+        });
         options.namespace = Namespace::Data;
         options.safe_mode = None;
         options.timeout = Some(
@@ -103,6 +108,14 @@ impl Stage {
                 Ok(changes) => changes,
                 Err(failure) => return Ok(Err(failure)),
             };
+            if let Some(lease) = clarification {
+                if changes.len() != 2 {
+                    return Err(invalid(
+                        "Review the clarification and its link on their own.",
+                    ));
+                }
+                lease.check(engine, cancel)?;
+            }
             let report = super::validation::check(engine, draft, revision, &options, cancel)?;
             if let Some(problem) = report.problems().first()
                 && (report.blocked() || acknowledged.as_ref() != Some(&report))

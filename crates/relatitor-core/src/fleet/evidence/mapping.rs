@@ -206,7 +206,10 @@ fn describes(description: &str, cues: &[&str]) -> bool {
 
 const CLAIM: &[&str] = &["claim", "observation"];
 
-fn endpoint<'a>(model: &'a GraphModel, end: &RelationshipTarget) -> Option<(&'a str, &'a Node)> {
+pub(in crate::fleet) fn endpoint<'a>(
+    model: &'a GraphModel,
+    end: &RelationshipTarget,
+) -> Option<(&'a str, &'a Node)> {
     let (id, node) = if end.node.is_empty() {
         model
             .nodes

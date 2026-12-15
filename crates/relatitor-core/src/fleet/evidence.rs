@@ -3,7 +3,7 @@
 //! Mapped paths use separate bounded reads so unrelated edges cannot hide a
 //! source or be mistaken for one.
 
-mod mapping;
+pub(super) mod mapping;
 pub use mapping::{Field, Mapping, Report, Step, Suggestion, inspect};
 
 use crate::explore::Runner;
