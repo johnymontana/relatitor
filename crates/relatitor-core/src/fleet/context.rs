@@ -98,6 +98,9 @@ impl Row {
             return Err(changed());
         }
         row.restore_context(&self.identity(), &self.context);
+        // A one-store scan has no history of arrivals in the watcher.
+        // Keep that continuity only after verifying the selected file.
+        row.context.arrived = self.context.arrived;
         Ok(row)
     }
 
@@ -410,7 +413,7 @@ fn parse(yaml: String) -> Result<OntologyName, SessionError> {
         })
 }
 
-fn changed() -> SessionError {
+pub(super) fn changed() -> SessionError {
     SessionError::Unsupported {
         message:
             "The selected database changed or is unavailable. Refresh Fleet and select it again."

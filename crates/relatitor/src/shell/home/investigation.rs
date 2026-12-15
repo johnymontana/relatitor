@@ -25,7 +25,7 @@ use gpui::{
 };
 use relatitor_core::{
     fleet::{
-        Row,
+        Row, Status,
         context_search::{self, Database, Hit, Reason, Report, Run, State, Target},
         evidence::{Link, Mapping, Outcome, Record},
         meaning,
@@ -139,6 +139,7 @@ pub(super) struct Investigation {
     graph: Option<DatabaseId>,
     notice: Option<String>,
     stale: bool,
+    unavailable: HashMap<usize, Status>,
     job: Option<CancelToken>,
     pending_send: Option<Proposal>,
     poll: Option<Task<()>>,
@@ -207,6 +208,7 @@ impl Fleet {
                 graph: None,
                 notice: None,
                 stale: false,
+                unavailable: HashMap::new(),
                 job: None,
                 pending_send: None,
                 poll: None,
@@ -218,40 +220,61 @@ impl Fleet {
     // A watcher update can remove a checked store or replace its file.
     // Never attach a late result or a previous approval to its replacement.
     pub(super) fn check_investigation_selection(&mut self, from_watcher: bool) {
-        if self.investigation().is_none() {
-            return;
-        }
-        let current = self.selected_contexts();
-        let Some(tab) = self.investigation_mut() else {
+        let Some(Tool::Investigation(tab)) = &mut self.tool else {
             return;
         };
-        if current.len() != tab.rows.len()
-            || !current
-                .iter()
-                .zip(&tab.rows)
-                .all(|(r, old)| r.same_store(old))
-        {
+        let latest: HashMap<_, _> = self
+            .table
+            .snapshot()
+            .rows
+            .iter()
+            .map(|row| (&row.path, row))
+            .collect();
+        for (i, old) in tab.rows.iter().enumerate() {
+            let current = latest.get(&old.path);
+            let writer = current.is_some_and(|row| row.status == Status::WriterActive);
+            let lost = !self.table.selected().contains(&old.path)
+                || !current.is_some_and(|row| row.same_store(old));
+            if lost {
+                // A returned path requires fresh selection, even if the
+                // original file came back before the worker finished.
+                tab.unavailable.insert(
+                    i,
+                    if writer {
+                        Status::WriterActive
+                    } else {
+                        Status::Unknown
+                    },
+                );
+            }
+            if (lost || (from_watcher && writer))
+                && let Some(run) = &mut tab.run
+            {
+                run.withdraw(i, writer);
+            }
+        }
+        if tab.unavailable.len() == tab.rows.len() {
             tab.leave();
             tab.stale = true;
             tab.notice = Some(
                 "Selection changed or source unavailable. Review the databases again in Fleet."
                     .into(),
             );
-        } else if from_watcher
-            && match &tab.page {
-                Page::Consent(p) => !p.matches(&current),
-                _ => tab
-                    .pending_send
-                    .as_ref()
-                    .is_some_and(|p| !p.matches(&current)),
-            }
-        {
-            // Between updates the table can predate the worker's check.
-            // A newer observation also invalidates Send while the worker
-            // is returning its check to the UI thread.
-            if tab.pending_send.is_some() {
-                tab.stop();
-            }
+            return;
+        }
+
+        // The table can predate a worker's refresh. Compare file facts only
+        // on watcher delivery, but check selection on every callback.
+        let approval = match &tab.page {
+            Page::Consent(p) => Some(p),
+            _ => tab.pending_send.as_ref(),
+        };
+        if approval.is_some_and(|p| {
+            !tab.unavailable.is_empty()
+                || self.table.selected().len() != p.targets.len()
+                || (from_watcher && !p.matches(&self.table.targets()))
+        }) {
+            tab.cancel_check();
             tab.page = Page::Results;
             tab.notice = Some("Search changed. Review again before sending.".into());
         }
@@ -263,11 +286,15 @@ impl Investigation {
         self.job.is_some() || self.run.as_ref().is_some_and(|run| run.pending() > 0)
     }
 
-    fn stop(&mut self) {
+    fn cancel_check(&mut self) {
         self.pending_send = None;
         if let Some(token) = self.job.take() {
             token.cancel();
         }
+    }
+
+    fn stop(&mut self) {
+        self.cancel_check();
         if let Some(run) = self.run.as_mut() {
             run.stop();
             self.sync();
@@ -373,6 +400,13 @@ impl Shell {
         if tab.stale || !matches!(tab.page, Page::Results) {
             return;
         }
+        if semantic && !tab.unavailable.is_empty() {
+            tab.notice = Some(
+                "Select the databases again in Fleet before reviewing search by meaning.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let text = tab.query.read(cx).text().to_owned();
         if text.trim().is_empty() {
             tab.notice = Some("Enter search text.".into());
@@ -430,7 +464,7 @@ impl Shell {
                 };
                 tab.job = None;
                 let sending = tab.pending_send.take().is_some();
-                let (targets, plan, failed) = match result {
+                let (mut targets, plan, failed) = match result {
                     Ok(data) => data,
                     Err(message) => {
                         tab.notice = Some(message);
@@ -443,6 +477,11 @@ impl Shell {
                         Some("Could not read saved mappings. Review generic results.".into());
                 }
                 if let Some(plan) = plan {
+                    if !tab.unavailable.is_empty() {
+                        tab.notice = Some("Selection changed. Select the databases again in Fleet before sending.".into());
+                        cx.notify();
+                        return;
+                    }
                     if text != tab.query.read(cx).text() {
                         tab.notice =
                             Some("The text changed. Review the new search before sending.".into());
@@ -465,6 +504,12 @@ impl Shell {
                         });
                     }
                 } else {
+                    // The file can return before refresh finishes. Do not
+                    // follow it or reuse its mapping without a new selection.
+                    for (&i, status) in &tab.unavailable {
+                        targets[i] = Target::from(tab.rows[i].clone());
+                        targets[i].row.status = status.clone();
+                    }
                     tab.start(targets, text, None, settings.as_deref(), cx);
                 }
                 cx.notify();

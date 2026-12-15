@@ -27,7 +27,7 @@ impl Shell {
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
-        if tab.busy() || tab.stale {
+        if tab.busy() || tab.unavailable.contains_key(&pick.db) {
             return;
         }
         let Ok(record) = pick.reference(tab) else {
@@ -136,6 +136,11 @@ impl Shell {
                 };
                 tab.job = None;
                 cx.notify();
+                if tab.unavailable.contains_key(&pick.db) {
+                    tab.notice =
+                        Some("The selected database changed. Select it again in Fleet.".into());
+                    return;
+                }
                 if let Some(owner) = reselect
                     && !matches!(&tab.page, Page::Clarification(form)
                         if form.destination_pending() == Some(owner))
