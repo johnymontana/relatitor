@@ -29,6 +29,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_10,
     to_version_11,
     to_version_12,
+    to_version_13,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -131,6 +132,12 @@ fn to_version_12() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 12 to 13 (AF1, AF22, AF18). Without Fleet preferences the
+/// filename suggestion stands, the ontology is unchecked and no roles are saved.
+fn to_version_13() -> Vec<Statement> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,8 +147,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_twelve() {
-        assert_eq!(SCHEMA_VERSION, 12);
+    fn the_schema_is_at_thirteen() {
+        assert_eq!(SCHEMA_VERSION, 13);
+        assert_eq!(statements(12, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(11, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(10, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(9, MIGRATIONS).len(), 1, "only the version");

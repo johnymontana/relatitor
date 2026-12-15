@@ -23,7 +23,8 @@ use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, HistoryEntry, MAX_HISTORY_PER_DATABASE, OntologyVersion, StoreIdentity,
+    DatabaseGuardrails, FleetEdit, HistoryEntry, MAX_HISTORY_PER_DATABASE, OntologyVersion,
+    StoreIdentity,
 };
 use super::merge::{
     DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_app, merge_library,
@@ -32,6 +33,8 @@ use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
 use super::model;
 use super::notice::SettingsNotice;
 use super::store::{LibraryReceipt, LibrarySource, Shared, lock, write_failure};
+use crate::fleet::context::Context;
+use crate::result::Value;
 use crate::session::SessionError;
 
 /// A queued change to the app settings: the copy its handle started from, and
@@ -64,6 +67,13 @@ pub(super) struct MoveResults {
     pub replies: Vec<(Reply, Result<(), LibraryConflict>)>,
 }
 
+/// Apply edits in arrival order to the latest committed preferences.
+#[derive(Debug)]
+pub(super) struct QueuedFleet {
+    pub id: StoreIdentity,
+    pub edits: Vec<(Context, FleetEdit)>,
+}
+
 /// Saves waiting to be written.
 #[derive(Debug, Default)]
 pub(super) struct Batch {
@@ -76,6 +86,7 @@ pub(super) struct Batch {
     pub versions: BTreeMap<String, (StoreIdentity, Vec<OntologyVersion>)>,
     /// Fleet tag edits never overwrite the database's other preferences.
     pub tags: BTreeMap<String, (StoreIdentity, Vec<String>)>,
+    pub fleet: BTreeMap<String, QueuedFleet>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -93,6 +104,7 @@ impl Batch {
             && self.history.is_empty()
             && self.versions.is_empty()
             && self.tags.is_empty()
+            && self.fleet.is_empty()
             && self.cleared.is_empty()
             && self.library.is_none()
     }
@@ -216,6 +228,17 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
     }
     for (id, tags) in batch.tags.values() {
         statements.extend(model::tag_statements(id, tags));
+    }
+    if !batch.fleet.is_empty() {
+        let keys = batch.fleet.keys().cloned().map(Value::String).collect();
+        let mut saved = model::read_fleet(&session, Some(keys)).map_err(failed)?;
+        for QueuedFleet { id, edits } in batch.fleet.values_mut() {
+            let mut prefs = saved.remove(id).unwrap_or_default();
+            for (context, edit) in edits.drain(..) {
+                prefs.apply(context, edit);
+            }
+            statements.extend(model::fleet_statements(id, &prefs).map_err(failed)?);
+        }
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {

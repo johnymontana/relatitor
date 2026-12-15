@@ -58,15 +58,14 @@ impl Row {
 
     pub fn same_store(&self, earlier: &Row) -> bool {
         self.path == earlier.path
-            && self.context.file_id == earlier.context.file_id
+            && self.context.same_file(&earlier.context)
             && self.context.arrived <= earlier.context.arrived
     }
 
     /// Reattach a settings record only to the path and file it came from.
     /// Returns false on replacement so the caller can drop the selection.
     pub fn restore_context(&mut self, key: &StoreIdentity, saved: &Context) -> bool {
-        if key.path != self.path || key.store_id.is_some() || saved.file_id != self.context.file_id
-        {
+        if key.path != self.path || key.store_id.is_some() || !saved.same_file(&self.context) {
             return false;
         }
         let current = &self.context;
@@ -138,6 +137,22 @@ pub struct Context {
 }
 
 impl Context {
+    /// A replacement at the same canonical path starts with fresh preferences.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.file_id == other.file_id
+    }
+
+    /// Start a new preferences record without importing unrelated edits or
+    /// attributing any earlier checks at the same path to this file.
+    pub(crate) fn unchecked(&self) -> Self {
+        Self {
+            file_id: self.file_id,
+            stamp: self.stamp,
+            writer_seen: self.writer_seen,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn observed(
         stamp: &Stamp,
         facts: &StoreMetadata,

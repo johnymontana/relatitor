@@ -37,6 +37,7 @@
 //! (:Recent {path, order})                     most recent first, by order
 //! (:WatchedFolder {path, order})
 //! (:Database {key, path, store_id, embedding_model, tags,    tags added in version 7 (#76)
+//!             fleet_json,                                   version 13 (AF1, AF22, AF18)
 //!             document_label, chunk_label, chunk_to_document, next_chunk, chunk_to_entity,
 //!             dismissed_findings, remote_images, place_dots})  ids of places to keep as dots (#97)
 //!   -[:HAS_LABEL_COLOUR]->       (:LabelColour {label, slot})            slot 0 to 7
@@ -80,6 +81,9 @@
 //! merges by name under the writer lease. Only edits to the same query take
 //! the last save (issue #386). History is capped at
 //! [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept.
+//! `fleet_json` holds the typed [`FleetPreferences`], including the file
+//! observation, check times and evidence roles. Its name, ontology check
+//! and mapping are merged independently under the lease.
 //! Parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when
 //! it was saved with Keep parameter values on. A typed parameter value is kept
@@ -132,9 +136,10 @@ pub use app::{
 };
 pub use database::{
     AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
-    GraphStyle, HistoryEntry, HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens,
-    LensChoices, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef,
-    RelationshipStyle, RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
+    FleetEdit, FleetPreferences, GraphStyle, HistoryEntry, HistoryOutcome, InvalidColourSlot,
+    LabelColours, LabelStyle, Lens, LensChoices, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS,
+    OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit, SavedParameter,
+    SavedQuery, StoreIdentity, TimeGrain,
 };
 pub use merge::{LibraryConflict, LibraryMove};
 pub use migrate::SCHEMA_VERSION;
