@@ -8,7 +8,7 @@ Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an emb
 
 ## Where things stand
 
-**0.2.0 is the second macOS alpha for Apple silicon.** See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the running app. The feature inventory below describes the desktop source build unless it names another platform.
+**0.2.1 is the third macOS alpha for Apple silicon.** It shares the 0.2.0 settings format. See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the running app. The feature inventory below describes the desktop source build unless it names another platform.
 
 The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 

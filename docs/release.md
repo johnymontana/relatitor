@@ -29,9 +29,11 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-Download [Relatitor 0.2.0](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0), the second alpha for macOS on Apple silicon. The published archive is `Relatitor-0.2.0-macos-arm64.zip`. The [screenshot tour](tour.md) shows what to try.
+Relatitor 0.2.1 is the third alpha for macOS on Apple silicon. Look for `Relatitor-0.2.1-macos-arm64.zip` on the [Releases page](https://github.com/johnymontana/relatitor/releases) once published. The [screenshot tour](tour.md) uses 0.2.0 and describes the changes to Ask and ontology drafting.
 
-**Upgrading from 0.1.0.** Quit the app and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` before opening 0.2.0. The new app upgrades the settings format automatically. With that file, 0.1.0 uses defaults and cannot save settings. To go back, quit both versions, keep the upgraded file separately and restore the original copy. This file holds settings, query history and saved queries. Back up your databases separately before trying edits.
+**Upgrading from 0.2.0.** Quit Relatitor and replace the app. Version 0.2.1 uses the same settings format. To try the resizable schema graph, open Overview, drag the grip below the graph and click Fit. Double-click the grip to reset its height.
+
+**Upgrading from 0.1.0.** Quit the app and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` before opening a 0.2.x build. The new app upgrades the settings format automatically. With that file, 0.1.0 uses defaults and cannot save settings. To go back, quit both versions, keep the upgraded file separately and restore the original copy. This file holds settings, query history and saved queries. Back up your databases separately before trying edits.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
 - **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
@@ -84,7 +86,7 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 ## Cutting a release
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
-2. The owner tags the merge commit `v<version>`, for example `v0.2.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
+2. The owner tags the merge commit `v<version>`, for example `v0.2.1`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
 3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. The owner opens the draft under Releases, checks the summary at the end of the Package step (it says whether the build was signed and notarised), fills in the template, and presses Publish.
 
