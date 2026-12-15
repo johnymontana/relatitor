@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
 use super::database::{
     AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
-    HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices, MAX_ONTOLOGY_VERSIONS,
-    OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit, SavedParameter,
-    SavedQuery, StoreIdentity, TimeGrain,
+    FleetPreferences, HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices,
+    MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit,
+    SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 use crate::result::Value;
 use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
@@ -439,6 +439,56 @@ pub(super) fn tag_statements(id: &StoreIdentity, tags: &[String]) -> Vec<Stateme
         [("key", Value::String(id.key())), ("tags", value)],
     ));
     statements
+}
+
+// One read for the whole list, or just the edited keys under the writer lease.
+const READ_FLEET: &str = "MATCH (d:Database) WHERE d.fleet_json IS NOT NULL \
+    AND ($keys IS NULL OR d.key IN $keys) RETURN d.key, d.path, d.store_id, d.fleet_json";
+const SET_FLEET: &str = "MATCH (d:Database {key: $key}) SET d.fleet_json = $fleet";
+
+pub(super) fn read_fleet(
+    session: &dyn Rows,
+    keys: Option<Vec<Value>>,
+) -> Result<std::collections::HashMap<StoreIdentity, FleetPreferences>, SessionError> {
+    let params = Params::from([("keys".into(), keys.map_or(Value::Null, Value::List))]);
+    let mut saved = std::collections::HashMap::new();
+    for row in session.rows(READ_FLEET, params)? {
+        let [
+            Value::String(key),
+            Value::String(path),
+            store_id,
+            Value::String(json),
+        ] = row.as_slice()
+        else {
+            continue;
+        };
+        let id = StoreIdentity::new(path, text(store_id));
+        if *key == id.key() {
+            let prefs = serde_json::from_str(json).map_err(|_| SessionError::Engine {
+                message: "Could not read the saved Fleet preferences.".into(),
+            })?;
+            saved.insert(id, prefs);
+        }
+    }
+    Ok(saved)
+}
+
+pub(super) fn fleet_statements(
+    id: &StoreIdentity,
+    prefs: &FleetPreferences,
+) -> Result<Vec<Statement>, SessionError> {
+    let json = serde_json::to_string(prefs).map_err(|_| SessionError::Engine {
+        message: "Could not save the Fleet preferences.".into(),
+    })?;
+    let mut statements = merge_database(id);
+    statements.push(statement(
+        SET_FLEET,
+        [
+            ("key", Value::String(id.key())),
+            ("fleet", Value::String(json)),
+        ],
+    ));
+    Ok(statements)
 }
 
 /// The preferences saved for `id`, or defaults if none were.
