@@ -334,7 +334,7 @@ fn busy_test_run_keeps_decision_and_task_usable(cx: &mut TestAppContext) {
         let mut d = contexts(theme, &mut app);
         d.map_evidence();
         let test = d.docs.with_file_name("run-81.rl");
-        let _writer = relate::Database::open(test.to_str().unwrap()).unwrap();
+        let writer = relate::Database::open(test.to_str().unwrap()).unwrap();
         d.search_by_meaning(|db| {
             assert_eq!(db[2].state, State::Busy);
             assert!(db[2].report.is_none());
@@ -351,6 +351,15 @@ fn busy_test_run_keeps_decision_and_task_usable(cx: &mut TestAppContext) {
         d.click("fleet-select-1-0");
         d.click("fleet-search-compare");
         d.wait("fleet-comparison-1");
+        d.click("fleet-results-back");
+        drop(writer);
+        d.action("fleet.search_local");
+        d.results(|db| {
+            assert_eq!(db[2].row.path, test.canonicalize().unwrap());
+            let hit = &db[2].report.as_ref().unwrap().hits[0];
+            assert_eq!(hit.trace.hit.reference.as_deref(), Some("R-81"));
+            assert_eq!(hit.trace.hit.field.as_ref().unwrap().property, "result");
+        });
     }
 }
 
