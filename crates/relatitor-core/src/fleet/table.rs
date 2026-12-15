@@ -10,7 +10,7 @@ use crate::session::StoreForm;
 
 use super::{
     Row, Snapshot, Status,
-    context::{Checked, OntologyCheck, OntologyName},
+    context::{Checked, OntologyCheck, OntologyName, OntologyStatus},
 };
 use crate::ontology::Document;
 use crate::settings::StoreIdentity;
@@ -158,10 +158,39 @@ impl Column {
     }
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GroupKey {
+    Filename(String),
+    NamedOntology(String),
+    OntologyStatus(OntologyStatus),
+}
+
+impl GroupKey {
+    pub fn heading(&self) -> String {
+        match self {
+            Self::Filename(name) => name.clone(),
+            Self::NamedOntology(name) => {
+                // Quote names that resemble status headings, including names
+                // that contain those quotes themselves.
+                let unquoted = name.trim_matches(['“', '”']);
+                if OntologyStatus::ALL
+                    .iter()
+                    .any(|status| status.label() == unquoted)
+                {
+                    format!("“{name}”")
+                } else {
+                    name.clone()
+                }
+            }
+            Self::OntologyStatus(status) => status.label().to_owned(),
+        }
+    }
+}
+
 pub enum Entry {
     /// All indexes refer to rows in the current snapshot.
     Group {
-        key: String,
+        key: GroupKey,
         members: Vec<usize>,
         collapsed: bool,
     },
@@ -185,7 +214,7 @@ pub struct Table {
     sort: (Column, SortDirection),
     filter: String,
     tag: Option<String>,
-    collapsed: BTreeSet<String>,
+    collapsed: BTreeSet<GroupKey>,
     selected: BTreeSet<PathBuf>,
     focus: Option<usize>,
     anchor: Option<PathBuf>,
@@ -413,32 +442,26 @@ impl Table {
             .focus
             .filter(|i| matching.contains(&rows[*i].path))
             .or_else(|| order.first().map(|(i, _)| *i));
-        let mut groups = Vec::<(bool, &str, Vec<usize>)>::new();
-        let mut by_name = HashMap::new();
+        let mut groups = Vec::<(GroupKey, Vec<usize>)>::new();
+        let mut by_key = HashMap::new();
         for (i, _) in order {
             let row = &rows[i];
-            // An ontology can itself be named "No ontology".
-            let (named, key) = match self.group_by {
-                GroupBy::Filename => (true, row.group.as_str()),
-                GroupBy::Ontology => (
-                    row.context.group_name().is_some(),
-                    row.context.group_label(),
+            let key = match self.group_by {
+                GroupBy::Filename => GroupKey::Filename(row.group.clone()),
+                GroupBy::Ontology => row.context.group_name().map_or_else(
+                    || GroupKey::OntologyStatus(row.context.group_status()),
+                    |name| GroupKey::NamedOntology(name.to_owned()),
                 ),
             };
-            let index = *by_name.entry((named, key)).or_insert_with(|| {
-                groups.push((named, key, Vec::new()));
+            let index = *by_key.entry(key.clone()).or_insert_with(|| {
+                groups.push((key, Vec::new()));
                 groups.len() - 1
             });
-            groups[index].2.push(i);
+            groups[index].1.push(i);
         }
         self.entries.clear();
-        for (named, key, members) in groups {
+        for (key, members) in groups {
             if members.len() > 1 || self.group_by == GroupBy::Ontology {
-                let key = if named && by_name.contains_key(&(false, key)) {
-                    format!("“{key}”")
-                } else {
-                    key.to_owned()
-                };
                 let collapsed = self.collapsed.contains(&key);
                 self.entries.push(Entry::Group {
                     key,

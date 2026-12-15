@@ -7,7 +7,10 @@ use relatitor_core::{
     session::{CancelToken, Location, RunOptions, Session},
 };
 
-fn create(choice: ThemeChoice) -> (Temp, SettingsStore, Vec<PathBuf>) {
+fn create(
+    choice: ThemeChoice,
+    [trials, alternate]: [&str; 2],
+) -> (Temp, SettingsStore, Vec<PathBuf>) {
     let root = Temp(std::env::temp_dir().join(format!(
         "relatitor-agent-context-{choice:?}-{}-{:?}",
         std::process::id(),
@@ -20,8 +23,8 @@ fn create(choice: ThemeChoice) -> (Temp, SettingsStore, Vec<PathBuf>) {
     for (folder, source, name) in [
         ("Docs", Some(stores.docs), None),
         ("Exporter", Some(stores.coding), None),
-        ("Trials", None, Some("Agent memory")),
-        ("Unnamed", None, Some(" ")),
+        ("Trials", None, Some(trials)),
+        ("Unnamed", None, Some(alternate)),
         ("Without", None, None),
     ] {
         let dir = watched.join(folder);
@@ -123,7 +126,7 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
     log::set_logger(&Opens).unwrap();
     let original = log::max_level();
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
-        let (_root, settings, paths) = create(choice);
+        let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
         let (shell, ui) = window(choice, Some(settings.clone()), &mut app);
         check_all(&shell, ui, &paths);
@@ -137,17 +140,17 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
                 .entries()
                 .iter()
                 .filter_map(|e| match e {
-                    Entry::Group { key, members, .. } => Some((key.as_str(), members.len())),
+                    Entry::Group { key, members, .. } => Some((key.heading(), members.len())),
                     _ => None,
                 })
                 .collect();
             assert_eq!(
                 groups,
                 [
-                    ("Agent Memory", 2),
-                    ("Agent memory", 1),
-                    ("Unnamed ontology", 1),
-                    ("No ontology", 1)
+                    ("Agent Memory".into(), 2),
+                    ("Agent memory".into(), 1),
+                    ("Unnamed ontology".into(), 1),
+                    ("No ontology".into(), 1)
                 ]
             );
             assert!(context::details(&rows[0]).contains("v1.2.0 · ID docs-memory · Checked"));
@@ -232,7 +235,7 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
 #[gpui::test]
 fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
-        let (_root, settings, paths) = create(choice);
+        let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
         let (shell, ui) = window(choice, Some(settings), &mut app);
         check_all(&shell, ui, &paths);
@@ -286,5 +289,66 @@ fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppCon
             assert_eq!(s.fleet.table.targets()[0].path, paths[1]);
             assert!(s.workspace().is_empty());
         });
+    }
+}
+
+#[gpui::test]
+fn fleet_context_list_ontology_status_and_matching_names_have_independent_actions(
+    cx: &mut TestAppContext,
+) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (_root, settings, paths) = create(choice, ["No ontology", "“No ontology”"]);
+        let mut app = cx.clone();
+        let (shell, ui) = window(choice, Some(settings), &mut app);
+        check_all(&shell, ui, &paths);
+
+        let headings = ["“No ontology”", "““No ontology””", "No ontology"];
+        let folds = |ui: &mut VisualTestContext| {
+            shell.read_with(ui, |s, _| {
+                let groups: Vec<_> = s
+                    .fleet
+                    .table
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Group { key, collapsed, .. } => Some((key.heading(), *collapsed)),
+                        Entry::Store(_) => None,
+                    })
+                    .collect();
+                assert!(
+                    groups[1..]
+                        .iter()
+                        .map(|(heading, _)| heading.as_str())
+                        .eq(headings)
+                );
+                [groups[1].1, groups[2].1, groups[3].1]
+            })
+        };
+        for (i, (heading, checkbox)) in [
+            ("fleet-group-name-3", "fleet-check-3"),
+            ("fleet-group-name-5", "fleet-check-5"),
+            ("fleet-group-name-7", "fleet-check-7"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            click(ui, heading, false);
+            assert_eq!(folds(ui), std::array::from_fn(|j| i == j));
+            click(ui, checkbox, false);
+            shell.read_with(ui, |s, _| {
+                assert!(
+                    s.fleet
+                        .table
+                        .targets()
+                        .iter()
+                        .map(|row| &row.path)
+                        .eq(&paths[2..=i + 2])
+                );
+            });
+            click(ui, heading, false);
+            assert_eq!(folds(ui), [false; 3]);
+        }
+        click(ui, "fleet-compare", false);
+        expect_targets(&shell, ui, &paths[2..]);
     }
 }

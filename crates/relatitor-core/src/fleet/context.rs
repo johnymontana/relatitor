@@ -188,6 +188,38 @@ pub enum State {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OntologyStatus {
+    NotChecked,
+    Unnamed,
+    NoOntology,
+    NeedsCheck,
+    Busy,
+    Failed,
+}
+
+impl OntologyStatus {
+    pub(super) const ALL: [Self; 6] = [
+        Self::NotChecked,
+        Self::Unnamed,
+        Self::NoOntology,
+        Self::NeedsCheck,
+        Self::Busy,
+        Self::Failed,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::NotChecked => "Not checked",
+            Self::NoOntology => "No ontology",
+            Self::Unnamed => "Unnamed ontology",
+            Self::NeedsCheck => "Needs fresh check",
+            Self::Busy => "Busy",
+            Self::Failed => "Check failed",
+        }
+    }
+}
+
 /// Persist under the full StoreIdentity. A stamp is a change detector,
 /// never proof that nothing happened between observations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,22 +299,27 @@ impl Context {
 
     pub fn group_name(&self) -> Option<&str> {
         if self.state == State::Named {
-            self.last.as_ref()?.name.as_deref()
+            let name = self.last.as_ref()?.name.as_deref()?.trim();
+            (!name.is_empty()).then_some(name)
         } else {
             None
         }
     }
 
-    pub fn group_label(&self) -> &str {
+    pub(super) fn group_status(&self) -> OntologyStatus {
         match self.state {
-            State::Named => self.group_name().unwrap_or("Needs fresh check"),
-            State::NotChecked => "Not checked",
-            State::NoOntology => "No ontology",
-            State::Unnamed => "Unnamed ontology",
-            State::NeedsCheck => "Needs fresh check",
-            State::Busy => "Busy",
-            State::Failed(_) => "Check failed",
+            State::Named | State::NeedsCheck => OntologyStatus::NeedsCheck,
+            State::NotChecked => OntologyStatus::NotChecked,
+            State::Unnamed => OntologyStatus::Unnamed,
+            State::NoOntology => OntologyStatus::NoOntology,
+            State::Busy => OntologyStatus::Busy,
+            State::Failed(_) => OntologyStatus::Failed,
         }
+    }
+
+    pub fn group_label(&self) -> &str {
+        self.group_name()
+            .unwrap_or_else(|| self.group_status().label())
     }
 
     pub(super) fn correct(&mut self, name: &str) {
