@@ -2,6 +2,7 @@
 //! and directed pairs can be confirmed, including for a manual correction.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::{MAX_STEPS, require_snapshot};
 use crate::catalog::{self, Catalog, PropertyEntry, SchemaPattern};
 use crate::engine::EngineSession;
-use crate::ontology::{self, Document, GraphModel, Neo4jType, Node, RelationshipTarget};
+use crate::ontology::{self, GraphModel, Neo4jType, Node, RelationshipTarget, StoredDocument};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,13 +139,18 @@ impl Report {
 /// Only called for a requested read, never by discovery or grouping.
 pub fn inspect(session: &Session) -> Pending<Report> {
     let kind = session.kind();
+    let preview = session.ontology_preview();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
-        read_mapping(engine, cancel)
+        read_mapping(engine, cancel, preview)
     })
 }
 
-pub(in crate::fleet) fn inspect_catalog(session: &Session, catalog: &Catalog) -> Pending<Report> {
+pub(in crate::fleet) fn inspect_catalog(
+    session: &Session,
+    catalog: &Catalog,
+    document: Result<Arc<StoredDocument>, SessionError>,
+) -> Pending<Report> {
     let kind = session.kind();
     let properties = catalog
         .labels
@@ -153,35 +159,28 @@ pub(in crate::fleet) fn inspect_catalog(session: &Session, catalog: &Catalog) ->
         .collect();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
-        read_with_properties(engine, cancel, properties)
+        let patterns = catalog::observed_patterns(engine, &RunOptions::background(), cancel)?;
+        Ok(interpret(properties, patterns, document?.as_ref()))
     })
 }
 
 pub(super) fn read_mapping(
     engine: &mut dyn EngineSession,
     cancel: &CancelToken,
+    preview: bool,
 ) -> Result<Report, SessionError> {
     let options = RunOptions::background();
     let properties =
         catalog::read_properties(|s| engine.run(s, &Params::new(), &options, cancel))?.nodes;
-    read_with_properties(engine, cancel, properties)
-}
-
-fn read_with_properties(
-    engine: &mut dyn EngineSession,
-    cancel: &CancelToken,
-    properties: BTreeMap<String, Vec<PropertyEntry>>,
-) -> Result<Report, SessionError> {
-    let options = RunOptions::background();
     let patterns = catalog::observed_patterns(engine, &options, cancel)?;
-    let yaml = ontology::read(engine, &options, cancel)?;
-    Ok(interpret(properties, patterns, yaml))
+    let document = ontology::read_document(engine, &options, cancel, preview)?;
+    Ok(interpret(properties, patterns, &document))
 }
 
 fn interpret(
     properties: BTreeMap<String, Vec<PropertyEntry>>,
     patterns: Vec<SchemaPattern>,
-    yaml: Option<String>,
+    document: &StoredDocument,
 ) -> Report {
     let mut report = Report {
         properties,
@@ -195,21 +194,23 @@ fn interpret(
             }
         }
     }
-    match yaml {
-        None => report
+    match document {
+        StoredDocument::Absent => report
             .gaps
             .push("No stored ontology. Browse the observed graph or define roles.".into()),
-        Some(yaml) => {
-            report.ontology_digest = Some(Sha256::digest(yaml.as_bytes()).into());
-            match Document::parse(yaml) {
-                Ok(doc) => report.suggest(doc.model()),
-                Err(errors) => {
-                    let detail = errors.first().map_or("", |e| e.message.as_str());
-                    report
-                        .gaps
-                        .push(format!("Invalid stored ontology. {detail}"));
-                }
-            }
+        StoredDocument::PreviewDisabled => report.gaps.push(
+            "Ontology preview is disabled. Browse the observed graph or define roles.".into(),
+        ),
+        StoredDocument::Valid(doc) => {
+            report.ontology_digest = Some(Sha256::digest(doc.source().as_bytes()).into());
+            report.suggest(doc.model());
+        }
+        StoredDocument::Invalid { source, problems } => {
+            report.ontology_digest = Some(Sha256::digest(source.as_bytes()).into());
+            let detail = problems.first().map_or("", |e| e.message.as_str());
+            report
+                .gaps
+                .push(format!("Invalid stored ontology. {detail}"));
         }
     }
     report
@@ -409,7 +410,11 @@ mod tests {
             }],
         )]);
         let link = SchemaPattern::new("Log", "REPORTS", "Check");
-        let report = interpret(fields, vec![link.clone()], Some("nodes: [".into()));
+        let report = interpret(
+            fields,
+            vec![link.clone()],
+            &StoredDocument::parse("nodes: [".into()),
+        );
         assert!(report.gaps[0].contains("Invalid stored ontology"));
         assert!(report.suggestions.is_empty());
         assert_eq!(report.fields, [Field::new("Check", "summary")]);

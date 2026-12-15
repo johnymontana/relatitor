@@ -110,12 +110,15 @@ fn require_snapshot(kind: SessionKind) -> Result<(), SessionError> {
 /// Failures and cancellation are errors, never evidence of a missing link.
 pub fn trace(session: &Session, id: i64, mapping: Option<Mapping>) -> Pending<Trace> {
     let kind = session.kind();
+    let preview = session.ontology_preview();
     let location = session.store().location.clone();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
         let options = RunOptions::background();
         let mapping_issue = match mapping.as_ref() {
-            Some(m) => mapping::read_mapping(engine, cancel)?.validate(m).err(),
+            Some(m) => mapping::read_mapping(engine, cancel, preview)?
+                .validate(m)
+                .err(),
             None => None,
         };
         let mut runner = Runner::new(engine, &options, cancel);

@@ -3,7 +3,7 @@
 //! Release all readers before an approved submission, then recheck each
 //! target in the snapshot used for its exact local scan.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use super::{
     Row, context,
@@ -16,6 +16,7 @@ use crate::{
     explore::meaning::{self, Source, Target, supported},
     inspect::similar::{SimilarHit, VectorIndexChoice, find_similar, vector_indexes_for},
     model::{Embedding, ModelClient, ModelError},
+    ontology::{self, StoredDocument},
     result::Value,
     session::{CancelToken, Params, RunOptions, Session, SessionError},
     settings::{ModelProvider, SecretKey, Secrets, SettingsStore, StoreIdentity},
@@ -182,6 +183,19 @@ pub struct Plan {
     settings: Option<SettingsStore>,
 }
 
+#[cfg(test)]
+impl Plan {
+    pub(super) fn recorded_snapshot(row: Row, session: &Session, cancel: &CancelToken) -> Self {
+        Self {
+            databases: vec![Database {
+                row,
+                result: inspect(session, None, cancel).map_err(Issue::from),
+            }],
+            settings: None,
+        }
+    }
+}
+
 /// Check or recheck selected rows only. No credentials in the plan.
 /// A local-only search can omit this step altogether.
 pub fn check(
@@ -345,7 +359,7 @@ fn inspect(
         })?;
     let options = RunOptions::background();
     let catalog = wait(Catalog::load(session, options), cancel)?;
-    let indexes = inspect_indexes(session, settings, &origin, &catalog, cancel)?;
+    let indexes = inspect_indexes(session, settings, &origin, &catalog, None, cancel)?;
     Ok(Report { origin, indexes })
 }
 
@@ -354,9 +368,9 @@ fn inspect_indexes(
     settings: Option<&SettingsStore>,
     origin: &Origin,
     catalog: &Catalog,
+    document: Option<Result<Arc<StoredDocument>, SessionError>>,
     cancel: &CancelToken,
 ) -> Result<Vec<Index>, SessionError> {
-    let options = RunOptions::background();
     // Include declared indexes even when their label has no nodes.
     let labels: Vec<_> = catalog
         .indexes
@@ -365,23 +379,42 @@ fn inspect_indexes(
         .cloned()
         .collect();
     let choices = vector_indexes_for(catalog, &labels);
+    if choices.is_empty() {
+        return Ok(Vec::new());
+    }
     let remembered = settings
-        .filter(|_| !choices.is_empty())
         .map(|s| s.load_database(&StoreIdentity::new(origin.path(), None)))
         .transpose()
         .map_err(|e| SessionError::Unsupported {
             message: e.to_string(),
         })?
         .and_then(|p| p.embedding_model);
+    let dimensions = wait(meaning::dimensions(session), cancel);
+    let mut document = document;
     let mut indexes = Vec::new();
     for choice in choices {
         if cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
-        let target = wait(
-            meaning::resolve(session, choice.clone(), remembered.clone(), options),
-            cancel,
-        );
+        let target = dimensions
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|dimensions| meaning::dimension(dimensions, &choice))
+            .and_then(|dimension| {
+                let document = document
+                    .get_or_insert_with(|| wait(ontology::observe(session), cancel).map(Arc::new))
+                    .clone()?;
+                wait(
+                    meaning::resolve_observed(
+                        session,
+                        choice.clone(),
+                        dimension,
+                        document,
+                        remembered.clone(),
+                    ),
+                    cancel,
+                )
+            });
         let mut index = Index {
             choice,
             target: None,
@@ -456,6 +489,7 @@ impl Scan {
         session: &Session,
         origin: &Origin,
         catalog: &Catalog,
+        document: Result<Arc<StoredDocument>, SessionError>,
         cancel: &CancelToken,
     ) -> Result<Vec<Index>, Issue> {
         let db = &self.before[i];
@@ -463,7 +497,14 @@ impl Scan {
         if db.ready().next().is_none() {
             return Ok(before.indexes.clone());
         }
-        let fresh = inspect_indexes(session, self.settings.as_ref(), origin, catalog, cancel)?;
+        let fresh = inspect_indexes(
+            session,
+            self.settings.as_ref(),
+            origin,
+            catalog,
+            Some(document),
+            cancel,
+        )?;
         Ok(self.run(before, session, &fresh, cancel))
     }
 
