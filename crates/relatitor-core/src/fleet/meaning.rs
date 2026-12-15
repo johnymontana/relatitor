@@ -190,7 +190,7 @@ pub fn check(
     secrets: &dyn Secrets,
     cancel: &CancelToken,
 ) -> Plan {
-    let mut databases = read(rows, settings, cancel, None);
+    let mut databases = read(rows, settings, cancel);
     if !cancel.is_cancelled() && databases.iter().any(|db| db.ready().next().is_some()) {
         let error = match secrets.get(SecretKey::ApiKey(ModelProvider::OpenAi)) {
             Ok(Some(_)) => None,
@@ -223,7 +223,7 @@ fn unavailable(databases: &mut [Database], model: Option<&str>, issue: Issue) {
 }
 
 /// Lasts for one submitted search only. Keep first-read indexes in the
-/// same order as the rows being reopened, excluding failed model groups.
+/// same order as the rows being reopened.
 pub(super) struct Scan {
     before: Vec<Database>,
     settings: Option<SettingsStore>,
@@ -250,39 +250,6 @@ impl Plan {
             }
         }
         models
-    }
-
-    /// Pass None for local-only or declined searches. Neither the submitted
-    /// text nor the transient embeddings are kept by the plan or the result.
-    pub fn submit(
-        &self,
-        submitted: Option<&str>,
-        client: &dyn ModelClient,
-        cancel: &CancelToken,
-    ) -> Vec<Database> {
-        let Some(text) = submitted.filter(|s| !s.trim().is_empty()) else {
-            let mut results = self.databases.clone();
-            unavailable(&mut results, None, Issue::NotRequested);
-            return results;
-        };
-        let mut scan = self.prepare(text, client, cancel);
-        let mut results = scan.before.clone();
-        let positions = results
-            .iter()
-            .enumerate()
-            .filter_map(|(i, db)| db.ready().next().map(|_| i))
-            .collect::<Vec<_>>();
-        scan.before.retain(|db| db.ready().next().is_some());
-        let selected = scan
-            .before
-            .iter()
-            .map(|db| db.row.clone())
-            .collect::<Vec<_>>();
-        let scanned = read(&selected, self.settings.as_ref(), cancel, Some(scan));
-        for (i, db) in positions.into_iter().zip(scanned) {
-            results[i] = db;
-        }
-        results
     }
 
     /// Provider work only. A combined search can use the replies inside
@@ -319,12 +286,7 @@ impl Plan {
     }
 }
 
-fn read(
-    rows: &[Row],
-    settings: Option<&SettingsStore>,
-    cancel: &CancelToken,
-    scan: Option<Scan>,
-) -> Vec<Database> {
+fn read(rows: &[Row], settings: Option<&SettingsStore>, cancel: &CancelToken) -> Vec<Database> {
     let mut databases: Vec<_> = rows
         .iter()
         .map(|row| Database {
@@ -341,15 +303,7 @@ fn read(
         rows,
         path.as_deref(),
         |_| Ok(()),
-        move |i, session, stop| {
-            let mut report = inspect(session, settings.as_ref(), stop)?;
-            if let Some(scan) = &scan
-                && let Ok(before) = &scan.before[i].result
-            {
-                report.indexes = scan.run(before, session, &report.indexes, stop);
-            }
-            Ok(report)
-        },
+        move |_, session, stop| inspect(session, settings.as_ref(), stop),
     );
     let readers = match readers {
         Ok(pool) => pool,

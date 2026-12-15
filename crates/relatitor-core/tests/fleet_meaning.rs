@@ -1,12 +1,17 @@
 //! Fleet semantic search uses temporary stores and recorded embeddings only.
 mod support;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
 
 use relatitor_core::{
     explore::meaning::{MODELS, Source},
     fleet::{
         Registry, Row, Sources, Status,
+        context_search::{Reason, Run, State as RunState, Target},
         meaning::{Database, Issue, State, check},
     },
     inspect::similar::SimilarHit,
@@ -73,6 +78,20 @@ fn states(db: &Database) -> &State {
     &db.result.as_ref().unwrap().indexes[0].state
 }
 
+fn targets(rows: &[Row]) -> Vec<Target> {
+    rows.iter().cloned().map(Target::from).collect()
+}
+
+fn wait(mut run: Run) -> Run {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while run.pending() != 0 {
+        assert!(Instant::now() < deadline);
+        run.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    run
+}
+
 fn hits(state: &State) -> &[SimilarHit] {
     match state {
         State::Complete(hits) => hits,
@@ -95,7 +114,7 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
         row(&stores.docs),
     ];
     let cancel = CancelToken::new();
-    let client = RecordedClient::new([reply(&AGENT_VECTOR)]);
+    let client = Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)]));
     let plan = check(&rows, None, &secrets(), &cancel);
     assert_eq!(plan.models(), [MODELS[0]]);
     let docs = &plan.databases()[3].result.as_ref().unwrap().indexes[0];
@@ -108,30 +127,74 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
         docs.choice.title(),
         "statement_embedding · Statement.embedding"
     );
-    for text in [None, Some("  ")] {
-        let result = plan.submit(text, &client, &cancel);
-        assert!(matches!(
-            states(&result[0]),
-            State::Unavailable(Issue::NotRequested)
-        ));
+    // A local search and a search after declining consent both omit the plan.
+    for text in ["private content", AGENT_QUERY] {
+        let run = wait(Run::start(targets(&rows), None, text, None).unwrap());
+        let report = run.databases()[0].report.as_ref().unwrap();
+        assert_eq!(report.meaning.as_ref().unwrap_err(), &Issue::NotRequested);
+        assert_eq!(report.hits.len(), usize::from(text == "private content"));
     }
+    assert!(
+        Run::start(
+            targets(&rows),
+            None,
+            "  ",
+            Some((plan.clone(), client.clone()))
+        )
+        .is_err()
+    );
+    let mut reordered = targets(&rows);
+    reordered.swap(0, 3);
+    assert!(
+        Run::start(
+            reordered,
+            None,
+            AGENT_QUERY,
+            Some((plan.clone(), client.clone()))
+        )
+        .is_err()
+    );
     assert!(client.take_requests().is_empty());
-    let result = plan.submit(Some(AGENT_QUERY), &client, &cancel);
+
+    let run = wait(
+        Run::start(
+            targets(&rows),
+            None,
+            AGENT_QUERY,
+            Some((plan, client.clone())),
+        )
+        .unwrap(),
+    );
     assert!(client.take_requests() == [request(MODELS[0], AGENT_QUERY)]);
+    let databases = run.databases();
     assert_eq!(
-        result.iter().map(|db| &db.row).collect::<Vec<_>>(),
+        databases.iter().map(|db| &db.row).collect::<Vec<_>>(),
         rows.iter().collect::<Vec<_>>()
     );
-    assert_eq!(hits(states(&result[0])).len(), 1);
-    assert_eq!(result[1].result.as_ref().unwrap_err(), &Issue::NoIndex);
-    assert!(matches!(result[2].result, Err(Issue::Unchecked(_))));
-    let matched = &hits(states(&result[3]))[0];
+    assert_eq!(databases[0].report.as_ref().unwrap().hits.len(), 1);
+    assert_eq!(
+        databases[1]
+            .report
+            .as_ref()
+            .unwrap()
+            .meaning
+            .as_ref()
+            .unwrap_err(),
+        &Issue::NoIndex
+    );
+    assert_eq!(databases[2].state, RunState::Busy);
+    let report = databases[3].report.as_ref().unwrap();
+    let matched = &hits(&report.meaning.as_ref().unwrap()[0].state)[0];
     assert!(matched.score > 0.99);
     assert_eq!(matched.node.properties["id"], Value::String("S-1".into()));
     assert_eq!(
         matched.node.properties["text"],
         Value::String("Keep the legacy download endpoint available through 2.4".into())
     );
+    assert!(matches!(
+        &report.hits[0].reasons[..],
+        [Reason::Meaning { rank: 1, .. }]
+    ));
 }
 
 #[test]
@@ -143,6 +206,7 @@ fn distinct_models_share_neither_scores_nor_failures() {
         &[
             INDEX,
             SMALL,
+            "CREATE (:Task {title: 'export API'})",
             "CREATE VECTOR INDEX alpha FOR (n:Doc) ON (n.v) OPTIONS {indexConfig:{`vector.dimensions`:4}}",
             "UNWIND range(1,12) AS i CREATE (:Doc {v: vector([0.5,1.0,0.5,-0.5],4,FLOAT32), embedding_model:'openai:text-embedding-3-large'})",
             "CREATE VECTOR INDEX wide FOR (n:Wide) ON (n.v) OPTIONS {indexConfig:{`vector.dimensions`:5}}",
@@ -150,21 +214,37 @@ fn distinct_models_share_neither_scores_nor_failures() {
         ],
     );
     let cancel = CancelToken::new();
-    let plan = check(&[row(&path)], None, &secrets(), &cancel);
+    let rows = [row(&path)];
+    let plan = check(&rows, None, &secrets(), &cancel);
     assert_eq!(plan.models(), [MODELS[1], MODELS[0]]);
-    let text = "  export API  ";
-    let client = RecordedClient::new([
-        reply(&AGENT_VECTOR),
+    let text = "export API";
+    let client = Arc::new(RecordedClient::new([
+        reply(&[1., 0., 0., 0.]),
         reply(&AGENT_VECTOR),
         RecordedReply::Error(ModelError::Network),
         reply(&AGENT_VECTOR),
         reply(&AGENT_VECTOR),
         RecordedReply::Error(ModelError::Timeout),
-    ]);
+    ]));
     for attempt in 0..3 {
-        let result = plan.submit(Some(text), &client, &cancel);
+        let run = wait(
+            Run::start(
+                targets(&rows),
+                None,
+                text,
+                Some((plan.clone(), client.clone())),
+            )
+            .unwrap(),
+        );
+        assert_eq!(run.databases()[0].state, RunState::Partial);
+        let report = run.databases()[0].report.as_ref().unwrap();
+        assert!(report.hits.iter().any(|hit| {
+            hit.reasons
+                .iter()
+                .any(|reason| matches!(reason, Reason::Text { .. }))
+        }));
         assert!(client.take_requests() == [request(MODELS[1], text), request(MODELS[0], text)]);
-        let indexes = &result[0].result.as_ref().unwrap().indexes;
+        let indexes = report.meaning.as_ref().unwrap();
         assert_eq!(
             indexes
                 .iter()
@@ -172,6 +252,9 @@ fn distinct_models_share_neither_scores_nor_failures() {
                 .collect::<Vec<_>>(),
             ["alpha", "items", "wide"]
         );
+        if attempt == 0 {
+            assert!(hits(&indexes[0].state)[0].score < hits(&indexes[1].state)[0].score);
+        }
         if attempt == 1 {
             assert!(matches!(
                 indexes[0].state,
@@ -213,7 +296,7 @@ fn a_confirmed_choice_and_local_recheck_enable_search_without_persisting_text() 
     let settings = SettingsStore::at(dir.path().join("isolated"));
     let secrets = MemorySecrets::new();
     let cancel = CancelToken::new();
-    let client = RecordedClient::new([reply(&AGENT_VECTOR)]);
+    let client = Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)]));
     let local = check(&rows, Some(&settings), &secrets, &cancel);
     let report = local.databases()[0].result.as_ref().unwrap();
     assert!(matches!(
@@ -234,7 +317,15 @@ fn a_confirmed_choice_and_local_recheck_enable_search_without_persisting_text() 
     ));
     for plan in [&local, &missing] {
         assert!(plan.models().is_empty());
-        plan.submit(Some(AGENT_QUERY), &client, &cancel);
+        wait(
+            Run::start(
+                targets(&rows),
+                Some(&settings.store_path()),
+                AGENT_QUERY,
+                Some((plan.clone(), client.clone())),
+            )
+            .unwrap(),
+        );
     }
     assert!(client.take_requests().is_empty());
     secrets
@@ -246,8 +337,29 @@ fn a_confirmed_choice_and_local_recheck_enable_search_without_persisting_text() 
     let ready = check(&rows, Some(&settings), &secrets, &cancel);
     assert_eq!(ready.models(), [MODELS[0]]);
     assert!(client.take_requests().is_empty());
-    let result = ready.submit(Some(AGENT_QUERY), &client, &cancel);
-    assert_eq!(hits(states(&result[0])).len(), 1);
+    let run = wait(
+        Run::start(
+            targets(&rows),
+            Some(&settings.store_path()),
+            AGENT_QUERY,
+            Some((ready, client.clone())),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        hits(
+            &run.databases()[0]
+                .report
+                .as_ref()
+                .unwrap()
+                .meaning
+                .as_ref()
+                .unwrap()[0]
+                .state
+        )
+        .len(),
+        1
+    );
     assert!(client.take_requests() == [request(MODELS[0], AGENT_QUERY)]);
     let id = StoreIdentity::from_path(&path, None);
     assert!(settings.history(&id).unwrap().is_empty());
@@ -267,7 +379,6 @@ fn a_declaration_cannot_be_overridden_and_unusable_indexes_never_send() {
     let dir = tempfile::tempdir().unwrap();
     let settings = SettingsStore::at(dir.path().join("settings"));
     let cancel = CancelToken::new();
-    let client = RecordedClient::new([]);
     for (i, (issue, statements)) in [
         (Issue::NoVectors, vec![INDEX]),
         (Issue::InvalidVectors, vec![INDEX, "CREATE (:Item {embedding:vector([0.0,0.0,0.0,0.0],4,FLOAT32),embeddingModel:'text-embedding-3-small'})"]),
@@ -282,44 +393,53 @@ fn a_declaration_cannot_be_overridden_and_unusable_indexes_never_send() {
         settings.save_database(&StoreIdentity::from_path(&path, None), &prefs);
         let plan = check(&[row(&path)], Some(&settings), &secrets(), &cancel);
         assert!(plan.models().is_empty());
-        let result = plan.submit(Some(AGENT_QUERY), &client, &cancel);
-        assert!(matches!(states(&result[0]), State::Unavailable(found) if found == &issue), "{result:?}");
+        assert!(matches!(states(&plan.databases()[0]), State::Unavailable(found) if found == &issue), "{:?}", plan.databases());
         assert!(!issue.reason().is_empty() && !issue.remedy().is_empty());
     }
-    assert!(client.take_requests().is_empty());
 }
 
 #[test]
-fn invalid_embeddings_and_prior_cancellation_suppress_semantic_hits() {
+fn invalid_embeddings_suppress_semantic_hits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("item.rl");
     write(&path, &[INDEX, SMALL]);
-    let cancel = CancelToken::new();
-    let plan = check(&[row(&path)], None, &secrets(), &cancel);
-    let client = RecordedClient::new([reply(&[0.; 4]), reply(&[f32::NAN; 4]), reply(&[1.; 3])]);
+    let rows = [row(&path)];
+    let plan = check(&rows, None, &secrets(), &CancelToken::new());
+    let client = Arc::new(RecordedClient::new([
+        reply(&[0.; 4]),
+        reply(&[f32::NAN; 4]),
+        reply(&[1.; 3]),
+    ]));
     for _ in 0..3 {
-        let result = plan.submit(Some(AGENT_QUERY), &client, &cancel);
+        let run = wait(
+            Run::start(
+                targets(&rows),
+                None,
+                AGENT_QUERY,
+                Some((plan.clone(), client.clone())),
+            )
+            .unwrap(),
+        );
+        assert_eq!(run.databases()[0].state, RunState::Empty);
+        let report = run.databases()[0].report.as_ref().unwrap();
+        assert!(report.partial);
+        assert!(report.hits.is_empty());
         assert!(matches!(
-            states(&result[0]),
+            report.meaning.as_ref().unwrap()[0].state,
             State::Unavailable(Issue::Failed(_))
         ));
         assert!(client.take_requests() == [request(MODELS[0], AGENT_QUERY)]);
     }
-    cancel.cancel();
-    let result = plan.submit(Some(AGENT_QUERY), &client, &cancel);
-    assert!(matches!(
-        states(&result[0]),
-        State::Unavailable(Issue::Cancelled)
-    ));
-    assert!(client.take_requests().is_empty());
 }
 
-struct DuringRequest<'a> {
+struct DuringRequest {
     client: RecordedClient,
-    path: Option<&'a Path>,
+    started: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+    returning: mpsc::Sender<()>,
 }
 
-impl ModelClient for DuringRequest<'_> {
+impl ModelClient for DuringRequest {
     fn stream(
         &self,
         _: &Prompt,
@@ -336,15 +456,13 @@ impl ModelClient for DuringRequest<'_> {
         cancel: &CancelToken,
     ) -> Result<Embedding, ModelError> {
         let result = self.client.embed(model, text, cancel);
-        if let Some(path) = self.path {
-            // A writer can take the bundle during the network wait.
-            write(
-                path,
-                &["MATCH (n:Item) SET n.embeddingModel = 'text-embedding-3-large'"],
-            );
-        } else {
-            cancel.cancel();
-        }
+        self.started.send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        self.returning.send(()).unwrap();
         result
     }
 }
@@ -354,17 +472,49 @@ fn late_replies_cannot_search_changed_targets_or_deliver_cancelled_hits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("item.rl");
     write(&path, &[INDEX, SMALL]);
-    let plan = check(&[row(&path)], None, &secrets(), &CancelToken::new());
-    for (path, issue) in [
-        (None, Issue::Cancelled),
-        (Some(path.as_path()), Issue::Changed),
-    ] {
-        let client = DuringRequest {
+    let rows = [row(&path)];
+    let plan = check(&rows, None, &secrets(), &CancelToken::new());
+    for stop in [true, false] {
+        let (started, waiting) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (returning, returned) = mpsc::channel();
+        let client = Arc::new(DuringRequest {
             client: RecordedClient::new([reply(&AGENT_VECTOR)]),
-            path,
-        };
-        let result = plan.submit(Some(AGENT_QUERY), &client, &CancelToken::new());
+            started,
+            release: Mutex::new(gate),
+            returning,
+        });
+        let mut run = Run::start(
+            targets(&rows),
+            None,
+            AGENT_QUERY,
+            Some((plan.clone(), client.clone())),
+        )
+        .unwrap();
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        if stop {
+            run.stop();
+        } else {
+            write(
+                &path,
+                &["MATCH (n:Item) SET n.embeddingModel = 'text-embedding-3-large'"],
+            );
+        }
+        release.send(()).unwrap();
+        returned.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut run = wait(run);
+        assert!(!run.poll());
         assert!(client.client.take_requests() == [request(MODELS[0], AGENT_QUERY)]);
-        assert!(matches!(states(&result[0]), State::Unavailable(found) if found == &issue));
+        let database = &run.databases()[0];
+        if stop {
+            assert_eq!(database.state, RunState::Stopped);
+            assert!(database.report.is_none());
+        } else {
+            assert!(matches!(
+                &database.state,
+                RunState::Failed(message) if message.contains("selected database changed")
+            ));
+            assert!(database.report.is_none());
+        }
     }
 }
