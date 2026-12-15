@@ -1,5 +1,8 @@
 //! Drive the real Fleet controls against disposable destinations. All
 //! searches run locally. A second handle simulates a competing writer.
+#[path = "../../tests/fleet_agent_journey.rs"]
+mod fleet_agent_journey;
+
 use super::*;
 use crate::shell::fleet_test as fleet;
 use crate::shell::{
@@ -108,7 +111,11 @@ impl Demo<'_> {
         for _ in 0..400 {
             self.ui.executor().advance_clock(Duration::from_millis(60));
             self.ui.run_until_parked();
-            if self.ui.debug_bounds(selector).is_some() {
+            if self.ui.debug_bounds(selector).is_some()
+                && !self.shell.read_with(self.ui, |s, _| {
+                    s.fleet.investigation().is_some_and(Investigation::busy)
+                })
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -156,6 +163,36 @@ impl Demo<'_> {
     fn count(&mut self) -> Value {
         self.shell.read_with(self.ui, |s, _| {
             fleet::one(s.workspace().active().unwrap().session().unwrap(), COUNT)
+        })
+    }
+    fn committed(&mut self, task: Value, reference: String) -> (i64, i64, i64) {
+        self.shell.read_with(self.ui, |s, _| {
+            let session = s.workspace().active().unwrap().session().unwrap();
+            let result = session
+                .run(
+                    "MATCH (n:Note)-[r:ABOUT]->(t:Task) WHERE n.citation IS NOT NULL RETURN n,r,t LIMIT 2",
+                    Params::new(),
+                    RunOptions::background(),
+                )
+                .wait()
+                .unwrap();
+            assert_eq!(result.rows.len(), 1);
+            // The fixture began with one link to the original note.
+            assert_eq!(fleet::one(session, "MATCH ()-[r]->() RETURN count(r)"), Value::Integer(2));
+            let [Value::Node(n), Value::Relationship(r), t] = &result.rows[0][..] else {
+                panic!()
+            };
+            assert_eq!(t, &task);
+            assert_eq!(
+                n.properties,
+                Map::from([
+                    ("text".into(), Value::String(WORDING.into())),
+                    ("excerpt".into(), Value::String(EXCERPT.into())),
+                    ("citation".into(), Value::String(reference))
+                ])
+            );
+            let Value::Node(t) = t else { panic!() };
+            (n.id, r.id, t.id)
         })
     }
 }
@@ -223,32 +260,7 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
         d.wait("clarification-retained");
         d.wait("clarification-source-unavailable");
         assert_eq!(d.count(), Value::Integer(2));
-        let (note, link, task) = d.shell.read_with(d.ui, |s, _| {
-            let session = s.workspace().active().unwrap().session().unwrap();
-            let result = session
-                .run(
-                    "MATCH (n:Note)-[r:ABOUT]->(t:Task) WHERE n.citation IS NOT NULL RETURN n,r,t LIMIT 2",
-                    Params::new(),
-                    RunOptions::background(),
-                )
-                .wait()
-                .unwrap();
-            assert_eq!(result.rows.len(),1);
-            let [Value::Node(n), Value::Relationship(r), t] = &result.rows[0][..] else {
-                panic!()
-            };
-            assert_eq!(t, &task);
-            assert_eq!(
-                n.properties,
-                Map::from([
-                    ("text".into(), Value::String(WORDING.into())),
-                    ("excerpt".into(), Value::String(EXCERPT.into())),
-                    ("citation".into(), Value::String(reference))
-                ])
-            );
-            let Value::Node(t) = t else { panic!() };
-            (n.id, r.id, t.id)
-        });
+        let (note, link, task) = d.committed(task, reference);
         for (button, selector, expected) in [
             (
                 "clarification-inspect-note",
@@ -354,9 +366,15 @@ fn saved_types_survive_discard(cx: &mut TestAppContext) {
         d.click("clarification-propose");
         d.click("clarification-types-review");
         d.wait("clarification-types");
-        d.click("ontology-confirm");
-        d.wait("clarification-stage");
-        d.shell.read_with(d.ui, |s, _| {
+        d.confirm_types_and_discard();
+    }
+}
+
+impl Demo<'_> {
+    fn confirm_types_and_discard(&mut self) {
+        self.click("ontology-confirm");
+        self.wait("clarification-stage");
+        self.shell.read_with(self.ui, |s, _| {
             let id = s.workspace().active_id().unwrap();
             assert!(s.edits.stage(id).is_none());
             assert_eq!(
@@ -364,11 +382,11 @@ fn saved_types_survive_discard(cx: &mut TestAppContext) {
                 Mode::ReadOnlySnapshot
             );
         });
-        d.click("clarification-stage");
-        d.wait("review-discard");
-        d.click("review-discard");
-        d.click("review-discard-confirm");
-        d.shell.read_with(d.ui, |s, _| {
+        self.click("clarification-stage");
+        self.wait("review-discard");
+        self.click("review-discard");
+        self.click("review-discard-confirm");
+        self.shell.read_with(self.ui, |s, _| {
             let db = s.workspace().active().unwrap();
             let session = db.session().unwrap();
             assert!(s.edits.stage(db.id()).unwrap().is_empty());
