@@ -1,70 +1,34 @@
 //! A reviewed excerpt crosses the database boundary only on Commit.
+#[path = "support/fleet.rs"]
+mod fleet;
 #[path = "support/store.rs"]
 mod store;
 
 use std::path::{Path, PathBuf};
 
+use fleet::{DECISION, TASK, node, one, open};
 use relatitor_core::{
-    catalog::Owner,
     edit::{Change, ElementId, Stage, Target},
-    engine::RelateEngine,
     explore::lines::PathStep,
     fleet::{
         clarification::{Draft, Mapping, Preview},
-        references::{Issue, Origin, RecordRef},
+        references::Issue,
     },
     ontology::{self, ConfirmedEdit, Review},
     result::{Map, Value},
-    session::{Location, Params, RunOptions, Session, SessionError},
+    session::{Params, RunOptions, Session, SessionError},
 };
 
-const TASK: &str = "MATCH (t:Task) RETURN t LIMIT 1";
-const DECISION: &str = "MATCH (d:Decision) RETURN d LIMIT 1";
 const NOTES: &str = "MATCH (n:Note) RETURN count(n)";
 const REFERENCE: &str = "Docs · Decision D-17";
 const EXCERPT: &str = "Keep the legacy download endpoint";
 const WORDING: &str = " Keep the export API through 2.4. Revisit removal after 2.4. ";
 
-fn open(path: &Path) -> Session {
-    Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap()
-}
-
-fn one(session: &Session, statement: &str) -> Value {
-    session
-        .run(statement, Params::new(), RunOptions::background())
-        .wait()
-        .unwrap()
-        .rows[0][0]
-        .clone()
-}
-
-fn source(session: &Session) -> RecordRef {
-    Origin::capture(session, None)
-        .unwrap()
-        .record(
-            Owner::Label("Decision".into()),
-            one(session, DECISION),
-            &["id".into()],
-        )
-        .unwrap()
-}
-
-fn task(session: &Session) -> RecordRef {
-    Origin::capture(session, None)
-        .unwrap()
-        .record(
-            Owner::Label("Task".into()),
-            one(session, TASK),
-            &["id".into()],
-        )
-        .unwrap()
-}
-
 fn draft(docs: &Session, dest: &Session) -> Draft {
     Draft {
-        task: task(dest),
+        task: node(dest, TASK, "Task"),
         wording: WORDING.into(),
-        citation: source(docs)
+        citation: node(docs, DECISION, "Decision")
             .citation(REFERENCE, "text", 0..EXCERPT.len())
             .unwrap(),
     }
@@ -286,7 +250,7 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
         )
         .unwrap();
         let reader = open(&path);
-        draft.task = task(&reader);
+        draft.task = node(&reader, TASK, "Task");
         let refreshed = draft.inspect(&reader).wait().unwrap().unwrap();
         refreshed.validate(&map).unwrap();
         let saved = ontology(&reader);
@@ -396,7 +360,7 @@ fn wrong_replaced_ambiguous_and_missing_targets_are_refused() {
     let docs = open(&stores.docs);
     let mut draft = draft(&docs, &dest);
     let review = preview(&draft, &dest);
-    draft.task = source(&docs);
+    draft.task = node(&docs, DECISION, "Decision");
     assert_eq!(
         draft.inspect(&docs).wait().unwrap().unwrap_err(),
         Issue::Unverifiable

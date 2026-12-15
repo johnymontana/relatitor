@@ -1,43 +1,22 @@
 //! Cross-store evidence and clarification review against real local sessions.
-mod support;
+#[path = "support/fleet.rs"]
+mod fleet;
+#[path = "support/store.rs"]
+mod store;
 
 use std::fs;
-use std::path::Path;
 
+use fleet::{DECISION, TASK, node, one, open};
 use relatitor_core::{
     catalog::Owner,
     edit::{Change, ElementId, Stage, Target},
-    engine::RelateEngine,
     explore::lines::PathStep,
     fleet::references::{Issue, MAX_EXCERPT, Origin, RecordRef, TaskRef},
     inspect::NEIGHBOUR_PAGE,
     result::{Map, Value},
-    session::{Location, Params, RunOptions, Session},
+    session::{RunOptions, Session},
 };
-use support::builder::agent_context;
-
-fn open(path: &Path) -> Session {
-    Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap()
-}
-
-fn one(session: &Session, statement: &str) -> Value {
-    let result = session
-        .run(statement, Params::new(), RunOptions::background())
-        .wait()
-        .unwrap();
-    result.rows[0][0].clone()
-}
-
-fn node(session: &Session, statement: &str, label: &str) -> RecordRef {
-    Origin::capture(session, None)
-        .unwrap()
-        .record(
-            Owner::Label(label.into()),
-            one(session, statement),
-            &["id".into()],
-        )
-        .unwrap()
-}
+use store::agent_context;
 
 fn id(record: &RecordRef) -> i64 {
     let Value::Node(n) = record.value() else {
@@ -45,9 +24,6 @@ fn id(record: &RecordRef) -> i64 {
     };
     n.id
 }
-
-const TASK: &str = "MATCH (t:Task) RETURN t LIMIT 1";
-const DECISION: &str = "MATCH (d:Decision) RETURN d LIMIT 1";
 
 fn review(session: &Session) -> TaskRef {
     TaskRef::capture(

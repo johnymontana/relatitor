@@ -1,20 +1,18 @@
 //! Evidence stays in one read-only snapshot, including when an agent's
 //! description of its graph differs from the data.
+#[path = "support/fleet.rs"]
+mod fleet;
 #[path = "support/store.rs"]
 mod store;
 
+use fleet::open;
 use relatitor_core::{
-    engine::RelateEngine,
     fleet::evidence::{self, Field, Outcome, Step},
     result::Value,
-    session::{Location, Params, RunOptions, Session},
+    session::{Params, RunOptions, Session},
 };
 use std::path::Path;
 use store::agent_context;
-
-fn open(path: &Path) -> Session {
-    Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap()
-}
 
 fn id(session: &Session, key: &str) -> i64 {
     let rows = session
