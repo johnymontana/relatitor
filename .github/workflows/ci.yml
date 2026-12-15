@@ -80,8 +80,14 @@ jobs:
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # All build dependencies come from Ubuntu. Ignore unrelated feeds
+          # preinstalled on the runner, which can fail independently.
+          ubuntu=(-o Dir::Etc::sourceparts=-)
+          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            ubuntu+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources)
+          fi
+          sudo apt-get "${ubuntu[@]}" update
+          sudo apt-get "${ubuntu[@]}" install -y --no-install-recommends \
             pkg-config \
             libasound2-dev \
             libfontconfig-dev \

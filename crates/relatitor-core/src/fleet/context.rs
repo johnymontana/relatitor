@@ -258,7 +258,7 @@ impl Context {
 
     pub(super) fn observed(
         stamp: &Stamp,
-        facts: &StoreMetadata,
+        facts: Option<&StoreMetadata>,
         writer_seen: Option<SystemTime>,
         arrived: Option<SystemTime>,
     ) -> Self {
@@ -266,13 +266,15 @@ impl Context {
         // Avoid persisting a directory listing for each Markdown vault.
         let mut hash = DefaultHasher::new();
         stamp.hash(&mut hash);
-        facts.store.snapshot_format.hash(&mut hash);
-        facts.store.format_version.hash(&mut hash);
-        facts.store.bundle_version.hash(&mut hash);
-        facts.total_bytes.hash(&mut hash);
-        facts.wal_segments.hash(&mut hash);
-        facts.checkpoint_lsn.hash(&mut hash);
-        facts.commit_ts.hash(&mut hash);
+        if let Some(facts) = facts {
+            facts.store.snapshot_format.hash(&mut hash);
+            facts.store.format_version.hash(&mut hash);
+            facts.store.bundle_version.hash(&mut hash);
+            facts.total_bytes.hash(&mut hash);
+            facts.wal_segments.hash(&mut hash);
+            facts.checkpoint_lsn.hash(&mut hash);
+            facts.commit_ts.hash(&mut hash);
+        }
         Self {
             file_id: stamp.file_id,
             stamp: hash.finish(),

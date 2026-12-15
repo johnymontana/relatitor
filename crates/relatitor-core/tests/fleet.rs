@@ -173,6 +173,16 @@ fn a_real_writer_is_distinct_from_a_reader_and_from_an_idle_marker() {
         );
         let cold = Registry::default().scan(&sources);
         assert_eq!(cold.rows[0].status, Status::WriterActive);
+        // Windows can deny checkpoint reads while still exposing the file ID.
+        assert!(cold.rows[0].same_store(&first.rows[0]));
+        let reviewed = first.rows[0].refreshed(None).unwrap();
+        assert_eq!(reviewed.status, Status::WriterActive);
+        assert!(
+            reviewed
+                .refreshed(None)
+                .unwrap()
+                .same_observation(&reviewed)
+        );
         if !cfg!(windows) || name == "notes" {
             assert_eq!(
                 busy.rows[0]

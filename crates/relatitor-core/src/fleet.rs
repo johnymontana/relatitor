@@ -133,7 +133,9 @@ pub struct Snapshot {
 
 struct Cached {
     stamp: Stamp,
-    metadata: Arc<StoreMetadata>,
+    // Windows can lock the checkpoint bytes while the file ID is still visible.
+    metadata: Option<Arc<StoreMetadata>>,
+    locked: bool,
     // Keep a writer interval visible even if it ended during debounce.
     writer_seen: Option<SystemTime>,
     writer_active: bool,
@@ -162,19 +164,15 @@ impl Registry {
             .collect();
         let mut rows = Vec::new();
         for (path, kind) in paths {
-            let mut locked = false;
-            let metadata = match self.metadata(&path, kind) {
-                Ok(metadata) => Some(metadata),
-                Err(SessionError::Locked { .. }) if kind == Kind::Bundle => {
-                    locked = true;
-                    self.cache.get(&path).map(|cached| cached.metadata.clone())
-                }
+            let cached = match self.observe(&path, kind) {
+                Ok(cached) => cached,
                 Err(err) => {
                     self.cache.remove(&path);
                     issues.push(FolderIssue::new(path, err));
                     continue;
                 }
             };
+            let metadata = cached.metadata.clone();
             let form = metadata
                 .as_ref()
                 .map_or(StoreForm::Bundle, |m| m.store.form);
@@ -182,7 +180,7 @@ impl Registry {
                 Status::Served {
                     ports: ports.clone(),
                 }
-            } else if locked {
+            } else if cached.locked {
                 Status::WriterActive
             } else if kind.unbootstrapped() {
                 Status::UnbootstrappedVault
@@ -201,28 +199,30 @@ impl Registry {
                 .get(&StoreIdentity::new(&path, None))
                 .cloned()
                 .unwrap_or_default();
-            let mut context = match self.cache.get_mut(&path) {
-                Some(cached) => {
-                    let active = match status {
-                        Status::WriterActive | Status::Unknown => true,
-                        Status::Served { .. } => {
-                            writers.active(&path, kind == Kind::Bundle).unwrap_or(true)
-                        }
-                        _ => false,
-                    };
-                    if active && !cached.writer_active {
-                        cached.writer_seen = Some(SystemTime::now());
-                    }
-                    cached.writer_active = active;
-                    context::Context::observed(
-                        &cached.stamp,
-                        &cached.metadata,
-                        cached.writer_seen,
-                        cached.arrived,
-                    )
+            let active = match status {
+                Status::WriterActive | Status::Unknown => true,
+                Status::Served { .. } => {
+                    writers.active(&path, kind == Kind::Bundle).unwrap_or(true)
                 }
-                None => context::Context::default(),
+                _ => false,
             };
+            if active && !cached.writer_active {
+                cached.writer_seen = Some(SystemTime::now());
+            }
+            cached.writer_active = active;
+            // A cached checkpoint is for display only. A cold scan of a locked
+            // Windows bundle has the same file stamp but no checkpoint bytes.
+            let facts = if cached.locked || (cfg!(windows) && active && kind == Kind::Bundle) {
+                None
+            } else {
+                metadata.as_deref()
+            };
+            let mut context = context::Context::observed(
+                &cached.stamp,
+                facts,
+                cached.writer_seen,
+                cached.arrived,
+            );
             context.status(&status);
             rows.push(Row {
                 context,
@@ -231,7 +231,7 @@ impl Registry {
                 form,
                 tags,
                 status,
-                cached_while_locked: locked && metadata.is_some(),
+                cached_while_locked: cached.locked && metadata.is_some(),
                 metadata,
             });
         }
@@ -240,15 +240,34 @@ impl Registry {
         Snapshot { rows, issues }
     }
 
-    fn metadata(&mut self, path: &Path, kind: Kind) -> Result<Arc<StoreMetadata>, SessionError> {
+    fn observe(&mut self, path: &Path, kind: Kind) -> Result<&mut Cached, SessionError> {
+        use std::collections::btree_map::Entry;
+
         let stamp = Stamp::read(path, kind);
-        if let Some(old) = self.cache.get(path)
-            && old.stamp == stamp
-        {
-            return Ok(old.metadata.clone());
-        }
+        let cached = match self.cache.entry(path.to_owned()) {
+            Entry::Occupied(entry) => {
+                let old = entry.into_mut();
+                if !old.locked && old.stamp == stamp {
+                    return Ok(old);
+                }
+                // Never show another file's checkpoint when a replacement is locked.
+                if stamp.file_id.is_none() || stamp.file_id != old.stamp.file_id {
+                    old.metadata = None;
+                }
+                old.stamp = stamp;
+                old
+            }
+            Entry::Vacant(entry) => entry.insert(Cached {
+                stamp,
+                metadata: None,
+                locked: false,
+                writer_seen: None,
+                writer_active: false,
+                arrived: self.scanned.then(SystemTime::now),
+            }),
+        };
         let facts = if kind.unbootstrapped() {
-            StoreMetadata {
+            Ok(StoreMetadata {
                 store: Store {
                     location: Location::path(path),
                     form: StoreForm::MarkdownVault,
@@ -257,39 +276,28 @@ impl Registry {
                     bundle_version: None,
                     engine_version: crate::engine::ENGINE_VERSION.into(),
                 },
-                total_bytes: stamp.note_bytes(path),
+                total_bytes: cached.stamp.note_bytes(path),
                 wal_segments: 0,
                 checkpoint_lsn: None,
                 commit_ts: None,
                 catalog: None,
-            }
+            })
         } else {
-            store_metadata(path)?
+            store_metadata(path)
         };
-        let metadata = match self.cache.get(path) {
-            Some(old)
-                if old.metadata.checkpoint_lsn == facts.checkpoint_lsn
-                    && *old.metadata == facts =>
-            {
-                old.metadata.clone()
+        match facts {
+            Ok(facts) => {
+                if cached.metadata.as_deref() != Some(&facts) {
+                    cached.metadata = Some(Arc::new(facts));
+                }
+                cached.locked = false;
             }
-            _ => Arc::new(facts),
-        };
-        let (writer_seen, writer_active, arrived) = match self.cache.get(path) {
-            Some(old) => (old.writer_seen, old.writer_active, old.arrived),
-            None => (None, false, self.scanned.then(SystemTime::now)),
-        };
-        self.cache.insert(
-            path.to_owned(),
-            Cached {
-                writer_seen,
-                writer_active,
-                arrived,
-                stamp,
-                metadata: metadata.clone(),
-            },
-        );
-        Ok(metadata)
+            // Keep the file stamp and retry the checkpoint on the next scan,
+            // even when unlocking the file leaves its size and mtime intact.
+            Err(SessionError::Locked { .. }) if kind == Kind::Bundle => cached.locked = true,
+            Err(err) => return Err(err),
+        }
+        Ok(cached)
     }
 }
 

@@ -232,12 +232,13 @@ fn busy_target_must_still_be_the_reviewed_file_when_sending() {
     std::fs::rename(&busy, &original).unwrap();
     rejected(proposal.clone());
     std::fs::copy(&original, &busy).unwrap();
-    let _writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
-    assert_eq!(row(&busy).status, Status::WriterActive);
+    // Compare the copies before the Windows writer locks the file's bytes.
     assert_eq!(
         std::fs::read(&original).unwrap(),
         std::fs::read(&busy).unwrap()
     );
+    let _writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
+    assert_eq!(row(&busy).status, Status::WriterActive);
     rejected(proposal);
 }
 

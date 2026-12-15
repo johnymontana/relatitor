@@ -281,15 +281,24 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         demo.click("fleet-check-2");
         demo.search();
         demo.read(|tab| assert_eq!(tab.rows.len(), 1));
-        demo.click("fleet-search-local");
-        demo.click("fleet-search-stop");
+        // Stop during refresh, before the new run can replace the completed
+        // one. A fast reader can already have delivered its report by the
+        // time a second simulated click runs.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.check_search(SearchRequest::Local, cx);
+            let job = s.fleet.investigation().unwrap().job.clone().unwrap();
+            s.stop_search(cx);
+            assert!(job.is_cancelled());
+        });
         demo.wait();
         assert!(demo.ui.debug_bounds("fleet-coverage-0").is_some());
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_some());
         demo.read(|tab| {
+            assert!(!tab.busy());
             assert_eq!(
                 tab.run.as_ref().unwrap().databases()[0].state,
-                State::Stopped
-            )
+                State::Partial
+            );
         });
         demo.click("fleet-search-local");
         demo.wait();
