@@ -95,6 +95,18 @@ impl Hit {
         self.bind(&link.record)
     }
 
+    /// An unassigned neighbour can be inspected without assigning a source role.
+    pub fn neighbour_reference(&self, index: usize) -> Result<RecordRef, Issue> {
+        self.bind(
+            &self
+                .trace
+                .neighbours
+                .get(index)
+                .ok_or(Issue::Missing)?
+                .record,
+        )
+    }
+
     fn bind(&self, record: &evidence::Record) -> Result<RecordRef, Issue> {
         let node = &record.node;
         let label = record

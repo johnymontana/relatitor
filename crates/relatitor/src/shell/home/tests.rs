@@ -15,10 +15,9 @@ use super::*;
 use crate::shell::{SurfacePolicy, key_bindings};
 use crate::{theme, ui};
 
-#[path = "../../../../relatitor-core/tests/support/store.rs"]
-mod store;
+use crate::shell::store;
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -26,7 +25,7 @@ impl Drop for Temp {
     }
 }
 
-fn window(
+pub(super) fn window(
     choice: ThemeChoice,
     store: Option<SettingsStore>,
     cx: &mut TestAppContext,
@@ -52,7 +51,7 @@ fn window(
     (shell, cx)
 }
 
-fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
+pub(super) fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
     let at = cx
         .debug_bounds(target)
         .unwrap_or_else(|| panic!("{target} missing"))

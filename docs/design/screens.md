@@ -186,6 +186,18 @@ ADR-0039.
 - Query across: one editor, a list of target databases, and results stacked with a database column. A store that errors or is locked reports that in its own row.
 - Fleet actions (#82). Select databases, click Actions… and choose a backup folder, a checkpoint or a YAML ontology. The preview lists destinations or individual ontology diffs and explains skipped stores. Confirm runs each action in turn and shows a result for every database. Checkpoint and ontology save each use one writer lease at a time. Saving the document leaves graph constraints unchanged.
 
+### Search contexts
+
+Check one database, several rows or a filtered group in Fleet. **Search contexts…** shows the names, statuses and paths before any database opens. **Search locally** or Enter reads text and connections in separate read-only snapshots. **Stop** keeps completed stores. A new selection requires another preview.
+
+Each store shows completed fields and indexes, match counts, caps, omitted fields and unavailable methods. Busy, failed and stopped reads stay visible. Zero matches can still mean partial coverage. Passages carry the context and path. Text hits name the field. Semantic leads give the rank within their own index. Directed paths show the actual relationships, any missing link or text and the source established by the confirmed mapping. Nearby records can be explored without assigning them a source role.
+
+**Evidence mapping** reviews the stored ontology against observed fields and links. Confirm or correct the roles for that database, reuse saved roles or browse generically. Search again to apply the choice. **Set up search by meaning** explains missing indexes, models and keys and can recheck locally. Closing either panel preserves the results.
+
+**Review search by meaning…** checks readiness locally and lists the databases, exact text, OpenAI model IDs and request count. Only **Send to OpenAI and search** submits the typed text once per distinct ready model. Records, vectors and matches stay local. Search and evidence stay out of Query history and logs.
+
+**Show in graph** checks the original file and record against the read-only snapshot before selecting the node in Explore. A missing, changed or ambiguous source leaves the results available with an explanation. **Back to search** returns to the same position, text and selection. **Select** individual hits and connected records, then **Compare** their wording, date, project, release and references. Two mentions of D-17 remain separate. **Select for citation** and **Select as task** mark the evidence and destination in memory. Neither opens a writer.
+
 ## H. Operate
 
 The rest of the CLI as panels. Each names the command it runs. ADR-0040.

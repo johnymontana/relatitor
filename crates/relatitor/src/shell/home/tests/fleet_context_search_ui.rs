@@ -1,0 +1,308 @@
+//! Local synthetic snapshots and a recorded embedding. No external calls.
+use super::super::tests::{Temp, click, window};
+use super::*;
+use crate::shell::store;
+use gpui::{TestAppContext, VisualTestContext, size};
+use relatitor_core::{
+    engine::RelateEngine,
+    fleet::{Registry, Sources, evidence, table::GroupBy},
+    model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage},
+    session::{Location, Session},
+    settings::{FleetEdit, SecretKey, SecretValue, SettingsStore, ThemeChoice},
+    shell::{DatabaseTab, Mode, Scope, Selected},
+};
+use std::fs;
+use store::{AGENT_QUERY, AGENT_VECTOR};
+
+struct Example<'a> {
+    _dir: Temp,
+    settings: SettingsStore,
+    shell: Entity<Shell>,
+    ui: &'a mut VisualTestContext,
+}
+
+fn example(choice: ThemeChoice, app: &mut TestAppContext) -> Example<'_> {
+    let temp = Temp(std::env::temp_dir().join(format!(
+        "relatitor-investigate-{choice:?}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )));
+    fs::create_dir(&temp.0).unwrap();
+    let dir = temp.0.join("agents");
+    let stores = store::agent_context(&dir).unwrap();
+    // Two independent contexts cite the same decision.
+    fs::copy(&stores.docs, dir.join("other.rl")).unwrap();
+    let settings = SettingsStore::at(temp.0.join("settings"));
+    let mut snapshot = Registry::default().scan(&Sources {
+        watched_folders: vec![dir],
+        ..Default::default()
+    });
+    assert_eq!(snapshot.rows.len(), 4);
+    for i in [0, 2] {
+        let row = &mut snapshot.rows[i];
+        let reader = Session::open_snapshot(&RelateEngine, &Location::path(&row.path)).unwrap();
+        let mapping = evidence::inspect(&reader)
+            .wait()
+            .unwrap()
+            .suggestions
+            .remove(0)
+            .mapping;
+        row.context.correction = Some(if i == 0 { "Docs" } else { "Other agent" }.into());
+        settings.save_fleet_edit(&row.identity(), &row.context, FleetEdit::Name);
+        settings.save_fleet_edit(
+            &row.identity(),
+            &row.context,
+            FleetEdit::Mapping(Some(mapping)),
+        );
+    }
+    settings.flush().unwrap();
+    let secrets = AppSecrets::memory();
+    secrets
+        .secrets
+        .set(
+            SecretKey::ApiKey(ModelProvider::OpenAi),
+            &SecretValue::new("recorded only"),
+        )
+        .unwrap();
+    app.update(|cx| cx.set_global(secrets));
+    let (shell, ui) = window(choice, Some(settings.clone()), app);
+    shell.update(ui, |s, cx| {
+        s.fleet.replace(snapshot, cx);
+        let table = &mut s.fleet.table;
+        for i in 0..4 {
+            table.click(i, true, false);
+        }
+        let checks = table
+            .ontology_check()
+            .run(None, &CancelToken::new())
+            .unwrap();
+        table.apply_checks(checks);
+        table.clear_selection();
+        s.fleet.group(GroupBy::Ontology, cx);
+    });
+    ui.run_until_parked();
+    Example {
+        _dir: temp,
+        settings,
+        shell,
+        ui,
+    }
+}
+
+impl Example<'_> {
+    fn read<T>(&mut self, f: impl FnOnce(&Investigation) -> T) -> T {
+        self.shell
+            .read_with(self.ui, |s, _| f(s.fleet.investigation().unwrap()))
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        click(self.ui, selector, false);
+    }
+
+    fn wait(&mut self) {
+        for _ in 0..500 {
+            self.ui.executor().advance_clock(Duration::from_millis(60));
+            self.ui.run_until_parked();
+            if !self.read(Investigation::busy) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        panic!("search did not finish");
+    }
+
+    fn scroll(&mut self, index: usize) {
+        self.shell.update(self.ui, |s, cx| {
+            s.fleet.investigation().unwrap().list.scroll_to(index);
+            cx.notify();
+        });
+        self.ui.run_until_parked();
+    }
+
+    fn search(&mut self) {
+        self.click("fleet-search");
+        assert!(self.ui.debug_bounds("fleet-target-0").is_some());
+        self.read(|tab| assert!(tab.run.is_none()));
+        self.click("fleet-search-text");
+        self.ui.simulate_input(AGENT_QUERY);
+        self.ui.run_until_parked();
+        self.click("fleet-search-local");
+        self.wait();
+    }
+}
+
+#[gpui::test]
+fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-0");
+        demo.click("fleet-check-4");
+        demo.search();
+        assert!(demo.ui.debug_bounds("fleet-coverage-0").is_some());
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            assert_eq!(db.len(), 4);
+            assert_eq!(db[0].state, State::Empty);
+            assert!(db[0].report.as_ref().unwrap().partial);
+            let task = &db[1].report.as_ref().unwrap().hits[0];
+            assert!(task.passage.contains("Remove export API"));
+            assert!(matches!(task.reasons[0], Reason::Text { .. }));
+            assert_eq!(task.trace.neighbours[0].relationship.rel_type, "ABOUT");
+        });
+        demo.click("fleet-search-map-0");
+        demo.click("fleet-mapping-reuse");
+        demo.read(|tab| assert_eq!(tab.overrides.len(), 1));
+        let recorded = Arc::new(RecordedClient::new([RecordedReply::Embedding(Embedding {
+            vector: AGENT_VECTOR.to_vec(),
+            usage: Usage::default(),
+        })]));
+        demo.shell.update(demo.ui, |s, _| {
+            s.fleet.investigation_mut().unwrap().client = recorded.clone();
+        });
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+        assert!(demo.ui.debug_bounds("fleet-search-submission").is_some());
+        assert!(demo.ui.debug_bounds("fleet-search-send").is_some());
+        demo.read(|tab| {
+            let Page::Consent(proposal) = &tab.page else {
+                panic!("no consent")
+            };
+            assert_eq!(proposal.text, AGENT_QUERY);
+            assert_eq!(proposal.plan.models(), ["text-embedding-3-small"]);
+            assert_eq!(
+                proposal.plan.databases()[3].result.as_ref().unwrap_err(),
+                &meaning::Issue::NoIndex
+            );
+        });
+        demo.click("fleet-results-back");
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into()
+                }]
+        );
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            let docs = &db[0].report.as_ref().unwrap().hits[0];
+            assert_eq!(docs.context, "Docs");
+            assert!(matches!(docs.reasons[0], Reason::Meaning { rank: 1, .. }));
+            assert_eq!(docs.trace.paths[0].outcome, Outcome::Source);
+            assert_eq!(docs.trace.paths[0].steps[1].relationship.rel_type, "CITES");
+            assert_eq!(db[3].state, State::Partial);
+        });
+        demo.scroll(6);
+        demo.click("fleet-search-setup-3");
+        assert!(demo.ui.debug_bounds("fleet-meaning-issue").is_some());
+        demo.click("fleet-setup-close");
+        demo.scroll(1);
+        demo.click("fleet-select-0-0-path-0-1");
+        demo.scroll(5);
+        demo.click("fleet-select-2-0-path-0-1");
+        demo.scroll(3);
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-compare");
+        demo.ui.simulate_resize(size(px(1280.), px(1280.)));
+        demo.ui.run_until_parked();
+        demo.click("fleet-cite-0");
+        demo.click("fleet-task-2");
+        demo.read(|tab| {
+            assert_eq!(tab.selected.len(), 3);
+            let (source, record) = tab.citation_record().unwrap();
+            assert_eq!(record.reference.as_deref(), Some("D-17"));
+            assert_eq!(record.release.as_deref(), Some("2.4"));
+            assert!(record.date.is_some());
+            assert_eq!(record.project.as_deref(), Some("Exporter"));
+            let other = tab.selected[1].reference(tab).unwrap();
+            assert_eq!(other.key(), source.key());
+            assert_ne!(other.origin().path(), source.origin().path());
+            assert_eq!(tab.task_record().unwrap().owner().name(), "Task");
+        });
+        demo.click("fleet-results-back");
+        demo.ui.simulate_resize(size(px(1280.), px(800.)));
+        demo.scroll(1);
+        let before = demo.read(|tab| tab.list.first_visible());
+        assert!(before > 0);
+        demo.click("fleet-inspect-0-0-path-0-1");
+        demo.wait();
+        let (source, expected) = demo.read(|tab| {
+            let (source, record) = tab.citation_record().unwrap();
+            (source, Selected::Node(record.node.id.to_string()))
+        });
+        demo.shell.read_with(demo.ui, |s, _| {
+            assert_eq!(s.route.scope(), Scope::Database);
+            assert_eq!(s.route.tab(), DatabaseTab::Explore);
+            assert_eq!(s.route.selection(), Some(&expected));
+            assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
+            assert_eq!(
+                s.workspace().active().unwrap().database().path(),
+                source.origin().path()
+            );
+        });
+        demo.click("fleet-graph-back");
+        demo.read(|tab| tab.query.clone())
+            .read_with(demo.ui, |input, _| assert_eq!(input.text(), AGENT_QUERY));
+        demo.read(|tab| {
+            assert_eq!(tab.selected.len(), 3);
+            assert_eq!(tab.list.first_visible(), before);
+        });
+        assert!(
+            demo.settings
+                .history(&StoreIdentity::new(source.origin().path(), None))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[gpui::test]
+fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-2");
+        demo.search();
+        demo.read(|tab| assert_eq!(tab.rows.len(), 1));
+        demo.click("fleet-search-local");
+        demo.click("fleet-search-stop");
+        demo.wait();
+        demo.read(|tab| {
+            assert_eq!(
+                tab.run.as_ref().unwrap().databases()[0].state,
+                State::Stopped
+            )
+        });
+        demo.click("fleet-search-local");
+        demo.wait();
+        let path = demo.read(|tab| tab.rows[0].path.clone());
+        fs::rename(&path, path.with_extension("moved")).unwrap();
+        demo.click("fleet-inspect-0-0");
+        demo.wait();
+        demo.read(|tab| assert!(tab.notice.as_deref().unwrap().contains("missing")));
+        assert!(
+            demo.shell
+                .read_with(demo.ui, |s, _| s.workspace().is_empty())
+        );
+        demo.click("fleet-search-local");
+        demo.shell.update(demo.ui, |s, cx| {
+            s.fleet.replace(Default::default(), cx);
+        });
+        demo.wait();
+        demo.read(|tab| {
+            assert!(tab.stale);
+            assert_eq!(
+                tab.run.as_ref().unwrap().databases()[0].state,
+                State::Stopped
+            );
+        });
+        demo.click("fleet-search-back");
+        assert!(demo.shell.read_with(demo.ui, |s, _| s.fleet.tool.is_none()));
+    }
+}
