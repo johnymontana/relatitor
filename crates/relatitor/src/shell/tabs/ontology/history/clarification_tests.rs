@@ -1,6 +1,5 @@
 //! Exercise Fleet's separate confirmation with disposable destination stores.
-#[path = "../../../../../../relatitor-core/tests/support/fleet.rs"]
-mod fleet;
+use crate::shell::fleet_test as fleet;
 use crate::shell::store;
 
 use std::{cell::Cell, fs, rc::Rc};

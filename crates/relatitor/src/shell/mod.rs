@@ -33,6 +33,9 @@ mod about;
 mod chrome;
 mod database_menu;
 mod edit;
+#[cfg(test)]
+#[path = "../../../relatitor-core/tests/support/fleet.rs"]
+mod fleet_test;
 mod graph_popup;
 mod home;
 mod images;

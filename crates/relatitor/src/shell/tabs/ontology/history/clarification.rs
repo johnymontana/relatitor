@@ -16,7 +16,6 @@ use relatitor_core::{
 use super::{Shell, Slot, TAB, compare};
 
 /// A saved document is permanent even when refreshing the task fails.
-#[cfg_attr(not(test), allow(dead_code))] // Consumed by the Fleet clarification form.
 pub(in crate::shell) enum TypeReview {
     Declined,
     Conflict(String),
@@ -63,7 +62,6 @@ impl Proposal {
 impl Shell {
     /// Use the open destination's own snapshot. A declined proposal never
     /// appears in the editor or changes the author's clarification.
-    #[cfg_attr(not(test), allow(dead_code))] // Entry point for the Fleet clarification form.
     pub(in crate::shell) fn review_clarification_types(
         &mut self,
         id: DatabaseId,

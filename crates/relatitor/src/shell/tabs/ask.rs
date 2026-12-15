@@ -314,7 +314,10 @@ impl Shell {
         };
         let options = answer.trace.options;
         self.activate_database(id, cx);
-        self.switch_edit(Some((draft, options)), cx);
+        self.switch_edit(
+            Some(crate::shell::edit::review::Proposal::Ask(draft, options)),
+            cx,
+        );
     }
 
     fn open_ask_in_query(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
