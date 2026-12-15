@@ -9,6 +9,7 @@ mod discover;
 pub mod evidence;
 pub mod maintenance;
 mod read;
+pub mod references;
 pub mod table;
 mod watch;
 mod writers;

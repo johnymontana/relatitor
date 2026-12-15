@@ -1,0 +1,373 @@
+//! Fleet evidence and clarification targets (AF4, AF5, AF12, AF14, AF20).
+//! A reference lives with a search. Only a reviewed citation can travel.
+//! All reads use the data namespace of a supplied snapshot or editor.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::ThreadId;
+use std::time::SystemTime;
+
+use super::discover::is_settings;
+use crate::catalog::Owner;
+use crate::cypher::quote_name;
+use crate::engine::EngineSession;
+use crate::explore::lines::PathStep;
+use crate::inspect::{self, Neighbour};
+use crate::result::{Map, Node, Value};
+use crate::session::{
+    CancelToken, Params, Pending, RunOptions, Session, SessionError, SessionKind, StoreForm,
+};
+
+/// Every failure stops automatic resolution. A new selection may start
+/// another review, but must never change a previous citation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue {
+    Missing,
+    Changed,
+    Ambiguous,
+    Unverifiable,
+}
+
+fn path_issue(error: std::io::Error) -> Issue {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Issue::Missing
+    } else {
+        Issue::Unverifiable
+    }
+}
+
+/// Evidence available at the time of a Fleet read. Relate 1.6.0 has no
+/// durable store ID. A file handle can detect replacement of the path
+/// object but cannot prove continuity after an in-place rewrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    opened: PathBuf,
+    canonical: PathBuf,
+    form: StoreForm,
+    file: Option<Arc<same_file::Handle>>,
+    settings: Option<PathBuf>,
+    worker: ThreadId,
+    loaded: SystemTime,
+    observed: SystemTime,
+    modified: Option<SystemTime>,
+}
+
+impl Origin {
+    /// Capture once per store on the Fleet worker, before returning its
+    /// results. Pass the settings bundle when the app has one.
+    pub fn capture(session: &Session, settings: Option<&Path>) -> Result<Self, Issue> {
+        if session.kind() != SessionKind::Snapshot && !session.is_editor() {
+            return Err(Issue::Unverifiable);
+        }
+        let store = session.store();
+        let opened = store.location.as_path().ok_or(Issue::Unverifiable)?;
+        let canonical = opened.canonicalize().map_err(path_issue)?;
+        let origin = Self {
+            opened: opened.to_owned(),
+            modified: canonical.metadata().map_err(path_issue)?.modified().ok(),
+            canonical,
+            form: store.form,
+            file: session.original_file(),
+            settings: settings.map(Path::to_owned),
+            worker: session.worker_id(),
+            loaded: session.snapshot_time(),
+            observed: SystemTime::now(),
+        };
+        origin.check_path()?;
+        Ok(origin)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub fn observed(&self) -> SystemTime {
+        self.observed
+    }
+
+    /// Check even when the old session has gone away and there is no
+    /// current reader. Never search for or adopt a moved copy.
+    pub fn check_path(&self) -> Result<(), Issue> {
+        let path = self.opened.canonicalize().map_err(path_issue)?;
+        if path != self.canonical || is_settings(&path, self.settings.as_deref()) {
+            return Err(Issue::Unverifiable);
+        }
+        if let Some(original) = &self.file
+            && same_file::Handle::from_path(path).map_err(path_issue)? != **original
+        {
+            return Err(Issue::Unverifiable);
+        }
+        Ok(())
+    }
+
+    /// Bind a data-namespace element from this read, with every property
+    /// of its mapped key. Pass no keys for a snapshot-only reference.
+    pub fn record(&self, owner: Owner, value: Value, keys: &[String]) -> Result<RecordRef, Issue> {
+        let properties = match (&owner, &value) {
+            (Owner::Label(label), Value::Node(n)) if n.labels.contains(label) => &n.properties,
+            (Owner::RelationshipType(kind), Value::Relationship(r)) if kind == &r.rel_type => {
+                &r.properties
+            }
+            _ => return Err(Issue::Unverifiable),
+        };
+        let mut key = Map::new();
+        for name in keys {
+            let value = properties.get(name).ok_or(Issue::Unverifiable)?;
+            if *value == Value::Null || key.insert(name.clone(), value.clone()).is_some() {
+                return Err(Issue::Unverifiable);
+            }
+        }
+        Ok(RecordRef {
+            origin: self.clone(),
+            owner,
+            value,
+            key,
+        })
+    }
+}
+
+/// A private local locator and the exact element the user inspected.
+/// Equal keys in different stores or on different kinds stay separate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordRef {
+    origin: Origin,
+    owner: Owner,
+    value: Value,
+    key: Map,
+}
+
+impl RecordRef {
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    pub fn owner(&self) -> &Owner {
+        &self.owner
+    }
+
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    pub fn key(&self) -> &Map {
+        &self.key
+    }
+
+    /// A reference without a key is usable only in its original snapshot
+    /// or, after explicit selection in an editor, in that same lease.
+    fn query(&self, current: &Origin) -> Result<(String, Params), Issue> {
+        self.origin.check_path()?;
+        if self.origin.canonical != current.canonical
+            || self.origin.form != current.form
+            || self.origin.file != current.file
+        {
+            return Err(Issue::Unverifiable);
+        }
+        let same_read =
+            self.origin.worker == current.worker && self.origin.loaded == current.loaded;
+        if !same_read && (self.key.is_empty() || current.file.is_none()) {
+            return Err(Issue::Unverifiable);
+        }
+        if self.key.is_empty() {
+            let (statement, id) = match &self.value {
+                Value::Node(n) => (inspect::OPEN_NODE, n.id),
+                Value::Relationship(r) => (inspect::OPEN_RELATIONSHIP, r.id),
+                _ => return Err(Issue::Unverifiable),
+            };
+            return Ok((
+                statement.into(),
+                Params::from([("id".into(), Value::Integer(id))]),
+            ));
+        }
+        let name = quote_name(self.owner.name());
+        let pattern = match self.owner {
+            Owner::Label(_) => format!("(e:{name})"),
+            Owner::RelationshipType(_) => format!("()-[e:{name}]->()"),
+        };
+        let mut params = Params::new();
+        let mut predicates = Vec::new();
+        for (i, (property, value)) in self.key.iter().enumerate() {
+            predicates.push(format!("e.{} = $k{i}", quote_name(property)));
+            params.insert(format!("k{i}"), value.clone());
+        }
+        let filter = predicates.join(" AND ");
+        Ok((
+            format!("MATCH {pattern} WHERE {filter} RETURN e LIMIT 2"),
+            params,
+        ))
+    }
+
+    /// A single guarded lookup. Even a unique key cannot redirect a
+    /// selection to a new local ID or approve edits to the original.
+    pub fn resolve(&self, session: &Session) -> Pending<Result<(), Issue>> {
+        self.checked(session, |_, _, _| Ok(Ok(())))
+    }
+
+    // A snapshot cannot change underneath the reads. An editor serializes
+    // this whole job with commits. Live readers are refused at capture.
+    fn checked<T: Send + 'static>(
+        &self,
+        session: &Session,
+        after: impl FnOnce(
+            Self,
+            &mut dyn EngineSession,
+            &CancelToken,
+        ) -> Result<Result<T, Issue>, SessionError>
+        + Send
+        + 'static,
+    ) -> Pending<Result<T, Issue>> {
+        let record = self.clone();
+        let current = Origin::capture(session, self.origin.settings.as_deref());
+        session.submit(move |engine, cancel| {
+            let current = match current {
+                Ok(current) if current.loaded == engine.loaded_at() => current,
+                Ok(_) => return Ok(Err(Issue::Unverifiable)),
+                Err(issue) => return Ok(Err(issue)),
+            };
+            let (statement, params) = match record.query(&current) {
+                Ok(query) => query,
+                Err(issue) => return Ok(Err(issue)),
+            };
+            let result = engine.run(&statement, &params, &RunOptions::background(), cancel)?;
+            if result.truncated {
+                return Ok(Err(Issue::Unverifiable));
+            }
+            match result.rows.as_slice() {
+                [] => return Ok(Err(Issue::Missing)),
+                [row] if row.as_slice() == std::slice::from_ref(&record.value) => {}
+                [_] => return Ok(Err(Issue::Changed)),
+                _ => return Ok(Err(Issue::Ambiguous)),
+            }
+            // An independent opener can see the same file ID after an
+            // in-place rewrite. A changed stamp rules out silent relinking
+            // even if the key, local ID and contents are indistinguishable.
+            let changed_stamp = record.origin.modified != current.modified
+                && !matches!((&record.origin.file, &current.file),
+                    (Some(old), Some(new)) if Arc::ptr_eq(old, new));
+            let checked = after(record, engine, cancel)?;
+            if changed_stamp && checked.is_ok() {
+                return Ok(Err(Issue::Unverifiable));
+            }
+            Ok(current.check_path().and(checked))
+        })
+    }
+
+    /// The caller supplies the exact source reference reviewed for sharing.
+    /// A range uses UTF-8 byte offsets into one original string property.
+    pub fn citation(&self, reference: &str, field: &str, bytes: Range<usize>) -> Option<Citation> {
+        let properties = match &self.value {
+            Value::Node(n) => &n.properties,
+            Value::Relationship(r) => &r.properties,
+            _ => return None,
+        };
+        let Value::String(original) = properties.get(field)? else {
+            return None;
+        };
+        let excerpt = original.get(bytes)?;
+        if reference.trim().is_empty()
+            || excerpt.trim().is_empty()
+            || excerpt.chars().count() > MAX_EXCERPT
+        {
+            return None;
+        }
+        Some(Citation {
+            reference: reference.into(),
+            excerpt: excerpt.into(),
+        })
+    }
+}
+
+/// Unicode scalar values. Reject oversize selections without clipping.
+pub const MAX_EXCERPT: usize = 512;
+
+/// No path, element, key, neighbouring text or lookup state is serialized.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Citation {
+    reference: String,
+    excerpt: String,
+}
+
+impl Citation {
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    pub fn excerpt(&self) -> &str {
+        &self.excerpt
+    }
+}
+
+/// A reviewed task and the complete set of mapped notes, including the
+/// links themselves. Direction is from the task to the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskRef {
+    record: RecordRef,
+    link: PathStep,
+    notes: Vec<Neighbour>,
+}
+
+impl TaskRef {
+    pub fn record(&self) -> &RecordRef {
+        &self.record
+    }
+
+    pub fn link(&self) -> &PathStep {
+        &self.link
+    }
+
+    pub fn notes(&self) -> &[Neighbour] {
+        &self.notes
+    }
+
+    pub fn capture(
+        session: &Session,
+        task: &RecordRef,
+        link: PathStep,
+    ) -> Pending<Result<Self, Issue>> {
+        task.checked(session, move |record, engine, cancel| {
+            Self::read(record, link, engine, cancel)
+        })
+    }
+
+    /// A successful comparison yields the checked local endpoint. Only
+    /// stage with it in the same editor, after reviewing the mapping.
+    pub fn recheck(&self, session: &Session) -> Pending<Result<i64, Issue>> {
+        let link = self.link.clone();
+        let expected = self.notes.clone();
+        self.record.checked(session, move |record, engine, cancel| {
+            let current = Self::read(record, link, engine, cancel)?;
+            Ok(current.and_then(|task| {
+                if expected != task.notes {
+                    return Err(Issue::Changed);
+                }
+                match task.record.value {
+                    Value::Node(n) => Ok(n.id),
+                    _ => Err(Issue::Unverifiable),
+                }
+            }))
+        })
+    }
+
+    fn read(
+        record: RecordRef,
+        link: PathStep,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+    ) -> Result<Result<Self, Issue>, SessionError> {
+        let Value::Node(Node { id, .. }) = &record.value else {
+            return Ok(Err(Issue::Unverifiable));
+        };
+        if link.rel_type.is_empty() || link.to.is_empty() {
+            return Ok(Err(Issue::Unverifiable));
+        }
+        let mut notes =
+            inspect::all_neighbours_on(engine, cancel, *id, &link.rel_type, link.forward)?;
+        notes.retain(|note| note.node.labels.contains(&link.to));
+        Ok(Ok(Self {
+            record,
+            link,
+            notes,
+        }))
+    }
+}
