@@ -2,7 +2,7 @@
 
 Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded graph database. Open a local database, explore its schema, run Cypher and inspect the results on a graph, a map or a timeline. Use Fleet to compare databases and run the same read across several of them.
 
-**[Download the 0.2.0 alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0)** · [Take the screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Try the browser viewer](web/README.md)
+**[Download the macOS alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases)** · [Take the screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Try the browser viewer](web/README.md)
 
 ![Six New York Times articles linked to California, with their topics, people, organisations and places. The inspector shows California’s coordinates and 818 incoming links.](docs/screenshots/inspector-node.png)
 
@@ -10,12 +10,12 @@ This graph starts with six articles tagged with both California and Global Warmi
 
 ## Getting started
 
-On an Apple silicon Mac running macOS 11 or later, unzip the [alpha](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0) and move `Relatitor.app` to Applications. The database engine and graph view are bundled.
+On an Apple silicon Mac running macOS 11 or later, download the archive ending in `-macos-arm64.zip` from the [newest published alpha](https://github.com/johnymontana/relatitor/releases). Unzip it and move `Relatitor.app` to Applications. The database engine and graph view are bundled.
 
-**Upgrading from 0.1.0?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.2.0. The new version upgrades this file automatically. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
+**Upgrading from 0.1.0?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening a 0.2.x build. It upgrades this file automatically. Versions 0.2.0 and 0.2.1 use the same settings format. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
 
 1. Drop a Relate folder or `.rl` file onto the window, or choose **Open**. Each database opens as a read-only snapshot. Directory stores can also follow a writer live.
-2. Check **Overview** for counts, indexes, findings and the schema graph. Open **Schema** to profile a property, or press ⌘K to search nodes and actions.
+2. Check **Overview** for counts, indexes, findings and the schema graph. In 0.2.1, drag the grip below the graph to give it more room, then click **Fit**. Open **Schema** to profile a property, or press ⌘K to search nodes and actions.
 3. In **Query**, choose a label in the sidebar for a bounded sample. Switch between Graph, Table, Plan and Raw. Use **Explain** to see the plan or **Profile** to measure a run. The timeout is always on. “Show first” only limits the rows displayed.
 
 ## Ask a question and check the Cypher
@@ -60,7 +60,7 @@ Choose **Edit** on a working copy. Create nodes and relationships on the canvas,
 
 | Platform | Current support |
 |---|---|
-| macOS | [Second alpha](https://github.com/johnymontana/relatitor/releases/tag/v0.2.0) for Apple silicon. Desktop hands-on testing has been on macOS. |
+| macOS | [Alpha releases](https://github.com/johnymontana/relatitor/releases) for Apple silicon. Desktop hands-on testing has been on macOS. |
 | Windows | Builds and tests in CI. Interactive WebView2 checks and packaging are outstanding. |
 | Linux | [Experimental tarball](docs/linux.md) with automated graph checks on X11 and XWayland. |
 | Browser | [Read-only viewer](web/README.md) tested in Chrome. Open local JSON-snapshot `.rl` files up to 32 MiB. Use a small extract for larger stores. |
