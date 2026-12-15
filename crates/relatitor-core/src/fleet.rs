@@ -7,6 +7,7 @@ pub mod clarification;
 pub mod compare;
 pub mod content;
 pub mod context;
+pub mod context_search;
 mod discover;
 pub mod evidence;
 pub mod maintenance;
