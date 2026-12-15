@@ -46,6 +46,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Headline counts, size on disk, labels and relationship types with counts, indexes by kind, constraints, and findings, each finding with Open in Query for its evidence (#18). Reload reads it all again.
 - Four groups of findings cover duplicates, misplaced or missing data, index health and structure. The two-second check names skipped work, samples up to 256 nodes per label and shows example ids. Dismiss hides a finding for the current database until Restore dismissed (#98).
 - The schema graph draws labels as nodes and relationship types as arrows, in the labels' colours; a click shows the label or type in the inspector (#19).
+- Drag the grip below the schema graph or focus it and use the arrow keys to change its height. Double-click or press Enter to reset. Each open database keeps its own height across tab switches and Reload (#541).
 
 **Schema**
 

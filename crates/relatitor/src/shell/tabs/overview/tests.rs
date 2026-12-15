@@ -775,6 +775,180 @@ fn overview_graph(
     })
 }
 
+fn graph_height(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.debug_bounds("overview-schema-graph")
+        .unwrap()
+        .size
+        .height
+}
+
+fn drag_graph_edge(by: f32, cx: &mut VisualTestContext) {
+    let before = graph_height(cx);
+    let start = cx
+        .debug_bounds("overview-schema-resize")
+        .expect("resize grip")
+        .center();
+    let at = |dy| gpui::point(start.x, start.y + px(dy));
+    let left = gpui::MouseButton::Left;
+    cx.simulate_mouse_down(start, left, Modifiers::none());
+    cx.simulate_mouse_move(at(by / 2.), left, Modifiers::none());
+    cx.simulate_mouse_move(at(by), left, Modifiers::none());
+    cx.run_until_parked();
+    assert_ne!(graph_height(cx), before, "resize live before release");
+    cx.simulate_mouse_up(at(by), left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn resizing_the_schema_graph_moves_the_catalog_and_survives_reload(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+        settle(&shell, cx, "the schema read", schema_read(id));
+        redraw(&shell, cx);
+
+        let labels = cx.debug_bounds("overview-labels").unwrap().top();
+        let top = cx.debug_bounds("overview-schema-graph").unwrap().top();
+        let runner = overview_runner(&shell, id, cx);
+        assert_eq!(graph_height(cx), px(280.));
+        drag_graph_edge(120., cx);
+        assert_eq!(graph_height(cx), px(400.));
+        assert_eq!(cx.debug_bounds("overview-schema-graph").unwrap().top(), top);
+        assert_eq!(
+            cx.debug_bounds("overview-labels").unwrap().top(),
+            labels + px(120.)
+        );
+        assert_eq!(overview_runner(&shell, id, cx), runner);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
+        cx.run_until_parked();
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Overview, cx));
+        cx.run_until_parked();
+        assert_eq!(graph_height(cx), px(400.));
+        click("overview-reload", cx);
+        settle(&shell, cx, "the schema reload", schema_read(id));
+        assert_ne!(overview_runner(&shell, id, cx), runner);
+        assert_eq!(graph_height(cx), px(400.));
+        drag_graph_edge(-80., cx);
+        assert_eq!(graph_height(cx), px(320.));
+    }
+}
+
+#[gpui::test]
+fn a_quick_drag_uses_the_release_position_even_without_intermediate_moves(cx: &mut TestAppContext) {
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Light, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the schema read", schema_read(id));
+    redraw(&shell, cx);
+    let edge = cx.debug_bounds("overview-schema-resize").unwrap();
+    let start = gpui::point(edge.center().x, edge.top() + px(2.));
+    let end = gpui::point(start.x, start.y + px(73.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), px(353.));
+
+    // macOS can report the second click on press only.
+    let position = cx.debug_bounds("overview-schema-resize").unwrap().center();
+    cx.simulate_click(position, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(position, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), px(280.));
+}
+
+#[gpui::test]
+fn the_graph_divider_respects_the_window_and_each_open_database(cx: &mut TestAppContext) {
+    let (Some((_a, first)), Some((_b, second))) = (copy_of("basic"), copy_of("basic.rl")) else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &first, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "first schema", schema_read(id));
+    redraw(&shell, cx);
+    drag_graph_edge(-600., cx);
+    assert_eq!(graph_height(cx), px(180.));
+    click("overview-schema-resize", cx);
+    cx.simulate_keystrokes("up down down");
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), px(212.));
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), px(196.));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), px(280.));
+    drag_graph_edge(1500., cx);
+    let tall = graph_height(cx);
+    assert!(tall > px(500.) && tall < cx.debug_bounds("overview").unwrap().size.height);
+    assert!(
+        cx.debug_bounds("overview-schema-resize").unwrap().bottom()
+            <= cx.debug_bounds("overview").unwrap().bottom()
+    );
+    cx.simulate_resize(size(px(968.), px(584.)));
+    cx.run_until_parked();
+    assert!(graph_height(cx) < cx.debug_bounds("overview").unwrap().size.height);
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), tall);
+    let other = open_on(&shell, &second, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "second schema", schema_read(other));
+    redraw(&shell, cx);
+    assert_eq!(graph_height(cx), px(280.));
+    shell.update(cx, |s, cx| s.activate_database(id, cx));
+    cx.run_until_parked();
+    assert_eq!(graph_height(cx), tall);
+}
+
+#[gpui::test]
+fn returning_to_the_schema_graph_keeps_the_height_but_drops_the_page_scroll(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::shell::Selected;
+
+    let Some((_dir, basic)) = copy_of("basic") else {
+        return;
+    };
+    let (shell, cx) = open_shell(ThemeChoice::Dark, cx);
+    let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+    settle(&shell, cx, "the schema read", schema_read(id));
+    redraw(&shell, cx);
+    let original = cx.debug_bounds("overview-headline").unwrap().top();
+    drag_graph_edge(1500., cx);
+    let tall = graph_height(cx);
+    assert!(cx.debug_bounds("overview-headline").unwrap().top() < original);
+    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Schema, cx));
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| {
+        s.route
+            .workspace_mut()
+            .get_mut(id)
+            .unwrap()
+            .select(Some(Selected::Label("Person".into())));
+        s.show_selected_on_schema_graph(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("overview-headline").unwrap().top(),
+        original
+    );
+    assert_eq!(graph_height(cx), tall);
+}
+
 #[gpui::test]
 fn the_schema_graph_draws_the_basic_schema(cx: &mut TestAppContext) {
     use relatitor_core::graph::NodePosition;
