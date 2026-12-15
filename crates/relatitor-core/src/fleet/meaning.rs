@@ -266,31 +266,44 @@ impl Plan {
         models
     }
 
-    /// Recheck the reviewed snapshots before sending any text, including
-    /// stores with no index. A store already busy at review stays separate.
-    pub(super) fn prepare(
-        &self,
+    /// Approval includes every displayed row, even when readiness failed.
+    /// An identifiable writer may remain busy throughout review and Send.
+    pub(super) fn verify(
+        self,
         settings: Option<&Path>,
+        cancel: &CancelToken,
+    ) -> Result<Verified, SessionError> {
+        let path = settings
+            .map(Path::to_owned)
+            .or_else(|| self.settings.as_ref().map(SettingsStore::store_path));
+        for db in &self.databases {
+            if cancel.is_cancelled() {
+                return Err(SessionError::Cancelled);
+            }
+            let observed = db.row.observe(path.clone())?;
+            if !observed.same_observation(&db.row) {
+                return Err(context::changed());
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        Ok(Verified(self))
+    }
+}
+
+pub(super) struct Verified(Plan);
+
+impl Verified {
+    pub(super) fn prepare(
+        self,
         text: &str,
         client: &dyn ModelClient,
         cancel: &CancelToken,
-    ) -> Result<Scan, SessionError> {
-        let mut results = self.databases.clone();
+    ) -> Scan {
+        let models = self.0.models();
+        let mut results = self.0.databases;
         let mut replies = HashMap::new();
-        let models = self.models();
-        if !models.is_empty() {
-            let path = settings
-                .map(Path::to_owned)
-                .or_else(|| self.settings.as_ref().map(SettingsStore::store_path));
-            for db in &self.databases {
-                if cancel.is_cancelled() {
-                    return Err(SessionError::Cancelled);
-                }
-                if matches!(db.result, Ok(_) | Err(Issue::NoIndex)) {
-                    context::verify(&db.row, path.clone())?;
-                }
-            }
-        }
         for model in models {
             if cancel.is_cancelled() {
                 break;
@@ -307,11 +320,11 @@ impl Plan {
             unavailable(&mut results, None, Issue::Cancelled);
         }
 
-        Ok(Scan {
+        Scan {
             before: results,
-            settings: self.settings.clone(),
+            settings: self.0.settings,
             replies,
-        })
+        }
     }
 }
 

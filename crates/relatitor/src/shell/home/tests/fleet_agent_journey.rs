@@ -171,9 +171,9 @@ impl Demo<'_> {
             let Page::Consent(p) = &s.fleet.investigation().unwrap().page else {
                 panic!()
             };
-            assert_eq!(p.text, AGENT_QUERY);
-            assert_eq!(p.plan.models(), ["text-embedding-3-small"]);
-            let custom = p.targets[2].mapping.as_ref().unwrap();
+            assert_eq!(p.text(), AGENT_QUERY);
+            assert_eq!(p.plan().models(), ["text-embedding-3-small"]);
+            let custom = p.targets()[2].mapping.as_ref().unwrap();
             assert_eq!(custom.claim, Field::new("TestResult", "result"));
             assert!(custom.steps.is_empty());
         });

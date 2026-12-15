@@ -79,7 +79,7 @@ fn demo<'a>(theme: ThemeChoice, app: &'a mut TestAppContext, script: &str) -> De
                 mapping: None,
             })
             .collect();
-        tab.start(targets, "2.4".into(), None, None, cx);
+        tab.start(Run::start(targets, None, "2.4"), "2.4".into(), cx);
     });
     let mut demo = Demo {
         _dir: temp,

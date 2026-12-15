@@ -57,7 +57,7 @@ impl Investigation {
         match &self.page {
             Page::Mapping(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Meaning(panel) => return body.child(panel.clone()).into_any_element(),
-            Page::Consent(p) => return body.child(p.review(cx)).into_any_element(),
+            Page::Consent(p) => return body.child(review(p, cx)).into_any_element(),
             Page::Clarification(form) => {
                 return body.child(form.render(&shell, cx)).into_any_element();
             }
@@ -116,7 +116,9 @@ impl Investigation {
                     Button::new("fleet-search-local", "Search locally")
                         .kind(ButtonKind::Primary)
                         .disabled(self.stale)
-                        .on_click(cx.listener(|s, _, _, cx| s.prepare_search(false, cx))),
+                        .on_click(
+                            cx.listener(|s, _, _, cx| s.check_search(SearchRequest::Local, cx)),
+                        ),
                 ),
             )
             .child(control(
@@ -124,7 +126,7 @@ impl Investigation {
                 "fleet-search-review",
                 "Review search by meaning…",
                 self.stale,
-                |s, cx| s.prepare_search(true, cx),
+                |s, cx| s.check_search(SearchRequest::Review, cx),
             ));
         let body = body.child(bar).child(search);
         if self.run.is_none() {
@@ -159,64 +161,62 @@ impl Investigation {
     }
 }
 
-impl Proposal {
-    fn review(&self, cx: &mut Context<Shell>) -> Div {
-        let models = self.plan.models();
-        let shell = cx.entity();
-        let mut body = column()
+fn review(proposal: &Proposal, cx: &mut Context<Shell>) -> Div {
+    let models = proposal.plan().models();
+    let shell = cx.entity();
+    let mut body = column()
             .child(HEADING.text("Review search by meaning"))
             .child(div().debug_selector(|| "fleet-search-disclosure".into()).child(format!(
                 "OpenAI · {} embedding requests · {}. Each model receives the exact text below once. Charges may apply. Database records, vectors and matches stay on this device.",
                 models.len(), models.join(", "))))
-            .child(div().debug_selector(|| "fleet-search-submission".into()).p_2().bg(cx.theme().deep).child(self.text.clone()));
-        for (i, db) in self.plan.databases().iter().enumerate() {
-            let mut item = column()
-                .border_t_1()
-                .border_color(cx.theme().line)
-                .pt_2()
-                .child(db.row.context_name())
-                .child(SMALL.text(db.row.path.display().to_string()));
-            match &db.result {
-                Err(issue) => item = item.child(issue.reason().to_owned()),
-                Ok(report) => {
-                    for index in &report.indexes {
-                        item = item.child(results::index_summary(index));
-                    }
+            .child(div().debug_selector(|| "fleet-search-submission".into()).p_2().bg(cx.theme().deep).child(proposal.text().to_owned()));
+    for (i, db) in proposal.plan().databases().iter().enumerate() {
+        let mut item = column()
+            .border_t_1()
+            .border_color(cx.theme().line)
+            .pt_2()
+            .child(db.row.context_name())
+            .child(SMALL.text(db.row.path.display().to_string()));
+        match &db.result {
+            Err(issue) => item = item.child(issue.reason().to_owned()),
+            Ok(report) => {
+                for index in &report.indexes {
+                    item = item.child(results::index_summary(index));
                 }
             }
-            body = body.child(item.child(control(
-                &shell,
-                format!("fleet-review-setup-{i}"),
-                "Set up search by meaning",
-                false,
-                move |s, cx| s.meaning_setup(i, cx),
-            )));
         }
-        let bar = row().child(back(&shell)).child(div().flex_1());
-        let bar = if models.is_empty() {
-            bar.child("No compatible indexes ready. No text will be sent.")
-        } else {
-            bar.child(
-                div().debug_selector(|| "fleet-search-send".into()).child(
-                    Button::new("fleet-search-send", "Send to OpenAI and search")
-                        .kind(ButtonKind::Primary)
-                        .on_click(cx.listener(|s, _, _, cx| s.approve_meaning(cx))),
-                ),
-            )
-        };
-        column()
-            .min_h_0()
-            .flex_1()
-            .child(
-                div()
-                    .id("fleet-review-models")
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(bar)
+        body = body.child(item.child(control(
+            &shell,
+            format!("fleet-review-setup-{i}"),
+            "Set up search by meaning",
+            false,
+            move |s, cx| s.meaning_setup(i, cx),
+        )));
     }
+    let bar = row().child(back(&shell)).child(div().flex_1());
+    let bar = if models.is_empty() {
+        bar.child("No compatible indexes ready. No text will be sent.")
+    } else {
+        bar.child(
+            div().debug_selector(|| "fleet-search-send".into()).child(
+                Button::new("fleet-search-send", "Send to OpenAI and search")
+                    .kind(ButtonKind::Primary)
+                    .on_click(cx.listener(|s, _, _, cx| s.approve_meaning(cx))),
+            ),
+        )
+    };
+    column()
+        .min_h_0()
+        .flex_1()
+        .child(
+            div()
+                .id("fleet-review-models")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .child(bar)
 }
 
 impl Shell {
@@ -247,7 +247,7 @@ impl Shell {
             return;
         };
         let db = if let Page::Consent(p) = &tab.page {
-            p.plan.databases()[i].clone()
+            p.plan().databases()[i].clone()
         } else {
             let Some(db) = tab.run.as_ref().and_then(|r| r.databases().get(i)) else {
                 return;
@@ -284,7 +284,7 @@ impl Shell {
             }
             setup::Event::Rerun(key) => {
                 if tab.rows.iter().any(|row| &row.identity() == key) {
-                    self.prepare_search(true, cx);
+                    self.check_search(SearchRequest::Review, cx);
                 } else {
                     tab.notice = Some("The setup database is no longer selected.".into());
                 }
