@@ -31,7 +31,7 @@ pub struct Record {
 }
 
 impl Record {
-    fn new(node: Node, field: Option<Field>) -> Self {
+    pub(super) fn new(node: Node, field: Option<Field>) -> Self {
         let get = |key: &str| {
             node.properties
                 .get(key)
@@ -109,14 +109,26 @@ fn require_snapshot(kind: SessionKind) -> Result<(), SessionError> {
 /// ontology. A saved mapping is checked again against this store before use.
 /// Failures and cancellation are errors, never evidence of a missing link.
 pub fn trace(session: &Session, id: i64, mapping: Option<Mapping>) -> Pending<Trace> {
+    trace_with_report(session, id, mapping, None)
+}
+
+/// A Fleet search has already inspected this same frozen snapshot. Avoid
+/// repeating the schema, ontology and directed pattern reads for each hit.
+pub(super) fn trace_with_report(
+    session: &Session,
+    id: i64,
+    mapping: Option<Mapping>,
+    report: Option<std::sync::Arc<Report>>,
+) -> Pending<Trace> {
     let kind = session.kind();
     let location = session.store().location.clone();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
         let options = RunOptions::background();
-        let mapping_issue = match &mapping {
-            Some(m) => mapping::read_mapping(engine, cancel)?.validate(m).err(),
-            None => Some("No mapping selected.".into()),
+        let mapping_issue = match (&mapping, report) {
+            (Some(m), Some(report)) => report.validate(m).err(),
+            (Some(m), None) => mapping::read_mapping(engine, cancel)?.validate(m).err(),
+            (None, _) => Some("No mapping selected.".into()),
         };
         let mut runner = Runner::new(engine, &options, cancel);
         let rows = runner.run(

@@ -353,7 +353,7 @@ fn parse(yaml: String) -> Result<OntologyName, SessionError> {
         })
 }
 
-fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(), SessionError> {
+pub(super) fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(), SessionError> {
     let path = &expected.path;
     let current = Registry::default().scan(&Sources {
         recents: vec![path.clone()],

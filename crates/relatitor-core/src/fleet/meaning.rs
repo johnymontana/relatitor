@@ -224,8 +224,9 @@ fn unavailable(databases: &mut [Database], model: Option<&str>, issue: Issue) {
 
 /// Lasts for one submitted search only. Keep first-read indexes in the
 /// same order as the rows being reopened, excluding failed model groups.
-struct Scan {
-    before: Vec<Report>,
+pub(super) struct Scan {
+    before: Vec<Database>,
+    settings: Option<SettingsStore>,
     replies: HashMap<&'static str, Embedding>,
 }
 
@@ -259,11 +260,40 @@ impl Plan {
         client: &dyn ModelClient,
         cancel: &CancelToken,
     ) -> Vec<Database> {
-        let mut results = self.databases.clone();
         let Some(text) = submitted.filter(|s| !s.trim().is_empty()) else {
+            let mut results = self.databases.clone();
             unavailable(&mut results, None, Issue::NotRequested);
             return results;
         };
+        let mut scan = self.prepare(text, client, cancel);
+        let mut results = scan.before.clone();
+        let positions = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, db)| db.ready().next().map(|_| i))
+            .collect::<Vec<_>>();
+        scan.before.retain(|db| db.ready().next().is_some());
+        let selected = scan
+            .before
+            .iter()
+            .map(|db| db.row.clone())
+            .collect::<Vec<_>>();
+        let scanned = read(&selected, self.settings.as_ref(), cancel, Some(scan));
+        for (i, db) in positions.into_iter().zip(scanned) {
+            results[i] = db;
+        }
+        results
+    }
+
+    /// Provider work only. A combined search can use the replies inside
+    /// its own Fleet reader, alongside text and evidence in one snapshot.
+    pub(super) fn prepare(
+        &self,
+        text: &str,
+        client: &dyn ModelClient,
+        cancel: &CancelToken,
+    ) -> Scan {
+        let mut results = self.databases.clone();
         let mut replies = HashMap::new();
         for model in self.models() {
             if cancel.is_cancelled() {
@@ -279,31 +309,13 @@ impl Plan {
         }
         if cancel.is_cancelled() {
             unavailable(&mut results, None, Issue::Cancelled);
-            return results;
         }
 
-        let mut selected = Vec::new();
-        let mut positions = Vec::new();
-        let mut before = Vec::new();
-        for (i, db) in results.iter().enumerate() {
-            if let Ok(report) = &db.result
-                && db.ready().next().is_some()
-            {
-                selected.push(db.row.clone());
-                positions.push(i);
-                before.push(report.clone());
-            }
+        Scan {
+            before: results,
+            settings: self.settings.clone(),
+            replies,
         }
-        let scanned = read(
-            &selected,
-            self.settings.as_ref(),
-            cancel,
-            Some(Scan { before, replies }),
-        );
-        for (i, db) in positions.into_iter().zip(scanned) {
-            results[i] = db;
-        }
-        results
     }
 }
 
@@ -331,8 +343,10 @@ fn read(
         |_| Ok(()),
         move |i, session, stop| {
             let mut report = inspect(session, settings.as_ref(), stop)?;
-            if let Some(scan) = &scan {
-                scan.run(i, session, &mut report, stop);
+            if let Some(scan) = &scan
+                && let Ok(before) = &scan.before[i].result
+            {
+                report.indexes = scan.run(before, session, &report.indexes, stop);
             }
             Ok(report)
         },
@@ -375,6 +389,18 @@ fn inspect(
         })?;
     let options = RunOptions::background();
     let catalog = wait(Catalog::load(session, options), cancel)?;
+    let indexes = inspect_indexes(session, settings, &origin, &catalog, cancel)?;
+    Ok(Report { origin, indexes })
+}
+
+fn inspect_indexes(
+    session: &Session,
+    settings: Option<&SettingsStore>,
+    origin: &Origin,
+    catalog: &Catalog,
+    cancel: &CancelToken,
+) -> Result<Vec<Index>, SessionError> {
+    let options = RunOptions::background();
     // Include declared indexes even when their label has no nodes.
     let labels: Vec<_> = catalog
         .indexes
@@ -382,7 +408,7 @@ fn inspect(
         .flat_map(|i| &i.labels_or_types)
         .cloned()
         .collect();
-    let choices = vector_indexes_for(&catalog, &labels);
+    let choices = vector_indexes_for(catalog, &labels);
     let remembered = settings
         .filter(|_| !choices.is_empty())
         .map(|s| s.load_database(&StoreIdentity::new(origin.path(), None)))
@@ -421,7 +447,7 @@ fn inspect(
         }
         indexes.push(index);
     }
-    Ok(Report { origin, indexes })
+    Ok(indexes)
 }
 
 /// Require a usable value, without assuming a sample represents the entire
@@ -468,10 +494,32 @@ fn sample(
 }
 
 impl Scan {
-    fn run(&self, i: usize, session: &Session, current: &mut Report, cancel: &CancelToken) {
-        let before = &self.before[i];
-        let fresh = std::mem::replace(&mut current.indexes, before.indexes.clone());
-        for index in &mut current.indexes {
+    pub(super) fn in_snapshot(
+        &self,
+        i: usize,
+        session: &Session,
+        origin: &Origin,
+        catalog: &Catalog,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Index>, Issue> {
+        let db = &self.before[i];
+        let before = db.result.as_ref().map_err(Clone::clone)?;
+        if db.ready().next().is_none() {
+            return Ok(before.indexes.clone());
+        }
+        let fresh = inspect_indexes(session, self.settings.as_ref(), origin, catalog, cancel)?;
+        Ok(self.run(before, session, &fresh, cancel))
+    }
+
+    fn run(
+        &self,
+        before: &Report,
+        session: &Session,
+        fresh: &[Index],
+        cancel: &CancelToken,
+    ) -> Vec<Index> {
+        let mut indexes = before.indexes.clone();
+        for index in &mut indexes {
             if !matches!(index.state, State::Ready) {
                 continue;
             }
@@ -490,6 +538,7 @@ impl Scan {
                 Err(issue) => State::Unavailable(issue),
             };
         }
+        indexes
     }
 
     fn hits(
