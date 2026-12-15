@@ -479,8 +479,8 @@ fn invalid_embeddings_suppress_semantic_hits() {
 }
 
 struct DuringRequest {
-    client: RecordedClient,
-    started: mpsc::Sender<()>,
+    client: Arc<RecordedClient>,
+    started: mpsc::Sender<CancelToken>,
     release: Mutex<mpsc::Receiver<()>>,
     returning: mpsc::Sender<()>,
 }
@@ -502,7 +502,7 @@ impl ModelClient for DuringRequest {
         cancel: &CancelToken,
     ) -> Result<Embedding, ModelError> {
         let result = self.client.embed(model, text, cancel);
-        self.started.send(()).unwrap();
+        self.started.send(cancel.clone()).unwrap();
         self.release
             .lock()
             .unwrap()
@@ -525,7 +525,7 @@ fn late_replies_cannot_search_changed_targets_or_deliver_cancelled_hits() {
         let (release, gate) = mpsc::channel();
         let (returning, returned) = mpsc::channel();
         let client = Arc::new(DuringRequest {
-            client: RecordedClient::new([reply(&AGENT_VECTOR)]),
+            client: Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)])),
             started,
             release: Mutex::new(gate),
             returning,
@@ -561,6 +561,90 @@ fn late_replies_cannot_search_changed_targets_or_deliver_cancelled_hits() {
                 RunState::Failed(message) if message.contains("selected database changed")
             ));
             assert!(database.report.is_none());
+        }
+    }
+}
+
+#[test]
+fn withdrawal_cancels_preparation_only_when_no_targets_remain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two-models.rl");
+    let other = dir.path().join("remaining.rl");
+    write(
+        &path,
+        &[
+            INDEX,
+            SMALL,
+            "CREATE VECTOR INDEX alpha FOR (n:Doc) ON (n.v) OPTIONS {indexConfig:{`vector.dimensions`:4}}",
+            "CREATE (:Doc {v: vector([0.5,1.0,0.5,-0.5],4,FLOAT32), embedding_model:'text-embedding-3-large'})",
+        ],
+    );
+    write(&other, &[INDEX, SMALL]);
+    let timeout = Duration::from_secs(10);
+
+    for (partial, writer) in [(false, false), (false, true), (true, false)] {
+        let mut rows = vec![row(&path)];
+        if partial {
+            rows.push(row(&other));
+        }
+        let plan = check(&rows, None, &secrets(), &CancelToken::new());
+        assert_eq!(plan.models(), [MODELS[1], MODELS[0]]);
+        let (started, waiting) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (returning, returned) = mpsc::channel();
+        let recorded = Arc::new(RecordedClient::new([
+            reply(&AGENT_VECTOR),
+            reply(&AGENT_VECTOR),
+        ]));
+        let client = Arc::new(DuringRequest {
+            client: recorded.clone(),
+            started,
+            release: Mutex::new(gate),
+            returning,
+        });
+        let mut run = Run::start(targets(&rows), None, AGENT_QUERY, Some((plan, client))).unwrap();
+        let cancel = waiting.recv_timeout(timeout).unwrap();
+        run.withdraw(0, writer);
+        run.withdraw(0, !writer);
+        assert_eq!(run.pending(), usize::from(partial));
+        release.send(()).unwrap();
+        let _ = release.send(());
+        // Only the preparation worker owns the gated client. Disconnection
+        // confirms it has returned from prepare and cannot send another request.
+        let mut replies = 0;
+        loop {
+            match returned.recv_timeout(timeout) {
+                Ok(()) => replies += 1,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("preparation did not finish: {error}"),
+            }
+        }
+        let expected = [
+            request(MODELS[1], AGENT_QUERY),
+            request(MODELS[0], AGENT_QUERY),
+        ];
+        let count = 1 + usize::from(partial);
+        assert_eq!(replies, count);
+        assert!(recorded.take_requests() == expected[..count]);
+        assert_eq!(cancel.is_cancelled(), !partial);
+        let run = if partial { wait(run) } else { run };
+        assert_eq!(run.pending(), 0);
+        let withdrawn = &run.databases()[0];
+        if writer {
+            assert_eq!(withdrawn.state, RunState::Busy);
+        } else {
+            assert!(matches!(withdrawn.state, RunState::Failed(_)));
+        }
+        assert!(withdrawn.report.is_none());
+        if partial {
+            let remaining = &run.databases()[1];
+            assert_eq!(remaining.row, rows[1]);
+            let report = remaining.report.as_ref().unwrap();
+            assert_eq!(report.hits.len(), 1);
+            assert!(matches!(
+                report.hits[0].reasons[..],
+                [Reason::Meaning { rank: 1, .. }]
+            ));
         }
     }
 }

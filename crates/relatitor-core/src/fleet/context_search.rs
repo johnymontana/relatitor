@@ -393,6 +393,9 @@ impl Run {
         };
         self.pending -= 1;
         if self.pending == 0 {
+            if matches!(self.stage, Stage::Preparing(_)) {
+                self.cancel.cancel();
+            }
             self.stage = Stage::Finished;
         }
     }
