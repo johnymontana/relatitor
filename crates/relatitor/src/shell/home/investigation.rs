@@ -270,6 +270,7 @@ impl Investigation {
         }
         if let Some(run) = self.run.as_mut() {
             run.stop();
+            self.sync();
         }
         self.poll = None;
         self.notice = Some("Stopped. Completed results are still available.".into());

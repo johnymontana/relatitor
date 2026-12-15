@@ -374,6 +374,7 @@ impl Run {
     }
 
     pub fn stop(&mut self) {
+        self.poll();
         self.cancel.cancel();
         self.end(State::Stopped);
     }
@@ -382,5 +383,96 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::{Registry, Sources};
+    use crate::session::{Location, Session};
+
+    #[test]
+    fn stop_collects_queued_report_before_releasing_pending_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.rl");
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query("CREATE (:Task {title: 'export API'})")
+            .unwrap();
+        db.checkpoint().unwrap();
+        drop(db);
+        std::fs::copy(&path, dir.path().join("second.rl")).unwrap();
+        let rows = Registry::default()
+            .scan(&Sources {
+                watched_folders: vec![dir.path().to_owned()],
+                ..Sources::default()
+            })
+            .rows;
+        assert_eq!(rows.len(), 2);
+        let session =
+            Session::open_snapshot(&crate::engine::RelateEngine, &Location::path(&rows[0].path))
+                .unwrap();
+        let target = Target::from(rows[0].clone());
+        let report = snapshot::read(
+            &session,
+            &CancelToken::new(),
+            &target,
+            "export API",
+            None,
+            None,
+        )
+        .unwrap();
+        let expected = report.state();
+
+        let (events, updates) = mpsc::channel();
+        events.send(Event::Started(0)).unwrap();
+        events.send(Event::Done(0, Ok(report))).unwrap();
+        events.send(Event::Started(1)).unwrap();
+        let (prepared, readers) = mpsc::channel();
+        prepared
+            .send(Ok(Reads::from_updates(updates)))
+            .ok()
+            .unwrap();
+
+        let (release, pending) = mpsc::channel();
+        let late = thread::spawn(move || {
+            pending.recv().unwrap();
+            assert!(
+                events
+                    .send(Event::Done(1, Err(SessionError::Closed)))
+                    .is_err()
+            );
+        });
+
+        let mut run = Run {
+            databases: rows
+                .into_iter()
+                .map(|row| Database {
+                    row,
+                    state: State::Waiting,
+                    report: None,
+                })
+                .collect(),
+            pending: 2,
+            cancel: CancelToken::new(),
+            stage: Stage::Preparing(readers),
+        };
+        let assert_stopped = |run: &Run| {
+            assert_eq!(run.pending(), 0);
+            let first = &run.databases()[0];
+            assert_eq!(first.state, expected);
+            assert_eq!(first.report.as_ref().unwrap().hits[0].passage, "export API");
+            assert_eq!(run.databases()[1].state, State::Stopped);
+            assert!(run.databases()[1].report.is_none());
+        };
+        run.stop();
+        assert_stopped(&run);
+        release.send(()).unwrap();
+        late.join().unwrap();
+        assert!(!run.poll());
+        run.stop();
+        assert_stopped(&run);
     }
 }
