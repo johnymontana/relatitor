@@ -107,7 +107,7 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
                                 .debug_selector(move || format!("fleet-group-name-{i}"))
                                 .min_w_0()
                                 .truncate()
-                                .child(key.clone()),
+                                .child(key.heading()),
                         )
                         .child(
                             SMALL
@@ -248,7 +248,11 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                     } else {
                         "Collapse"
                     };
-                    Some(format!("{action} {key} · {} databases", members.len()))
+                    Some(format!(
+                        "{action} {} · {} databases",
+                        key.heading(),
+                        members.len()
+                    ))
                 }
             };
             div()

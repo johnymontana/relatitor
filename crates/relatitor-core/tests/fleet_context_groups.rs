@@ -10,8 +10,8 @@ use relatitor_core::{
     engine::RelateEngine,
     fleet::{
         Registry, Row, Sources,
-        context::{Context, State},
-        table::{Entry, GroupBy, Table},
+        context::{Context, OntologyStatus, State},
+        table::{Entry, GroupBy, GroupKey, Table},
     },
     ontology::{self, ConfirmedEdit, Document},
     session::{CancelToken, Location, RunOptions, Session, SessionError},
@@ -73,7 +73,7 @@ fn group(table: &Table, name: &str, size: usize) -> usize {
         .iter()
         .position(|entry| {
             matches!(entry,
-                Entry::Group { key, members, .. } if key == name && members.len() == size
+                Entry::Group { key, members, .. } if key.heading() == name && members.len() == size
             )
         })
         .unwrap_or_else(|| panic!("missing {name} ({size})"))
@@ -160,7 +160,7 @@ fn listing_correcting_and_regrouping_never_open_a_database() {
     let index = group(&table, "memory", 3);
     table.click(index, true, false);
     table.group_by(GroupBy::Ontology);
-    group(&table, "Not checked", 3);
+    table.collapse(group(&table, "Not checked", 3));
     table.filter("coding");
     assert_eq!(table.targets().len(), 1);
     let plan = table.ontology_check();
@@ -253,31 +253,98 @@ fn explicit_checks_are_frozen_read_only_and_group_versions_across_a_restart() {
 fn top_level_names_are_trimmed_case_sensitive_and_distinct_from_absence() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    for (file, name) in [
+    let cases = [
         ("a.rl", Some("  Agent Memory   ")),
         ("b.rl", Some("Agent memory")),
         ("c.rl", Some("   ")),
         ("d.rl", None),
-        ("e.rl", Some("No ontology")),
-    ] {
+        ("included-plain.rl", Some("  No ontology  ")),
+        ("included-quoted.rl", Some("“No ontology”")),
+    ];
+    for (file, name) in cases {
         make(&root.join(file), name);
     }
-    let mut table = list(&watched(root));
+    let sources = watched(root);
+    let mut registry = Registry::default();
+    let mut table = Table::default();
+    table.replace(registry.scan(&sources));
     select_all(&mut table);
     check(&mut table);
     table.group_by(GroupBy::Ontology);
     group(&table, "Agent Memory", 1);
     group(&table, "Agent memory", 1);
     group(&table, "Unnamed ontology", 1);
-    let missing = group(&table, "No ontology", 1);
-    table.collapse(missing);
-    table.click(group(&table, "“No ontology”", 1), true, false);
-    assert!(!table.targets().iter().any(|r| r.name() == "e.rl"));
-    assert!(table.targets().iter().any(|r| r.name() == "d.rl"));
     assert_eq!(row(&table, "c.rl").context.state, State::Unnamed);
     assert_eq!(row(&table, "d.rl").context.state, State::NoOntology);
+
+    let keys = [
+        GroupKey::OntologyStatus(OntologyStatus::NoOntology),
+        GroupKey::NamedOntology("No ontology".into()),
+        GroupKey::NamedOntology("“No ontology”".into()),
+    ];
     assert_eq!(
-        row(&table, "e.rl").context.group_name(),
+        keys.each_ref().map(GroupKey::heading),
+        ["No ontology", "“No ontology”", "““No ontology””"]
+    );
+    let bucket = |table: &Table, key: &GroupKey| {
+        table
+            .entries()
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                if let Entry::Group {
+                    key: candidate,
+                    members,
+                    collapsed,
+                } = entry
+                    && candidate == key
+                {
+                    assert_eq!(members.len(), 1);
+                    Some((index, *collapsed))
+                } else {
+                    None
+                }
+            })
+    };
+    let index = |table: &Table, which: usize| bucket(table, &keys[which]).unwrap().0;
+    let folds = |table: &Table| {
+        keys.each_ref()
+            .map(|key| bucket(table, key).map(|(_, fold)| fold))
+    };
+
+    for (which, (file, _)) in cases[3..].iter().enumerate() {
+        table.clear_selection();
+        table.collapse(index(&table, which));
+        assert_eq!(folds(&table), std::array::from_fn(|i| Some(i == which)));
+        table.click(index(&table, which), true, false);
+        assert_eq!(
+            table.targets().iter().map(Row::name).collect::<Vec<_>>(),
+            [*file]
+        );
+        table.collapse(index(&table, which));
+        assert_eq!(folds(&table), [Some(false); 3]);
+    }
+
+    table.collapse(index(&table, 0));
+    table.collapse(index(&table, 2));
+    table.filter("included");
+    assert_eq!(folds(&table), [None, Some(false), Some(true)]);
+    table.filter("");
+    assert_eq!(folds(&table), [Some(true), Some(false), Some(true)]);
+
+    // The watcher can debounce the active snapshot while still remembering
+    // that a writer invalidated the previous ontology name.
+    let writer_path = root.join(cases[4].0);
+    let writer = Database::open(writer_path.to_str().unwrap()).unwrap();
+    registry.scan(&sources);
+    drop(writer);
+    table.replace(registry.scan(&sources));
+    assert_eq!(folds(&table), [Some(true), None, Some(true)]);
+    group(&table, "Needs fresh check", 1);
+    let stale = &row(&table, cases[4].0).context;
+    assert_eq!(stale.state, State::NeedsCheck);
+    assert_eq!(
+        stale.last.as_ref().unwrap().name.as_deref(),
         Some("No ontology")
     );
 }
