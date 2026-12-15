@@ -144,7 +144,7 @@ impl Preview {
             if !editing {
                 return Err(unsupported("Enter edit mode in the destination first."));
             }
-            let editor = match current {
+            let editor = match current.verify() {
                 Ok(editor) => editor,
                 Err(issue) => return Ok(Err(issue)),
             };
