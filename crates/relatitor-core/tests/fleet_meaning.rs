@@ -198,6 +198,52 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
 }
 
 #[test]
+fn replacing_an_approved_bundle_before_start_prevents_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("item.rl");
+    write(&path, &[INDEX, SMALL]);
+    let rows = [row(&path)];
+    let plan = check(&rows, None, &secrets(), &CancelToken::new());
+    assert_eq!(plan.models(), [MODELS[0]]);
+    let client = Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)]));
+    let text = "  private content  ";
+    let submit = |settings: Option<&Path>| {
+        wait(
+            Run::start(
+                targets(&rows),
+                settings,
+                text,
+                Some((plan.clone(), client.clone())),
+            )
+            .unwrap(),
+        )
+    };
+
+    let unchanged = submit(None);
+    assert!(client.take_requests() == [request(MODELS[0], text)]);
+    assert_eq!(
+        unchanged.databases()[0].report.as_ref().unwrap().hits.len(),
+        1
+    );
+
+    let rejected = |settings| {
+        let run = submit(settings);
+        assert!(client.take_requests().is_empty());
+        let database = &run.databases()[0];
+        assert!(matches!(database.state, RunState::Failed(_)));
+        assert!(database.report.is_none());
+    };
+    let alias = dir.path().join("settings.rl");
+    std::fs::hard_link(&path, &alias).unwrap();
+    rejected(Some(&alias));
+
+    let original = dir.path().join("original.rl");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::copy(&original, &path).unwrap();
+    rejected(None);
+}
+
+#[test]
 fn distinct_models_share_neither_scores_nor_failures() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("several.rl");
