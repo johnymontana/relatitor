@@ -8,6 +8,7 @@ pub mod content;
 mod discover;
 pub mod maintenance;
 mod read;
+pub mod references;
 pub mod table;
 mod watch;
 mod writers;

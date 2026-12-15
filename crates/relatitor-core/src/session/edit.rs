@@ -18,6 +18,12 @@ pub struct EditRefusal {
 }
 
 impl Session {
+    /// Captured before opening the reader and kept through a verified edit
+    /// handoff. Fleet can keep this handle while its short-lived reader closes.
+    pub(crate) fn original_file(&self) -> Option<std::sync::Arc<same_file::Handle>> {
+        self.reader_file.clone()
+    }
+
     /// Only a database explicitly switched into interactive edit mode may
     /// receive a staged commit. Internal settings writers are excluded.
     pub fn is_editor(&self) -> bool {
@@ -98,6 +104,7 @@ impl Session {
         match writer {
             Ok(mut editor) => {
                 editor.reader_kind = Some(reader_kind);
+                editor.reader_file = original;
                 Ok(editor)
             }
             Err(reason) => Err(Box::new(EditRefusal {
