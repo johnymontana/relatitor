@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{MAX_STEPS, require_snapshot};
-use crate::catalog::{self, PropertyEntry, SchemaPattern};
+use crate::catalog::{self, Catalog, PropertyEntry, SchemaPattern};
 use crate::engine::EngineSession;
 use crate::ontology::{self, Document, GraphModel, Neo4jType, Node, RelationshipTarget};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
@@ -144,6 +144,19 @@ pub fn inspect(session: &Session) -> Pending<Report> {
     })
 }
 
+pub(in crate::fleet) fn inspect_catalog(session: &Session, catalog: &Catalog) -> Pending<Report> {
+    let kind = session.kind();
+    let properties = catalog
+        .labels
+        .iter()
+        .map(|label| (label.name.clone(), label.properties.clone()))
+        .collect();
+    session.submit(move |engine, cancel| {
+        require_snapshot(kind)?;
+        read_with_properties(engine, cancel, properties)
+    })
+}
+
 pub(super) fn read_mapping(
     engine: &mut dyn EngineSession,
     cancel: &CancelToken,
@@ -151,6 +164,15 @@ pub(super) fn read_mapping(
     let options = RunOptions::background();
     let properties =
         catalog::read_properties(|s| engine.run(s, &Params::new(), &options, cancel))?.nodes;
+    read_with_properties(engine, cancel, properties)
+}
+
+fn read_with_properties(
+    engine: &mut dyn EngineSession,
+    cancel: &CancelToken,
+    properties: BTreeMap<String, Vec<PropertyEntry>>,
+) -> Result<Report, SessionError> {
+    let options = RunOptions::background();
     let patterns = catalog::observed_patterns(engine, &options, cancel)?;
     let yaml = ontology::read(engine, &options, cancel)?;
     Ok(interpret(properties, patterns, yaml))

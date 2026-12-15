@@ -109,26 +109,14 @@ fn require_snapshot(kind: SessionKind) -> Result<(), SessionError> {
 /// ontology. A saved mapping is checked again against this store before use.
 /// Failures and cancellation are errors, never evidence of a missing link.
 pub fn trace(session: &Session, id: i64, mapping: Option<Mapping>) -> Pending<Trace> {
-    trace_with_report(session, id, mapping, None)
-}
-
-/// A Fleet search has already inspected this same frozen snapshot. Avoid
-/// repeating the schema, ontology and directed pattern reads for each hit.
-pub(super) fn trace_with_report(
-    session: &Session,
-    id: i64,
-    mapping: Option<Mapping>,
-    report: Option<std::sync::Arc<Report>>,
-) -> Pending<Trace> {
     let kind = session.kind();
     let location = session.store().location.clone();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
         let options = RunOptions::background();
-        let mapping_issue = match (&mapping, report) {
-            (Some(m), Some(report)) => report.validate(m).err(),
-            (Some(m), None) => mapping::read_mapping(engine, cancel)?.validate(m).err(),
-            (None, _) => Some("No mapping selected.".into()),
+        let mapping_issue = match mapping.as_ref() {
+            Some(m) => mapping::read_mapping(engine, cancel)?.validate(m).err(),
+            None => None,
         };
         let mut runner = Runner::new(engine, &options, cancel);
         let rows = runner.run(
@@ -140,38 +128,74 @@ pub(super) fn trace_with_report(
                 message: "This record is unavailable in the snapshot.".into(),
             });
         };
-        let (neighbours, neighbours_truncated) = neighbours(&mut runner, id, None, NEIGHBOUR_PAGE)?;
-        let mut trace = Trace {
+        trace_node(&mut runner, location, node.clone(), mapping, mapping_issue)
+    })
+}
+
+/// Trace a node obtained by search using a mapping already checked on the same snapshot.
+pub(super) fn trace_candidate(
+    session: &Session,
+    node: Node,
+    validated_mapping: Option<Mapping>,
+    mapping_issue: Option<String>,
+) -> Pending<Trace> {
+    let kind = session.kind();
+    let location = session.store().location.clone();
+    session.submit(move |engine, cancel| {
+        require_snapshot(kind)?;
+        let options = RunOptions::background();
+        let mut runner = Runner::new(engine, &options, cancel);
+        trace_node(
+            &mut runner,
             location,
-            hit: Record::new(node.clone(), None),
-            paths: Vec::new(),
-            truncated: false,
-            neighbours,
-            neighbours_truncated,
+            node,
+            validated_mapping,
             mapping_issue,
-        };
-        if let Some(mapping) = mapping.filter(|_| trace.mapping_issue.is_none()) {
-            if !node.labels.contains(&mapping.claim.label)
-                || trace.hit.text(&mapping.claim.property).is_none()
-            {
-                trace.mapping_issue = Some("The hit lacks the mapped claim label or text.".into());
+        )
+    })
+}
+
+fn trace_node(
+    runner: &mut Runner<'_>,
+    location: Location,
+    node: Node,
+    mapping: Option<Mapping>,
+    mapping_issue: Option<String>,
+) -> Result<Trace, SessionError> {
+    let mapping_issue =
+        mapping_issue.or_else(|| mapping.is_none().then(|| "No mapping selected.".into()));
+    let id = node.id;
+    let (neighbours, neighbours_truncated) = neighbours(runner, id, None, NEIGHBOUR_PAGE)?;
+    let mut trace = Trace {
+        location,
+        hit: Record::new(node, None),
+        paths: Vec::new(),
+        truncated: false,
+        neighbours,
+        neighbours_truncated,
+        mapping_issue,
+    };
+    if let Some(mapping) = mapping.filter(|_| trace.mapping_issue.is_none()) {
+        if !trace.hit.node.labels.contains(&mapping.claim.label)
+            || trace.hit.text(&mapping.claim.property).is_none()
+        {
+            trace.mapping_issue = Some("The hit lacks the mapped claim label or text.".into());
+        } else {
+            trace.hit.field = Some(mapping.claim);
+            if mapping.steps.is_empty() {
+                trace.mapping_issue = Some("No source role selected.".into());
             } else {
-                trace.hit.field = Some(mapping.claim);
-                if mapping.steps.is_empty() {
-                    trace.mapping_issue = Some("No source role selected.".into());
-                } else {
-                    trace.follow(&mut runner, id, &mapping.steps, &mut Vec::new())?;
-                }
+                trace.follow(runner, id, &mapping.steps, &mut Vec::new())?;
             }
         }
-        if trace.mapping_issue.is_some() {
-            trace.paths.push(EvidencePath {
-                steps: Vec::new(),
-                outcome: Outcome::UnknownRoles,
-            });
-        }
-        Ok(trace)
-    })
+    }
+    if trace.mapping_issue.is_some() {
+        trace.paths.push(EvidencePath {
+            steps: Vec::new(),
+            outcome: Outcome::UnknownRoles,
+        });
+    }
+    Ok(trace)
 }
 
 impl Trace {
