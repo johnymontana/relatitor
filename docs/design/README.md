@@ -12,7 +12,7 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 
 ## Status
 
-The [0.2.0 screenshot tour](../tour.md) shows the implemented desktop and browser views. The [feature inventory](../../AGENTS.md#what-the-app-does-today) links each area to its issues. [Architecture](../architecture.md#what-exists) covers implementation and [remaining checks](../architecture.md#not-yet-confirmed), including platform limits. The desktop release targets Apple silicon. The [Linux build](../linux.md) is experimental and the [browser viewer](../../web/README.md) is read-only.
+The [screenshot tour](../tour.md) shows the implemented desktop and browser views, including [Fleet discovery, comparison, queries and maintenance](../tour.md#fleet). The [feature inventory](../../AGENTS.md#what-the-app-does-today) links each area to its issues. [Architecture](../architecture.md#what-exists) covers implementation and [remaining checks](../architecture.md#not-yet-confirmed), including platform limits. The desktop release targets Apple silicon. The [Linux build](../linux.md) is experimental and the [browser viewer](../../web/README.md) is read-only.
 
 The design follows the accepted decisions in [`docs/adr/`](../adr/README.md), and everything in these files that an ADR does not contradict.
 

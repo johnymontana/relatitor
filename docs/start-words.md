@@ -16,14 +16,14 @@ cargo run --locked -p relatitor -- --theme dark --settings-dir "$(mktemp -d)"
 
 The core parses the words (`relatitor_core::shell::parse_start`) and the desktop app runs them (`crates/relatitor/src/shell/start.rs`). Opening a store, running queries, changing preferences and saving queries can all update `settings.rl`. Use a temporary settings folder and disposable database copies. A backup creates a real store. Check the panel for its final result.
 
-Start words and their arguments, including queries, parameter values and file paths, appear on standard error. Keep credentials and private values out of them. `ask` and `ask-panel` only navigate. Start words do not supply provider credentials or submit a model request. See [the tour](tour.md) for screenshot examples.
+Start words and their arguments, including queries, parameter values and file paths, appear on standard error. Keep credentials and private values out of them. `ask` and `ask-panel` only navigate. Start words do not supply provider credentials or submit a model request. See the [capture instructions](tour.md#how-the-captures-were-made) for examples and the distinction between start words and actions in the window.
 
 Each word has a line below, under its area; words the text describes together share one. A new start word adds its own line.
 
 ## Route
 
 - Any database tab's title, in any case: `overview`, `query`, `ask`, `explore`, `ontology`, `schema`, `operate`
-- `fleet`
+- `fleet` returns to Fleet home. Use the table controls to select targets, compare stores, run Query across or review actions. These steps have no start words.
 - `settings`
 - `ask-panel`
 
@@ -54,7 +54,7 @@ Each word has a line below, under its area; words the text describes together sh
 - `select-many:<n>` selects the first `n` nodes of the current tab’s graph (Overview, Query or Explore’s Graph lens) as a box selection does. It skips the step if the graph has fewer nodes (issue #434)
 - `style` opens the style panel
 - `colour-by:<Label>:<property>` colours that label of the database showing by the property, as the style panel does, once its preferences are read
-- `schema-profile:<Label>:<property>` shows the Schema tab, filters it to the label and profiles that property, waits, and prints what the row found as `relatitor: start: schema profile found: …`
+- `schema-profile:<Label>:<property>` shows the Schema tab, filters it to the label and profiles that property, waits for the result above the table and prints what the profile found as `relatitor: start: schema profile found: …`
 - `expand` expands the selected node and waits
 - `hide:<Label>` hides a label
 - `layout:force` and `layout:hierarchy` lay the graph out as the Force and Hierarchy buttons do, and `layout:rerun` as Re-run layout does (the graph is fitted again once the layout settles)

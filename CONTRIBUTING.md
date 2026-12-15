@@ -9,7 +9,7 @@ Work is planned as GitHub issues grouped into milestones M0 to M6 and a Windows 
 5. Follow the [workspace checks](AGENTS.md#commands). CI builds, lints and tests the workspace on macOS, Windows and Linux. The [browser viewer](web/README.md#build-and-run) has a separate Wasm build and Chrome test on relevant pull requests. Every check must pass.
 6. Each pull request is reviewed before it is merged. Small points a review leaves for later go into an issue, not into the pull request.
 
-Use a temporary settings folder and copies of test databases. For screenshots, follow the [tour](docs/tour.md) and [debug start words](docs/start-words.md). Check captures for private paths, account details and credentials. Ordinary tests use recorded model responses. The [live OpenAI checks](docs/model-client.md#verification) are optional and can incur charges.
+Use a temporary settings folder and copies of test databases. For screenshots, follow the [capture instructions](docs/tour.md#how-the-captures-were-made) and [debug start words](docs/start-words.md). Check captures for private paths, account details and credentials. Use the same image files in the README and tour, with alt text that explains the result. Check relative links from each page and update the [feature inventory](AGENTS.md#what-the-app-does-today) and [architecture notes](docs/architecture.md#what-exists) when behaviour changes. Ordinary tests use recorded model responses. The [live OpenAI checks](docs/model-client.md#verification) are optional and can incur charges.
 
 ## Changing a decision
 

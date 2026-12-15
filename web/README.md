@@ -4,12 +4,14 @@ The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worke
 
 ![The browser Query view links 12 New York Times articles to the 18 places they mention. The inspector lists both labels.](../docs/screenshots/browser-query.png)
 
-The [tour](../docs/tour.md#browser-viewer) uses a 120-node JSON extract of the NYTimes database. The original Parquet file exceeds the browser limit. For a graph with the same labels, try this bounded query in **Query**.
+The [tour](../docs/tour.md#browser-viewer) uses the California extract from [Fleet](../docs/tour.md#fleet). Overview counts 120 nodes and 183 relationships. This query returns 38 links between 12 articles and 18 places.
 
 ```cypher
 MATCH (a:Article)-[r:ABOUT_GEO]->(g:Geo)
 RETURN a, r, g LIMIT 50
 ```
+
+To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Fleet, editing and model features require the desktop app.
 
 ## Build and run
 

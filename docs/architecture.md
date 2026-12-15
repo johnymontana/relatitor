@@ -2,7 +2,7 @@
 
 The workspace has three crates. `relatitor` draws the desktop app and browser viewer in GPUI. `relatitor-core` owns the logic without any UI dependency. `relatitor-web` exposes the embedded engine to the browser worker. The [decision records](adr/README.md) explain the boundaries.
 
-The "Scopes" and "Layers" tables describe the whole design. "What exists" below says which parts are built, area by area.
+The [tour](tour.md) shows the running app. Use [What exists](#what-exists) to find the implementation, [Scopes](#scopes) and [Layers](#layers) for ownership, and [Not yet confirmed](#not-yet-confirmed) for outstanding platform checks.
 
 ## What exists
 
@@ -36,6 +36,10 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 ### Shell
 
+Opening a local snapshot records a start time by database ID. The pending tab shows elapsed time and offers Cancel. Closing it removes the pending workspace entry. A late read can finish in the background, but cannot repopulate that tab (#578). The database name yields space to the mode indicator in narrow headers (#565).
+
+Buttons, switches, tabs and editors expose accessibility information through GPUI. On macOS, `window.rs` forwards focus queries from the GPUI window to its AccessKit content view when the window lacks its own implementation (#577). Keyboard shortcuts are grouped by action within each key context in `shell/shortcuts.rs` (#567).
+
 | Part | Where | State |
 |---|---|---|
 | Theme, fonts, icons | `relatitor/src/theme/`, `typography.rs`, `icons.rs`, `assets.rs` | Dark and light role tokens, following the system or pinned. Fonts and icons embedded in the binary |
@@ -48,6 +52,8 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 | Node search | `relatitor-core/src/search.rs`, `search/`; `relatitor/src/shell/palette/nodes.rs`, `palette/rows.rs` | Issue #53. The command palette's Nodes group. The core plans the search from the catalog (`search::plan`): every fulltext index on nodes through `db.index.fulltext.queryNodes`, the index name and an escaped index query as parameters, at most 20 hits each; with none, a `CONTAINS` scan compiled by the filter compiler on one name-like property (the label's chosen caption, else `name`, `title`, …) of each of the eight largest labels, at most 25 hits each. `search_nodes` runs all of it in one background job with the default timeout and the session's safe mode, and gives the hits with label, caption, snippet and score. The app debounces typing by 200 ms, holds one `QueryRunner` so that at most one search runs (a newer text stops it and waits, newest only), and drops the runner when the palette closes. A hit opens its node on the Explore tab's Graph lens (`Shell::open_search_hit`, issue #420, the Explore tab row below); a pin row sets the Explore frame's label and text filter. The limits are provisional |
 
 ### Query
+
+Loading a statement through `Shell::open_in_query` clears a stale failure and syntax marker. The inspector keeps its selection until a new result arrives. Pinning moves the result into its own table and clears the active Query graph (#551, #557, #559).
 
 | Part | Where | State |
 |---|---|---|
@@ -68,6 +74,8 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 | Raw view | `relatitor-core/src/query/raw.rs`; `relatitor/src/shell/tabs/query/views/raw/` | The Raw result view (issue #28). The core's `query::raw::envelope` is the JSON of a result: `ResultSet::to_json` for rows (columns and their types, rows, truncation, timings, plan, notifications), and the plan, notifications and query kind for an Explain. `JsonDoc` indexes that JSON into lines in one pass without formatting any text; `line` formats one visible line when it is drawn (a value longer than 2,000 characters is cut there, never in a copy), folding keeps the outermost folded ranges sorted so mapping a visible line to a source line is a binary search, `find` matches keys and values ignoring case, `reveal` unfolds what hides a match, and `to_pretty_string` is the whole text, only for Copy all. The app indexes a new result on a background thread, then draws it in a fixed-height virtual list in the mono face: a chevron folds an object or array, and a bar holds the search field with `3 of 17`, previous and next, Fold all, Unfold all and Copy all (which says so on the status bar). Matches use the selection wash. Headless tests on a copy of the `basic` fixture |
 
 ### Overview and Schema
+
+The Overview tab keeps its preferred schema height per open database. The grip in `overview/resize.rs` changes the layout without changing the graph viewport. Reload preserves the height. The default is 280 px, with a 180 px minimum and a maximum based on the current viewport (#541). Findings are grouped before paging, four per page. Skipped checks expand separately (#571). Schema shows the full property profile above its virtual table, so a long result does not change row height (#548, #549).
 
 | Part | Where | State |
 |---|---|---|
@@ -112,7 +120,7 @@ The "Scopes" and "Layers" tables describe the whole design. "What exists" below 
 
 `explore::reader` uses the database’s saved `DocumentMapping` or the detected shape. It follows next-chunk links before applying filters, so positions remain stable. Branches, cycles, multiple document memberships and reads beyond 2,000 chunks or 20,000 links return a diagnostic instead of silently truncating the chain. These provisional limits apply per database. Text matching uses lowercase names and maps highlights to the original UTF-8 offsets. Where the same vector property is available, the comparison uses the full coordinates.
 
-The native Reader in `shell/tabs/explore/reader/` owns a cancellable read per open store for comparison. It matches a document by source id or title and a chunk by position or exact trimmed text. Open stores with no profile or mapping use the active mapping. The edit controls share the existing stage. A merge groups incident relationship replacement, a non-detaching deletion, and missing labels and properties in one undo step. Conflicting staged edits block the merge. Nothing runs through a writer before the normal confirmation path.
+The native Reader in `shell/tabs/explore/reader/` owns a cancellable read per open store for comparison. On chunk navigation it cancels the previous comparison and starts a fresh one with the same matching rule (#580). It matches a document by source id or title and a chunk by position or exact trimmed text. Open stores with no profile or mapping use the active mapping. The edit controls share the existing stage. A merge groups incident relationship replacement, a non-detaching deletion, and missing labels and properties in one undo step. Conflicting staged edits block the merge. Nothing runs through a writer before the normal confirmation path.
 
 ### Search by meaning (issue #93)
 
@@ -125,6 +133,8 @@ The Vectors search panel displays the destination before submission. The model c
 `relatitor-core/src/explore/scatter.rs` joins the cached projection to filtered node ids and their colour values. `LensChoice::Vectors` shows this read in Show Cypher. The native canvas in `shell/tabs/explore/vectors/` uses a common transform for drawing, picking and lasso. A point click uses the same `inspect::similar` request as Find similar, on the indexed property. Changing the vector property, group or filter retires outstanding lens reads. Only the chosen ids and limit are passed to Query from a selection.
 
 `relatitor-core/src/explore/projection.rs` reads a label and property in batches of 512 up to the initial maximum node ID. A live store can change between reads. Each open database caches finished plots by property and profile key, rejects late results and clears them on a new profile. Zero, invalid and dimension-mismatched values are counted separately. A deterministic reservoir caps eligible points at 20,000. The matrix is limited to 512 MiB.
+
+The colour picker remains available when no default category qualifies. `scatter::default_colour` ranks plain properties by category coverage times property presence, with a minimum score of 0.25 (#575). The visible count uses the current canvas bounds and transform. Zoom, pan and resize can change that count without resampling. The projection and eligible counts describe the underlying sample and source (#576).
 
 The session job centers the sample, applies eight passes of four-direction block power iteration and diagonalizes the small projected matrix with Jacobi rotations. It returns node IDs, coordinates and both shares of the centered sample variance. Progress covers reads and iteration, with cancellation throughout. Only the vector index supplies similarity results (ADR-0027).
 
@@ -188,21 +198,29 @@ Operate imports local files into a new store (#85). The UI collects labels, rela
 
 ### Reading fleet rows without opening databases
 
+The [Fleet walkthrough](tour.md#fleet) follows a selection from discovery through maintenance. `fleet/discover.rs` treats each watched root as depth zero and visits children through depth four. It skips symlink entries and stops at directory stores. A recent path adds only that candidate. The registry deduplicates canonical paths and excludes the settings store.
+
 The registry reads each changed store through the same lock-free metadata path as `relate info`. A Parquet checkpoint has totals, indexes and constraints. Only the labels named by that catalog can be reported. There is no complete per-label breakdown. JSON and Markdown counts remain unknown. A folder containing visible Markdown notes or an ontology file without a checkpoint is an unbootstrapped vault candidate. Its displayed size covers files within the bounded walk.
 
 A writer marker persists when a store is idle. The registry observes live locks through `F_GETLK` on macOS, `/proc/locks` on Linux and mandatory read conflicts on Windows. An unavailable observation is shown as unknown. A Windows writer can prevent a cold read of a bundle. Its last cached checkpoint can still be shown as such. Listing never takes a lock or contacts a server. Tags are a string list on each `Database` node in settings schema 7, written separately from preferences and history.
 
-Fleet home (#77) shows the same virtual table on launch and from the Fleet rail. While the screen is visible the shell polls the watcher's latest snapshot. `fleet::table::Table` keeps selections by canonical path, orders groups by their first sorted member, and removes filtered or disappeared paths from the selection. Clicking a row previews the checkpoint. Checkboxes and Shift-click select action targets. Tag edits apply to checked paths, falling back to the preview when none are checked. If the same path is already open, its loaded catalog can supply a separate list of label counts. The Compare and Query across actions capture their target lists when invoked.
+Fleet home (#77) shows the same virtual table on launch and from the Fleet rail. While the screen is visible the shell polls the watcher's latest snapshot. `fleet::table::Table` keeps selections by canonical path, orders groups by their first sorted member, and removes filtered or disappeared paths from the selection. Folding a group preserves checked paths. Summary cards use the entire snapshot, even when the table is filtered. A partial sum carries a plus sign. If all values are missing the card says Unknown. Clicking a row previews the checkpoint. Checkboxes and Shift-click select action targets. Tag edits apply to checked paths, falling back to the preview when none are checked. If the same path is already open, its loaded catalog can supply a separate list of label counts. Compare and Query across show a path review before proceeding. Grouping by ontology name reuses cached checks. Only an explicit check loads the selected documents for grouping.
 
 ### Compare, Query across and Fleet actions
 
-Fleet Compare (#79) starts two to eight columns with the registry's checkpoint data. The bounded reader in `fleet/read.rs` opens at most three read-only snapshots at once. Each loaded `Catalog` replaces a whole column, keeping the counts, schema and catalog consistent. The first successful column in table order is the reference. Locked and failed columns stay visible with any checkpoint facts, excluded from differences. `fleet/compare/matrix.rs` aligns by metric, owner and property, so a missing owner is a single difference. Counts, property types, index definitions and constraint definitions are compared as typed values. `shell/home/compare.rs` renders the virtual table and filters. Back or Stop cancels pending work.
+Fleet Compare (#79) starts two to eight columns with the registry's checkpoint data. The bounded reader in `fleet/read.rs` opens at most three read-only snapshots at once. Each loaded `Catalog` replaces a whole column, keeping the counts, schema and catalog consistent. The first successful column in table order is the reference. `shell/home/compare.rs` assigns stable letters in target order, reused by the content matrix and its pair detail. A tooltip gives the full path even when names match (#547). Locked and failed columns stay visible with any checkpoint facts, excluded from differences. `fleet/compare/matrix.rs` aligns by metric, owner and property, so a missing owner is a single difference. Counts, property types, index definitions and constraint definitions are compared as typed values. `shell/home/compare.rs` renders the virtual table and filters. Back or Stop cancels pending work.
 
 Compare contents (#80) uses the same selected paths. Its form starts from each schema's labels and properties. On Run, `fleet/content.rs` reads pages in stable element ID order within each snapshot. It records the exact statements and parameters per store, including failed attempts. All four comparisons use in-memory aggregates. Name and directed relationship overlap and typed value overlap divide distinct shared keys by the size of the union. Vector scores average the rebounded cosine of unambiguous pairs. A failed read discards that store's partial counts. The matrix, pair lists and query traces live only with the comparison screen.
 
 Query across (#81) keeps a separate editor, parameter input and virtual target list in `shell/home/across.rs`. Opening the tool freezes the candidate paths and preselects the checked databases. Only Run sends a statement. Each read gets a fresh snapshot with the default timeout, safe mode and display limit. `fleet/across.rs` shares the three-reader bound and cancellation path with Compare. It preserves each typed result once and maps the union of the column names to the individual results. A missing cell is null. A failure is one labelled status row. Grouping adds virtual group headers. Fleet reads never set a single database's result, selection or history.
 
-Fleet actions (#82) freeze the selection and build a plan on a background thread. Each entry owns its proposed destination or reviewed ontology diff. Confirmation consumes each entry once and checks that the target is still eligible and unchanged. Backup uses the verified clone path. Checkpoint and ontology save each acquire a separate edit lease, released before processing the next entry. The shell shows skips and failures alongside completed operations.
+Fleet actions (#82) freeze the selection and build a plan on a background thread. Each entry owns its proposed destination or reviewed ontology diff. Confirmation consumes each entry once and checks that the target is still eligible and unchanged. Backup uses the verified clone path. Checkpoint and ontology save each acquire a separate edit lease, released before processing the next entry. The shell shows skips and failures alongside completed operations. An open workspace prevents a checkpoint or ontology write. A backup can still use an open reader. A served store or an active writer prevents all three. Backup destinations must be outside the selected stores. Confirmation also rejects changed source metadata and rechecks the destination.
+
+### Agent contexts in Fleet
+
+The [agent context workflow](design/screens.md#search-contexts) arrived after 0.2.1 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
+
+A clarification carries a citation and excerpt from a source record to a destination task. The destination ontology review can save new types independently. The staged note and relationship share a single commit or discard in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
 
 ### Settings in a Relate store (ADR-0051)
 
@@ -245,7 +263,7 @@ The core has no dependency on the app's log. Its own calls are dropped too. The 
 
 | Scope | What | Where |
 |---|---|---|
-| Fleet | Every Relate database the app knows about on this device | Home, Compare, Query across |
+| Fleet | Every Relate database the app knows about on this device | Home, Compare schemas and contents, Query across, Actions |
 | Database | One store, opened read-only by default | Overview, Query, Ask, Explore, Ontology, Schema, Operate |
 | Element | One node, relationship or type | The inspector |
 
@@ -670,6 +688,8 @@ The conversation keeps earlier questions. It includes an accepted statement in l
 ### Ask tab and panel (issue #61)
 
 `shell/tabs/ask.rs` keeps one in-memory conversation per open database. The rail panel chooses an open database and shares its question, switches, Stop, trace and table with the tab. The **New question** button clears the thread. A follow-up keeps the conversation. Changing database, sharing permissions or the selected model stops an active request. A replacement session clears the previous answer. Switching models starts fresh on the next question.
+
+The answer shows the checked Cypher once. Expanding an earlier draft shows its own diagnostic, with the rejected response and repair instruction available separately. Both views count displayed rows. The tab keeps the view switch above the scrolling result (#558, #560, #572, #573).
 
 Answers use the same virtual table as Query and a separate Rust graph on the database's shared surface. Open in Query loads the statement, values and namespace without executing anything. Review in edit mode (#72) captures the final draft before the reader becomes a writer. The core parses it with the pinned engine parser and rechecks its plan. Only one supported graph mutation can become typed edits. The original model statement is never executed. To resolve targets, the derived read must parse to the same MATCH clauses with just a new projection and must plan as read-only. One count bounds the single target read. Count drift aborts staging. A separate Commit uses the same validation and transaction as manual edits.
 

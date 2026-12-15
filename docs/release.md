@@ -29,7 +29,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-Relatitor 0.2.1 is the third alpha for macOS on Apple silicon. Look for `Relatitor-0.2.1-macos-arm64.zip` on the [Releases page](https://github.com/johnymontana/relatitor/releases) once published. The [screenshot tour](tour.md) uses 0.2.0 and describes the changes to Ask and ontology drafting.
+Relatitor 0.2.1 is the third alpha for macOS on Apple silicon. Look for `Relatitor-0.2.1-macos-arm64.zip` on the [Releases page](https://github.com/johnymontana/relatitor/releases) once published. The [screenshot tour](tour.md) shows the 0.2.1 interface, including [Fleet](tour.md#fleet), [Ask](tour.md#ask) and [ontology drafting](tour.md#ontology).
 
 **Upgrading from 0.2.0.** Quit Relatitor and replace the app. Version 0.2.1 uses the same settings format. To try the resizable schema graph, open Overview, drag the grip below the graph and click Fit. Double-click the grip to reset its height.
 

@@ -8,7 +8,7 @@ Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an emb
 
 ## Where things stand
 
-**0.2.1 is the third macOS alpha for Apple silicon.** It shares the 0.2.0 settings format. See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the running app. The feature inventory below describes the desktop source build unless it names another platform.
+**0.2.1 is the third macOS alpha for Apple silicon.** It shares the 0.2.0 settings format. See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the 0.2.1 desktop and browser viewer. It includes [Fleet examples](docs/tour.md#fleet) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
 
 The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 
@@ -16,23 +16,33 @@ The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://githu
 
 One short entry per feature, by area, with its issue. `docs/design/screens.md` has the details of each screen. "Decided" marks a choice the owner settled on 13 Dec 2026 (the "Owner decisions, 2026-12-13" comment on #324).
 
+**Fleet**
+
+- Fleet home lists recent paths and scans watched folders to depth four. The list reads checkpoint metadata without opening databases. A plus sign on a total means at least one count is unknown. Open sessions can supply separate label counts in the preview (#76, #77).
+- Sort by a column or filter by name, path, status or tag. Click a row to preview a store. Checkboxes select stores or groups, Shift-click extends the selection and filtering removes hidden targets. Tags apply to checked stores or, with none checked, to the preview. Long recent and group names fit their rows and totals wrap as whole cards (#544, #545, #546).
+- Compare aligns counts, properties, indexes and constraints for two to eight stores. The first readable schema is the reference. Letters identify the same stores in the schema and content views. Hover over a name for its full path (#79, #547).
+- Contents compares normalised names, directed relationships, typed values or vectors. Select a pair in the matrix to inspect matches and differences. Show queries includes parameters (#80).
+- Query across takes one statement and a JSON parameter object. It stacks rows by column name with their source and reports failures per store. Compare and Query across each use at most three simultaneous readers (#81, ADR-0039).
+- The Actions menu previews timestamped backups, checkpoints or a YAML ontology diff for each target. Confirmation rechecks each target and processes them one at a time. Close a database before a checkpoint or ontology replacement. Backups can use an open reader (#82).
+- The desktop source build adds [agent contexts](docs/design/agent-context-fleet/design.md) after 0.2.1 (PR #625). Context names can be corrected locally. Group by filename or cached, case-sensitive ontology name. Checking ontology names requires an explicit read. Compare and Query across preview the selected paths before continuing.
+- Search contexts reads text and graph evidence locally. Review mappings per database, compare records or open a verified hit in Explore. [Search by meaning](docs/model-client.md#setting-up-fleet-context-search) requires review and sends the search text once per distinct approved OpenAI model.
+- [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. The destination ontology has its own review and save. Commit applies the two staged statements together.
+
 **Shell and windows**
 
 - One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
-- Fleet home lists recent databases and watched folders with grouping, tags, sortable columns, selection and a checkpoint preview. Listing a database never opens it (#76, #77).
-- Compare shows two to eight databases side by side, starting from checkpoint metadata. Compare contents checks overlap in names, directed relationships and property values, and compares vectors (#79, #80).
-- Query across runs a guarded read on selected databases with at most three readers at once. It shows the source for each result and reports failures per database (#81).
-- Fleet actions preview timestamped backups, checkpoints and copying an ontology. After confirmation, writers run one at a time and each database gets its own result (#82).
 - Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
 - Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
 - A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (#315). A layout switch or Re-run layout fits again (#314).
 - Dark and light themes, following the system or pinned in Settings; `--theme` pins one for a run.
 - A popover that took the focus gives it back when it closes (#185).
+- Buttons, tabs, switches and text and code inputs expose accessibility information. The macOS window forwards accessibility focus to the content view (#577).
 
 **Opening databases**
 
 - A folder of Markdown notes or a committed vault ontology opens as a graph. An unbootstrapped vault stays read-only in memory. Fleet shows whether the vault is bootstrapped, and the inspector displays each note’s full body (#84).
 - A Relate database opens read-only, as a snapshot: by the open dialog (⌘O, or the Open… button on the home screen), by dropping a folder or a `.rl` file on the window, from a path on the command line, and from the recents on the home screen (#17).
+- Opening a snapshot shows elapsed time. Cancel closes the pending tab and discards a late result. A long name leaves the mode visible (#565, #578).
 - Recents are kept in the settings store; those whose path is gone are dropped when the list loads.
 - Edit in the header takes the writer lease for one open database, with an offer to release it after 15 idle minutes. Leave edit mode returns to the previous reader. Ordinary queries remain read-only (#66).
 - Staged changes are checked against constraints and the stored ontology. Constraints block commit. Overriding ontology warnings applies only to the reviewed revision (#73).
@@ -44,13 +54,13 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Overview**
 
 - Headline counts, size on disk, labels and relationship types with counts, indexes by kind, constraints, and findings, each finding with Open in Query for its evidence (#18). Reload reads it all again.
-- Four groups of findings cover duplicates, misplaced or missing data, index health and structure. The two-second check names skipped work, samples up to 256 nodes per label and shows example ids. Dismiss hides a finding for the current database until Restore dismissed (#98).
+- Four groups of findings cover duplicates, misplaced or missing data, index health and structure. The two-second check names skipped work, samples up to 256 nodes per label and shows example ids. Findings appear four per page. Show skipped expands the reasons for incomplete checks. Dismiss hides a finding for the current database until Restore dismissed (#98, #571).
 - The schema graph draws labels as nodes and relationship types as arrows, in the labels' colours; a click shows the label or type in the inspector (#19).
 - Drag the grip below the schema graph or focus it and use the arrow keys to change its height. Double-click or press Enter to reset. Each open database keeps its own height across tab switches and Reload (#541).
 
 **Schema**
 
-- The Schema tab lists every property of each label and relationship type, with its types and marks, and profiles one on request (#20).
+- The Schema tab lists every property of each label and relationship type, with its types and marks, and profiles one on request. A successful profile opens above the table. Use the row chevron to collapse or reopen it (#20, #548, #549).
 - After a profile, Open in Query loads its statement and parameters into the Query tab and runs nothing (#231). Zoned date-times in a profile show on the device's clock (#294). Profiles use the timeout of the default guardrails (#350, decided).
 
 **Query**
@@ -59,27 +69,27 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Run, Explain and Profile under visible guardrails: a statement timeout that is always on, safe mode, a row limit that is a display limit, and the namespace (#23, ADR-0048). A guardrail pill changed for a database is kept for that database, each pill on its own (#276, #321).
 - The Params panel takes String, Integer, Float, Boolean, Date, Datetime, Time, Duration, Null and JSON values (#23, #193). A Datetime with neither a zone nor an offset is local (#346, decided). With a zone name alone it uses the first occurrence of a repeated time and moves a skipped time forward by the gap, showing the adjusted value (#352, decided). Time takes a time of day, zoned with an offset or local without, in one kind (#351, decided).
 - The namespace pill lists the store's namespaces and holds a read-only viewer of the engine settings (#35). The `SHOW` actions load their statement and run it.
-- Results show in the Graph, Table, Plan and Raw views (#24, #25, #27, #28). A zoned date-time shows on the device's clock, with the stored value on hover (#278).
+- Results show in the Graph, Table, Plan and Raw views (#24, #25, #27, #28). Raw supports searching, folding and copying the JSON. Its actions stay within reach in narrow windows (#550). A zoned date-time shows on the device's clock, with the stored value on hover (#278).
 - Right-click a node or relationship to inspect it, or in Query to expand a node, remove from view or edit a selected group in edit mode. The canvas menu fits or resets the view. One Rust description drives GPUI on macOS and the child page on Windows and Linux (#69).
 - In edit mode the Query graph stages node creation, relationships to existing or new nodes, property changes and deletion (#70). The core validates a candidate stage before projecting pending changes over the original result. Discard removes that projection.
 - The Graph view has a legend and tools: zoom, fit, pan or select, search by caption, Expand, Remove from view, Force or Hierarchy, Re-run layout and Reset view (#24, #33). Hidden labels stay hidden across results (#281).
 - Label colours come from eight slots saved per database, and the Style panel sets captions, sizes, widths and colour by a property (#30, ADR-0017).
 - The Table view sorts, resizes columns, copies, and exports CSV and JSON (#25).
 - The selection is cleared when a different result arrives, unless the element is in the new result; a failed statement keeps it (#320, #327, decided).
-- History per database in the settings store, listed in the Query sidebar with search and Clear; a result can be pinned into a tab of its own (#29). Parameter values are kept in the history only with the Settings switch "Keep parameter values in history", off by default.
+- History is per database, with search and Clear. Pin moves the current rows to a separate table and clears the active Query graph. Open in Query clears stale diagnostics and keeps the inspection until another result arrives (#29, #551, #557, #559). Parameter values are kept in the history only with the Settings switch "Keep parameter values in history", off by default.
 - The Query sidebar lists the labels and relationship types with counts (a click runs a bounded sample, Option-click inserts the name) and the saved queries (#34). Save has a Keep parameter values switch, which opens as it was at the last save (#273, #322).
 - The Library keeps saved queries for every database: a saved statement is copied or moved into it, a library query is copied into a database, imported from or exported to versioned JSON, or exported as Cypher, and it runs on the database showing only after an `EXPLAIN` check, whose warnings, or safe mode's refusal, wait for Run anyway (#54; the check and the import limits decided, #387). A row's other actions are in its More menu (#385).
 
 **Ask**
 
-- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). A named category such as “Mystery books” favors an exact category filter. A conflicting direct title search can trigger repair before planning (#538). Both views show the trace and rows. The tab also shows a graph. Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
+- The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). A named category such as “Mystery books” favors an exact category filter. A conflicting direct title search can trigger repair before planning (#538). Both views count displayed rows and separate earlier attempts, rejection details and repair instructions from the checked Cypher. The tab also shows a graph (#542, #543, #558, #560, #572, #573). Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
 
 **Ontology**
 
-- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
+- The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Selecting a type reveals its YAML definition in a valid draft (#561). Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
 - Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
 - Drift compares a validated draft with the current data. The Overview summary uses the stored ontology. Open in Query loads evidence and parameters without running it (#83).
-- When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both use the local schema for property types and relationship endpoints. The provider supplies descriptions. Both produce unsaved drafts and use the same Validate and Save steps (#65, #537).
+- When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both use the local schema for property types and relationship endpoints. The provider supplies descriptions. Drift distinguishes inferences in a fresh draft from discrepancies in a stored document (#574). Both produce unsaved drafts and use the same Validate and Save steps (#65, #537).
 
 **Inspector**
 
@@ -100,18 +110,19 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Graph lens draws a bounded sample of the chosen label's nodes, at most 1,000 (decided), on the database's graph surface, and the Table lens pages through them in the result table; both honour the shared filter and share one selection with the inspector (#337).
 - The Time lens counts a label's nodes per day of a date property and draws a year heatmap with weekday rows, or bars per week, month or year; clicking a day or dragging across several sets the shared date filter (#43). The heatmap and date picker follow the system's first weekday on macOS, Windows and glibc Linux, falling back to Monday when unavailable (#412). On zoned date-times the shared filter uses each value's own calendar day, as the heatmap does (#411).
 - The Time lens says when a period is thin compared with its neighbours, with a button to show it, and draws every month of the whole range and the counts by weekday of the year in view (#45). Show Cypher shows the statement the lens runs, the day or year counts, and Open in Query runs it (#410).
-- Convert to dates in the Time lens or a profiled Schema row previews every value on a label or relationship type, then stages the dates as one group in edit mode. Invalid values stay untouched (#74).
+- In narrow windows the Time heatmap wraps by month and the legend and busiest day wrap below it. The Year chart spaces its labels while retaining every bar. The date picker and relationship series scroll together (#553, #564, #568, #569).
+- Convert to dates in the Time lens or a profiled Schema row previews every value on a label or relationship type, then stages the dates as one group in edit mode. Invalid values stay untouched (#74, #570).
 - The Time lens marks dates inferred from ISO text or integer years as “Inferred” and lists values it could not read (#336). Day selection and shared date filtering require typed dates. Under its right panel a sparkline draws a relationship property over time for the selected node. Choose series lists every date and number pair on each relationship type, with the first pair as the default (#457).
 - The date picker is a month grid shaded by the Time lens's day counts, with Day, Week, Month and Range modes and full keyboard use, shown as the filter bar's date control on every lens, as the Time lens's right panel and in the gallery's `date-picker` section; the half-open range it chooses is the shared date filter, so the same chip shows on every lens, and under the grid it shows the range's count and its top values by a property (#44).
-- The Map lens draws the filter's label's WGS-84 points on the basemap as dots in the label's colour, sized by degree or a numeric property, at most 5,000 with the cap stated in words; it fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (#49). Show Cypher shows the side panel’s places statement with its parameters. Open in Query runs it (#417).
-- The map draws the Natural Earth basemap from tiers embedded in the app, up to zoom 8. It shows land, lakes, rivers, borders, roads and labels by zoom, with the credit and a scale bar in the system's units. The gallery's `map` section shows it too (#333, #394, #393). Street-level detail is tracked in #100.
+- The Map lens draws the filter's label's WGS-84 points on the basemap as dots in the label's colour, sized by degree or a numeric property, at most 5,000 with the cap stated in words; it fades the dots outside a filter with conditions, names the points it cannot place (a Cartesian point is not on the map), shows a size legend, a tooltip on hover and a side panel with the statement, the count in view and the top places, and a click on a dot selects its node (#49). Show Cypher shows the side panel’s places statement with its parameters. Long statements wrap on screen and Copy keeps the original text (#554, #556). Open in Query runs it (#417).
+- The map draws the Natural Earth basemap from tiers embedded in the app, up to zoom 8. It shows land, lakes, rivers, borders, roads and labels by zoom, with the credit and a scale bar in the system's units. The gallery's `map` section shows it too (#333, #394, #393). The [proposed ADR-0056](docs/adr/ADR/0056-map-detail.md) discusses street-level detail (#100).
 - The Map lens searches by area (#50): its Box and Circle tools draw a box or a circle, moved and resized by handles, that becomes the shared filter's area, compiled to `point.withinBBox` or `point.distance` (a box across the antimeridian is split in two), and the side panel shows the count in the area, the time and which predicate ran.
 - Polygon search narrows candidates by bounding box, then checks the outline locally (#95). Shade counts points by country or state and lets a region become the shared filter (#96). Matched place names can use an outline and anchor for display. Filters still use stored coordinates (#97).
 - The Map lens's time brush counts by month on a real date property of the place or of a node one relationship away. Dragging a range sets the same date chip as the calendar and Time lens, keeping the place label and other conditions (#415).
 - The Map lens's Lines pill draws relationships between places as curved lines for a path the user picks from the schema (direct, or through up to two other labels), one line per pair of places, each bending to the right of its direction, its width following how many paths join the pair, at most 500 pairs with the cap stated; hover names both places and the count, and a click lists the paths behind a line (#51). Dots in the label's own colour, and lines and their ends in the first and second colours, are decided (ADR-0024).
-- The Vectors lens plots a label’s vectors using cached PCA, with pan, zoom, lasso, colour groups and counts. Selecting one point searches the full vector index for its neighbours. The lens states the variance kept and whether it sampled the label. A selection opens in Query as a graph or table (#91, #92).
+- The Vectors lens plots a label’s vectors using cached PCA, with pan, zoom, lasso, colour groups and counts. Selecting one point searches the full vector index for its neighbours. The lens favours useful categories for colour and distinguishes visible points from the projected sample and eligible population. It reports how much variance the projection keeps (#575, #576). A selection opens in Query as a graph or table (#91, #92).
 - Search by meaning uses the stored embedding model or asks once per database. It states that the typed text goes to OpenAI, checks the returned dimension and ranks matches through the local vector index (#93).
-- The Reader lens follows document chunks in chain order and highlights extracted names in the original text. It compares matching chunks across open databases, supports a saved mapping and stages link removals, name changes and merges in Edit mode (#94).
+- The Reader lens follows document chunks in chain order and highlights extracted names in the original text. It shows the document total and keeps comparisons with other open databases active across chunk navigation. It supports a saved mapping and stages link removals, name changes and merges in Edit mode (#94, #579, #580).
 
 **Search and the command palette**
 
@@ -133,7 +144,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Settings and diagnostics**
 
 - AI provider (#57) lets the user store, test or remove a key for OpenAI or Anthropic in the system keychain, pick a model or type its ID, and opt into samples or result rows separately for the current database.
-- Durable preferences, layout, query and ontology history, and the library are in `settings.rl` (ADR-0051). Settings includes appearance, history, remote images, the AI provider, default limits, About and keyboard shortcuts from the action registry (#36).
+- Durable preferences, layout, query and ontology history, and the library are in `settings.rl` (ADR-0051). Settings includes appearance, history, remote images, the AI provider, default limits, About and keyboard shortcuts from the action registry. Alternative bindings share one row per action in each scope (#36, #567).
 - About, in Settings and the app menu, shows the app, engine and NVL versions, a Build row with the commit the binary was built from (`-dirty` when tracked files had changes, `unknown` when built without git) (#38, #461), the credits, and the log file's path with Copy (#462).
 - The log records notices, plus a panic’s thread name and source location (#471). At startup the app rotates `relatitor.log` in the settings folder to `relatitor.log.1` past 1 MiB (#462).
 - The gallery (`--gallery`) shows every colour token and component, the typed values, the vector pictures (#32), the editor, the map and the date picker.
@@ -432,6 +443,7 @@ relate query "MATCH (a:ADR) RETURN a.id, a.title, a.status ORDER BY a.number" -d
 - Most core tests need no fixture: they build stores in a temporary folder or in memory.
 - Never write to a database you did not create for the test. Copy it first.
 - Never commit a database or an API key.
+- For documentation captures, use the [tour workflow](docs/tour.md#how-the-captures-were-made). Keep the README and tour on the same PNGs in `docs/screenshots/`. Check that jobs have completed, statements match captions and window contents contain no private paths, account details or credentials. Label recorded replies and any older captures explicitly.
 - Brand files: only those in `assets/brand/` are committed (ADR-0044). Do not edit them, and do not add other files from the brand kit.
 
 ## What is not in the repository
