@@ -348,13 +348,19 @@ fn read(
     };
     while let Ok(Some(event)) = readers.wait(cancel) {
         if let Event::Done(i, result) = event {
-            databases[i].result = match result {
-                Ok(report) if report.indexes.is_empty() => Err(Issue::NoIndex),
-                other => other.map_err(Issue::from),
-            };
+            databases[i].result = finish(result, cancel);
         }
     }
     databases
+}
+
+fn finish(result: Result<Report, SessionError>, cancel: &CancelToken) -> Result<Report, Issue> {
+    match result {
+        // Stop can arrive while Reads::wait is blocked on the worker.
+        _ if cancel.is_cancelled() => Err(Issue::Cancelled),
+        Ok(report) if report.indexes.is_empty() => Err(Issue::NoIndex),
+        other => other.map_err(Issue::from),
+    }
 }
 
 fn inspect(
@@ -502,4 +508,25 @@ impl Scan {
         )
         .map_err(|error| Issue::Failed(error.to_string()))
     }
+}
+
+#[test]
+fn stop_before_delivery_discards_only_the_late_report() {
+    use crate::{engine::RelateEngine, session::Location};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("items.rl");
+    let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+    db.connect()
+        .unwrap()
+        .query("CREATE VECTOR INDEX items FOR (n:Item) ON (n.embedding) OPTIONS {indexConfig:{`vector.dimensions`:4}}")
+        .unwrap();
+    drop(db);
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+    let cancel = CancelToken::new();
+    let report = inspect(&session, None, &cancel).unwrap();
+    let first = finish(Ok(report.clone()), &cancel);
+    cancel.cancel();
+    assert_eq!(finish(Ok(report), &cancel).unwrap_err(), Issue::Cancelled);
+    assert!(first.is_ok());
 }
