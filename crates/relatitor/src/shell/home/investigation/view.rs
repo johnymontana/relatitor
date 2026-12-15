@@ -224,18 +224,15 @@ impl Shell {
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
-        let Some(report) = tab
-            .run
-            .as_ref()
-            .and_then(|r| r.databases().get(i))
-            .and_then(|db| db.report.as_ref())
-            .and_then(|r| r.mapping.as_ref().ok())
-        else {
+        let Some(db) = tab.run.as_ref().and_then(|r| r.databases().get(i)) else {
+            return;
+        };
+        let Some(report) = db.report.as_ref().and_then(|r| r.mapping.as_ref().ok()) else {
             return;
         };
         let settings = self.persist.store.clone();
         let panel = cx.new(|cx| {
-            setup::mapping::MappingSetup::new(tab.rows[i].clone(), (**report).clone(), settings, cx)
+            setup::mapping::MappingSetup::new(db.row.clone(), (**report).clone(), settings, cx)
         });
         cx.subscribe(&panel, |s, panel, e: &setup::Event, cx| {
             if matches!(s.fleet.investigation().map(|tab| &tab.page), Some(Page::Mapping(active)) if active == &panel) {
@@ -252,16 +249,12 @@ impl Shell {
         let db = if let Page::Consent(p) = &tab.page {
             p.plan.databases()[i].clone()
         } else {
-            let Some(report) = tab
-                .run
-                .as_ref()
-                .and_then(|r| r.databases().get(i))
-                .and_then(|db| db.report.as_ref())
-            else {
+            let Some(db) = tab.run.as_ref().and_then(|r| r.databases().get(i)) else {
                 return;
             };
+            let Some(report) = &db.report else { return };
             meaning::Database {
-                row: tab.rows[i].clone(),
+                row: db.row.clone(),
                 result: report.meaning.clone().map(|indexes| meaning::Report {
                     origin: report.origin.clone(),
                     indexes,
@@ -289,7 +282,13 @@ impl Shell {
                     "Mapping choice ready. Search again to apply it to a fresh snapshot.".into(),
                 );
             }
-            setup::Event::Rerun(_) => self.prepare_search(true, cx),
+            setup::Event::Rerun(key) => {
+                if tab.rows.iter().any(|row| &row.identity() == key) {
+                    self.prepare_search(true, cx);
+                } else {
+                    tab.notice = Some("The setup database is no longer selected.".into());
+                }
+            }
             setup::Event::Cancel => {}
         }
         cx.notify();

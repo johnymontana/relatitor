@@ -2,10 +2,7 @@ use super::*;
 use crate::services::AppSecrets;
 use relatitor_core::{
     explore::meaning::MODELS,
-    fleet::{
-        Registry, Sources,
-        meaning::{self, Database, Issue, State},
-    },
+    fleet::meaning::{self, Database, Issue, State},
     session::CancelToken,
     settings::SettingsStore,
 };
@@ -72,16 +69,7 @@ impl MeaningSetup {
         self.ready.clear();
         self.notice = None;
         let check = cx.background_spawn(async move {
-            let snapshot = Registry::default().scan(&Sources {
-                recents: vec![row.path.clone()],
-                settings_path: settings.as_ref().map(SettingsStore::store_path),
-                ..Default::default()
-            });
-            let fresh = snapshot
-                .rows
-                .first()
-                .filter(|r| r.same_store(&row))
-                .ok_or("Database changed or missing. Select it again in Fleet.".to_owned())?;
+            let fresh = row.refreshed(settings.as_ref().map(SettingsStore::store_path))?;
             if let Some((name, report)) = save {
                 let store = settings
                     .as_ref()
@@ -94,7 +82,7 @@ impl MeaningSetup {
                     .map_err(|_| "Could not save the model. Check Settings.")?;
             }
             let plan = meaning::check(
-                std::slice::from_ref(fresh),
+                std::slice::from_ref(&fresh),
                 settings.as_ref(),
                 secrets.secrets.as_ref(),
                 &cancel,

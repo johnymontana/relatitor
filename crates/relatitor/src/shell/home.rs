@@ -226,7 +226,7 @@ impl Fleet {
             query.refresh(&snapshot.rows);
         }
         self.table.replace(snapshot);
-        self.check_investigation_selection();
+        self.check_investigation_selection(true);
         self.scanning = false;
         self.sync_list(false, cx);
     }

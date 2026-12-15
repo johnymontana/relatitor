@@ -96,10 +96,21 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
+#[derive(Clone)]
 struct Proposal {
     text: String,
     targets: Vec<Target>,
     plan: meaning::Plan,
+}
+
+impl Proposal {
+    fn matches(&self, rows: &[Row]) -> bool {
+        self.targets.len() == rows.len()
+            && rows
+                .iter()
+                .zip(&self.targets)
+                .all(|(row, target)| row.same_observation(&target.row))
+    }
 }
 
 enum Page {
@@ -129,6 +140,7 @@ pub(super) struct Investigation {
     notice: Option<String>,
     stale: bool,
     job: Option<CancelToken>,
+    pending_send: Option<Proposal>,
     poll: Option<Task<()>>,
 }
 
@@ -196,6 +208,7 @@ impl Fleet {
                 notice: None,
                 stale: false,
                 job: None,
+                pending_send: None,
                 poll: None,
             })));
         }
@@ -204,17 +217,19 @@ impl Fleet {
 
     // A watcher update can remove a checked store or replace its file.
     // Never attach a late result or a previous approval to its replacement.
-    pub(super) fn check_investigation_selection(&mut self) {
+    pub(super) fn check_investigation_selection(&mut self, from_watcher: bool) {
         if self.investigation().is_none() {
             return;
         }
         let current = self.selected_contexts();
-        if let Some(tab) = self.investigation_mut()
-            && (current.len() != tab.rows.len()
-                || !current
-                    .iter()
-                    .zip(&tab.rows)
-                    .all(|(r, old)| r.same_store(old)))
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        if current.len() != tab.rows.len()
+            || !current
+                .iter()
+                .zip(&tab.rows)
+                .all(|(r, old)| r.same_store(old))
         {
             tab.leave();
             tab.stale = true;
@@ -222,6 +237,23 @@ impl Fleet {
                 "Selection changed or source unavailable. Review the databases again in Fleet."
                     .into(),
             );
+        } else if from_watcher
+            && match &tab.page {
+                Page::Consent(p) => !p.matches(&current),
+                _ => tab
+                    .pending_send
+                    .as_ref()
+                    .is_some_and(|p| !p.matches(&current)),
+            }
+        {
+            // Between updates the table can predate the worker's check.
+            // A newer observation also invalidates Send while the worker
+            // is returning its check to the UI thread.
+            if tab.pending_send.is_some() {
+                tab.stop();
+            }
+            tab.page = Page::Results;
+            tab.notice = Some("Search changed. Review again before sending.".into());
         }
     }
 }
@@ -232,6 +264,7 @@ impl Investigation {
     }
 
     fn stop(&mut self) {
+        self.pending_send = None;
         if let Some(token) = self.job.take() {
             token.cancel();
         }
@@ -325,10 +358,14 @@ impl Shell {
     }
 
     fn prepare_search(&mut self, semantic: bool, cx: &mut Context<Self>) {
+        self.check_search(semantic, None, cx);
+    }
+
+    fn check_search(&mut self, semantic: bool, approved: Option<Proposal>, cx: &mut Context<Self>) {
         if !showing(&self.route) {
             return;
         }
-        self.fleet.check_investigation_selection();
+        self.fleet.check_investigation_selection(false);
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
@@ -345,7 +382,7 @@ impl Shell {
             tab.stop();
         }
         tab.notice = None;
-        let rows = tab.rows.clone();
+        let selected = tab.rows.clone();
         let overrides = tab.overrides.clone();
         let token = CancelToken::new();
         tab.job = Some(token.clone());
@@ -355,7 +392,18 @@ impl Shell {
             .cloned()
             .unwrap_or_else(AppSecrets::memory);
         let stop = token.clone();
+        tab.pending_send = approved.clone();
         let read = cx.background_spawn(async move {
+            let rows = selected
+                .iter()
+                .map(|row| row.refreshed(settings.as_ref().map(|s| s.store_path())))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(p) = approved {
+                if !p.matches(&rows) {
+                    return Err("Search changed. Review again before sending.".to_owned());
+                }
+                return Ok((p.targets, Some(p.plan), false));
+            }
             let saved = settings.as_ref().map(|s| s.fleet_preferences()).transpose();
             let failed = saved.is_err();
             let mut saved = saved.ok().flatten().unwrap_or_default();
@@ -377,11 +425,12 @@ impl Shell {
                 .collect::<Vec<_>>();
             let plan = semantic
                 .then(|| meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop));
-            (targets, plan, failed)
+            Ok((targets, plan, failed))
         });
         cx.spawn(async move |this, cx| {
-            let (targets, plan, failed) = read.await;
+            let result = read.await;
             this.update(cx, |s, cx| {
+                s.fleet.check_investigation_selection(false);
                 let settings = s.persist.store.as_ref().map(|store| store.store_path());
                 if token.is_cancelled() || !showing(&s.route) {
                     return;
@@ -390,6 +439,15 @@ impl Shell {
                     return;
                 };
                 tab.job = None;
+                let sending = tab.pending_send.take().is_some();
+                let (targets, plan, failed) = match result {
+                    Ok(data) => data,
+                    Err(message) => {
+                        tab.notice = Some(message);
+                        cx.notify();
+                        return;
+                    }
+                };
                 if failed {
                     tab.notice =
                         Some("Could not read saved mappings. Review generic results.".into());
@@ -401,11 +459,21 @@ impl Shell {
                         cx.notify();
                         return;
                     }
-                    tab.page = Page::Consent(Proposal {
-                        text,
-                        targets,
-                        plan,
-                    });
+                    if sending {
+                        tab.start(
+                            targets,
+                            text,
+                            Some((plan, tab.client.clone())),
+                            settings.as_deref(),
+                            cx,
+                        );
+                    } else {
+                        tab.page = Page::Consent(Proposal {
+                            text,
+                            targets,
+                            plan,
+                        });
+                    }
                 } else {
                     tab.start(targets, text, None, settings.as_deref(), cx);
                 }
@@ -421,8 +489,7 @@ impl Shell {
         if !showing(&self.route) {
             return;
         }
-        self.fleet.check_investigation_selection();
-        let settings = self.persist.store.as_ref().map(|store| store.store_path());
+        self.fleet.check_investigation_selection(false);
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
@@ -436,13 +503,7 @@ impl Shell {
             tab.notice = Some("The text changed. Review the new search before sending.".into());
             tab.page = Page::Results;
         } else if let Page::Consent(p) = std::mem::replace(&mut tab.page, Page::Results) {
-            tab.start(
-                p.targets,
-                p.text,
-                Some((p.plan, tab.client.clone())),
-                settings.as_deref(),
-                cx,
-            );
+            self.check_search(true, Some(p), cx);
         }
         cx.notify();
     }

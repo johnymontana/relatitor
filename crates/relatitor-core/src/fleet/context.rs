@@ -62,6 +62,35 @@ impl Row {
             && self.context.arrived <= earlier.context.arrived
     }
 
+    /// Blocking, read-only observation of this selected store. Preserve the
+    /// reviewed name even when a checkpoint invalidates the ontology hint.
+    pub fn refreshed(&self, settings_path: Option<PathBuf>) -> Result<Row, String> {
+        let snapshot = Registry::default().scan(&Sources {
+            recents: vec![self.path.clone()],
+            settings_path,
+            ..Default::default()
+        });
+        let mut row = snapshot
+            .rows
+            .into_iter()
+            .find(|r| r.context.file_id.is_some() && r.same_store(self))
+            .ok_or_else(|| {
+                format!(
+                    "Database changed or missing. Select {} again in Fleet.",
+                    self.path.display()
+                )
+            })?;
+        row.restore_context(&self.identity(), &self.context);
+        Ok(row)
+    }
+
+    /// Consent covers the same file, checkpoint and writer status.
+    pub fn same_observation(&self, earlier: &Row) -> bool {
+        self.same_store(earlier)
+            && self.context.stamp == earlier.context.stamp
+            && self.status == earlier.status
+    }
+
     /// Reattach a settings record only to the path and file it came from.
     /// Returns false on replacement so the caller can drop the selection.
     pub fn restore_context(&mut self, key: &StoreIdentity, saved: &Context) -> bool {
