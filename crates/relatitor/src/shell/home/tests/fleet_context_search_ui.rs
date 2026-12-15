@@ -428,6 +428,18 @@ fn replaced_store_cannot_receive_consent_or_replace_results(cx: &mut TestAppCont
         assert!(recorded.take_requests().is_empty());
         demo.click("fleet-search-review");
         demo.wait();
+        // A watcher update can also arrive after Send, before the UI
+        // receives the worker's final check. The file itself stays ready.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().busy());
+            s.fleet.check_investigation_selection(true);
+            assert!(!s.fleet.investigation().unwrap().busy());
+        });
+        demo.ui.run_until_parked();
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-review");
+        demo.wait();
         let old = path.with_extension("old");
         fs::rename(&path, &old).unwrap();
         fs::copy(old, &path).unwrap();

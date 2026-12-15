@@ -96,6 +96,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
+#[derive(Clone)]
 struct Proposal {
     text: String,
     targets: Vec<Target>,
@@ -139,6 +140,7 @@ pub(super) struct Investigation {
     notice: Option<String>,
     stale: bool,
     job: Option<CancelToken>,
+    pending_send: Option<Proposal>,
     poll: Option<Task<()>>,
 }
 
@@ -206,6 +208,7 @@ impl Fleet {
                 notice: None,
                 stale: false,
                 job: None,
+                pending_send: None,
                 poll: None,
             })));
         }
@@ -235,11 +238,20 @@ impl Fleet {
                     .into(),
             );
         } else if from_watcher
-            && let Page::Consent(p) = &tab.page
-            && !p.matches(&current)
+            && match &tab.page {
+                Page::Consent(p) => !p.matches(&current),
+                _ => tab
+                    .pending_send
+                    .as_ref()
+                    .is_some_and(|p| !p.matches(&current)),
+            }
         {
             // Between updates the table can predate the worker's check.
-            // Only a new observation can invalidate its disclosure here.
+            // A newer observation also invalidates Send while the worker
+            // is returning its check to the UI thread.
+            if tab.pending_send.is_some() {
+                tab.stop();
+            }
             tab.page = Page::Results;
             tab.notice = Some("Search changed. Review again before sending.".into());
         }
@@ -252,6 +264,7 @@ impl Investigation {
     }
 
     fn stop(&mut self) {
+        self.pending_send = None;
         if let Some(token) = self.job.take() {
             token.cancel();
         }
@@ -379,7 +392,7 @@ impl Shell {
             .cloned()
             .unwrap_or_else(AppSecrets::memory);
         let stop = token.clone();
-        let sending = approved.is_some();
+        tab.pending_send = approved.clone();
         let read = cx.background_spawn(async move {
             let rows = selected
                 .iter()
@@ -426,6 +439,7 @@ impl Shell {
                     return;
                 };
                 tab.job = None;
+                let sending = tab.pending_send.take().is_some();
                 let (targets, plan, failed) = match result {
                     Ok(data) => data,
                     Err(message) => {
