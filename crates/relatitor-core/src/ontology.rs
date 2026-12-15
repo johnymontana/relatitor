@@ -77,14 +77,24 @@ impl StoredDocument {
     }
 }
 
+/// Read and validate the stored document within the caller's engine job.
+pub(crate) fn read_document(
+    engine: &mut dyn EngineSession,
+    options: &RunOptions,
+    cancel: &CancelToken,
+    preview: bool,
+) -> Result<StoredDocument, SessionError> {
+    if !preview {
+        return Ok(StoredDocument::PreviewDisabled);
+    }
+    read(engine, options, cancel)
+        .map(|yaml| yaml.map_or(StoredDocument::Absent, StoredDocument::parse))
+}
+
 pub(crate) fn observe(session: &Session) -> Pending<StoredDocument> {
     let preview = session.ontology_preview();
     session.submit(move |engine, cancel| {
-        if !preview {
-            return Ok(StoredDocument::PreviewDisabled);
-        }
-        read(engine, &RunOptions::background(), cancel)
-            .map(|yaml| yaml.map_or(StoredDocument::Absent, StoredDocument::parse))
+        read_document(engine, &RunOptions::background(), cancel, preview)
     })
 }
 

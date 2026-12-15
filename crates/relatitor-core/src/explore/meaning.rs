@@ -128,12 +128,7 @@ pub fn resolve(
         };
         let dimensions = read_dimensions(engine, &options, cancel)?;
         let dimension = dimension(&dimensions, &choice)?;
-        let document = if preview {
-            ontology::read(engine, &options, cancel)?
-                .map_or(StoredDocument::Absent, StoredDocument::parse)
-        } else {
-            StoredDocument::PreviewDisabled
-        };
+        let document = ontology::read_document(engine, &options, cancel, preview)?;
         resolve_target(
             engine, cancel, &options, choice, dimension, &document, remembered,
         )

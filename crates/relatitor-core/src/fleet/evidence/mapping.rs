@@ -139,9 +139,10 @@ impl Report {
 /// Only called for a requested read, never by discovery or grouping.
 pub fn inspect(session: &Session) -> Pending<Report> {
     let kind = session.kind();
+    let preview = session.ontology_preview();
     session.submit(move |engine, cancel| {
         require_snapshot(kind)?;
-        read_mapping(engine, cancel)
+        read_mapping(engine, cancel, preview)
     })
 }
 
@@ -166,22 +167,13 @@ pub(in crate::fleet) fn inspect_catalog(
 pub(super) fn read_mapping(
     engine: &mut dyn EngineSession,
     cancel: &CancelToken,
+    preview: bool,
 ) -> Result<Report, SessionError> {
     let options = RunOptions::background();
     let properties =
         catalog::read_properties(|s| engine.run(s, &Params::new(), &options, cancel))?.nodes;
-    read_with_properties(engine, cancel, properties)
-}
-
-fn read_with_properties(
-    engine: &mut dyn EngineSession,
-    cancel: &CancelToken,
-    properties: BTreeMap<String, Vec<PropertyEntry>>,
-) -> Result<Report, SessionError> {
-    let options = RunOptions::background();
     let patterns = catalog::observed_patterns(engine, &options, cancel)?;
-    let yaml = ontology::read(engine, &options, cancel)?;
-    let document = yaml.map_or(StoredDocument::Absent, StoredDocument::parse);
+    let document = ontology::read_document(engine, &options, cancel, preview)?;
     Ok(interpret(properties, patterns, &document))
 }
 
