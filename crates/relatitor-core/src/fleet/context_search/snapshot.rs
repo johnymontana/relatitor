@@ -32,9 +32,14 @@ pub(super) fn read(
         message: "The selected database cannot be verified.".into(),
     })?;
     let catalog = wait(Catalog::load(session, RunOptions::background()), cancel)?;
-    let mapping = wait(evidence::inspect(session), cancel)
-        .map(Arc::new)
-        .map_err(|e| e.to_string());
+    let mapping = match wait(
+        evidence::mapping::inspect_catalog(session, &catalog),
+        cancel,
+    ) {
+        Ok(report) => Ok(Arc::new(report)),
+        Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
+        Err(error) => Err(error.to_string()),
+    };
     let mapping_issue = target.mapping.as_ref().and_then(|m| {
         mapping
             .as_ref()
@@ -65,11 +70,14 @@ pub(super) fn read(
             return Err(SessionError::Cancelled);
         }
         let (trace, graph_error) = match wait(
-            evidence::trace_with_report(
+            evidence::trace_candidate(
                 session,
-                candidate.node.id,
+                candidate.node.clone(),
                 valid.cloned(),
-                report.mapping.as_ref().ok().cloned(),
+                report
+                    .mapping_issue
+                    .clone()
+                    .or_else(|| report.mapping.as_ref().err().cloned()),
             ),
             cancel,
         ) {
@@ -369,4 +377,136 @@ fn one_record_keeps_each_models_own_rank_and_score_in_discovery_order() {
             }
         ]
     ));
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/store.rs"]
+mod store;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::{
+        engine::{RelateEngine, recording},
+        fleet::{Registry, Sources},
+        session::Location,
+    };
+
+    const ONTOLOGY: &str = "CALL db.ontology.get()";
+    const EXCERPT: &str = "legacy download endpoint";
+    const WORDING: &str = "Keep the legacy download endpoint available through 2.4";
+
+    fn recorded_search(fail: Option<&'static str>) -> (Report, Vec<String>) {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("watched");
+        let stores = store::agent_context(&folder).unwrap();
+        let docs = stores.docs.canonicalize().unwrap();
+        let location = Location::path(&docs);
+        let session = Session::open_snapshot(&RelateEngine, &location).unwrap();
+        let mapping = evidence::inspect(&session).wait().unwrap().suggestions[0]
+            .mapping
+            .clone();
+        drop(session);
+        let row = Registry::default()
+            .scan(&Sources {
+                watched_folders: vec![folder],
+                ..Sources::default()
+            })
+            .rows
+            .into_iter()
+            .find(|row| row.path == docs)
+            .unwrap();
+        let mut target = Target::from(row);
+        target.mapping = Some(mapping);
+        target.fields = vec![
+            Field::new("Statement", "text"),
+            Field::new("Message", "text"),
+            Field::new("Decision", "text"),
+        ];
+        let (tx, calls) = mpsc::channel();
+        let session =
+            Session::open_snapshot(&recording::RecordingEngine(tx, fail), &location).unwrap();
+        let report = read(&session, &CancelToken::new(), &target, EXCERPT, None, None).unwrap();
+        (
+            report,
+            calls.try_iter().map(|(statement, _)| statement).collect(),
+        )
+    }
+
+    #[test]
+    fn reuses_catalog_and_hit_nodes_for_a_multi_hit_search() {
+        let (report, calls) = recorded_search(None);
+        assert_eq!(report.hits.len(), 3);
+        for statement in [
+            "CALL db.schema.nodeTypeProperties()",
+            "CALL db.schema.relTypeProperties()",
+            crate::catalog::OBSERVED,
+            ONTOLOGY,
+        ] {
+            assert_eq!(
+                calls.iter().filter(|s| *s == statement).count(),
+                1,
+                "{statement}"
+            );
+        }
+        assert!(!calls.iter().any(|s| s == crate::inspect::NODE_BY_ID));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|s| *s == crate::inspect::EXPAND_ALL)
+                .count(),
+            report.hits.len()
+        );
+
+        let hit = report
+            .hits
+            .iter()
+            .find(|h| h.trace.hit.reference.as_deref() == Some("S-1"))
+            .unwrap();
+        assert!(hit.passage.contains(EXCERPT));
+        assert_eq!(hit.trace.hit.text("text"), Some(WORDING));
+        assert!(matches!(
+            hit.trace.hit.node.properties["date"],
+            Value::Date(_)
+        ));
+        let path = &hit.trace.paths[0];
+        assert_eq!(path.outcome, evidence::Outcome::Source);
+        assert_eq!(path.steps.len(), 2);
+        let links = [("EXTRACTED_FROM", "M-8"), ("CITES", "D-17")];
+        for (step, (kind, id)) in path.steps.iter().zip(links) {
+            assert!(step.forward);
+            assert_eq!(step.relationship.rel_type, kind);
+            assert_eq!(step.record.reference.as_deref(), Some(id));
+        }
+        let source = hit.source_reference(0, 1).unwrap();
+        assert_eq!(
+            source
+                .citation("D-17", "text", 9..9 + EXCERPT.len())
+                .unwrap()
+                .excerpt(),
+            EXCERPT
+        );
+    }
+
+    #[test]
+    fn failed_mapping_reads_keep_text_and_generic_neighbours() {
+        for statement in [ONTOLOGY, crate::catalog::OBSERVED] {
+            let (report, _) = recorded_search(Some(statement));
+            assert!(report.partial);
+            let issue = report.mapping.unwrap_err();
+            assert!(issue.contains(statement));
+            assert_eq!(report.hits.len(), 3);
+            for hit in report.hits {
+                assert!(matches!(hit.reasons.as_slice(), [Reason::Text { .. }]));
+                assert!(hit.graph_error.is_none());
+                assert!(!hit.trace.neighbours.is_empty());
+                assert_eq!(hit.trace.mapping_issue.as_deref(), Some(issue.as_str()));
+                assert!(
+                    matches!(hit.trace.paths.as_slice(), [evidence::EvidencePath { outcome: evidence::Outcome::UnknownRoles, steps }] if steps.is_empty())
+                );
+            }
+        }
+    }
 }

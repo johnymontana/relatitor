@@ -11,7 +11,7 @@ pub(crate) fn assert_background_reads(statements: &[&str], read: impl Fn(&Sessio
     for (timeout, safe) in [(None, false), (Some(Duration::from_secs(5)), true)] {
         let (tx, calls) = mpsc::channel();
         let config = OpenConfig::new(SessionKind::Snapshot).with_safe_mode(safe);
-        let session = Session::open(&RecordingEngine(tx), &Location::Memory, config).unwrap();
+        let session = Session::open(&RecordingEngine(tx, None), &Location::Memory, config).unwrap();
         let given = RunOptions {
             timeout,
             safe_mode: Some(safe),
@@ -35,7 +35,7 @@ pub(crate) fn assert_background_reads(statements: &[&str], read: impl Fn(&Sessio
 }
 
 type Calls = mpsc::Sender<(String, RunOptions)>;
-struct RecordingEngine(Calls);
+pub(crate) struct RecordingEngine(pub(crate) Calls, pub(crate) Option<&'static str>);
 
 impl Engine for RecordingEngine {
     fn version(&self) -> &str {
@@ -54,6 +54,7 @@ impl Engine for RecordingEngine {
         Ok(Box::new(RecordingSession {
             inner: RelateEngine.open(store, config)?,
             calls: self.0.clone(),
+            failed_statement: self.1,
         }))
     }
 }
@@ -61,6 +62,7 @@ impl Engine for RecordingEngine {
 struct RecordingSession {
     inner: Box<dyn EngineSession>,
     calls: Calls,
+    failed_statement: Option<&'static str>,
 }
 
 impl EngineSession for RecordingSession {
@@ -84,6 +86,11 @@ impl EngineSession for RecordingSession {
         cancel: &CancelToken,
     ) -> Result<ResultSet, SessionError> {
         self.calls.send((statement.to_owned(), *options)).unwrap();
+        if self.failed_statement == Some(statement) {
+            return Err(SessionError::Engine {
+                message: format!("Failed read: {statement}"),
+            });
+        }
         self.inner.run(statement, params, options, cancel)
     }
 
