@@ -17,6 +17,8 @@ use store::{AGENT_QUERY, AGENT_VECTOR};
 struct Example<'a> {
     _dir: Temp,
     settings: SettingsStore,
+    registry: Registry,
+    sources: Sources,
     shell: Entity<Shell>,
     ui: &'a mut VisualTestContext,
 }
@@ -33,10 +35,12 @@ fn example(choice: ThemeChoice, app: &mut TestAppContext) -> Example<'_> {
     // Two independent contexts cite the same decision.
     fs::copy(&stores.docs, dir.join("other.rl")).unwrap();
     let settings = SettingsStore::at(temp.0.join("settings"));
-    let mut snapshot = Registry::default().scan(&Sources {
+    let mut registry = Registry::default();
+    let sources = Sources {
         watched_folders: vec![dir],
         ..Default::default()
-    });
+    };
+    let mut snapshot = registry.scan(&sources);
     assert_eq!(snapshot.rows.len(), 4);
     for i in [0, 2] {
         let row = &mut snapshot.rows[i];
@@ -83,6 +87,8 @@ fn example(choice: ThemeChoice, app: &mut TestAppContext) -> Example<'_> {
     ui.run_until_parked();
     Example {
         _dir: temp,
+        registry,
+        sources,
         settings,
         shell,
         ui,
@@ -625,6 +631,84 @@ fn watcher_withdraws_a_pending_send_without_losing_completed_hits(cx: &mut TestA
             assert!(tab.selected[0].reference(tab).is_ok());
             assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
         });
+    }
+}
+
+#[gpui::test]
+fn a_debounced_writer_withdraws_consent_and_pending_send_until_reviewed(cx: &mut TestAppContext) {
+    enum Stage {
+        Checking,
+        Consent,
+        Sending,
+    }
+
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        demo.click("fleet-select-1-0");
+        let recorded = demo.record();
+        let original = demo.read(|tab| tab.run.as_ref().unwrap().databases()[0].row.clone());
+        for stage in [Stage::Consent, Stage::Sending, Stage::Checking] {
+            if !matches!(stage, Stage::Checking) {
+                demo.click("fleet-search-review");
+                demo.wait();
+                assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+            }
+
+            // The watcher sees the writer but publishes only the idle snapshot.
+            let writer = relate::Database::open(original.path.to_str().unwrap()).unwrap();
+            let busy = demo.registry.scan(&demo.sources);
+            assert_eq!(busy.rows[0].status, Status::WriterActive);
+            drop(writer);
+            let idle = demo.registry.scan(&demo.sources);
+            assert_eq!(idle.rows[0].status, Status::Idle);
+            assert_eq!(idle.rows[0].metadata, original.metadata);
+            demo.shell.update(demo.ui, |s, cx| {
+                match stage {
+                    Stage::Checking => s.prepare_search(true, cx),
+                    Stage::Consent => {}
+                    Stage::Sending => {
+                        s.approve_meaning(cx);
+                        assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+                    }
+                }
+                s.fleet.replace(idle, cx);
+                assert!(s.fleet.investigation().unwrap().pending_send.is_none());
+            });
+            demo.wait();
+            assert!(recorded.take_requests().is_empty());
+            demo.read(|tab| {
+                assert!(matches!(tab.page, Page::Results));
+                assert!(tab.notice.as_deref().unwrap().contains("changed"));
+                assert_eq!(tab.run.as_ref().unwrap().databases()[0].row, original);
+                assert!(tab.selected[0].reference(tab).is_ok());
+            });
+        }
+
+        demo.click("fleet-search-review");
+        demo.wait();
+        let repeat = demo.registry.scan(&demo.sources);
+        demo.shell.update(demo.ui, |s, cx| {
+            s.fleet.replace(repeat, cx);
+            let Page::Consent(p) = &s.fleet.investigation().unwrap().page else {
+                panic!("an unchanged idle snapshot withdrew fresh consent")
+            };
+            assert_eq!(p.targets[0].row.context_name(), "Docs");
+            assert!(!p.targets[0].row.same_observation(&original));
+        });
+        demo.ui.run_until_parked();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into(),
+                }]
+        );
     }
 }
 
