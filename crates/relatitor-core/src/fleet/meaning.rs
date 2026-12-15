@@ -3,7 +3,7 @@
 //! Release all readers before an approved submission, then recheck each
 //! target in the snapshot used for its exact local scan.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use super::{
     Row, context,
@@ -266,17 +266,32 @@ impl Plan {
         models
     }
 
-    /// Provider work only. A combined search can use the replies inside
-    /// its own Fleet reader, alongside text and evidence in one snapshot.
+    /// Recheck the reviewed snapshots before sending any text, including
+    /// stores with no index. A store already busy at review stays separate.
     pub(super) fn prepare(
         &self,
+        settings: Option<&Path>,
         text: &str,
         client: &dyn ModelClient,
         cancel: &CancelToken,
-    ) -> Scan {
+    ) -> Result<Scan, SessionError> {
         let mut results = self.databases.clone();
         let mut replies = HashMap::new();
-        for model in self.models() {
+        let models = self.models();
+        if !models.is_empty() {
+            let path = settings
+                .map(Path::to_owned)
+                .or_else(|| self.settings.as_ref().map(SettingsStore::store_path));
+            for db in &self.databases {
+                if cancel.is_cancelled() {
+                    return Err(SessionError::Cancelled);
+                }
+                if matches!(db.result, Ok(_) | Err(Issue::NoIndex)) {
+                    context::verify(&db.row, path.clone())?;
+                }
+            }
+        }
+        for model in models {
             if cancel.is_cancelled() {
                 break;
             }
@@ -292,11 +307,11 @@ impl Plan {
             unavailable(&mut results, None, Issue::Cancelled);
         }
 
-        Scan {
+        Ok(Scan {
             before: results,
             settings: self.settings.clone(),
             replies,
-        }
+        })
     }
 }
 

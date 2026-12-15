@@ -277,8 +277,18 @@ impl Run {
         thread::Builder::new()
             .name("relatitor-context-search".into())
             .spawn(move || {
-                let scan =
-                    approved.map(|(plan, client)| plan.prepare(&text, client.as_ref(), &stop));
+                let scan = match approved
+                    .map(|(plan, client)| {
+                        plan.prepare(path.as_deref(), &text, client.as_ref(), &stop)
+                    })
+                    .transpose()
+                {
+                    Ok(scan) => scan,
+                    Err(error) => {
+                        let _ = tx.send(Err(std::io::Error::other(error)));
+                        return;
+                    }
+                };
                 if stop.is_cancelled() {
                     return;
                 }
