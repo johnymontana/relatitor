@@ -2,7 +2,7 @@
 
 Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. Open a local graph, follow its connections, run Cypher and review edits. With **Fleet**, you can also compare databases, run one read across several stores and back them up together.
 
-**[Download the macOS alpha](https://github.com/johnymontana/relatitor/releases)** · [Screenshot tour](docs/tour.md) · [Fleet walkthrough](docs/tour.md#fleet) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
+**[Download the macOS alpha](https://github.com/johnymontana/relatitor/releases)** · [Screenshot tour](docs/tour.md) · [Fleet walkthrough](docs/tour.md#fleet) · [Agent contexts](#search-agent-contexts-in-fleet) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
 
 ![Six articles about California and global warming connect to places, people, organisations and topics. The inspector shows California’s coordinates and incoming articles.](docs/screenshots/inspector-node.png)
 
@@ -38,9 +38,19 @@ Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded 
 - **Query across** runs a read on each selected store. Results carry their source, and a locked store or failed query gets its own status row.
 - Open **[Actions…](docs/tour.md#fleet-actions)** to preview timestamped backups, checkpoints and ontology changes. Check the proposed paths, diffs and skips before confirming. Each store gets a separate outcome.
 
-**New in the desktop source build after 0.2.1**
+### Search agent contexts in Fleet
 
-[Search contexts](docs/tour.md#search-agent-contexts) lets you trace a claim across agent databases, compare the supporting records and stage a cited clarification on a task in another store. Text and graph search run locally. Search by meaning requires a separate review before sending text to OpenAI.
+The [desktop source build](#build-and-run-from-source) adds **Search contexts** after 0.2.1. In the [Fleet walkthrough](docs/tour.md#search-agent-contexts), a coding agent has a task to remove the export API in release 2.4. Searching three databases turns up a decision to keep the “legacy download endpoint” through that release.
+
+| [Trace a search result to its source](docs/tour.md#follow-a-claim-to-its-source) | [Compare the evidence](docs/tour.md#compare-the-evidence) |
+|---|---|
+| ![Fleet traces a match for export API through message M-8 to the release decision D-17.](docs/screenshots/fleet-context-search.png) | ![Compare records shows decision D-17, task T-42 and the passing compatibility test. The decision and task are selected for a clarification.](docs/screenshots/fleet-evidence-compare.png) |
+
+**Search locally** checks text and connections on your device. Optional [search by meaning](docs/model-client.md#setting-up-fleet-context-search) asks you to review the text and models before sending a request to OpenAI. This example uses a recorded embedding.
+
+[Add a linked clarification](docs/tour.md#add-a-linked-clarification) to put the decision where the coding agent can find it. Review the wording, citation and exact excerpt, then commit the note and its link together. The original task stays open.
+
+![The new note cites D-17 and links to task T-42 alongside an earlier migration note. The inspector shows the excerpt and the guidance to revisit removal after 2.4.](docs/screenshots/fleet-clarification-linked.png)
 
 ## Explore the data
 

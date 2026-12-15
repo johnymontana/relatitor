@@ -1,10 +1,11 @@
 # A tour of Relatitor
 
-Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The desktop and Chrome screenshots show Relatitor 0.2.1 on 15 December 2026. The [capture notes](#how-the-captures-were-made) explain the datasets and the recorded replies used for Ask.
+Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) shows the desktop source build after 0.2.1. The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
 
 | Follow a workflow | Jump to a screen |
 |---|---|
-| Work across databases | [Fleet](#fleet) · [Compare schemas](#compare-schemas) · [Compare contents](#compare-contents) · [Query across](#query-across) · [Fleet actions](#fleet-actions) · [Search contexts](#search-agent-contexts) |
+| Work across databases | [Fleet](#fleet) · [Compare schemas](#compare-schemas) · [Compare contents](#compare-contents) · [Query across](#query-across) · [Fleet actions](#fleet-actions) |
+| Investigate agent records | [Search contexts](#search-agent-contexts) · [Trace a claim](#follow-a-claim-to-its-source) · [Compare evidence](#compare-the-evidence) · [Add a linked clarification](#add-a-linked-clarification) |
 | Get to know a database | [Open and switch](#open-and-switch-databases) · [Markdown vaults](#markdown-vaults) · [Overview](#overview) · [Schema](#schema) |
 | Investigate a question | [Query](#query) · [Inspector](#inspector) · [Search](#search) · [Ask](#ask) · [Ontology](#ontology) |
 | Explore and change data | [Graph and Table](#explore) · [Time](#time) · [Map](#map) · [Vectors](#vectors) · [Reader](#reader) · [Editing](#editing) |
@@ -26,7 +27,7 @@ Here, seven databases include the full archive, three state extracts, two versio
 
 ### Compare schemas
 
-Check two to eight stores and choose **Compare**. Each column starts with checkpoint facts and fills in as its read-only snapshot loads. The first readable schema is the reference. Letters identify the same stores throughout the comparison. Hover over a name for the full path.
+Check two to eight stores and choose **Compare**. In source builds after 0.2.1, review the paths and choose **Start comparison**. Each column starts with checkpoint facts and fills in as its read-only snapshot loads. The first readable schema is the reference. Letters identify the same stores throughout the comparison. Hover over a name for the full path.
 
 ![Compare schemas uses California as A, Florida as B and Texas as C. All have twelve Article nodes, but their counts for Geo, Topic and ABOUT_GEO differ.](screenshots/fleet-compare.png)
 
@@ -51,7 +52,7 @@ The matrix compares pairs. Cross-check the two **Shared** lists for California a
 
 ### Query across
 
-Go back to Fleet with the three extracts selected. Choose **Query across**, enter this statement, set **Params · JSON** to `{"top":3}` and click **Run on 3**. Switch on **Group by database**.
+Go back to Fleet with the three extracts selected. Choose **Query across**. In source builds after 0.2.1, review the paths and choose **Open query editor**. Enter this statement, set **Params · JSON** to `{"top":3}` and click **Run on 3**. Switch on **Group by database**.
 
 ```cypher
 MATCH (a:Article)
@@ -83,12 +84,76 @@ Confirmation rechecks the reviewed targets and processes them one at a time. A s
 
 ### Search agent contexts
 
-**Desktop source builds after 0.2.1** add a review of selected paths before **Start comparison** or **Open query editor**. They also add the following workflow to the Fleet screen pictured above.
+**Should the Exporter team remove its API in release 2.4?** A coding agent has a task to remove it. A test run says the API works. The documentation agent calls it the “legacy download endpoint”. Use Fleet to find the release decision behind that wording, then attach it to the task.
 
-1. Give each database a **Context name**. To group by stored ontology, select the databases, choose **Check ontology names…** and confirm **Start check**. Changing groups reuses the cached names.
-2. Choose **Search contexts…**, review the paths and **Search locally**. Check coverage for each store. **Evidence mapping** lets you confirm which relationships lead to sources. [Search by meaning](model-client.md#setting-up-fleet-context-search) requires a separate review of the text and embedding models before sending anything to OpenAI.
-3. Compare records from different contexts. In the [agent fixtures](../fixtures/README.md#agent-context-in-fleet), the coding task calls for removing an API in release 2.4. A decision in the documentation graph says to keep it through that release.
-4. Select the decision for citation and the task as the destination. **Add clarification…** lets you review the reference, exact excerpt and proposed link. Review any new ontology types separately. **Commit** writes the note and link together, preserving the task. See [the full workflow](design/screens.md#add-a-linked-clarification).
+This walkthrough uses the [desktop source build](../README.md#build-and-run-from-source) after 0.2.1 and three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet). The 0.2.1 download predates these controls.
+
+#### Choose the databases
+
+Click a row, enter a **Context name** and choose **Use name**. The original filename stays visible. To group by ontology, check the stores, choose **Check ontology names…**, review the paths and click **Start check**. Fleet reads the stored documents in read-only snapshots and caches their names.
+
+Choose **Group by → Ontology name**. The two versions of **Agent Memory** belong to one group. Check that group and add **Compatibility run 81** from **Test Results**. Choose **Search contexts…** and review the three paths before searching.
+
+| Group by ontology name | Review the search targets |
+|---|---|
+| ![Fleet groups Docs agent and Coding agent under Agent Memory. The preview shows version 1.3.0 for exporter.rl. Compatibility run 81 has its own group.](screenshots/fleet-context-groups.png) | ![Search contexts lists the three idle stores and their paths, with export API ready to search.](screenshots/fleet-context-targets.png) |
+
+#### Follow a claim to its source
+
+Enter `export API` and choose **Search locally**. Fleet reads text and connections in each store. The coding task and compatibility result match. The docs search finds no matching text. Check the fields listed under **Partial** before drawing a conclusion from zero matches.
+
+![The Docs agent has zero text matches. The Coding agent matches Task.title on T-42 and shows an existing note about checking the migration guide.](screenshots/fleet-context-local.png)
+
+Open **Evidence mapping** for the Docs agent. The suggested path starts at `Statement.text`, follows `EXTRACTED_FROM` to a message and then `CITES` to a decision. Choose **Confirm and save** to keep those roles in local settings. For the compatibility run, choose `TestResult.result` as the observation. Run a new search to apply the mappings.
+
+To find related wording such as “legacy download endpoint”, try a search by meaning. **Review search by meaning…** shows one ready index on `Statement.embedding`. The other two stores still support text search. In a live session, **Send to OpenAI and search** sends the typed text once per distinct approved model and can incur charges. Records and matches stay local. [Review what leaves the device](model-client.md#setting-up-fleet-context-search).
+
+| Confirm the evidence path | Review the embedding request |
+|---|---|
+| ![The stored ontology and observed links support a path from Statement through Message to Decision.](screenshots/fleet-evidence-mapping.png) | ![The review shows the exact text export API, one model and one ready index. The other two databases lack vector indexes.](screenshots/fleet-context-meaning.png) |
+
+**This example uses a recorded embedding.** No provider request was made. The local index returns statement `S-1`. Under **Mapped source**, message `M-8` cites decision `D-17`. The nearby message about site navigation is connected by `MENTIONS` and falls outside the confirmed source path.
+
+![Search contexts traces the semantic match S-1 to M-8 and D-17. The release decision says to keep the endpoint available through 2.4. Three records are selected for comparison.](screenshots/fleet-context-search.png)
+
+#### Compare the evidence
+
+Click **Select** beside the decision at the end of the path, the coding task and the test result. Choose **Compare · 3**. All three records name the same project and release. They answer different questions.
+
+- **30 November · D-17** promises support through release 2.4.
+- **2 December · T-42** proposes removal in 2.4. The task is open.
+- **3 December · R-81** reports a passing compatibility test. It says nothing about the support deadline.
+
+Choose **Select for citation** on `D-17` and **Select as task** on `T-42`. The two records must be in different databases. **Show in graph** opens a verified record in Explore. **Back to search** restores the comparison and selections.
+
+![Compare records shows the decision, open task and passing test with their original paths, dates and references. D-17 and T-42 are selected and Add clarification is available.](screenshots/fleet-evidence-compare.png)
+
+#### Add a linked clarification
+
+Choose **Add clarification…**. Check that the destination is `exporter.rl` and the original task is `T-42`. Quote from the decision’s `text` property. Keep one exact excerpt of up to 512 characters. Write the clarification in your own words.
+
+> Keep the export API through 2.4. Revisit removal after 2.4.
+
+Click **Choose destination mapping**. The coding graph already uses `(:Note)-[:ABOUT]->(:Task)`. Use `text`, `citation` and `excerpt` for the three values. If you need new types, [review and save the ontology separately](design/screens.md#add-a-linked-clarification). Discarding the note leaves the saved ontology in place.
+
+| Write the clarification | Choose the link and properties |
+|---|---|
+| ![The draft shows the unchanged task and copies a reference to Docs agent decision D-17 and the exact support commitment.](screenshots/fleet-clarification-draft.png) | ![The destination maps the note to Task through ABOUT and provides distinct fields for wording, reference and excerpt.](screenshots/fleet-clarification-mapping.png) |
+
+**Preview note and link** shows what will be copied and lists the existing migration note. Choose **Enter Edit mode and review**. Relatitor takes the destination writer lease and rechecks the task, notes and vocabulary. Review the two staged statements together. **Discard** drops both. **Commit** creates the note and its link in one transaction.
+
+| Check the existing notes | Review the two changes |
+|---|---|
+| ![The preview shows the new Note, its three values and the existing migration note on T-42.](screenshots/fleet-clarification-preview.png) | ![The review shows two creates in one group. Validation passed for the Note and its ABOUT relationship.](screenshots/fleet-clarification-review.png) |
+
+After committing, choose **Note** in the confirmation to inspect the saved citation. **Check again** verifies the original source. The reference and excerpt stay readable if the source goes away. To see both notes, run this read in the coding database.
+
+```cypher
+MATCH (n:Note)-[r:ABOUT]->(t:Task {id: 'T-42'})
+RETURN n, r, t LIMIT 10
+```
+
+![The committed clarification and the original migration note both point to T-42. The inspector shows the new note’s citation, excerpt and guidance.](screenshots/fleet-clarification-linked.png)
 
 ## Open and switch databases
 
@@ -370,7 +435,13 @@ Choose a theme or follow the system. Review history preferences, default limits 
 
 ## How the captures were made
 
-These are window captures from a local debug build of [v0.2.1](https://github.com/johnymontana/relatitor/tree/v0.2.1) on macOS and page captures from the corresponding Wasm build in Chrome. A temporary driver in a source copy exercised the desktop controls that have no start words. That copy lacked Git metadata, so **About** shows `unknown` for the commit. The driver, databases, extracts, settings and credentials are outside the repository.
+The screenshots were taken on 15 December 2026. The [agent context walkthrough](#search-agent-contexts) uses the macOS source build at [`cc432a0b`](https://github.com/johnymontana/relatitor/commit/cc432a0b322a151d11dbefd73eb0a6901317fa87). The other views use [v0.2.1](https://github.com/johnymontana/relatitor/tree/v0.2.1) on macOS and the corresponding Wasm build in Chrome. Temporary drivers in source copies exercised desktop controls that have no start words. The copies lacked Git metadata, so **About** shows `unknown` for the commit.
+
+### Agent databases
+
+The [Fleet journey test](../crates/relatitor/src/shell/home/tests/fleet_agent_journey.rs) shows how to build the three [agent fixtures](../fixtures/README.md#agent-context-in-fleet) in a temporary folder. The screenshots use the same fixture builder, a fresh settings directory and the in-memory secret store. The recorded client returned the fixture’s four-dimensional `AGENT_VECTOR` for `export API`. Relate ran the text search, vector lookup and graph reads locally. The model name in the review comes from the fixture ontology. No text went to OpenAI.
+
+The walkthrough committed one clarification to a temporary `exporter.rl`. The check returned two notes linked to the same open task. The documentation and compatibility databases were unchanged.
 
 ### Data for the examples
 
@@ -400,7 +471,7 @@ RELATITOR_SHELL_START='open:fixtures/out/lens,live,query,run:MATCH (a:City)-[r:R
 target/debug/relatitor --theme dark --settings-dir "$(mktemp -d)"
 ```
 
-On macOS, read the window number from standard error. Wait for `relatitor: start: all done` and for any background reads or layouts to settle. Check the view for timeouts, private paths, account information and credentials. Capture just that window. The desktop examples use 1,440 × 900 points, with some wider Fleet views at 1,620 × 920.
+On macOS, read the window number from standard error. Wait for `relatitor: start: all done` and for any background reads or layouts to settle. Check the view for timeouts, private paths, account information and credentials. Capture just that window. Most desktop examples use 1,440 × 900 points. Fleet captures range from 1,100 to 1,620 points wide.
 
 ```sh
 screencapture -x -o -l "$WINDOW_ID" shot.png
