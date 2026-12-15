@@ -12,8 +12,10 @@ use crate::edit::{Change, ElementId, GroupPolicy, Precommit, Stage};
 use crate::engine::EngineSession;
 use crate::explore::lines::PathStep;
 use crate::inspect::Neighbour;
+use crate::ontology::{Review, SaveError};
 use crate::result::{Map, Value};
-use crate::session::{CancelToken, Pending, Session, SessionError};
+use crate::session::{CancelToken, Pending, RunOptions, Session, SessionError};
+use crate::settings::{SettingsStore, StoreIdentity};
 
 /// The step starts at the task. For (Note)-[:ABOUT]->(Task), forward is false.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,25 +75,75 @@ impl Draft {
     pub fn preview(&self, session: &Session, mapping: Mapping) -> Pending<Result<Preview, Issue>> {
         let draft = self.clone();
         self.task.checked(session, move |record, engine, cancel| {
-            if !draft.citation.separate_from(record.origin())
-                || !matches!(record.value(), Value::Node(_))
-            {
-                return Ok(Err(Issue::Unverifiable));
-            }
-            if draft.wording.trim().is_empty() {
-                return Err(unsupported("Enter the clarification wording."));
-            }
-            let vocabulary = Vocabulary::read(engine, cancel, record.owner().name())?;
-            vocabulary.validate(&mapping).map_err(unsupported)?;
-            let target = TaskRef::read(record, mapping.link.clone(), engine, cancel)?;
-            Ok(target.map(|target| Preview {
-                draft,
-                target,
-                mapping,
-                ontology: vocabulary.digest(),
-                duplicates_reviewed: false,
-            }))
+            draft.preview_on(record, mapping, engine, cancel)
         })
+    }
+
+    /// Run on a background thread after releasing the reader. Only a
+    /// successful write grants one refresh on the reopened snapshot.
+    pub fn confirm_types(
+        self,
+        mapping: Mapping,
+        review: &Review,
+        id: &StoreIdentity,
+        settings: &SettingsStore,
+        options: RunOptions,
+    ) -> Result<SavedTypes, SaveError> {
+        review.confirm_for_task(id, settings, options, self.task.origin())?;
+        Ok(SavedTypes {
+            draft: self,
+            mapping,
+            settings: settings.store_path(),
+        })
+    }
+
+    fn preview_on(
+        self,
+        record: RecordRef,
+        mapping: Mapping,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+    ) -> Result<Result<Preview, Issue>, SessionError> {
+        let draft = self;
+        if !draft.citation.separate_from(record.origin())
+            || !matches!(record.value(), Value::Node(_))
+        {
+            return Ok(Err(Issue::Unverifiable));
+        }
+        if draft.wording.trim().is_empty() {
+            return Err(unsupported("Enter the clarification wording."));
+        }
+        let vocabulary = Vocabulary::read(engine, cancel, record.owner().name())?;
+        vocabulary.validate(&mapping).map_err(unsupported)?;
+        let target = TaskRef::read(record, mapping.link.clone(), engine, cancel)?;
+        Ok(target.map(|target| Preview {
+            draft,
+            target,
+            mapping,
+            ontology: vocabulary.digest(),
+            duplicates_reviewed: false,
+        }))
+    }
+}
+
+/// A confirmed proposal, consumed when the destination is reopened.
+pub struct SavedTypes {
+    draft: Draft,
+    mapping: Mapping,
+    settings: std::path::PathBuf,
+}
+
+impl SavedTypes {
+    pub fn refresh(self, session: &Session) -> Pending<Result<Preview, Issue>> {
+        let mut draft = self.draft;
+        draft.task.clone().after_type_save(
+            session,
+            &self.settings,
+            move |record, engine, cancel| {
+                draft.task = record.clone();
+                draft.preview_on(record, self.mapping, engine, cancel)
+            },
+        )
     }
 }
 
