@@ -4,6 +4,7 @@
 
 mod snapshot;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -24,6 +25,7 @@ use crate::{
     result::Value,
     search::SearchSource,
     session::{CancelToken, SessionError},
+    settings::{SettingsStore, StoreIdentity},
 };
 
 /// Max text statements per store. Confirmed roles and explicit fields
@@ -47,6 +49,38 @@ impl From<Row> for Target {
             fields: Vec::new(),
         }
     }
+}
+
+/// Refresh in display order on a worker. Keep failures attributed to the
+/// selected row. The flag reports an unavailable mapping preferences store.
+pub fn refresh(
+    selected: Vec<Row>,
+    settings: Option<&SettingsStore>,
+    overrides: &HashMap<StoreIdentity, Option<Mapping>>,
+) -> (Vec<Target>, bool) {
+    let saved = settings.map(SettingsStore::fleet_preferences).transpose();
+    let failed = saved.is_err();
+    let mut saved = saved.ok().flatten().unwrap_or_default();
+    let targets = selected
+        .into_iter()
+        .map(
+            |mut selected| match selected.observe(settings.map(SettingsStore::store_path)) {
+                Ok(row) => {
+                    let key = row.identity();
+                    let mut target = Target::from(row);
+                    target.mapping = overrides.get(&key).cloned().unwrap_or_else(|| {
+                        saved
+                            .remove(&key)
+                            .filter(|p| selected.restore_context(&key, &p.context))
+                            .and_then(|p| p.mapping)
+                    });
+                    target
+                }
+                Err(error) => Target::from(selected.unavailable(error)),
+            },
+        )
+        .collect();
+    (targets, failed)
 }
 
 #[derive(Clone, Debug)]

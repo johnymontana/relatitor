@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Row,
+    Row, context,
     read::{Event, Reads, wait},
     references::Origin,
 };
@@ -299,10 +299,12 @@ fn read(rows: &[Row], settings: Option<&SettingsStore>, cancel: &CancelToken) ->
     }
     let settings = settings.cloned();
     let path = settings.as_ref().map(SettingsStore::store_path);
+    let expected = rows.to_vec();
+    let verification_path = path.clone();
     let readers = Reads::start_jobs(
         rows,
         path.as_deref(),
-        |_| Ok(()),
+        move |i| context::verify(&expected[i], verification_path.clone()),
         move |_, session, stop| inspect(session, settings.as_ref(), stop),
     );
     let readers = match readers {
