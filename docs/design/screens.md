@@ -41,8 +41,10 @@ The first screen. Every database Relatitor knows about, with facts read from sto
 - The status shows Idle, Writer active, Served with the port, or Vault. The preview says whether a Markdown vault is bootstrapped. An unbootstrapped vault opens read-only in memory, with no checkpoint. Edit and read-write serving explain why they are unavailable. The inspector shows the note body as full-width text with Copy (#84).
 - A database with an active writer is shown as locked. Its counts come from the last checkpoint and the fleet leaves its files closed. Connect through the served endpoint opens a form for a loopback HTTP port and optional masked credential. A successful connection shows Query, a Remote · read-only pill and Disconnect. An unreachable server offers a retry from the form or the query. Operate explains why local actions are unavailable (#78).
 - The cold metadata read has no counts for JSON and Markdown codec stores. Their counts show as unknown until the store is opened; listing never opens it (ADR-0037, ADR-0006).
-- Databases that share a name are grouped automatically. A group can be selected as a whole and sent to Compare.
-- Tags the user sets sit on top of the grouping.
+- Each row shows a context name and the original filename. Preview shows the full path and the suggestion derived from it. Enter a correction in **Context name** and choose **Use name** or press Enter. **Reset** brings back the suggestion. Corrections and tags stay local to that database (AF1).
+- **Group by** starts on **Filename**. **Ontology name** groups cached, case-sensitive names across versions. Preview shows the version, ID and last check time when available. **Not checked**, **No ontology**, **Unnamed ontology**, **Needs fresh check**, **Busy** and **Check failed** are separate groups. A previous name after a change or failed read is a dated hint. Draft edits leave the group unchanged. A saved change needs a fresh check (AF22).
+- Select rows and choose **Check ontology names…** to review the paths. Only **Start check** reads the selected stores, using read-only snapshots. **Back** cancels. Changing groups, filtering by text or tags and returning to Fleet use cached names.
+- A group checkbox selects only members matching the filters. **Compare** (two to eight databases) and **Query across** (one or more) show those targets and their full paths before **Start comparison** or **Open query editor**. Query across lets you change the checked rows before **Run**.
 - A preview panel for the selected row: counts, labels, index and constraint catalog, all from the last checkpoint.
 - Actions: open, add a folder to watch, compare selected, query across selected.
 
@@ -183,6 +185,28 @@ ADR-0039.
 - Further comparisons: entity names in common, relationships in common, property values, vectors.
 - Query across: one editor, a list of target databases, and results stacked with a database column. A store that errors or is locked reports that in its own row.
 - Fleet actions (#82). Select databases, click Actions… and choose a backup folder, a checkpoint or a YAML ontology. The preview lists destinations or individual ontology diffs and explains skipped stores. Confirm runs each action in turn and shows a result for every database. Checkpoint and ontology save each use one writer lease at a time. Saving the document leaves graph constraints unchanged.
+
+### Search contexts
+
+Check one database, several rows or a filtered group in Fleet. **Search contexts…** shows the names, statuses and paths before any database opens. **Search locally** or Enter reads text and connections in separate read-only snapshots. **Stop** keeps completed stores. A new selection requires another preview.
+
+Each store shows completed fields and indexes, match counts, caps, omitted fields and unavailable methods. Busy, failed and stopped reads stay visible. Zero matches can still mean partial coverage. Passages carry the context and path. Text hits name the field. Semantic leads give the rank within their own index. Directed paths show the actual relationships, any missing link or text and the source established by the confirmed mapping. Nearby records can be explored without assigning them a source role.
+
+**Evidence mapping** reviews the stored ontology against observed fields and links. Confirm or correct the roles for that database, reuse saved roles or browse generically. Search again to apply the choice. **Set up search by meaning** explains missing indexes, models and keys and can recheck locally. Closing either panel preserves the results.
+
+**Review search by meaning…** checks readiness locally and lists the databases, exact text, OpenAI model IDs and request count. Only **Send to OpenAI and search** submits the typed text once per distinct ready model. Records, vectors and matches stay local. Search and evidence stay out of Query history and logs.
+
+**Show in graph** checks the original file and record against the read-only snapshot before selecting the node in Explore. A missing, changed or ambiguous source leaves the results available with an explanation. **Back to search** returns to the same position, text and selection. **Select** individual hits and connected records, then **Compare** their wording, date, project, release and references. Two mentions of D-17 remain separate. **Select for citation** and **Select as task** mark the evidence and destination in memory. Neither opens a writer.
+
+### Add a linked clarification
+
+In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference and excerpt. The excerpt must be one exact passage of up to 512 characters. The draft stays in memory.
+
+**Choose destination mapping** lists existing directed links and string properties. Map the wording, reference and excerpt to three distinct properties. **Propose new types** lets you name a label and relationship and choose the direction. **Review ontology proposal…** opens the separate Ontology review. Cancel to keep the draft and try another mapping. **Save ontology only** approves the document. It creates no note or link and remains in effect if you later discard the clarification.
+
+**Preview note and link** shows the target path, unchanged task, attached notes, new label, three values and relationship direction. Review a duplicate reference or wording before continuing. **Enter Edit mode and review** requests the destination writer lease and rechecks the task, notes and vocabulary. A busy or changed destination stops staging. Resolve any existing stage first.
+
+Review both typed statements in the destination. Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
 
 ## H. Operate
 

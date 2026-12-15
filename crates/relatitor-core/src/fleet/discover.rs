@@ -12,7 +12,7 @@ use crate::vault;
 /// A watched root is depth zero. Add another folder to include deeper stores.
 pub const MAX_DEPTH: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Directory,
     Bundle,
@@ -165,8 +165,9 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
 
 /// Cheap change triggers for the checkpoint cache. Checkpoint metadata is
 /// replaced atomically. A growing WAL can change the size between checkpoints.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 pub(super) struct Stamp {
+    pub file_id: Option<(u64, u64)>,
     kind: Kind,
     files: Vec<(PathBuf, u64, Option<SystemTime>)>,
 }
@@ -183,6 +184,20 @@ impl Stamp {
     }
 
     pub fn read(path: &Path, kind: Kind) -> Self {
+        // A replacement can have the same size and modification time.
+        #[cfg(unix)]
+        let file_id = path.symlink_metadata().ok().map(|meta| {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        });
+        #[cfg(not(unix))]
+        let file_id = same_file::Handle::from_path(path).ok().map(|handle| {
+            // The Windows handle hashes the volume and file index.
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            handle.hash(&mut hash);
+            (0, hash.finish())
+        });
         let mut files = Vec::new();
         let mut add = |file: PathBuf| {
             if let Ok(meta) = file.symlink_metadata() {
@@ -213,19 +228,28 @@ impl Stamp {
                 ".relate/manifest.json",
                 ".cypherlite/manifest.json",
                 "graph.json",
+                "ontology.yaml",
+                "ontology.json",
+                "relate.yaml",
             ] {
                 add(path.join(name));
             }
-            let wal = path.join("wal");
-            if wal.symlink_metadata().is_ok_and(|m| m.is_dir())
-                && let Ok(entries) = fs::read_dir(&wal)
-            {
-                for entry in entries.flatten() {
-                    add(entry.path());
+            for name in ["wal", ".relate/wal", ".cypherlite/wal"] {
+                let wal = path.join(name);
+                if wal.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    && let Ok(entries) = fs::read_dir(&wal)
+                {
+                    for entry in entries.flatten() {
+                        add(entry.path());
+                    }
                 }
             }
             files.sort();
         }
-        Self { kind, files }
+        Self {
+            kind,
+            files,
+            file_id,
+        }
     }
 }

@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, HistoryEntry, MAX_HISTORY_PER_DATABASE,
-    MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery, StoreIdentity,
+    DatabaseGuardrails, DatabasePreferences, FleetEdit, FleetPreferences, HistoryEntry,
+    MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery, StoreIdentity,
 };
 use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
@@ -22,6 +22,7 @@ use super::notice::SettingsNotice;
 use super::writer::{self, AppChange, Batch, QueuedDatabase};
 use super::{SETTINGS_DIR_ENV, SettingsError, SettingsRoot, model, resolve_root};
 use crate::engine::{Engine, RelateEngine};
+use crate::fleet::context::Context;
 use crate::session::{Location, OpenConfig, Session, SessionError, SessionKind};
 
 /// The settings store's file name in the settings folder.
@@ -609,6 +610,22 @@ impl SettingsStore {
     pub fn fleet_tags(
         &self,
     ) -> Result<std::collections::HashMap<StoreIdentity, Vec<String>>, SettingsError> {
+        self.fleet_snapshot(|session| model::read_tags(session))
+    }
+
+    /// Read all corrections, cached ontology facts and mappings off the UI
+    /// thread. Only the settings store is opened. Use each registry row's
+    /// identity to look up its preferences and check `Row::restore_context`.
+    pub fn fleet_preferences(
+        &self,
+    ) -> Result<std::collections::HashMap<StoreIdentity, FleetPreferences>, SettingsError> {
+        self.fleet_snapshot(|session| model::read_fleet(session, None))
+    }
+
+    fn fleet_snapshot<T: Default>(
+        &self,
+        read: impl FnOnce(&Session) -> Result<T, SessionError>,
+    ) -> Result<T, SettingsError> {
         self.ensure_loaded();
         self.flush()?;
         let shared = &self.inner.shared;
@@ -617,7 +634,28 @@ impl SettingsStore {
             return Ok(Default::default());
         }
         let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        model::read_tags(&session).map_err(SettingsError::Engine)
+        read(&session).map_err(SettingsError::Engine)
+    }
+
+    /// Queue just the edited field for `Row::identity()` and its current
+    /// context. Call [`Self::flush`] off the UI thread to report any failure
+    /// before showing a successful save.
+    pub fn save_fleet_edit(&self, id: &StoreIdentity, context: &Context, edit: FleetEdit) {
+        self.ensure_loaded();
+        let mut state = lock(&self.inner.shared.state);
+        if state.saves_allowed() {
+            state
+                .pending
+                .fleet
+                .entry(id.key())
+                .or_insert_with(|| writer::QueuedFleet {
+                    id: id.clone(),
+                    edits: Vec::new(),
+                })
+                .edits
+                .push((context.clone(), edit));
+            self.queue(state);
+        }
     }
 
     /// Replace this store's tags only. Keep their order, dropping blanks

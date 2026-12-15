@@ -8,7 +8,19 @@ use crate::catalog::ColdCatalog;
 use crate::result::table::SortDirection;
 use crate::session::StoreForm;
 
-use super::{Row, Snapshot, Status};
+use super::{
+    Row, Snapshot, Status,
+    context::{Checked, OntologyCheck, OntologyName, OntologyStatus},
+};
+use crate::ontology::Document;
+use crate::settings::StoreIdentity;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum GroupBy {
+    #[default]
+    Filename,
+    Ontology,
+}
 
 impl Row {
     pub fn catalog(&self) -> Option<&ColdCatalog> {
@@ -73,8 +85,10 @@ impl Row {
             return true;
         }
         let mut text = format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             self.path.display(),
+            self.context_name(),
+            self.context.group_label(),
             self.form_name(),
             self.format().unwrap_or_default(),
             self.status_name(),
@@ -100,6 +114,7 @@ impl Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Name,
+    Ontology,
     Status,
     Form,
     Format,
@@ -131,6 +146,7 @@ impl Column {
     fn key(self, row: &Row) -> Option<Key> {
         let text = match self {
             Self::Name => row.name(),
+            Self::Ontology => row.context.group_label().to_owned(),
             Self::Path => row.path.to_string_lossy().into_owned(),
             Self::Form => row.form_name().into(),
             Self::Format => row.format()?,
@@ -142,10 +158,39 @@ impl Column {
     }
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GroupKey {
+    Filename(String),
+    NamedOntology(String),
+    OntologyStatus(OntologyStatus),
+}
+
+impl GroupKey {
+    pub fn heading(&self) -> String {
+        match self {
+            Self::Filename(name) => name.clone(),
+            Self::NamedOntology(name) => {
+                // Quote names that resemble status headings, including names
+                // that contain those quotes themselves.
+                let unquoted = name.trim_matches(['“', '”']);
+                if OntologyStatus::ALL
+                    .iter()
+                    .any(|status| status.label() == unquoted)
+                {
+                    format!("“{name}”")
+                } else {
+                    name.clone()
+                }
+            }
+            Self::OntologyStatus(status) => status.label().to_owned(),
+        }
+    }
+}
+
 pub enum Entry {
     /// All indexes refer to rows in the current snapshot.
     Group {
-        key: String,
+        key: GroupKey,
         members: Vec<usize>,
         collapsed: bool,
     },
@@ -163,11 +208,13 @@ impl Entry {
 
 pub struct Table {
     snapshot: Snapshot,
+    group_by: GroupBy,
+    revision: u64,
     entries: Vec<Entry>,
     sort: (Column, SortDirection),
     filter: String,
     tag: Option<String>,
-    collapsed: BTreeSet<String>,
+    collapsed: BTreeSet<GroupKey>,
     selected: BTreeSet<PathBuf>,
     focus: Option<usize>,
     anchor: Option<PathBuf>,
@@ -177,6 +224,8 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             snapshot: Snapshot::default(),
+            group_by: GroupBy::default(),
+            revision: 0,
             entries: vec![],
             sort: (Column::Name, SortDirection::Ascending),
             filter: String::new(),
@@ -224,12 +273,127 @@ impl Table {
             .count()
     }
 
-    pub fn replace(&mut self, snapshot: Snapshot) {
+    pub fn replace(&mut self, mut snapshot: Snapshot) {
+        let previous: HashMap<_, _> = self
+            .snapshot
+            .rows
+            .iter()
+            .map(|row| (&row.path, row))
+            .collect();
+        for row in &mut snapshot.rows {
+            if let Some(saved) = previous.get(&row.path) {
+                if row.same_store(saved) {
+                    row.restore_context(&saved.identity(), &saved.context);
+                } else {
+                    self.selected.remove(&row.path);
+                    if self.anchor.as_ref() == Some(&row.path) {
+                        self.anchor = None;
+                    }
+                }
+            }
+        }
         self.focus = self
             .preview()
             .and_then(|old| snapshot.rows.iter().position(|row| row.path == old.path));
         self.snapshot = snapshot;
         self.rebuild();
+    }
+
+    pub fn grouping(&self) -> GroupBy {
+        self.group_by
+    }
+
+    pub fn group_by(&mut self, grouping: GroupBy) {
+        if self.group_by != grouping {
+            self.group_by = grouping;
+            self.collapsed.clear();
+            self.rebuild();
+        }
+    }
+
+    /// Empty text restores the suggestion. Never change the database path or
+    /// the filename group, even if the correction affects the active filter.
+    pub fn correct_context(&mut self, key: &StoreIdentity, name: &str) {
+        if let Some(row) = self
+            .snapshot
+            .rows
+            .iter_mut()
+            .find(|row| row.identity() == *key)
+        {
+            row.context.correct(name);
+            self.rebuild();
+        }
+    }
+
+    pub fn ontology_check(&mut self) -> OntologyCheck {
+        OntologyCheck::freeze(
+            self.snapshot
+                .rows
+                .iter_mut()
+                .filter(|r| self.selected.contains(&r.path)),
+        )
+    }
+
+    /// Return only accepted results for persistence. A superseded request
+    /// must not overwrite another window's settings for the same path.
+    pub fn apply_checks(&mut self, checks: Vec<Checked>) -> Vec<StoreIdentity> {
+        let mut contexts: HashMap<_, _> = self
+            .snapshot
+            .rows
+            .iter_mut()
+            .map(|row| (row.identity(), &mut row.context))
+            .collect();
+        let accepted = checks
+            .into_iter()
+            .filter_map(|result| contexts.get_mut(&result.identity)?.apply(result))
+            .collect();
+        self.rebuild();
+        accepted
+    }
+
+    /// After a confirmed save or restore (including a history-only failure),
+    /// first replace the snapshot with fresh observations. None means a
+    /// confirmed drop. For uncertain outcomes use invalidate_ontology.
+    pub fn confirmed_ontology(&mut self, before: &Row, stored: Option<&Document>) {
+        if let Some(row) = self
+            .snapshot
+            .rows
+            .iter_mut()
+            .find(|row| row.same_store(before))
+        {
+            if row.status == Status::Idle {
+                row.context
+                    .confirmed(stored.map(OntologyName::from), std::time::SystemTime::now());
+            } else {
+                row.context.invalidate();
+            }
+            self.rebuild();
+        }
+    }
+
+    pub fn invalidate_ontology(&mut self, key: &StoreIdentity) {
+        if let Some(row) = self
+            .snapshot
+            .rows
+            .iter_mut()
+            .find(|row| row.identity() == *key)
+        {
+            row.context.invalidate();
+            row.context.status(&row.status);
+            self.rebuild();
+        }
+    }
+
+    /// Capture this with a rendered index to reject clicks delivered after
+    /// a filter, sort, regroup or watch update has reused that index.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn click_at(&mut self, revision: u64, index: usize, checkbox: bool, shift: bool) {
+        if revision == self.revision {
+            self.click(index, checkbox, shift);
+        }
     }
 
     pub fn sort_by(&mut self, column: Column) {
@@ -251,6 +415,7 @@ impl Table {
     }
 
     fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         let rows = &self.snapshot.rows;
         let (column, direction) = self.sort;
         let mut order: Vec<_> = rows
@@ -277,22 +442,29 @@ impl Table {
             .focus
             .filter(|i| matching.contains(&rows[*i].path))
             .or_else(|| order.first().map(|(i, _)| *i));
-        let mut groups = Vec::<Vec<usize>>::new();
-        let mut by_name = HashMap::new();
+        let mut groups = Vec::<(GroupKey, Vec<usize>)>::new();
+        let mut by_key = HashMap::new();
         for (i, _) in order {
-            let index = *by_name.entry(&rows[i].group).or_insert_with(|| {
-                groups.push(Vec::new());
+            let row = &rows[i];
+            let key = match self.group_by {
+                GroupBy::Filename => GroupKey::Filename(row.group.clone()),
+                GroupBy::Ontology => row.context.group_name().map_or_else(
+                    || GroupKey::OntologyStatus(row.context.group_status()),
+                    |name| GroupKey::NamedOntology(name.to_owned()),
+                ),
+            };
+            let index = *by_key.entry(key.clone()).or_insert_with(|| {
+                groups.push((key, Vec::new()));
                 groups.len() - 1
             });
-            groups[index].push(i);
+            groups[index].1.push(i);
         }
         self.entries.clear();
-        for members in groups {
-            let key = &rows[members[0]].group;
-            if members.len() > 1 {
-                let collapsed = self.collapsed.contains(key);
+        for (key, members) in groups {
+            if members.len() > 1 || self.group_by == GroupBy::Ontology {
+                let collapsed = self.collapsed.contains(&key);
                 self.entries.push(Entry::Group {
-                    key: key.clone(),
+                    key,
                     members: members.clone(),
                     collapsed,
                 });

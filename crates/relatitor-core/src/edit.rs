@@ -20,6 +20,8 @@ mod tests;
 pub use commit::{ChangeResult, Commit, CommitFailure};
 pub use compile::CompiledChange;
 
+use std::sync::Arc;
+
 use crate::result::{Map, Value};
 
 /// An id local to a stage. Never encoded as a negative database id.
@@ -105,10 +107,45 @@ impl Change {
     }
 }
 
+pub(crate) trait Precommit: std::fmt::Debug + Send + Sync {
+    fn check(
+        &self,
+        engine: &mut dyn crate::engine::EngineSession,
+        cancel: &crate::session::CancelToken,
+    ) -> Result<(), crate::session::SessionError>;
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GroupPolicy {
+    pub indivisible: bool,
+    pub exclusive: bool,
+    pub precommit: Option<Arc<dyn Precommit>>,
+}
+
+// Entries and their undo patches share the same group and its check.
+#[derive(Debug)]
+struct Group {
+    id: GroupId,
+    policy: GroupPolicy,
+}
+
 #[derive(Debug, Clone)]
 struct Entry {
     change: Change,
-    group: Option<GroupId>,
+    group: Option<Arc<Group>>,
+}
+
+impl Entry {
+    fn group_id(&self) -> Option<GroupId> {
+        self.group.as_ref().map(|group| group.id)
+    }
+
+    fn indivisible_group(&self) -> Option<GroupId> {
+        self.group
+            .as_ref()
+            .filter(|g| g.policy.indivisible)
+            .map(|g| g.id)
+    }
 }
 
 /// A contiguous replacement. History holds only the part that changed,
@@ -154,7 +191,7 @@ impl Stage {
     }
 
     pub fn group(&self, index: usize) -> Option<GroupId> {
-        self.entries.get(index)?.group
+        self.entries.get(index)?.group_id()
     }
 
     pub fn checkpoint_by_default(&self) -> bool {
@@ -213,12 +250,23 @@ impl Stage {
     }
 
     pub fn push_group(&mut self, changes: impl IntoIterator<Item = Change>) -> Option<GroupId> {
-        let group = GroupId(self.next_group);
+        self.push_group_with(changes, GroupPolicy::default())
+    }
+
+    pub(crate) fn push_group_with(
+        &mut self,
+        changes: impl IntoIterator<Item = Change>,
+        policy: GroupPolicy,
+    ) -> Option<GroupId> {
+        let group = Arc::new(Group {
+            id: GroupId(self.next_group),
+            policy,
+        });
         let entries: Vec<_> = changes
             .into_iter()
             .map(|change| Entry {
                 change,
-                group: Some(group),
+                group: Some(group.clone()),
             })
             .collect();
         if entries.is_empty() {
@@ -226,12 +274,15 @@ impl Stage {
         }
         self.next_group += 1;
         self.replace(self.len(), 0, entries);
-        Some(group)
+        Some(group.id)
     }
 
     pub fn remove(&mut self, index: usize) -> bool {
         if index >= self.len() {
             return false;
+        }
+        if let Some(group) = self.entries[index].indivisible_group() {
+            return self.remove_group(group);
         }
         self.replace(index, 1, Vec::new());
         true
@@ -241,13 +292,13 @@ impl Stage {
         let Some(at) = self
             .entries
             .iter()
-            .position(|entry| entry.group == Some(group))
+            .position(|entry| entry.group_id() == Some(group))
         else {
             return false;
         };
         let count = self.entries[at..]
             .iter()
-            .take_while(|entry| entry.group == Some(group))
+            .take_while(|entry| entry.group_id() == Some(group))
             .count();
         self.replace(at, count, Vec::new());
         true
@@ -270,18 +321,26 @@ impl Stage {
     }
 
     fn revert(&mut self, matches: impl Fn(&Change) -> bool) -> bool {
+        let groups: std::collections::HashSet<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.indivisible_group().filter(|_| matches(&entry.change)))
+            .collect();
+        let remove = |entry: &Entry| {
+            matches(&entry.change) || entry.group_id().is_some_and(|id| groups.contains(&id))
+        };
         let mut positions = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(i, entry)| matches(&entry.change).then_some(i));
+            .filter_map(|(i, entry)| remove(entry).then_some(i));
         let Some(first) = positions.next() else {
             return false;
         };
         let last = positions.next_back().unwrap_or(first);
         let keep = self.entries[first..=last]
             .iter()
-            .filter(|entry| !matches(&entry.change))
+            .filter(|entry| !remove(entry))
             .cloned()
             .collect();
         self.replace(first, last - first + 1, keep);

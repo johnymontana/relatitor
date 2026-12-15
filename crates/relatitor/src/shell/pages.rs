@@ -131,6 +131,7 @@ fn database_header(
                     .child(pill),
             )
         })
+        .children(super::home::investigation::back_to_results(shell, cx))
         .children(super::edit::control(shell, cx))
         .children(super::edit::bulk::control(shell, cx))
         // A database served read-write by a child the app started: that child

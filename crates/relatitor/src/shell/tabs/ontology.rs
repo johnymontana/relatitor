@@ -5,6 +5,7 @@ pub(in crate::shell) mod draft;
 pub(in crate::shell) mod drift;
 mod form;
 mod history;
+pub(in crate::shell) use history::clarification::TypeReview;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -112,6 +113,10 @@ struct Studio {
 }
 
 impl Studio {
+    fn unsaved(&self, cx: &gpui::App) -> bool {
+        self.original.as_deref() != Some(self.editor.read(cx).text())
+    }
+
     fn valid(&self) -> bool {
         !self.pending && self.problems.is_empty()
     }

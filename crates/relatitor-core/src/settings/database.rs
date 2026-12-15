@@ -7,6 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fleet::{
+    context::{Context, State},
+    evidence::Mapping,
+};
 use crate::graph::LABEL_SLOTS;
 use crate::result::Value;
 
@@ -93,6 +97,50 @@ impl StoreIdentity {
         self.store_id
             .as_ref()
             .map(|_| StoreIdentity::new(self.path.clone(), None))
+    }
+}
+
+/// Fleet's local metadata for one canonical store. Restore the context with
+/// [`crate::fleet::Row::restore_context`] before using it or the mapping.
+/// Revalidate saved roles against a fresh evidence report on each reuse.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetPreferences {
+    pub context: Context,
+    pub mapping: Option<Mapping>,
+}
+
+/// Which part of a Fleet row the user changed. A fresh check cannot turn
+/// back a correction or a mapping made concurrently in another window.
+#[derive(Debug)]
+pub enum FleetEdit {
+    /// The row's correction, including `None` to return to the suggestion.
+    Name,
+    /// A completed check, confirmed change or invalidation.
+    Check,
+    /// Confirmed evidence roles, or `None` to forget them.
+    Mapping(Option<Mapping>),
+}
+
+impl FleetPreferences {
+    pub(super) fn apply(&mut self, mut context: Context, edit: FleetEdit) {
+        if !self.context.same_file(&context) {
+            self.context = context.unchecked();
+            self.mapping = None;
+        }
+        match edit {
+            FleetEdit::Name => self.context.correction = context.correction,
+            FleetEdit::Check => {
+                // Diagnostics can include statement or document text. Keep the
+                // failed state and time, leaving the detailed reason in memory.
+                if matches!(context.state, State::Failed(_)) {
+                    context.state =
+                        State::Failed("The last ontology check failed. Retry the check.".into());
+                }
+                context.correction = self.context.correction.take();
+                self.context = context;
+            }
+            FleetEdit::Mapping(mapping) => self.mapping = mapping,
+        }
     }
 }
 

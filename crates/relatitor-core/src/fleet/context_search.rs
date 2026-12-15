@@ -1,0 +1,572 @@
+//! One search of the selected Fleet contexts (AF2–5, AF11, AF16–17, AF19).
+//! A run owns its reply channel. Replacing it drops the old receiver and
+//! cancels the provider request or the bounded reader pool, including its queue.
+
+mod snapshot;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{
+    Arc,
+    mpsc::{self, TryRecvError},
+};
+use std::thread;
+
+use super::{
+    Row, context,
+    evidence::{self, Field, Mapping, Trace},
+    meaning,
+    read::{Event, Reads},
+    references::{Issue, Origin, RecordRef},
+};
+use crate::{
+    catalog::Owner,
+    model::ModelClient,
+    result::Value,
+    search::SearchSource,
+    session::{CancelToken, SessionError},
+    settings::{SettingsStore, StoreIdentity},
+};
+
+/// Max text statements per store. Confirmed roles and explicit fields
+/// come first, followed by fulltext indexes or generic fallback scans.
+pub const MAX_TEXT_READS: usize = crate::search::FALLBACK_LABELS;
+
+/// One displayed row and the user's choices for this database only.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub row: Row,
+    pub mapping: Option<Mapping>,
+    /// Additional text fields, independent of any claim or source roles.
+    pub fields: Vec<Field>,
+}
+
+impl From<Row> for Target {
+    fn from(row: Row) -> Self {
+        Self {
+            row,
+            mapping: None,
+            fields: Vec::new(),
+        }
+    }
+}
+
+/// Refresh in display order on a worker. Keep failures attributed to the
+/// selected row. The flag reports an unavailable mapping preferences store.
+pub fn refresh(
+    selected: Vec<Row>,
+    settings: Option<&SettingsStore>,
+    overrides: &HashMap<StoreIdentity, Option<Mapping>>,
+) -> (Vec<Target>, bool) {
+    let saved = settings.map(SettingsStore::fleet_preferences).transpose();
+    let failed = saved.is_err();
+    let mut saved = saved.ok().flatten().unwrap_or_default();
+    let targets = selected
+        .into_iter()
+        .map(
+            |mut selected| match selected.observe(settings.map(SettingsStore::store_path)) {
+                Ok(row) => {
+                    let key = row.identity();
+                    let mut target = Target::from(row);
+                    target.mapping = overrides.get(&key).cloned().unwrap_or_else(|| {
+                        saved
+                            .remove(&key)
+                            .filter(|p| selected.restore_context(&key, &p.context))
+                            .and_then(|p| p.mapping)
+                    });
+                    target
+                }
+                Err(error) => Target::from(selected.unavailable(error)),
+            },
+        )
+        .collect();
+    (targets, failed)
+}
+
+#[derive(Clone, Debug)]
+pub enum Reason {
+    Text {
+        field: Field,
+        index: Option<String>,
+        score: Option<f64>,
+    },
+    /// Rank starts at 1 and is local to this index. Never sort across models.
+    Meaning {
+        index: String,
+        model: &'static str,
+        rank: usize,
+        score: f64,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub context: String,
+    pub origin: Origin,
+    pub passage: String,
+    pub reasons: Vec<Reason>,
+    /// Compare trace.hit with another hit or a record in trace.paths.
+    pub trace: Trace,
+    /// If graph reads failed, trace retains the original matching record.
+    /// No inference about missing links is possible in that case.
+    pub graph_error: Option<String>,
+}
+
+impl Hit {
+    pub fn reference(&self) -> Result<RecordRef, Issue> {
+        self.bind(&self.trace.hit)
+    }
+
+    /// Zero-based path and step within this hit only. Check the outcome
+    /// before calling an endpoint a source.
+    pub fn source_reference(&self, path: usize, step: usize) -> Result<RecordRef, Issue> {
+        let link = self
+            .trace
+            .paths
+            .get(path)
+            .and_then(|p| p.steps.get(step))
+            .ok_or(Issue::Missing)?;
+        self.bind(&link.record)
+    }
+
+    /// An unassigned neighbour can be inspected without assigning a source role.
+    pub fn neighbour_reference(&self, index: usize) -> Result<RecordRef, Issue> {
+        self.bind(
+            &self
+                .trace
+                .neighbours
+                .get(index)
+                .ok_or(Issue::Missing)?
+                .record,
+        )
+    }
+
+    fn bind(&self, record: &evidence::Record) -> Result<RecordRef, Issue> {
+        let node = &record.node;
+        let label = record
+            .field
+            .as_ref()
+            .map(|f| &f.label)
+            .or_else(|| node.labels.first())
+            .ok_or(Issue::Unverifiable)?;
+        // A stored id is a candidate key only. RecordRef::resolve checks
+        // uniqueness and every reviewed value before reuse in another read.
+        let keys = match node.properties.get("id") {
+            None | Some(Value::Null) => vec![],
+            _ => vec!["id".into()],
+        };
+        self.origin.record(
+            Owner::Label(label.clone()),
+            Value::Node(node.clone()),
+            &keys,
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct TextRead {
+    pub source: SearchSource,
+    pub limit: usize,
+    pub matches: Result<usize, String>,
+    pub capped: bool,
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub origin: Origin,
+    pub hits: Vec<Hit>,
+    pub text: Vec<TextRead>,
+    /// Observed string fields outside successful text reads, including
+    /// fields omitted by the fallback and the statement cap.
+    pub omitted: Vec<Field>,
+    pub meaning: Result<Vec<meaning::Index>, meaning::Issue>,
+    /// Suggestions for review only. A search never assigns roles on its own.
+    pub mapping: Result<Arc<evidence::Report>, String>,
+    pub mapping_issue: Option<String>,
+    /// A limit was reached or a requested method was unavailable.
+    pub partial: bool,
+}
+
+impl Report {
+    fn state(&self) -> State {
+        let searched = self.text.iter().any(|r| r.matches.is_ok())
+            || self
+                .meaning
+                .iter()
+                .flatten()
+                .any(|i| matches!(i.state, meaning::State::Complete(_)));
+        if self.hits.is_empty() && searched {
+            State::Empty
+        } else if self.partial {
+            State::Partial
+        } else {
+            State::Complete
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Waiting,
+    Reading,
+    Busy,
+    Failed(String),
+    Stopped,
+    /// The report still describes limits on this negative result.
+    Empty,
+    Partial,
+    Complete,
+}
+
+#[derive(Debug)]
+pub struct Database {
+    pub row: Row,
+    pub state: State,
+    pub report: Option<Report>,
+}
+
+pub struct Run {
+    databases: Vec<Database>,
+    pending: usize,
+    cancel: CancelToken,
+    stage: Stage,
+}
+
+enum Stage {
+    Preparing(mpsc::Receiver<std::io::Result<Reads<Report>>>),
+    Reading(Reads<Report>),
+    Finished,
+}
+
+/// Exact disclosure, including unavailable targets in display order.
+#[derive(Clone)]
+pub struct Proposal {
+    targets: Vec<Target>,
+    text: String,
+    plan: meaning::Plan,
+}
+
+impl Proposal {
+    pub fn new(targets: Vec<Target>, text: &str, plan: meaning::Plan) -> Result<Self, String> {
+        validate(&targets, text)?;
+        if !plan
+            .databases()
+            .iter()
+            .map(|d| &d.row)
+            .eq(targets.iter().map(|t| &t.row))
+        {
+            return Err("Check search by meaning again for these contexts.".into());
+        }
+        Ok(Self {
+            targets,
+            text: text.to_owned(),
+            plan,
+        })
+    }
+
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn plan(&self) -> &meaning::Plan {
+        &self.plan
+    }
+
+    pub fn matches(&self, rows: &[Row]) -> bool {
+        self.targets.len() == rows.len()
+            && rows
+                .iter()
+                .zip(&self.targets)
+                .all(|(row, target)| row.same_observation(&target.row))
+    }
+
+    /// Call on a worker after Send. Check every reviewed row before
+    /// replacing the previous results. Cancellation carries into the run.
+    pub fn submit(
+        self,
+        settings: Option<&Path>,
+        client: Arc<dyn ModelClient>,
+        cancel: CancelToken,
+    ) -> Result<Run, String> {
+        let verified = self
+            .plan
+            .verify(settings, &cancel)
+            .map_err(|e| e.to_string())?;
+        Run::launch(
+            self.targets,
+            settings,
+            self.text,
+            Some((verified, client)),
+            cancel,
+        )
+    }
+}
+
+fn validate(targets: &[Target], text: &str) -> Result<(), String> {
+    if targets.is_empty() || text.trim().is_empty() {
+        return Err("Choose at least one context and enter search text.".into());
+    }
+    Ok(())
+}
+
+impl Run {
+    /// Local search never receives a provider client.
+    pub fn start(
+        targets: Vec<Target>,
+        settings: Option<&Path>,
+        text: &str,
+    ) -> Result<Self, String> {
+        validate(&targets, text)?;
+        Self::launch(targets, settings, text.to_owned(), None, CancelToken::new())
+    }
+
+    fn launch(
+        targets: Vec<Target>,
+        settings: Option<&Path>,
+        text: String,
+        approved: Option<(meaning::Verified, Arc<dyn ModelClient>)>,
+        cancel: CancelToken,
+    ) -> Result<Self, String> {
+        let databases = targets
+            .iter()
+            .map(|t| Database {
+                row: t.row.clone(),
+                state: State::Waiting,
+                report: None,
+            })
+            .collect::<Vec<_>>();
+        let stop = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let path = settings.map(Path::to_owned);
+        thread::Builder::new()
+            .name("relatitor-context-search".into())
+            .spawn(move || {
+                let scan = approved
+                    .map(|(verified, client)| verified.prepare(&text, client.as_ref(), &stop));
+                if stop.is_cancelled() {
+                    return;
+                }
+                let rows = Arc::new(targets.iter().map(|t| t.row.clone()).collect::<Vec<_>>());
+                let expected = rows.clone();
+                let settings = path.clone();
+                let path_for_read = path.clone();
+                let readers = Reads::start_jobs(
+                    &rows,
+                    path.as_deref(),
+                    move |i| context::verify(&expected[i], settings.clone()),
+                    move |i, session, cancel| {
+                        snapshot::read(
+                            session,
+                            cancel,
+                            &targets[i],
+                            &text,
+                            path_for_read.as_deref(),
+                            scan.as_ref().map(|s| (s, i)),
+                        )
+                    },
+                );
+                let _ = tx.send(readers);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            pending: databases.len(),
+            databases,
+            cancel,
+            stage: Stage::Preparing(rx),
+        })
+    }
+
+    pub fn databases(&self) -> &[Database] {
+        &self.databases
+    }
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
+    /// Nonblocking. Completed stores remain visible when another one fails.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Stage::Preparing(rx) = &self.stage {
+            match rx.try_recv() {
+                Ok(Ok(pool)) => self.stage = Stage::Reading(pool),
+                Err(TryRecvError::Empty) => return false,
+                Ok(Err(error)) => return self.end(State::Failed(error.to_string())),
+                Err(TryRecvError::Disconnected) => {
+                    return self.end(State::Failed(SessionError::Closed.to_string()));
+                }
+            }
+        }
+        while let Stage::Reading(pool) = &self.stage {
+            match pool.take() {
+                Ok(Event::Started(i)) => {
+                    if self.databases[i].state == State::Waiting {
+                        self.databases[i].state = State::Reading;
+                    }
+                }
+                Ok(Event::Done(i, result)) => self.finish(i, result),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    return self.end(State::Failed(SessionError::Closed.to_string()));
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// A watcher can lose a selected store while its read is queued or
+    /// running. Keep completed snapshots and ignore late worker events.
+    pub fn withdraw(&mut self, index: usize, writer: bool) {
+        let Some(db) = self.databases.get(index) else {
+            return;
+        };
+        let error = if writer {
+            SessionError::Locked {
+                path: db.row.path.clone(),
+            }
+        } else {
+            context::changed()
+        };
+        self.finish(index, Err(error));
+    }
+
+    fn finish(&mut self, index: usize, result: Result<Report, SessionError>) {
+        let db = &mut self.databases[index];
+        if !matches!(db.state, State::Waiting | State::Reading) {
+            return;
+        }
+        db.state = match result {
+            Ok(report) => {
+                let state = report.state();
+                db.report = Some(report);
+                state
+            }
+            Err(SessionError::Locked { .. }) => State::Busy,
+            Err(SessionError::Cancelled) => State::Stopped,
+            Err(error) => State::Failed(error.to_string()),
+        };
+        self.pending -= 1;
+        if self.pending == 0 {
+            if matches!(self.stage, Stage::Preparing(_)) {
+                self.cancel.cancel();
+            }
+            self.stage = Stage::Finished;
+        }
+    }
+
+    fn end(&mut self, state: State) -> bool {
+        self.stage = Stage::Finished;
+        self.pending = 0;
+        for db in &mut self.databases {
+            if matches!(db.state, State::Waiting | State::Reading) {
+                db.state = state.clone();
+            }
+        }
+        true
+    }
+
+    pub fn stop(&mut self) {
+        self.poll();
+        self.cancel.cancel();
+        self.end(State::Stopped);
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::{Registry, Sources};
+    use crate::session::{Location, Session};
+
+    #[test]
+    fn stop_collects_queued_report_before_releasing_pending_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.rl");
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query("CREATE (:Task {title: 'export API'})")
+            .unwrap();
+        db.checkpoint().unwrap();
+        drop(db);
+        std::fs::copy(&path, dir.path().join("second.rl")).unwrap();
+        let rows = Registry::default()
+            .scan(&Sources {
+                watched_folders: vec![dir.path().to_owned()],
+                ..Sources::default()
+            })
+            .rows;
+        assert_eq!(rows.len(), 2);
+        let session =
+            Session::open_snapshot(&crate::engine::RelateEngine, &Location::path(&rows[0].path))
+                .unwrap();
+        let target = Target::from(rows[0].clone());
+        let report = snapshot::read(
+            &session,
+            &CancelToken::new(),
+            &target,
+            "export API",
+            None,
+            None,
+        )
+        .unwrap();
+        let expected = report.state();
+
+        let (events, updates) = mpsc::channel();
+        events.send(Event::Started(0)).unwrap();
+        events.send(Event::Done(0, Ok(report))).unwrap();
+        events.send(Event::Started(1)).unwrap();
+        let (prepared, readers) = mpsc::channel();
+        prepared
+            .send(Ok(Reads::from_updates(updates)))
+            .ok()
+            .unwrap();
+
+        let (release, pending) = mpsc::channel();
+        let late = thread::spawn(move || {
+            pending.recv().unwrap();
+            assert!(
+                events
+                    .send(Event::Done(1, Err(SessionError::Closed)))
+                    .is_err()
+            );
+        });
+
+        let mut run = Run {
+            databases: rows
+                .into_iter()
+                .map(|row| Database {
+                    row,
+                    state: State::Waiting,
+                    report: None,
+                })
+                .collect(),
+            pending: 2,
+            cancel: CancelToken::new(),
+            stage: Stage::Preparing(readers),
+        };
+        let assert_stopped = |run: &Run| {
+            assert_eq!(run.pending(), 0);
+            let first = &run.databases()[0];
+            assert_eq!(first.state, expected);
+            assert_eq!(first.report.as_ref().unwrap().hits[0].passage, "export API");
+            assert_eq!(run.databases()[1].state, State::Stopped);
+            assert!(run.databases()[1].report.is_none());
+        };
+        run.stop();
+        assert_stopped(&run);
+        release.send(()).unwrap();
+        late.join().unwrap();
+        assert!(!run.poll());
+        run.stop();
+        assert_stopped(&run);
+    }
+}

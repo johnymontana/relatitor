@@ -116,7 +116,7 @@ impl Shell {
 
     pub(super) fn maintain(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
         if self.fleet.tool.is_none() {
-            let rows = self.fleet.table.targets();
+            let rows = self.fleet.selected_contexts();
             if rows.is_empty() {
                 self.fleet.notice = Some("Select databases to maintain.".into());
                 cx.notify();
@@ -241,9 +241,15 @@ impl Shell {
                 if this
                     .update(cx, |s, cx| {
                         if let Some(panel) = s.batch()
-                            && let State::Running(_, results) = &mut panel.state
+                            && let State::Running(choice, results) = &mut panel.state
                         {
+                            let changed = *choice == Choice::Ontology
+                                && !matches!(result, Outcome::Skipped(_));
+                            let key = panel.rows[results.len()].identity();
                             results.push(result);
+                            if changed {
+                                s.invalidate_fleet_ontology(key, cx);
+                            }
                             cx.notify();
                         }
                     })

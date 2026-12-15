@@ -1,6 +1,7 @@
 //! The editor stays intact behind the version list or immutable review.
 //! A write is possible only on the final confirmation screen (#64).
 
+pub(in crate::shell) mod clarification;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -18,11 +19,35 @@ use relatitor_core::{
     shell::{DatabaseId, Mode, open_session_with_limits},
 };
 
+#[cfg(test)]
+use super::TypeReview;
 use super::{History, Save, Shell, Slot, Studio, TAB};
+use clarification::{Proposal, Refreshed};
+
+enum SaveRequest {
+    Studio,
+    Clarification(Box<Proposal>),
+}
+
+enum SaveOutcome {
+    StudioSaved,
+    StudioFailed(SaveError, Option<Option<String>>),
+    Clarification(Box<Proposal>, Result<Refreshed, SaveError>),
+}
+
+impl SaveOutcome {
+    fn error(&self) -> Option<&SaveError> {
+        match self {
+            Self::StudioFailed(error, _) | Self::Clarification(_, Err(error)) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 pub(super) struct Panel {
     studio: Option<Box<Studio>>,
     page: Page,
+    proposal: Option<Box<Proposal>>,
 }
 
 enum Page {
@@ -82,6 +107,7 @@ impl Shell {
         let settings = self.persist.store.clone();
         self.open_ontology_panel(
             id,
+            None,
             move || {
                 let settings = settings.ok_or("Local settings are unavailable.")?;
                 let entries = settings
@@ -105,7 +131,7 @@ impl Shell {
         }
         let draft = studio.draft.document().clone();
         let original = studio.original.clone();
-        self.open_ontology_panel(id, move || compare(original, Ok(draft), false), cx);
+        self.open_ontology_panel(id, None, move || compare(original, Ok(draft), false), cx);
     }
 
     fn review_restore(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
@@ -122,6 +148,7 @@ impl Shell {
         let original = panel.studio.as_ref().and_then(|s| s.original.clone());
         self.open_ontology_panel(
             id,
+            None,
             move || compare(original, Document::parse(source), true),
             cx,
         );
@@ -130,6 +157,7 @@ impl Shell {
     fn open_ontology_panel(
         &mut self,
         id: DatabaseId,
+        proposal: Option<Box<Proposal>>,
         load: impl FnOnce() -> Result<Page, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -142,6 +170,7 @@ impl Shell {
             Slot::Panel(Panel {
                 page: Page::Versions { .. },
                 studio,
+                ..
             }) => studio,
             Slot::Empty => None,
             other => {
@@ -152,6 +181,7 @@ impl Shell {
         *slot = Slot::Panel(Panel {
             studio,
             page: Page::Loading,
+            proposal,
         });
         cx.notify();
         let pending = cx.background_spawn(async move { load() });
@@ -167,18 +197,46 @@ impl Shell {
         .detach();
     }
 
+    pub(in crate::shell) fn close_ontology_panel(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Self>,
+    ) {
+        let review = match self.ontology.0.get_mut(&id) {
+            Some(Slot::Panel(panel)) => panel.proposal.take().map(|proposal| {
+                let outcome = Proposal::closed(&panel.page);
+                (proposal, outcome)
+            }),
+            _ => None,
+        };
+        self.ontology.drop_for(id);
+        if let Some((proposal, outcome)) = review {
+            proposal.finish(self, id, outcome, cx);
+        }
+    }
+
     fn dismiss_ontology_panel(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         let Some(Slot::Panel(panel)) = self.ontology.0.get_mut(&id) else {
             return;
         };
+        if matches!(panel.page, Page::Loading) {
+            return;
+        }
+        let proposal = panel.proposal.take().map(|proposal| {
+            let outcome = Proposal::dismissed(&panel.page);
+            (proposal, outcome)
+        });
         match panel.page {
-            Page::Loading => return,
+            _ if proposal.is_some() && panel.studio.is_none() => self.ontology.drop_for(id),
             Page::Error(_) if panel.studio.is_none() => self.ontology.drop_for(id),
             Page::Recovery { .. } => self.ontology.drop_for(id),
             _ => {
                 let slot = panel.studio.take().map_or(Slot::Empty, Slot::Ready);
                 self.ontology.0.insert(id, slot);
             }
+        }
+        if let Some((proposal, outcome)) = proposal {
+            proposal.finish(self, id, outcome, cx);
         }
         cx.notify();
     }
@@ -219,9 +277,20 @@ impl Shell {
             return;
         }
         let database = db.database().clone();
+        if panel.proposal.is_some()
+            && let Err(message) = Proposal::check_destination(mode, panel.studio.as_deref(), cx)
+        {
+            panel.page = Page::Error(message);
+            cx.notify();
+            return;
+        }
         let Some(session) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
+        let request = panel
+            .proposal
+            .take()
+            .map_or(SaveRequest::Studio, SaveRequest::Clarification);
         panel.page = Page::Loading;
         self.route
             .workspace_mut()
@@ -233,50 +302,76 @@ impl Shell {
         let limits = session.limit_choices();
         options.safe_mode = Some(safe_mode);
         cx.notify();
-        let pending = cx.background_spawn(async move {
+        let handoff = move || {
             drop(session);
-            let saved = review.confirm(&store_identity(&database), &settings, options);
-            let reopened =
-                open_session_with_limits(&RelateEngine, &database, mode, safe_mode, limits);
-            // On a stale review, keep the unsaved editor text but compare it
-            // against the fresh reader on the next attempt.
-            let latest = if matches!(saved, Err(SaveError::Database(_))) {
-                reopened
-                    .as_ref()
-                    .ok()
-                    .and_then(|reader| relatitor_core::ontology::get(reader, options).wait().ok())
-            } else {
-                None
-            };
-            (saved, reopened, review, latest)
-        });
+            let identity = store_identity(&database);
+            let reopen =
+                move || open_session_with_limits(&RelateEngine, &database, mode, safe_mode, limits);
+            (identity, reopen)
+        };
+        let original = review.original().unwrap_or_default().to_owned();
         cx.spawn(async move |this, cx| {
-            let (saved, reopened, review, latest) = pending.await;
+            let (outcome, reopened, identity) = match request {
+                SaveRequest::Studio => {
+                    let (saved, reopened, identity) = cx
+                        .background_spawn(async move {
+                            let (identity, reopen) = handoff();
+                            let saved = review.confirm(&identity, &settings, options);
+                            let reopened = reopen();
+                            let saved = saved.map_err(|error| {
+                                // Compare unsaved editor text against the fresh document next time.
+                                let latest = match error {
+                                    SaveError::Database(_) => {
+                                        reopened.as_ref().ok().and_then(|reader| {
+                                            relatitor_core::ontology::get(reader, options)
+                                                .wait()
+                                                .ok()
+                                        })
+                                    }
+                                    _ => None,
+                                };
+                                (error, latest)
+                            });
+                            (saved, reopened, identity)
+                        })
+                        .await;
+                    let outcome = match saved {
+                        Ok(()) => SaveOutcome::StudioSaved,
+                        Err((error, latest)) => SaveOutcome::StudioFailed(error, latest),
+                    };
+                    (outcome, reopened, identity)
+                }
+                SaveRequest::Clarification(proposal) => {
+                    let save = proposal.prepare();
+                    let (saved, reopened, identity) = cx
+                        .background_spawn(async move {
+                            let (identity, reopen) = handoff();
+                            let (saved, reopened) =
+                                save.confirm(&review, &identity, &settings, options, reopen);
+                            (saved, reopened, identity)
+                        })
+                        .await;
+                    (
+                        SaveOutcome::Clarification(proposal, saved),
+                        reopened,
+                        identity,
+                    )
+                }
+            };
             let mut result = Some(reopened);
             let unwanted = this
                 .update(cx, |shell, cx| {
+                    if matches!(
+                        outcome.error(),
+                        None | Some(SaveError::SavedWithoutHistory(_) | SaveError::Database(_))
+                    ) {
+                        shell.invalidate_fleet_ontology(identity, cx);
+                    }
                     let unwanted = shell
                         .route
                         .workspace_mut()
                         .finish_open(id, result.take().unwrap());
-                    if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
-                        match saved {
-                            Ok(()) => shell.ontology.drop_for(id), // read back the normalized YAML
-                            Err(err @ SaveError::SavedWithoutHistory(_)) => {
-                                panel.page = Page::Recovery {
-                                    message: err.to_string(),
-                                    original: review.original().unwrap_or_default().into(),
-                                };
-                            }
-                            Err(err) => {
-                                if let (Some(studio), Some(original)) = (&mut panel.studio, latest)
-                                {
-                                    studio.original = original;
-                                }
-                                panel.page = Page::Error(err.to_string());
-                            }
-                        }
-                    }
+                    shell.apply_save(id, outcome, original, cx);
                     cx.notify();
                     unwanted
                 })
@@ -289,6 +384,38 @@ impl Shell {
             }
         })
         .detach();
+    }
+    fn apply_save(
+        &mut self,
+        id: DatabaseId,
+        outcome: SaveOutcome,
+        original: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Slot::Panel(panel)) = self.ontology.0.get_mut(&id) {
+            if let Some(error) = outcome.error() {
+                panel.page = match error {
+                    SaveError::SavedWithoutHistory(_) => Page::Recovery {
+                        message: error.to_string(),
+                        original,
+                    },
+                    _ => Page::Error(error.to_string()),
+                };
+            }
+            match outcome {
+                SaveOutcome::StudioSaved => self.ontology.drop_for(id),
+                SaveOutcome::StudioFailed(_, latest) => {
+                    if let (Some(studio), Some(original)) = (&mut panel.studio, latest) {
+                        studio.original = original;
+                    }
+                }
+                SaveOutcome::Clarification(proposal, saved) => {
+                    proposal.complete(self, id, saved, cx);
+                }
+            }
+        } else if let SaveOutcome::Clarification(proposal, saved) = outcome {
+            proposal.finish_closed(self, id, saved, cx);
+        }
     }
 }
 

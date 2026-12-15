@@ -57,6 +57,47 @@ pub(crate) fn read(
     })
 }
 
+/// A stored document observed in one snapshot, including the bytes of invalid YAML.
+pub(crate) enum StoredDocument {
+    Absent,
+    Valid(Box<Document>),
+    Invalid {
+        source: String,
+        problems: Vec<Problem>,
+    },
+    PreviewDisabled,
+}
+
+impl StoredDocument {
+    pub(crate) fn parse(source: String) -> Self {
+        match Document::parse(&source) {
+            Ok(document) => Self::Valid(Box::new(document)),
+            Err(problems) => Self::Invalid { source, problems },
+        }
+    }
+}
+
+/// Read and validate the stored document within the caller's engine job.
+pub(crate) fn read_document(
+    engine: &mut dyn EngineSession,
+    options: &RunOptions,
+    cancel: &CancelToken,
+    preview: bool,
+) -> Result<StoredDocument, SessionError> {
+    if !preview {
+        return Ok(StoredDocument::PreviewDisabled);
+    }
+    read(engine, options, cancel)
+        .map(|yaml| yaml.map_or(StoredDocument::Absent, StoredDocument::parse))
+}
+
+pub(crate) fn observe(session: &Session) -> Pending<StoredDocument> {
+    let preview = session.ontology_preview();
+    session.submit(move |engine, cancel| {
+        read_document(engine, &RunOptions::background(), cancel, preview)
+    })
+}
+
 /// A reviewed edit. For a file, load it with [`Document::from_file`] and
 /// review that document. Save uses the bytes reviewed even if the file changes.
 #[derive(Debug)]
@@ -85,6 +126,16 @@ pub fn commit(
     edit: ConfirmedEdit<'_>,
     options: RunOptions,
 ) -> Result<ResultSet, SessionError> {
+    commit_checked(path, expected, edit, options, || Ok(()))
+}
+
+fn commit_checked(
+    path: &Path,
+    expected: Option<&str>,
+    edit: ConfirmedEdit<'_>,
+    options: RunOptions,
+    check_destination: impl FnOnce() -> Result<(), SessionError>,
+) -> Result<ResultSet, SessionError> {
     let (statement, params) = match edit {
         ConfirmedEdit::Save(doc) => (
             SET,
@@ -105,6 +156,7 @@ pub fn commit(
                 .into(),
         });
     }
+    check_destination()?;
     writer.run(statement, params, options).wait()
 }
 

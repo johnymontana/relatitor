@@ -1,0 +1,876 @@
+//! Local synthetic snapshots and a recorded embedding. No external calls.
+use super::super::tests::{Temp, click, window};
+use super::*;
+use crate::shell::store;
+use gpui::{TestAppContext, VisualTestContext, size};
+use relatitor_core::{
+    engine::RelateEngine,
+    fleet::{Registry, Sources, evidence, table::GroupBy},
+    model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage},
+    session::{Location, Session},
+    settings::{FleetEdit, SecretKey, SecretValue, SettingsStore, ThemeChoice},
+    shell::{DatabaseTab, Mode, Scope, Selected},
+};
+use std::fs;
+use store::{AGENT_QUERY, AGENT_VECTOR};
+
+struct Example<'a> {
+    _dir: Temp,
+    settings: SettingsStore,
+    registry: Registry,
+    sources: Sources,
+    shell: Entity<Shell>,
+    ui: &'a mut VisualTestContext,
+}
+
+fn example(choice: ThemeChoice, app: &mut TestAppContext) -> Example<'_> {
+    let temp = Temp(std::env::temp_dir().join(format!(
+        "relatitor-investigate-{choice:?}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )));
+    fs::create_dir(&temp.0).unwrap();
+    let dir = temp.0.join("agents");
+    let stores = store::agent_context(&dir).unwrap();
+    // Two independent contexts cite the same decision.
+    fs::copy(&stores.docs, dir.join("other.rl")).unwrap();
+    let settings = SettingsStore::at(temp.0.join("settings"));
+    let mut registry = Registry::default();
+    let sources = Sources {
+        watched_folders: vec![dir],
+        ..Default::default()
+    };
+    let mut snapshot = registry.scan(&sources);
+    assert_eq!(snapshot.rows.len(), 4);
+    for i in [0, 2] {
+        let row = &mut snapshot.rows[i];
+        let reader = Session::open_snapshot(&RelateEngine, &Location::path(&row.path)).unwrap();
+        let mapping = evidence::inspect(&reader)
+            .wait()
+            .unwrap()
+            .suggestions
+            .remove(0)
+            .mapping;
+        row.context.correction = Some(if i == 0 { "Docs" } else { "Other agent" }.into());
+        settings.save_fleet_edit(&row.identity(), &row.context, FleetEdit::Name);
+        settings.save_fleet_edit(
+            &row.identity(),
+            &row.context,
+            FleetEdit::Mapping(Some(mapping)),
+        );
+    }
+    settings.flush().unwrap();
+    let secrets = AppSecrets::memory();
+    secrets
+        .secrets
+        .set(
+            SecretKey::ApiKey(ModelProvider::OpenAi),
+            &SecretValue::new("recorded only"),
+        )
+        .unwrap();
+    app.update(|cx| cx.set_global(secrets));
+    let (shell, ui) = window(choice, Some(settings.clone()), app);
+    shell.update(ui, |s, cx| {
+        s.fleet.replace(snapshot, cx);
+        let table = &mut s.fleet.table;
+        for i in 0..4 {
+            table.click(i, true, false);
+        }
+        let checks = table
+            .ontology_check()
+            .run(None, &CancelToken::new())
+            .unwrap();
+        table.apply_checks(checks);
+        table.clear_selection();
+        s.fleet.group(GroupBy::Ontology, cx);
+    });
+    ui.run_until_parked();
+    Example {
+        _dir: temp,
+        registry,
+        sources,
+        settings,
+        shell,
+        ui,
+    }
+}
+
+impl Example<'_> {
+    fn read<T>(&mut self, f: impl FnOnce(&Investigation) -> T) -> T {
+        self.shell
+            .read_with(self.ui, |s, _| f(s.fleet.investigation().unwrap()))
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        click(self.ui, selector, false);
+    }
+
+    fn wait(&mut self) {
+        for _ in 0..500 {
+            self.ui.executor().advance_clock(Duration::from_millis(60));
+            self.ui.run_until_parked();
+            if !self.read(Investigation::busy) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        panic!("search did not finish");
+    }
+
+    fn scroll(&mut self, index: usize) {
+        self.shell.update(self.ui, |s, cx| {
+            s.fleet.investigation().unwrap().list.scroll_to(index);
+            cx.notify();
+        });
+        self.ui.run_until_parked();
+    }
+
+    fn record(&mut self) -> Arc<RecordedClient> {
+        let recorded = Arc::new(RecordedClient::new([RecordedReply::Embedding(Embedding {
+            vector: AGENT_VECTOR.to_vec(),
+            usage: Usage::default(),
+        })]));
+        self.shell.update(self.ui, |s, _| {
+            s.fleet.investigation_mut().unwrap().client = recorded.clone();
+        });
+        recorded
+    }
+
+    fn search(&mut self) {
+        self.click("fleet-search");
+        assert!(self.ui.debug_bounds("fleet-target-0").is_some());
+        self.read(|tab| assert!(tab.run.is_none()));
+        self.click("fleet-search-text");
+        self.ui.simulate_input(AGENT_QUERY);
+        self.ui.run_until_parked();
+        self.click("fleet-search-local");
+        self.wait();
+    }
+}
+
+#[gpui::test]
+fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-0");
+        demo.click("fleet-check-4");
+        demo.search();
+        assert!(demo.ui.debug_bounds("fleet-coverage-0").is_some());
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            assert_eq!(db.len(), 4);
+            assert_eq!(db[0].state, State::Empty);
+            assert!(db[0].report.as_ref().unwrap().partial);
+            let task = &db[1].report.as_ref().unwrap().hits[0];
+            assert!(task.passage.contains("Remove export API"));
+            assert!(matches!(task.reasons[0], Reason::Text { .. }));
+            assert_eq!(task.trace.neighbours[0].relationship.rel_type, "ABOUT");
+        });
+        demo.click("fleet-search-map-0");
+        demo.click("fleet-mapping-reuse");
+        demo.read(|tab| assert_eq!(tab.overrides.len(), 1));
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+        assert!(demo.ui.debug_bounds("fleet-search-submission").is_some());
+        assert!(demo.ui.debug_bounds("fleet-search-send").is_some());
+        demo.read(|tab| {
+            let Page::Consent(proposal) = &tab.page else {
+                panic!("no consent")
+            };
+            assert_eq!(proposal.text(), AGENT_QUERY);
+            assert_eq!(proposal.plan().models(), ["text-embedding-3-small"]);
+            assert_eq!(
+                proposal.plan().databases()[3].result.as_ref().unwrap_err(),
+                &meaning::Issue::NoIndex
+            );
+        });
+        demo.click("fleet-results-back");
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into()
+                }]
+        );
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            let docs = &db[0].report.as_ref().unwrap().hits[0];
+            assert_eq!(docs.context, "Docs");
+            assert!(matches!(docs.reasons[0], Reason::Meaning { rank: 1, .. }));
+            assert_eq!(docs.trace.paths[0].outcome, Outcome::Source);
+            assert_eq!(docs.trace.paths[0].steps[1].relationship.rel_type, "CITES");
+            assert_eq!(db[3].state, State::Partial);
+        });
+        demo.scroll(6);
+        demo.click("fleet-search-setup-3");
+        assert!(demo.ui.debug_bounds("fleet-meaning-issue").is_some());
+        demo.click("fleet-setup-close");
+        demo.scroll(1);
+        demo.click("fleet-select-0-0-path-0-1");
+        demo.scroll(5);
+        demo.click("fleet-select-2-0-path-0-1");
+        demo.scroll(3);
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-compare");
+        demo.ui.simulate_resize(size(px(1280.), px(1280.)));
+        demo.ui.run_until_parked();
+        demo.click("fleet-cite-0");
+        demo.click("fleet-task-2");
+        demo.read(|tab| {
+            assert_eq!(tab.selected.len(), 3);
+            let (source, record) = tab.citation_record().unwrap();
+            assert_eq!(record.reference.as_deref(), Some("D-17"));
+            assert_eq!(record.release.as_deref(), Some("2.4"));
+            assert!(record.date.is_some());
+            assert_eq!(record.project.as_deref(), Some("Exporter"));
+            let other = tab.selected[1].reference(tab).unwrap();
+            assert_eq!(other.key(), source.key());
+            assert_ne!(other.origin().path(), source.origin().path());
+            assert_eq!(tab.task_record().unwrap().owner().name(), "Task");
+        });
+        demo.click("fleet-results-back");
+        demo.ui.simulate_resize(size(px(1280.), px(800.)));
+        demo.scroll(1);
+        let before = demo.read(|tab| tab.list.first_visible());
+        assert!(before > 0);
+        demo.click("fleet-inspect-0-0-path-0-1");
+        demo.wait();
+        let (source, expected) = demo.read(|tab| {
+            let (source, record) = tab.citation_record().unwrap();
+            (source, Selected::Node(record.node.id.to_string()))
+        });
+        demo.shell.read_with(demo.ui, |s, _| {
+            assert_eq!(s.route.scope(), Scope::Database);
+            assert_eq!(s.route.tab(), DatabaseTab::Explore);
+            assert_eq!(s.route.selection(), Some(&expected));
+            assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
+            assert_eq!(
+                s.workspace().active().unwrap().database().path(),
+                source.origin().path()
+            );
+        });
+        demo.click("fleet-graph-back");
+        demo.read(|tab| tab.query.clone())
+            .read_with(demo.ui, |input, _| assert_eq!(input.text(), AGENT_QUERY));
+        demo.read(|tab| {
+            assert_eq!(tab.selected.len(), 3);
+            assert_eq!(tab.list.first_visible(), before);
+        });
+        assert!(
+            demo.settings
+                .history(&StoreIdentity::new(source.origin().path(), None))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[gpui::test]
+fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-2");
+        demo.search();
+        demo.read(|tab| assert_eq!(tab.rows.len(), 1));
+        // Stop during refresh, before the new run can replace the completed
+        // one. A fast reader can already have delivered its report by the
+        // time a second simulated click runs.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.check_search(SearchRequest::Local, cx);
+            let job = s.fleet.investigation().unwrap().job.clone().unwrap();
+            s.stop_search(cx);
+            assert!(job.is_cancelled());
+        });
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-coverage-0").is_some());
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_some());
+        demo.read(|tab| {
+            assert!(!tab.busy());
+            assert_eq!(
+                tab.run.as_ref().unwrap().databases()[0].state,
+                State::Partial
+            );
+        });
+        demo.click("fleet-search-local");
+        demo.wait();
+        let path = demo.read(|tab| tab.rows[0].path.clone());
+        fs::rename(&path, path.with_extension("moved")).unwrap();
+        demo.click("fleet-inspect-0-0");
+        demo.wait();
+        demo.read(|tab| assert!(tab.notice.as_deref().unwrap().contains("missing")));
+        assert!(
+            demo.shell
+                .read_with(demo.ui, |s, _| s.workspace().is_empty())
+        );
+        // Deliver the watcher update before the worker can publish a new run.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.check_search(SearchRequest::Local, cx);
+            assert!(s.fleet.investigation().unwrap().busy());
+            s.fleet.replace(Default::default(), cx);
+        });
+        demo.wait();
+        demo.read(|tab| {
+            assert!(tab.stale);
+            assert!(
+                !tab.run.as_ref().unwrap().databases()[0]
+                    .report
+                    .as_ref()
+                    .unwrap()
+                    .hits
+                    .is_empty()
+            );
+        });
+        demo.click("fleet-search-back");
+        assert!(demo.shell.read_with(demo.ui, |s, _| s.fleet.tool.is_none()));
+    }
+}
+
+#[gpui::test]
+fn stop_syncs_completed_hits_into_the_results_list(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        let (row, settings) = (
+            demo.read(|tab| tab.rows[0].clone()),
+            demo.settings.store_path(),
+        );
+        let mut run = Run::start(vec![row.into()], Some(&settings), AGENT_QUERY).unwrap();
+        // Collect the real report without letting the GPUI poller rebuild the list.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while run.pending() > 0 {
+            assert!(std::time::Instant::now() < until);
+            run.poll();
+            std::thread::yield_now();
+        }
+        let pending_check = CancelToken::new();
+        demo.shell.update(demo.ui, |s, cx| {
+            let tab = s.fleet.investigation_mut().unwrap();
+            tab.run = Some(run);
+            tab.job = Some(pending_check.clone());
+            cx.notify();
+        });
+        demo.ui.run_until_parked();
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_none());
+        demo.click("fleet-search-stop");
+        assert!(pending_check.is_cancelled());
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_some());
+        demo.click("fleet-select-0-0");
+        demo.read(|tab| assert_eq!(tab.selected.len(), 1));
+    }
+}
+
+fn change_index(path: &std::path::Path, statement: &str) {
+    let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+    store::run_script(&mut db.connect().unwrap(), statement).unwrap();
+    db.checkpoint().unwrap();
+}
+
+#[gpui::test]
+fn setup_rechecks_in_place_and_reviews_the_new_index(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        let docs = demo._dir.0.join("agents/docs.rl");
+        change_index(&docs, "DROP INDEX statement_embedding;");
+        demo.click("fleet-check-0");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        let original = demo.read(|tab| {
+            let Page::Consent(p) = &tab.page else {
+                panic!()
+            };
+            let db = &tab.run.as_ref().unwrap().databases()[0];
+            assert_eq!(
+                p.plan().databases()[0].result.as_ref().unwrap_err(),
+                &meaning::Issue::NoIndex
+            );
+            db.row.clone()
+        });
+        demo.click("fleet-review-setup-0");
+        assert!(demo.ui.debug_bounds("fleet-meaning-issue").is_some());
+        change_index(
+            &docs,
+            include_str!("../../../../../../fixtures/src/agent-context/docs.cypher")
+                .split_once(';')
+                .unwrap()
+                .0,
+        );
+        demo.click("fleet-meaning-recheck");
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-meaning-rerun");
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+        demo.read(|tab| {
+            let Page::Consent(p) = &tab.page else {
+                panic!()
+            };
+            assert_eq!(p.plan().models(), ["text-embedding-3-small"]);
+            assert!(!p.targets()[0].row.same_observation(&original));
+            assert_eq!(p.targets()[0].row.context_name(), "Docs");
+            assert_eq!(p.targets()[0].row, p.plan().databases()[0].row);
+            assert!(p.targets()[0].mapping.is_some());
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].row, original);
+        });
+        demo.click("fleet-results-back");
+        demo.read(|tab| assert_eq!(tab.run.as_ref().unwrap().databases()[0].row, original));
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into()
+                }]
+        );
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            for (i, name) in [(0, "Docs"), (2, "Other agent")] {
+                let hit = &db[i].report.as_ref().unwrap().hits[0];
+                assert_eq!(hit.context, name);
+                assert_eq!(hit.origin.path(), db[i].row.path);
+                assert!(matches!(hit.reasons[0], Reason::Meaning { rank: 1, .. }));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn late_send_cannot_replace_a_new_local_search_or_renew_consent(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+            s.check_search(SearchRequest::Local, cx);
+        });
+        demo.wait();
+        demo.read(|tab| {
+            assert!(matches!(tab.page, Page::Results));
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert_eq!(recorded.take_requests().len(), 1);
+        demo.read(|tab| {
+            assert_eq!(
+                tab.run.as_ref().unwrap().databases()[0]
+                    .report
+                    .as_ref()
+                    .unwrap()
+                    .hits
+                    .len(),
+                1
+            )
+        });
+    }
+}
+
+#[gpui::test]
+fn replaced_store_cannot_receive_consent_or_replace_results(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-0");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-review");
+        demo.wait();
+        let path = demo.read(|tab| tab.rows[0].path.clone());
+        // A transient writer observation withdraws consent even if the
+        // writer has gone away by the time the user would press Send.
+        demo.shell.update(demo.ui, |s, cx| {
+            let mut snapshot = Registry::default().scan(&Sources {
+                watched_folders: vec![path.parent().unwrap().to_owned()],
+                ..Default::default()
+            });
+            snapshot
+                .rows
+                .iter_mut()
+                .find(|r| r.path == path)
+                .unwrap()
+                .status = relatitor_core::fleet::Status::WriterActive;
+            s.fleet.replace(snapshot, cx);
+        });
+        demo.ui.run_until_parked();
+        demo.read(|tab| assert!(matches!(tab.page, Page::Results)));
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-review");
+        demo.wait();
+        // A watcher update can also arrive after Send, before the UI
+        // receives the worker's final check. The file itself stays ready.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().busy());
+            s.fleet.check_investigation_selection(true);
+            assert!(!s.fleet.investigation().unwrap().busy());
+        });
+        demo.ui.run_until_parked();
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-review");
+        demo.wait();
+        let old = path.with_extension("old");
+        fs::rename(&path, &old).unwrap();
+        fs::copy(old, &path).unwrap();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(recorded.take_requests().is_empty());
+        demo.read(|tab| {
+            assert!(tab.notice.as_ref().unwrap().contains("changed"));
+            assert_eq!(tab.selected.len(), 1);
+            assert!(tab.selected[0].reference(tab).is_ok());
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+    }
+}
+
+#[gpui::test]
+fn watcher_drops_one_pending_read_and_keeps_the_other_hit_usable(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        demo.click("fleet-search-text");
+        demo.ui.simulate_input(AGENT_QUERY);
+        let rows = demo.read(|tab| tab.rows.clone());
+        let docs = &rows[0].path;
+        let away = docs.with_extension("away");
+        let sources = Sources {
+            watched_folders: vec![docs.parent().unwrap().to_owned()],
+            ..Default::default()
+        };
+        let mut registry = Registry::default();
+        registry.scan(&sources);
+        fs::rename(docs, &away).unwrap();
+        let removed = registry.scan(&sources);
+        // Hold both the refresh callback and the GPUI poller until the
+        // watcher has reported the disappearance and the same file's return.
+        demo.shell.update(demo.ui, |s, cx| {
+            s.check_search(SearchRequest::Local, cx);
+            assert!(s.fleet.investigation().unwrap().busy());
+            s.fleet.replace(removed, cx);
+            fs::rename(&away, docs).unwrap();
+            s.fleet.replace(registry.scan(&sources), cx);
+            assert_eq!(s.fleet.table.selected().len(), 1);
+            assert!(s.fleet.investigation().unwrap().busy());
+        });
+        demo.wait();
+        let check = |tab: &Investigation| {
+            assert!(!tab.stale);
+            assert_eq!(tab.rows, rows);
+            let db = tab.run.as_ref().unwrap().databases();
+            assert_eq!(db.len(), 2);
+            assert_eq!(db[0].row.path, *docs);
+            assert_eq!(db[0].row.context_name(), "Docs");
+            assert!(matches!(&db[0].state, State::Failed(reason) if !reason.is_empty()));
+            assert!(db[0].report.is_none());
+            let hit = &db[1].report.as_ref().unwrap().hits[0];
+            assert_eq!(hit.origin.path(), rows[1].path);
+            assert_eq!(hit.context, rows[1].context_name());
+            assert!(hit.passage.contains("Remove export API"));
+        };
+        demo.read(check);
+        demo.click("fleet-search-local");
+        demo.wait();
+        demo.read(check);
+        demo.scroll(2);
+        demo.click("fleet-select-1-0");
+        demo.read(|tab| assert!(tab.selected[0].reference(tab).is_ok()));
+        demo.click("fleet-inspect-1-0");
+        demo.wait();
+        demo.shell.read_with(demo.ui, |s, _| {
+            assert_eq!(s.route.tab(), DatabaseTab::Explore);
+            assert_eq!(
+                s.workspace().active().unwrap().database().path(),
+                rows[1].path
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn watcher_rejects_a_late_read_only_for_the_removed_store(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        // The files remain readable. Deliver the snapshot after starting
+        // both readers but before the first GPUI poll of their replies.
+        let settings = demo.settings.store_path();
+        demo.shell.update(demo.ui, |s, cx| {
+            let mut snapshot = s.fleet.table.snapshot().clone();
+            let tab = s.fleet.investigation_mut().unwrap();
+            let targets = tab.rows.iter().cloned().map(Target::from).collect();
+            tab.start(
+                Run::start(targets, Some(&settings), AGENT_QUERY),
+                AGENT_QUERY.into(),
+                cx,
+            );
+            assert_eq!(tab.run.as_ref().unwrap().pending(), 2);
+            snapshot.rows.retain(|row| row.path != tab.rows[0].path);
+            s.fleet.replace(snapshot, cx);
+            let run = s.fleet.investigation().unwrap().run.as_ref().unwrap();
+            assert_eq!(run.pending(), 1);
+            assert!(matches!(run.databases()[0].state, State::Failed(_)));
+        });
+        demo.wait();
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            assert!(matches!(db[0].state, State::Failed(_)));
+            assert!(db[0].report.is_none());
+            let hit = &db[1].report.as_ref().unwrap().hits[0];
+            assert_eq!(hit.origin.path(), tab.rows[1].path);
+        });
+    }
+}
+
+#[gpui::test]
+fn watcher_withdraws_a_pending_send_without_losing_completed_hits(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-review");
+        demo.wait();
+        let docs = demo.read(|tab| tab.rows[0].path.clone());
+        let mut snapshot = demo
+            .shell
+            .read_with(demo.ui, |s, _| s.fleet.table.snapshot().clone());
+        snapshot.rows.retain(|row| row.path != docs);
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+            s.fleet.replace(snapshot, cx);
+        });
+        demo.wait();
+        assert!(recorded.take_requests().is_empty());
+        demo.read(|tab| {
+            assert!(!tab.stale);
+            assert!(tab.pending_send.is_none());
+            assert!(matches!(tab.page, Page::Results));
+            assert!(tab.selected[0].reference(tab).is_ok());
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_debounced_writer_withdraws_consent_and_pending_send_until_reviewed(cx: &mut TestAppContext) {
+    enum Stage {
+        Checking,
+        Consent,
+        Sending,
+    }
+
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        demo.click("fleet-select-1-0");
+        let recorded = demo.record();
+        let original = demo.read(|tab| tab.run.as_ref().unwrap().databases()[0].row.clone());
+        for stage in [Stage::Consent, Stage::Sending, Stage::Checking] {
+            if !matches!(stage, Stage::Checking) {
+                demo.click("fleet-search-review");
+                demo.wait();
+                assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+            }
+
+            // The watcher sees the writer but publishes only the idle snapshot.
+            let writer = relate::Database::open(original.path.to_str().unwrap()).unwrap();
+            let busy = demo.registry.scan(&demo.sources);
+            assert_eq!(busy.rows[0].status, Status::WriterActive);
+            drop(writer);
+            let idle = demo.registry.scan(&demo.sources);
+            assert_eq!(idle.rows[0].status, Status::Idle);
+            assert_eq!(idle.rows[0].metadata, original.metadata);
+            demo.shell.update(demo.ui, |s, cx| {
+                match stage {
+                    Stage::Checking => s.check_search(SearchRequest::Review, cx),
+                    Stage::Consent => {}
+                    Stage::Sending => {
+                        s.approve_meaning(cx);
+                        assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+                    }
+                }
+                s.fleet.replace(idle, cx);
+                assert!(s.fleet.investigation().unwrap().pending_send.is_none());
+            });
+            demo.wait();
+            assert!(recorded.take_requests().is_empty());
+            demo.read(|tab| {
+                assert!(matches!(tab.page, Page::Results));
+                assert!(tab.notice.as_deref().unwrap().contains("changed"));
+                assert_eq!(tab.run.as_ref().unwrap().databases()[0].row, original);
+                assert!(tab.selected[0].reference(tab).is_ok());
+            });
+        }
+
+        demo.click("fleet-search-review");
+        demo.wait();
+        let repeat = demo.registry.scan(&demo.sources);
+        demo.shell.update(demo.ui, |s, cx| {
+            s.fleet.replace(repeat, cx);
+            let Page::Consent(p) = &s.fleet.investigation().unwrap().page else {
+                panic!("an unchanged idle snapshot withdrew fresh consent")
+            };
+            assert_eq!(p.targets()[0].row.context_name(), "Docs");
+            assert!(!p.targets()[0].row.same_observation(&original));
+        });
+        demo.ui.run_until_parked();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into(),
+                }]
+        );
+    }
+}
+
+#[gpui::test]
+fn unrelated_watcher_addition_keeps_a_new_stores_approval(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        let dir = demo._dir.0.join("new");
+        fs::create_dir(&dir).unwrap();
+        let sources = Sources {
+            watched_folders: vec![dir.clone()],
+            ..Default::default()
+        };
+        let mut registry = Registry::default();
+        assert!(registry.scan(&sources).rows.is_empty());
+        let docs = dir.join("docs.rl");
+        fs::copy(demo._dir.0.join("agents/docs.rl"), &docs).unwrap();
+        demo.shell.update(demo.ui, |s, cx| {
+            s.fleet.replace(registry.scan(&sources), cx)
+        });
+        demo.ui.run_until_parked();
+        demo.click("fleet-check-1");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        fs::copy(
+            demo._dir.0.join("agents/exporter.rl"),
+            dir.join("another.rl"),
+        )
+        .unwrap();
+        demo.shell.update(demo.ui, |s, cx| {
+            let snapshot = registry.scan(&sources);
+            assert_eq!(snapshot.rows.len(), 2);
+            s.fleet.replace(snapshot, cx);
+            let Page::Consent(p) = &s.fleet.investigation().unwrap().page else {
+                panic!("unrelated database withdrew consent")
+            };
+            assert!(p.matches(&s.fleet.selected_contexts()));
+        });
+        demo.ui.run_until_parked();
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            recorded.take_requests()
+                == [RecordedRequest::Embedding {
+                    model: "text-embedding-3-small".into(),
+                    text: AGENT_QUERY.into(),
+                }]
+        );
+    }
+}
+
+#[gpui::test]
+fn missing_context_preserves_other_hits_and_withdraws_send(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        let path = demo.read(|tab| tab.rows[0].path.clone());
+        let moved = path.with_extension("moved");
+        fs::rename(&path, &moved).unwrap();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(recorded.take_requests().is_empty());
+        demo.read(|tab| {
+            assert!(tab.notice.as_ref().unwrap().contains("changed"));
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+        demo.click("fleet-search-local");
+        demo.wait();
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            assert_eq!(db.len(), 2);
+            assert_eq!(db[0].row.context_name(), "Docs");
+            assert!(matches!(&db[0].state, State::Failed(reason) if !reason.is_empty()));
+            assert!(db[0].report.is_none());
+            let task = &db[1].report.as_ref().unwrap().hits[0];
+            assert_eq!(task.origin.path(), db[1].row.path);
+            assert!(task.passage.contains("Remove export API"));
+            assert_eq!(task.trace.neighbours[0].relationship.rel_type, "ABOUT");
+        });
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.read(|tab| {
+            let Page::Consent(p) = &tab.page else {
+                panic!()
+            };
+            assert!(p.plan().databases()[0].result.is_err());
+            assert!(p.targets()[0].mapping.is_none());
+            assert!(tab.selected[0].reference(tab).is_ok());
+        });
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-results-back");
+        fs::rename(moved, path).unwrap();
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert_eq!(recorded.take_requests().len(), 1);
+    }
+}

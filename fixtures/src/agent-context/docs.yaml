@@ -1,0 +1,51 @@
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.2.0
+id: docs-memory
+name: Agent Memory
+nodes:
+  statement:
+    label: Statement
+    description: A claim extracted from a message.
+    properties:
+      id: {type: STRING, unique: true}
+      text: {type: STRING, description: The extracted claim.}
+      project: {type: STRING}
+      release: {type: STRING}
+      date: {type: DATE}
+      embedding:
+        type: VECTOR<FLOAT32>
+        dimension: 4
+        extensions:
+          custom:
+            embedding_model: text-embedding-3-small
+  message:
+    label: Message
+    description: A message in the documentation discussion.
+    properties:
+      id: {type: STRING, unique: true}
+      text: {type: STRING}
+  decision:
+    label: Decision
+    description: An approved release decision.
+    properties:
+      id: {type: STRING, unique: true}
+      text: {type: STRING}
+      project: {type: STRING}
+      release: {type: STRING}
+      date: {type: DATE}
+relationships:
+  extracted_from:
+    type: EXTRACTED_FROM
+    description: Links a claim to its original source message.
+    from: {node: statement}
+    to: {node: message}
+  cites:
+    type: CITES
+    description: Links a message to the decision it cites.
+    from: {node: message}
+    to: {node: decision}
+  mentions:
+    type: MENTIONS
+    description: A passing reference to another message.
+    from: {node: statement}
+    to: {node: message}

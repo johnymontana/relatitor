@@ -1,0 +1,14 @@
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: compatibility
+name: Test Results
+nodes:
+  test_result:
+    label: TestResult
+    description: An observation from a compatibility run.
+    properties:
+      id: {type: STRING, unique: true}
+      result: {type: STRING}
+      project: {type: STRING}
+      release: {type: STRING}
+      date: {type: DATE}

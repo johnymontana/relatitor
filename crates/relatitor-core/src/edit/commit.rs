@@ -85,6 +85,7 @@ impl Stage {
         let revision = self.revision();
         let changes = self.checked_plan();
         let editing = session.is_editor();
+        let checks = self.precommit_checks();
         options.namespace = Namespace::Data;
         options.safe_mode = None;
         options.timeout = Some(
@@ -103,6 +104,9 @@ impl Stage {
                 Ok(changes) => changes,
                 Err(failure) => return Ok(Err(failure)),
             };
+            for check in checks? {
+                check.check(engine, cancel)?;
+            }
             let report = super::validation::check(engine, draft, revision, &options, cancel)?;
             if let Some(problem) = report.problems().first()
                 && (report.blocked() || acknowledged.as_ref() != Some(&report))
@@ -115,6 +119,23 @@ impl Stage {
             Ok(apply(engine, changes, checkpoint, &options, cancel))
         }))
     }
+
+    fn precommit_checks(&self) -> Result<Vec<std::sync::Arc<dyn super::Precommit>>, SessionError> {
+        let mut checks = Vec::new();
+        for members in self.entries.chunk_by(|a, b| a.group_id() == b.group_id()) {
+            let Some(group) = &members[0].group else {
+                continue;
+            };
+            if group.policy.exclusive && members.len() != self.len() {
+                return Err(invalid("Commit this group on its own."));
+            }
+            if let Some(check) = &group.policy.precommit {
+                checks.push(check.clone());
+            }
+        }
+        Ok(checks)
+    }
+
     /// Node and relationship ids have distinct domains in Relate. Reject
     /// stale, duplicate, forward or wrongly typed references before opening
     /// the transaction, even when their eventual integer ids might coincide.

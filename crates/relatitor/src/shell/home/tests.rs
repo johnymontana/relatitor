@@ -1,6 +1,9 @@
 //! Run the same virtualized table in both palettes. One test injects a large
 //! snapshot, the other reads real fixture copies and the settings store.
 
+mod fleet_context_list;
+mod fleet_context_setup;
+
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use relatitor_core::fleet::Row;
 use relatitor_core::session::StoreForm;
@@ -12,7 +15,17 @@ use super::*;
 use crate::shell::{SurfacePolicy, key_bindings};
 use crate::{theme, ui};
 
-fn window(
+use crate::shell::store;
+
+pub(super) struct Temp(pub(super) PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn window(
     choice: ThemeChoice,
     store: Option<SettingsStore>,
     cx: &mut TestAppContext,
@@ -38,7 +51,7 @@ fn window(
     (shell, cx)
 }
 
-fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
+pub(super) fn click(cx: &mut VisualTestContext, target: &'static str, shift: bool) {
     let at = cx
         .debug_bounds(target)
         .unwrap_or_else(|| panic!("{target} missing"))
@@ -118,6 +131,7 @@ fn fleet_totals_wrap_as_whole_cards_with_ask_and_preview_visible(cx: &mut TestAp
             group: "large".into(),
             tags: vec![],
             cached_while_locked: false,
+            context: Default::default(),
             metadata: Some(
                 StoreMetadata {
                     store: Store {
@@ -190,6 +204,7 @@ fn a_long_group_keeps_the_count_and_disclosure_in_its_cell(cx: &mut TestAppConte
                 tags: vec![],
                 metadata: None,
                 cached_while_locked: false,
+                context: Default::default(),
             })
             .collect();
         shell.update(cx, |s, cx| {
@@ -237,6 +252,7 @@ fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
                     tags: Vec::new(),
                     metadata: None,
                     cached_while_locked: false,
+                    context: Default::default(),
                 }
             })
             .collect();
@@ -273,6 +289,7 @@ fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("fleet-check-499").is_some());
         assert!(cx.debug_bounds("fleet-check-0").is_none());
         click(cx, "fleet-compare", false);
+        click(cx, "fleet-review-start", false);
         assert!(cx.debug_bounds("fleet-targets").is_some());
         assert_eq!(
             shell.read_with(cx, |s, _| {
@@ -340,6 +357,7 @@ fn watch_group_preview_and_tag_fixture_copies(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(store.fleet_tags().unwrap().len(), 2);
         click(cx, "fleet-compare", false);
+        click(cx, "fleet-review-start", false);
         for _ in 0..250 {
             cx.executor().advance_clock(Duration::from_millis(100));
             cx.run_until_parked();
@@ -417,6 +435,7 @@ fn schema_counts_and_words_in_both_themes(cx: &mut TestAppContext) {
         click(cx, "fleet-check-0", false);
         click(cx, "fleet-check-1", false);
         click(cx, "fleet-compare", false);
+        click(cx, "fleet-review-start", false);
         for _ in 0..300 {
             cx.executor().advance_clock(Duration::from_millis(80));
             cx.run_until_parked();
@@ -490,6 +509,7 @@ fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
         cx.run_until_parked();
         click(cx, "fleet-check-0", false);
         click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
         click(cx, "fleet-query-target-1", false);
         shell.update(cx, |s, cx| s.fleet.replace(discovered.clone(), cx));
         shell.update(cx, |s, cx| {
@@ -651,6 +671,7 @@ fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext
         click(cx, "fleet-check-1", false);
         click(cx, "fleet-check-2", false);
         click(cx, "fleet-compare", false);
+        click(cx, "fleet-review-start", false);
         for _ in 0..300 {
             cx.executor().advance_clock(Duration::from_millis(80));
             cx.run_until_parked();

@@ -4,9 +4,13 @@ use std::collections::BTreeSet;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::catalog::{CatalogState, format_size};
-use relatitor_core::fleet::{Row, Status, table::Column};
+use relatitor_core::fleet::{
+    Row, Status,
+    compare::RANGE,
+    table::{Column, GroupBy},
+};
 
-use super::{Destination, Shell, Tool, recent_name, table};
+use super::{Destination, Shell, Tool, context, recent_name, table};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, SMALL};
@@ -14,6 +18,7 @@ use crate::ui::button::{Button, ButtonKind};
 use crate::ui::key_value::KeyValueRow;
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::segmented::{Segment, SegmentedControl};
 use crate::ui::tooltip::Tooltip;
 use table::{number, status};
 
@@ -62,6 +67,8 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
+            Tool::Review(review) => review.render(cx),
+            Tool::Investigation(search) => search.render(cx),
             Tool::Maintenance(tab) => tab.render(cx),
             Tool::Compare(tab) => tab.render(cx),
             Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
@@ -325,11 +332,57 @@ fn filters(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .flex_none()
         .gap(px(10.))
         .items_center()
-        .child(div().flex_1().min_w(px(160.)).child(fleet.filter.clone()))
+        .flex_wrap()
+        .child(
+            div()
+                .debug_selector(|| "fleet-filter".into())
+                .flex_1()
+                .min_w(px(160.))
+                .child(fleet.filter.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(6.))
+                .items_center()
+                .child(SMALL.text("Group by"))
+                .child(
+                    SegmentedControl::new("fleet-group-by")
+                        .option(Segment::new("Filename"))
+                        .option(Segment::new("Ontology name"))
+                        .selected(usize::from(fleet.table.grouping() == GroupBy::Ontology))
+                        .on_select(cx.listener(|s, i, _, cx| {
+                            s.fleet.group(
+                                if *i == 0 {
+                                    GroupBy::Filename
+                                } else {
+                                    GroupBy::Ontology
+                                },
+                                cx,
+                            );
+                        })),
+                ),
+        )
+        .child(
+            div().debug_selector(|| "fleet-check-names".into()).child(
+                Button::new(
+                    "fleet-check-names",
+                    if fleet.checking {
+                        "Checking ontology names…"
+                    } else {
+                        "Check ontology names…"
+                    },
+                )
+                .disabled(fleet.checking || fleet.table.selected().is_empty())
+                .on_click(cx.listener(|s, _, _, cx| s.fleet.choose(Destination::CheckNames, cx))),
+            ),
+        )
         .when(!tags.is_empty(), |d| {
             d.child(
                 div()
                     .id("fleet-tag-filters")
+                    .min_w(px(96.))
                     .flex()
                     .flex_1()
                     .gap(px(6.))
@@ -381,9 +434,16 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 })),
         )
         .child(
+            div().debug_selector(|| "fleet-search".into()).child(
+                Button::new("fleet-search", "Search contexts…")
+                    .disabled(n == 0)
+                    .on_click(cx.listener(|s, _, _, cx| s.fleet.search_contexts(cx))),
+            ),
+        )
+        .child(
             div().debug_selector(|| "fleet-compare".into()).child(
                 Button::new("fleet-compare", "Compare")
-                    .disabled(!(2..=8).contains(&n))
+                    .disabled(!RANGE.contains(&n))
                     .on_click(
                         cx.listener(|shell, _, _, cx| shell.fleet.choose(Destination::Compare, cx)),
                     ),
@@ -454,14 +514,18 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
         .child(SectionCaption::new("Preview").end(status(row, usize::MAX)))
         .child(
             HEADING
-                .apply(div())
+                .apply(div().id("fleet-preview-name"))
                 .flex_none()
-                .truncate()
-                .child(row.name()),
+                .overflow_x_scroll()
+                .whitespace_nowrap()
+                .child(row.context_name()),
         )
         .child(
             SMALL
-                .apply(div())
+                .apply(div().id("fleet-preview-path"))
+                .debug_selector(|| "fleet-preview-path".into())
+                .flex_none()
+                .overflow_x_scroll()
                 .text_color(theme.muted)
                 .child(row.path.display().to_string()),
         )
@@ -507,6 +571,49 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
                         ),
                 )
             },
+        )
+        .child(SectionCaption::new("Context name").rule())
+        .child(
+            SMALL
+                .apply(div().id("fleet-suggestion"))
+                .flex_none()
+                .overflow_x_scroll()
+                .text_color(theme.muted)
+                .child(format!("Suggested from path · {}", row.suggested_name())),
+        )
+        .child(
+            div()
+                .debug_selector(|| "fleet-name".into())
+                .flex_none()
+                .child(shell.fleet.name.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(6.))
+                .child(
+                    div().debug_selector(|| "fleet-use-name".into()).child(
+                        Button::new("fleet-use-name", "Use name")
+                            .on_click(cx.listener(|s, _, _, cx| s.correct_name(false, cx))),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "fleet-reset-name".into()).child(
+                        Button::new("fleet-reset-name", "Reset")
+                            .disabled(row.context.correction.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| s.correct_name(true, cx))),
+                    ),
+                ),
+        )
+        .child(SectionCaption::new("Ontology").rule())
+        .child(
+            SMALL
+                .apply(div().id("fleet-ontology-details"))
+                .debug_selector(|| "fleet-ontology-details".into())
+                .flex_none()
+                .overflow_x_scroll()
+                .child(context::details(row)),
         )
         .child(KeyValueRow::new("Form", row.form_name()))
         .child(KeyValueRow::new(

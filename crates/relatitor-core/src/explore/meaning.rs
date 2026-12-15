@@ -2,13 +2,15 @@
 //! dimension locally. Only after the user submits text does the model client
 //! see a canonical OpenAI model id and that text. The session never waits
 //! for a network call.
-use crate::engine::ontology::CustomValue;
+use std::sync::Arc;
+
+use crate::engine::{EngineSession, ontology::CustomValue};
 use crate::{
     catalog::{VECTOR_INDEX_OPTIONS, declared_dimensions},
     cypher::quote_name,
     inspect::similar::{DEFAULT_NEIGHBOURS, SimilarRequest, VectorIndexChoice},
-    model::{ModelClient, ModelError},
-    ontology::{self, Document},
+    model::{Embedding, ModelClient, ModelError},
+    ontology::{self, Document, StoredDocument},
     result::Value,
     session::{CancelToken, Params, Pending, RunOptions, Session, SessionError},
 };
@@ -23,9 +25,9 @@ pub const UNSUPPORTED: &str =
 
 const SEMANTIC: &str = "CALL db.index.vector.queryNodes($index, $k, $vector) YIELD node, score \
 RETURN node, score ORDER BY score DESC, id(node) LIMIT $k";
-const NO_DIMENSION: &str =
+pub(crate) const NO_DIMENSION: &str =
     "The vector index has no declared dimension. Select a node to use Find similar.";
-const CONFLICT: &str =
+pub(crate) const CONFLICT: &str =
     "These vectors name different embedding models. Select a node to use Find similar.";
 const KEYS: [&str; 2] = ["embedding_model", "embeddingModel"];
 
@@ -60,9 +62,10 @@ fn unsupported(message: &str) -> SessionError {
     }
 }
 
-fn model_in_yaml(yaml: &str, choice: &VectorIndexChoice) -> Result<Option<String>, SessionError> {
-    let doc = Document::parse(yaml)
-        .map_err(|_| unsupported("The ontology could not be read. Check it in Ontology."))?;
+fn model_in_document(
+    doc: &Document,
+    choice: &VectorIndexChoice,
+) -> Result<Option<String>, SessionError> {
     let model = doc.model();
     // A property declaration wins over a node declaration, then a graph default.
     let node = model
@@ -123,49 +126,111 @@ pub fn resolve(
             safe_mode: None,
             ..options.as_background()
         };
-        let indexes = engine.run(VECTOR_INDEX_OPTIONS, &Params::new(), &options, cancel)?;
-        let dimension = declared_dimensions(&indexes)?
-            .into_iter()
-            .find(|(name, _)| *name == choice.index)
-            .map(|(_, n)| n as usize)
-            .filter(|n| *n > 0)
-            .ok_or_else(|| unsupported(NO_DIMENSION))?;
-        let mut target = Target {
-            index: choice.index.clone(),
-            dimension,
-            model: None,
-        };
-        if preview
-            && let Some(yaml) = ontology::read(engine, &options, cancel)?
-            && let Some(name) = model_in_yaml(&yaml, &choice)?
-        {
-            target.model = Some((name, Source::Ontology));
-            return Ok(target);
-        }
-        if cancel.is_cancelled() {
-            return Err(SessionError::Cancelled);
-        }
-        let params = Params::from([
-            ("property".into(), Value::String(choice.property.clone())),
-            (
-                "keys".into(),
-                Value::List(KEYS.map(|key| Value::String(key.into())).into()),
-            ),
-            ("limit".into(), Value::Integer(2)),
-        ]);
-        let data = engine.run(&model_statement(&choice.label), &params, &options, cancel)?;
-        target.model = match data.rows.as_slice() {
-            [] => remembered.map(|m| (m, Source::Remembered)),
-            [row] => match row.as_slice() {
-                [Value::String(name)] if !name.trim().is_empty() => {
-                    Some((name.trim().to_owned(), Source::Property))
-                }
-                _ => return Err(unsupported(UNSUPPORTED)),
-            },
-            _ => return Err(unsupported(CONFLICT)),
-        };
-        Ok(target)
+        let dimensions = read_dimensions(engine, &options, cancel)?;
+        let dimension = dimension(&dimensions, &choice)?;
+        let document = ontology::read_document(engine, &options, cancel, preview)?;
+        resolve_target(
+            engine, cancel, &options, choice, dimension, &document, remembered,
+        )
     })
+}
+
+pub(crate) fn dimensions(session: &Session) -> Pending<Vec<(String, u32)>> {
+    session.submit(|engine, cancel| read_dimensions(engine, &RunOptions::background(), cancel))
+}
+
+fn read_dimensions(
+    engine: &mut dyn EngineSession,
+    options: &RunOptions,
+    cancel: &CancelToken,
+) -> Result<Vec<(String, u32)>, SessionError> {
+    let indexes = engine.run(VECTOR_INDEX_OPTIONS, &Params::new(), options, cancel)?;
+    declared_dimensions(&indexes)
+}
+
+pub(crate) fn dimension(
+    dimensions: &[(String, u32)],
+    choice: &VectorIndexChoice,
+) -> Result<usize, SessionError> {
+    dimensions
+        .iter()
+        .find(|(name, _)| *name == choice.index)
+        .map(|(_, n)| *n as usize)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| unsupported(NO_DIMENSION))
+}
+
+pub(crate) fn resolve_observed(
+    session: &Session,
+    choice: VectorIndexChoice,
+    dimension: usize,
+    document: Arc<StoredDocument>,
+    remembered: Option<String>,
+) -> Pending<Target> {
+    session.submit(move |engine, cancel| {
+        resolve_target(
+            engine,
+            cancel,
+            &RunOptions::background(),
+            choice,
+            dimension,
+            &document,
+            remembered,
+        )
+    })
+}
+
+fn resolve_target(
+    engine: &mut dyn EngineSession,
+    cancel: &CancelToken,
+    options: &RunOptions,
+    choice: VectorIndexChoice,
+    dimension: usize,
+    document: &StoredDocument,
+    remembered: Option<String>,
+) -> Result<Target, SessionError> {
+    let mut target = Target {
+        index: choice.index.clone(),
+        dimension,
+        model: None,
+    };
+    match document {
+        StoredDocument::Valid(doc) => {
+            if let Some(name) = model_in_document(doc, &choice)? {
+                target.model = Some((name, Source::Ontology));
+                return Ok(target);
+            }
+        }
+        StoredDocument::Invalid { .. } => {
+            return Err(unsupported(
+                "The ontology could not be read. Check it in Ontology.",
+            ));
+        }
+        StoredDocument::Absent | StoredDocument::PreviewDisabled => {}
+    }
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled);
+    }
+    let params = Params::from([
+        ("property".into(), Value::String(choice.property.clone())),
+        (
+            "keys".into(),
+            Value::List(KEYS.map(|key| Value::String(key.into())).into()),
+        ),
+        ("limit".into(), Value::Integer(2)),
+    ]);
+    let data = engine.run(&model_statement(&choice.label), &params, options, cancel)?;
+    target.model = match data.rows.as_slice() {
+        [] => remembered.map(|m| (m, Source::Remembered)),
+        [row] => match row.as_slice() {
+            [Value::String(name)] if !name.trim().is_empty() => {
+                Some((name.trim().to_owned(), Source::Property))
+            }
+            _ => return Err(unsupported(UNSUPPORTED)),
+        },
+        _ => return Err(unsupported(CONFLICT)),
+    };
+    Ok(target)
 }
 
 impl Target {
@@ -180,21 +245,20 @@ impl Target {
         let Some((name, _)) = &self.model else {
             return Err("Choose the model that created these vectors.".into());
         };
-        let model = supported(name).ok_or_else(|| UNSUPPORTED.to_owned())?;
-        if text.trim().is_empty() {
-            return Err("Type something to search for.".into());
-        }
-        if cancel.is_cancelled() {
-            return Err(ModelError::Cancelled.to_string());
-        }
-        let embedding = client
-            .embed(model, text, cancel)
-            .map_err(|e| e.to_string())?;
-        if cancel.is_cancelled() {
-            return Err(ModelError::Cancelled.to_string());
-        }
+        let embedding = embed_text(client, name, text, cancel)?;
+        self.request(&embedding)
+    }
+
+    /// Fleet shares a response across indexes with the same model. Each
+    /// index still requires its own dimension check before a local scan.
+    pub(crate) fn request(&self, embedding: &Embedding) -> Result<SimilarRequest, String> {
         let n = embedding.vector.len();
         if n != self.dimension {
+            let model = self
+                .model
+                .as_ref()
+                .and_then(|(name, _)| supported(name))
+                .unwrap_or("The model");
             return Err(format!(
                 "{model} returned {n} dimensions. The index requires {}. Check the embedding model. No search ran.",
                 self.dimension
@@ -215,8 +279,8 @@ impl Target {
                     Value::List(
                         embedding
                             .vector
-                            .into_iter()
-                            .map(|v| Value::Float(f64::from(v)))
+                            .iter()
+                            .map(|&v| Value::Float(f64::from(v)))
                             .collect(),
                     ),
                 ),
@@ -224,6 +288,28 @@ impl Target {
             count: DEFAULT_NEIGHBOURS,
         })
     }
+}
+
+pub(crate) fn embed_text(
+    client: &dyn ModelClient,
+    model: &str,
+    text: &str,
+    cancel: &CancelToken,
+) -> Result<Embedding, String> {
+    let model = supported(model).ok_or_else(|| UNSUPPORTED.to_owned())?;
+    if text.trim().is_empty() {
+        return Err("Type something to search for.".into());
+    }
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled.to_string());
+    }
+    let embedding = client
+        .embed(model, text, cancel)
+        .map_err(|e| e.to_string())?;
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled.to_string());
+    }
+    Ok(embedding)
 }
 
 #[cfg(test)]
@@ -244,17 +330,25 @@ mod tests {
             property: "vec".into(),
             label: "Item".into(),
         };
-        let name = model_in_yaml(&yaml, &choice).unwrap().unwrap();
+        let name = model_in_document(&Document::parse(&yaml).unwrap(), &choice)
+            .unwrap()
+            .unwrap();
         assert_eq!(supported(&name), Some(MODELS[0]));
         let conflict = format!("{yaml}            embeddingModel: text-embedding-3-large\n");
         assert!(
-            matches!(model_in_yaml(&conflict,&choice),Err(SessionError::Unsupported{message}) if message==CONFLICT)
+            matches!(model_in_document(&Document::parse(conflict).unwrap(), &choice),Err(SessionError::Unsupported{message}) if message==CONFLICT)
         );
         choice.property = "another".into();
-        assert_eq!(model_in_yaml(&yaml, &choice).unwrap(), None);
+        assert_eq!(
+            model_in_document(&Document::parse(&yaml).unwrap(), &choice).unwrap(),
+            None
+        );
         choice.property = "vec".into();
         choice.label = "Other".into();
-        assert_eq!(model_in_yaml(&yaml, &choice).unwrap(), None);
+        assert_eq!(
+            model_in_document(&Document::parse(&yaml).unwrap(), &choice).unwrap(),
+            None
+        );
     }
 
     #[test]

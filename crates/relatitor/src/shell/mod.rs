@@ -33,6 +33,9 @@ mod about;
 mod chrome;
 mod database_menu;
 mod edit;
+#[cfg(test)]
+#[path = "../../../relatitor-core/tests/support/fleet.rs"]
+mod fleet_test;
 mod graph_popup;
 mod home;
 mod images;
@@ -51,6 +54,9 @@ mod shortcuts;
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 mod start;
 mod status_bar;
+#[cfg(test)]
+#[path = "../../../relatitor-core/tests/support/store.rs"]
+mod store;
 mod style;
 mod surfaces;
 mod tabs;
@@ -374,38 +380,9 @@ impl Shell {
         })
         .detach();
         let path = database.path().to_path_buf();
-        let defaults = self
-            .persist
-            .store
-            .as_ref()
-            .map(|s| s.load_app())
-            .unwrap_or_default();
-        let default_safe_mode = defaults.default_guardrails.safe_mode;
-        let limits = defaults.default_limits;
         let settings = self.persist.store.clone();
-        let opening = cx.background_spawn(async move {
-            // The pills chosen for this database (issues #276, #321), safe
-            // mode included; one not changed there follows the defaults.
-            let remembered = settings.and_then(|store| {
-                let identity = relatitor_core::query::history::store_identity(&database);
-                store
-                    .load_guardrails(&identity)
-                    .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
-                    .ok()
-                    .flatten()
-            });
-            let safe_mode = remembered
-                .and_then(|g| g.safe_mode)
-                .unwrap_or(default_safe_mode);
-            let session = open_session_with_limits(
-                &RelateEngine,
-                &database,
-                Mode::ReadOnlySnapshot,
-                safe_mode,
-                limits,
-            );
-            (session, remembered)
-        });
+        let opening =
+            cx.background_spawn(async move { Self::read_snapshot(&database, settings.as_ref()) });
         cx.spawn(async move |this, cx| {
             let (session, remembered) = opening.await;
             let mut result = Some(session);
@@ -438,6 +415,41 @@ impl Shell {
         id
     }
 
+    /// Open on a worker. Fleet also uses this path so it can verify a
+    /// record against the actual snapshot before showing the database.
+    fn read_snapshot(
+        database: &DatabaseRef,
+        settings: Option<&SettingsStore>,
+    ) -> (
+        Result<Session, relatitor_core::session::SessionError>,
+        Option<relatitor_core::settings::DatabaseGuardrails>,
+    ) {
+        let defaults = settings.map(|s| s.load_app()).unwrap_or_default();
+        let default_safe_mode = defaults.default_guardrails.safe_mode;
+        let limits = defaults.default_limits;
+        // The pills chosen for this database (issues #276, #321), safe
+        // mode included; one not changed there follows the defaults.
+        let remembered = settings.and_then(|store| {
+            let identity = relatitor_core::query::history::store_identity(database);
+            store
+                .load_guardrails(&identity)
+                .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
+                .ok()
+                .flatten()
+        });
+        let safe_mode = remembered
+            .and_then(|g| g.safe_mode)
+            .unwrap_or(default_safe_mode);
+        let session = open_session_with_limits(
+            &RelateEngine,
+            database,
+            Mode::ReadOnlySnapshot,
+            safe_mode,
+            limits,
+        );
+        (session, remembered)
+    }
+
     /// The guardrails a new Query tab starts with: the saved defaults, or the
     /// built-in ones when there is no settings store.
     pub(crate) fn default_guardrails(&self) -> Guardrails {
@@ -467,14 +479,16 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
-        self.ontology.drop_for(id);
         self.explore.drop_for(id);
         self.operate.drop_for(id);
         self.limits.drop_for(id);
         self.serve.drop_for(id);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
-        let Some(session) = self.route.workspace_mut().begin_close(id) else {
+        let session = self.route.workspace_mut().begin_close(id);
+        self.close_ontology_panel(id, cx);
+        self.close_clarification_destination(id);
+        let Some(session) = session else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.
             self.route.workspace_mut().finish_close(id);

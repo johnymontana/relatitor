@@ -30,12 +30,14 @@ fn count(conn: &mut relate::Connection, statement: &str) -> i64 {
     }
 }
 
-/// A copy of `fixtures/src` that a test may change.
+/// A copy of the top-level sources used by `build_all` that a test may change.
 fn copy_sources(to: &Path) {
     std::fs::create_dir_all(to).expect("create the source copy");
     for entry in std::fs::read_dir(fixtures_dir().join("src")).expect("list fixtures/src") {
         let entry = entry.expect("read fixtures/src");
-        std::fs::copy(entry.path(), to.join(entry.file_name())).expect("copy a source");
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).expect("copy a source");
+        }
     }
 }
 

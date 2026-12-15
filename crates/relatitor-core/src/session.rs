@@ -135,6 +135,7 @@ impl Session {
                 message: "only edit mode takes the writer lease (ADR-0006)".into(),
             });
         }
+        log::trace!(target: "relatitor_core::session::open", "Opening {:?} session", config.kind);
         Self::open_any(engine, location, config)
     }
 
@@ -915,6 +916,98 @@ mod tests {
             Ok(())
         });
         (release, held)
+    }
+
+    #[test]
+    fn fleet_verifies_the_open_snapshot_and_editor_after_submission() {
+        use crate::catalog::Owner;
+        use crate::explore::lines::PathStep;
+        use crate::fleet::clarification::{Draft, Mapping};
+        use crate::fleet::references::{Issue, Origin};
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.rl");
+        let parked = dir.path().join("parked.rl");
+        let source = dir.path().join("source.rl");
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(
+            "CREATE (:Note {text:'Old', citation:'Other', excerpt:'Old'})-[:ABOUT]->(:Task {id:'T-42', title:'Keep'})",
+        ).unwrap();
+        drop(db);
+        fs::copy(&path, &source).unwrap();
+        let open = |path| Session::open_snapshot(&RelateEngine, &Location::path(path)).unwrap();
+        let read = |session: &Session| {
+            let result = session
+                .run(
+                    "MATCH (t:Task) RETURN t LIMIT 1",
+                    Params::new(),
+                    RunOptions::background(),
+                )
+                .wait()
+                .unwrap();
+            Origin::capture(session, None)
+                .unwrap()
+                .record(
+                    Owner::Label("Task".into()),
+                    result.rows[0][0].clone(),
+                    &["id".into()],
+                )
+                .unwrap()
+        };
+        let session = open(&path);
+        let draft = Draft {
+            task: read(&session),
+            citation: read(&open(&source))
+                .citation("Source", "title", 0..4)
+                .unwrap(),
+            wording: "Keep the endpoint".into(),
+        };
+        let mapping = Mapping {
+            link: PathStep {
+                rel_type: "ABOUT".into(),
+                forward: false,
+                to: "Note".into(),
+            },
+            text: "text".into(),
+            citation: "citation".into(),
+            excerpt: "excerpt".into(),
+        };
+
+        // Only the caller sees a missing path. The worker sees the same
+        // file again, so checking even once before submission would fail.
+        let (release, held) = hold(&session);
+        fs::rename(&path, &parked).unwrap();
+        let resolved = draft.task.resolve(&session);
+        let preview = draft.preview(&session, mapping);
+        fs::rename(&parked, &path).unwrap();
+        drop(release);
+        held.wait().unwrap();
+        assert_eq!(resolved.wait().unwrap(), Ok(()));
+        let preview = preview.wait().unwrap().unwrap();
+
+        let editor = session.enter_edit().unwrap();
+        let (release, held) = hold(&editor);
+        fs::rename(&path, &parked).unwrap();
+        let checked = preview.target().recheck(&editor);
+        let staged = preview.stage(&editor);
+        fs::rename(&parked, &path).unwrap();
+        drop(release);
+        held.wait().unwrap();
+        checked.wait().unwrap().unwrap();
+        assert_eq!(staged.wait().unwrap().unwrap().len(), 2);
+
+        // This time the worker sees an identical copy at the selected path.
+        let (release, held) = hold(&editor);
+        let staged = preview.stage(&editor);
+        let cancelled = preview.stage(&editor);
+        cancelled.cancel();
+        fs::rename(&path, &parked).unwrap();
+        fs::copy(&source, &path).unwrap();
+        drop(release);
+        held.wait().unwrap();
+        assert_eq!(staged.wait().unwrap().unwrap_err(), Issue::Unverifiable);
+        assert_eq!(cancelled.wait().unwrap_err(), SessionError::Cancelled);
     }
 
     fn with_safe_mode(safe_mode: bool) -> RunOptions {

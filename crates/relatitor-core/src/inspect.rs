@@ -286,6 +286,9 @@ fn neighbours_on(
     params.insert("skip".to_owned(), as_count(skip));
     params.insert("limit".to_owned(), as_count(limit));
     let result = runner.run(NEIGHBOURS, &params)?;
+    if result.truncated {
+        return Err(unexpected(NEIGHBOURS, "an incomplete page"));
+    }
     result
         .rows
         .iter()
@@ -296,6 +299,36 @@ fn neighbours_on(
             })
         })
         .collect()
+}
+
+/// Read one complete group inside an existing snapshot or editor job.
+/// A prior count or a first page is insufficient for a Fleet review.
+pub(crate) fn all_neighbours_on(
+    engine: &mut dyn EngineSession,
+    cancel: &CancelToken,
+    id: i64,
+    rel_type: &str,
+    outgoing: bool,
+) -> Result<Vec<Neighbour>, SessionError> {
+    let mut runner = Runner {
+        engine,
+        cancel,
+        options: RunOptions::background(),
+    };
+    let group = NeighbourGroup {
+        rel_type: rel_type.to_owned(),
+        outgoing,
+        count: 0,
+    };
+    let mut neighbours = Vec::new();
+    loop {
+        let page = neighbours_on(&mut runner, id, &group, neighbours.len(), NEIGHBOUR_PAGE)?;
+        let last = page.len() < NEIGHBOUR_PAGE;
+        neighbours.extend(page);
+        if last {
+            return Ok(neighbours);
+        }
+    }
 }
 
 /// One page of node `id`'s relationships in `group`, after the first `skip`:

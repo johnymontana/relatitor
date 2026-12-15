@@ -36,6 +36,16 @@ impl<T> Drop for Reads<T> {
     }
 }
 
+#[cfg(test)]
+impl<T> Reads<T> {
+    pub(super) fn from_updates(updates: mpsc::Receiver<Event<T>>) -> Self {
+        Self {
+            cancel: CancelToken::new(),
+            updates,
+        }
+    }
+}
+
 impl<T: Send + 'static> Reads<T> {
     pub fn start(
         rows: &[Row],
@@ -49,6 +59,29 @@ impl<T: Send + 'static> Reads<T> {
         rows: &[Row],
         settings: Option<&Path>,
         run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_verified(rows, settings, |_| Ok(()), run)
+    }
+
+    /// Check the frozen observation on the worker, including time spent
+    /// waiting in the queue. Recheck after closing the snapshot.
+    pub fn start_verified(
+        rows: &[Row],
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_jobs(rows, settings, verify, move |index, session, cancel| {
+            wait(run(index, session), cancel)
+        })
+    }
+
+    /// A worker can chain several pending reads in its own snapshot.
+    pub fn start_jobs(
+        rows: &[Row],
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
@@ -72,6 +105,7 @@ impl<T: Send + 'static> Reads<T> {
         let queue = Arc::new(queue);
         let next = Arc::new(AtomicUsize::new(0));
         let run = Arc::new(run);
+        let verify = Arc::new(verify);
         for _ in 0..MAX_READERS.min(queue.len()) {
             let (queue, next, run, tx, cancel, settings) = (
                 queue.clone(),
@@ -81,6 +115,7 @@ impl<T: Send + 'static> Reads<T> {
                 pool.cancel.clone(),
                 settings.clone(),
             );
+            let verify = verify.clone();
             thread::Builder::new()
                 .name("relatitor-fleet-read".into())
                 .spawn(move || {
@@ -89,8 +124,12 @@ impl<T: Send + 'static> Reads<T> {
                         if cancel.is_cancelled() || tx.send(Event::Started(*index)).is_err() {
                             break;
                         }
-                        let result = read(path, settings.as_deref(), &cancel, &|session| {
-                            run(*index, session)
+                        let result = verify(*index).and_then(|()| {
+                            let result = read(path, settings.as_deref(), &cancel, &|session| {
+                                run(*index, session, &cancel)
+                            })?;
+                            verify(*index)?;
+                            Ok(result)
                         });
                         if tx.send(Event::Done(*index, result)).is_err() {
                             break;
@@ -133,7 +172,7 @@ fn read<T>(
     path: &Path,
     settings: Option<&Path>,
     cancel: &CancelToken,
-    run: &impl Fn(&Session) -> Pending<T>,
+    run: &impl Fn(&Session) -> Result<T, SessionError>,
 ) -> Result<T, SessionError> {
     // Registry rows are canonical. A symlink may have replaced a target
     // after selection. Never follow a changed path or read app settings.
@@ -157,7 +196,10 @@ fn read<T>(
     if cancel.is_cancelled() {
         return Err(SessionError::Cancelled);
     }
-    let pending = run(&session);
+    run(&session)
+}
+
+pub(super) fn wait<T>(pending: Pending<T>, cancel: &CancelToken) -> Result<T, SessionError> {
     let stop = pending.cancel_token();
     cancel.on_cancel(move || stop.cancel());
     pending.wait()

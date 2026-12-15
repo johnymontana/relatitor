@@ -11,8 +11,21 @@ The desktop app uses the provider key configured in Settings → AI provider. Th
 | [Ask](architecture.md#ask-turns-issue-60-adr-0032) | OpenAI or Anthropic receives the question, thread context, stored ontology or inferred schema, and index metadata. Repairs include the proposed statement and planning feedback. | Query execution and answers. The samples switch adds property values. The rows switch allows the previous answer’s rows on a follow-up. |
 | Ontology → Draft from data | OpenAI or Anthropic receives the schema, indexes and any explicitly enabled samples. | Validation, review and saving. Drafting excludes result rows. **Start from the schema** builds the draft locally. |
 | [Vectors → Search by meaning](architecture.md#search-by-meaning-issue-93) | OpenAI receives the selected embedding model ID and the search text. | The database’s vectors, index and ranked matches. **Find similar** uses the stored vector locally. |
+| [Fleet → Search by meaning](#setting-up-fleet-context-search) | OpenAI receives the typed text and model ID once per distinct model after review. | Setup, mappings, stored records, vectors and search results. |
 
 Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
+
+## Setting up Fleet context search
+
+Choose **Evidence mapping** on a database’s results to compare the stored ontology with the observed text fields and directed relationships. Review the proposed claim or observation, choose a different text field, or remove the last link and choose another source and its wording. **Confirm and save** stores these roles in local settings for that database. It leaves the agent’s ontology and records unchanged. Reuse checks the fields, direction, endpoints and stored document again. A changed mapping opens for correction. **Browse without mapping** keeps the saved roles for later and treats nearby records as context.
+
+**Set up search by meaning** identifies the database and any indexes. Setup and **Recheck locally** send nothing to OpenAI. **Back to results** keeps your text and graph results.
+
+- For a missing property, absent or unusable vectors, or a missing index, check the embedding property, dimension and original model with the owner. Preparing vectors and creating a matching node vector index require separate writes. Preparing embeddings may also send stored records to a provider. Review the data and provider separately before that work. Fleet never does it automatically.
+- When a model is unknown, select the OpenAI model that produced the vectors. Dimensions alone cannot identify it. **Remember and recheck** stores a fallback in local settings for all undeclared indexes in this database. Only use it if they share the same model. Conflicting or unsupported declarations need a separate review.
+- Add a missing OpenAI key under **Settings → AI provider** or restore keychain access. Recheck to see which indexes are ready.
+
+**Review new search…** returns to the search review. Check the targets, model IDs and request count before approving. Only the exact text you type and the model ID go to OpenAI, once per distinct model. Requests can incur charges. The original records, stored vectors, ontology and results stay local.
 
 ## Provider contracts
 

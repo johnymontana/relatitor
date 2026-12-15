@@ -120,12 +120,20 @@ pub(in crate::shell::tabs::ontology) fn render(
                         .on_click(cx.listener(move |shell, _, _, cx| shell.review_restore(id, cx))))))
         }
         Page::Compare { review, restoring } => {
-            let title = if *restoring { "Review restore" } else { "Review changes" };
-            let confirm = if *restoring { "Confirm restore" } else { "Confirm save" };
+            let first = review.original().is_none();
+            let title = match (&panel.proposal, first, restoring) {
+                (Some(_), true, _) => "Review first ontology",
+                (Some(_), _, _) => "Review clarification types",
+                (_, _, true) => "Review restore",
+                _ => "Review changes",
+            };
+            let confirm = if panel.proposal.is_some() { "Save ontology only" } else if *restoring { "Confirm restore" } else { "Confirm save" };
             let unchanged = review.changes().is_empty();
             let warning = if unchanged {
                 "The stored model would be unchanged. Relate normalizes YAML and omits comments."
-            } else if *restoring && panel.studio.as_ref().is_some_and(|s| s.original.as_deref() != Some(s.editor.read(cx).text())) {
+            } else if panel.proposal.is_some() {
+                "Graph constraints stay unchanged. Relate normalizes YAML and omits comments. Review the clarification separately in Fleet."
+            } else if *restoring && panel.studio.as_ref().is_some_and(|s| s.unsaved(cx)) {
                 "Restoring replaces your unsaved draft. The current stored version will be kept on this device."
             } else {
                 "This writes only the ontology document and leaves the graph type unchanged. Relate normalizes YAML and omits comments."
@@ -137,6 +145,13 @@ pub(in crate::shell::tabs::ontology) fn render(
                         .child(Button::new("ontology-confirm", confirm)
                             .kind(ButtonKind::Primary).disabled(unchanged)
                             .on_click(cx.listener(move |shell, _, _, cx| shell.confirm_ontology(id, cx))))))
+                .when_some(panel.proposal.as_ref(), |body, proposal| {
+                    body.child(div().px_3().pt_2().debug_selector(|| "clarification-types".into())
+                        .when(first, |summary| summary.child(div().debug_selector(|| "clarification-first-ontology".into())
+                            .text_color(theme.warn).child("This database has no stored ontology.")))
+                        .child(div().child(proposal.draft.task.origin().path().display().to_string()))
+                        .child(proposal.summary()))
+                })
                 .child(note(warning.into()))
                 .child(SectionCaption::new("Types and properties").count(review.changes().len() as u64))
                 .child(div().max_h(px(146.)).px_3().py_2().id("ontology-summary").overflow_y_scroll()

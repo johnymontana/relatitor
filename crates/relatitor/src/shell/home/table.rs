@@ -1,7 +1,7 @@
 //! The list owns its scroll handle for the lifetime of the window. Only the
 //! visible rows build GPUI elements, even after sorting a large fleet.
 
-use super::Shell;
+use super::{Shell, context};
 use crate::icons::{Icon, icon};
 use crate::theme::ActiveTheme;
 use crate::typography::{MONO, SMALL};
@@ -16,8 +16,9 @@ use relatitor_core::fleet::{
 };
 use relatitor_core::result::group_thousands;
 
-const COLUMNS: [(Column, &str, f32); 10] = [
-    (Column::Name, "Database", 210.),
+const COLUMNS: [(Column, &str, f32); 11] = [
+    (Column::Name, "Context · filename", 210.),
+    (Column::Ontology, "Ontology", 202.),
     (Column::Status, "Status", 144.),
     (Column::Form, "Form", 92.),
     (Column::Format, "Format", 96.),
@@ -106,7 +107,7 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
                                 .debug_selector(move || format!("fleet-group-name-{i}"))
                                 .min_w_0()
                                 .truncate()
-                                .child(key.clone()),
+                                .child(key.heading()),
                         )
                         .child(
                             SMALL
@@ -134,16 +135,40 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(row.name()),
+                    .debug_selector(move || format!("fleet-context-{i}"))
+                    .child(row.context_name()),
             )
             .child(
                 SMALL
                     .apply(div())
                     .text_color(theme.muted)
                     .truncate()
-                    .child(row.path.display().to_string()),
+                    .child(row.name()),
             )
             .into_any_element(),
+        Column::Ontology => {
+            let time = row.context.checked_at.map(|at| {
+                format!(
+                    "Checked {}",
+                    relatitor_core::query::history::when_text(at, std::time::SystemTime::now())
+                )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().truncate().child(row.context.group_label().to_owned()))
+                .when_some(time, |d, time| {
+                    d.child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(time),
+                    )
+                })
+                .into_any_element()
+        }
         Column::Status => status(row, i).into_any_element(),
         Column::Path => SMALL.text(row.path.display().to_string()),
         Column::Form => SMALL.text(row.form_name()),
@@ -199,13 +224,15 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
             let Some(entry) = table.entries().get(i) else {
                 return div().into_any_element();
             };
+            let revision = table.revision();
             let tooltip = match entry {
                 Entry::Store(index) => {
                     let row = &table.snapshot().rows[*index];
                     match col {
                         0 => Some("Select · Shift-click for a range".to_owned()),
-                        1 | 10 => Some(row.path.display().to_string()),
-                        2 => Some(row.status_name()),
+                        1 | 11 => Some(format!("{} · {}", row.context_name(), row.path.display())),
+                        2 => Some(context::details(row)),
+                        3 => Some(row.status_name()),
                         _ => None,
                     }
                 }
@@ -221,7 +248,11 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                     } else {
                         "Collapse"
                     };
-                    Some(format!("{action} {key} · {} databases", members.len()))
+                    Some(format!(
+                        "{action} {} · {} databases",
+                        key.heading(),
+                        members.len()
+                    ))
                 }
             };
             div()
@@ -232,14 +263,16 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .when(matches!(col, 5..=8), |d| d.justify_end())
+                .when(matches!(col, 6..=9), |d| d.justify_end())
                 .when_some(tooltip, |d, t| d.tooltip(Tooltip::text(t, None)))
                 .child(cell_content(table, i, col, cx))
                 .on_click(move |event, _, cx| {
                     shell.update(cx, |shell, cx| {
                         let fleet = &mut shell.fleet;
                         fleet.notice = None;
-                        fleet.table.click(i, col == 0, event.modifiers().shift);
+                        fleet
+                            .table
+                            .click_at(revision, i, col == 0, event.modifiers().shift);
                         fleet.sync_list(false, cx);
                     });
                 })

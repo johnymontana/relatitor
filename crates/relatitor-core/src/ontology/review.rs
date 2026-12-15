@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
-use super::{ConfirmedEdit, Document, GraphModel, Node, Problem, Property, Relationship, commit};
+use super::{
+    ConfirmedEdit, Document, GraphModel, Node, Problem, Property, Relationship, commit_checked,
+};
+use crate::fleet::references::Origin;
 use crate::session::{RunOptions, SessionError};
 use crate::settings::{OntologyVersion, SettingsError, SettingsStore, StoreIdentity};
 
@@ -63,20 +66,46 @@ impl Review {
         settings: &SettingsStore,
         options: RunOptions,
     ) -> Result<(), SaveError> {
+        self.confirm_checked(id, settings, options, || Ok(()))
+    }
+
+    /// A Fleet type proposal belongs to the selected task's original store.
+    /// Check before history access and again under the dedicated writer lease.
+    pub fn confirm_for_task(
+        &self,
+        id: &StoreIdentity,
+        settings: &SettingsStore,
+        options: RunOptions,
+        origin: &Origin,
+    ) -> Result<(), SaveError> {
+        self.confirm_checked(id, settings, options, || {
+            origin.check_destination(&id.path, &settings.store_path())
+        })
+    }
+
+    fn confirm_checked(
+        &self,
+        id: &StoreIdentity,
+        settings: &SettingsStore,
+        options: RunOptions,
+        check_destination: impl Fn() -> Result<(), SessionError>,
+    ) -> Result<(), SaveError> {
         if self.changes.is_empty() {
             return Err(SaveError::Unchanged);
         }
+        check_destination().map_err(SaveError::Database)?;
         if self.original.is_some() {
             // Never replace a document when history is already unavailable.
             settings
                 .ontology_versions(id)
                 .map_err(SaveError::HistoryUnavailable)?;
         }
-        commit(
+        commit_checked(
             &id.path,
             self.original(),
             ConfirmedEdit::Save(&self.draft),
             options,
+            check_destination,
         )
         .map_err(SaveError::Database)?;
         if let Some(document) = &self.original {
@@ -194,6 +223,70 @@ mod tests {
     use super::*;
 
     const SOURCE: &str = include_str!("../../../../fixtures/src/ontology.yaml");
+
+    #[test]
+    fn fleet_writer_refuses_replacement_even_with_the_same_ontology() {
+        use crate::engine::RelateEngine;
+        use crate::session::{Location, Session};
+        use std::fs::rename;
+
+        for populated in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let settings = SettingsStore::at(temp.path());
+            let options = RunOptions::background();
+            let create = |name: &str| {
+                let path = temp.path().join(name);
+                drop(relate::Database::open(path.to_str().unwrap()).unwrap());
+                let id = StoreIdentity::from_path(&path, None);
+                if populated {
+                    Review::new(None, Document::parse(SOURCE).unwrap())
+                        .unwrap()
+                        .confirm(&id, &settings, options)
+                        .unwrap();
+                }
+                id
+            };
+            let id = create("selected.rl");
+            let replacement = create("other.rl");
+            let parked = temp.path().join("parked.rl");
+            let open = |id: &StoreIdentity| {
+                Session::open_snapshot(&RelateEngine, &Location::path(&id.path)).unwrap()
+            };
+            let read = |id: &StoreIdentity| super::super::get(&open(id), options).wait().unwrap();
+            let before = read(&id);
+            assert_eq!(before, read(&replacement));
+            let origin = Origin::capture(&open(&id), Some(&settings.store_path())).unwrap();
+            let draft = Document::parse(SOURCE.replace("A person.", "Changed.")).unwrap();
+            let review = Review::new(before.as_deref(), draft).unwrap();
+            // Swap immediately after the first successful check, before the
+            // history read and writer open. The second check must refuse SET.
+            let result = review.confirm_checked(&id, &settings, options, || {
+                origin.check_destination(&id.path, &settings.store_path())?;
+                if !parked.exists() {
+                    rename(&id.path, &parked).unwrap();
+                    rename(&replacement.path, &id.path).unwrap();
+                }
+                Ok(())
+            });
+            assert!(matches!(
+                result,
+                Err(SaveError::Database(SessionError::Unsupported { .. }))
+            ));
+            assert_eq!(read(&id), before);
+            rename(&id.path, &replacement.path).unwrap();
+            rename(&parked, &id.path).unwrap();
+            assert_eq!(read(&id), before);
+            assert!(settings.ontology_versions(&id).unwrap().is_empty());
+            review
+                .confirm_for_task(&id, &settings, options, &origin)
+                .unwrap();
+            assert_ne!(read(&id), before);
+            assert_eq!(
+                settings.ontology_versions(&id).unwrap().len(),
+                usize::from(populated)
+            );
+        }
+    }
 
     #[test]
     fn a_review_reports_both_structural_and_line_changes() {

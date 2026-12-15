@@ -68,10 +68,10 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
     });
     let status = if studio.pending {
         "Checking…"
-    } else if studio.original.as_deref() == Some(studio.editor.read(cx).text()) {
-        "Stored"
-    } else {
+    } else if studio.unsaved(cx) {
         "Draft · unsaved"
+    } else {
+        "Stored"
     };
     let header = || {
         div()
@@ -167,11 +167,7 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
                 .child(
                     div().debug_selector(|| "ontology-save".into()).child(
                         Button::new("ontology-save", "Save…")
-                            .disabled(
-                                !studio.valid()
-                                    || studio.original.as_deref()
-                                        == Some(studio.editor.read(cx).text()),
-                            )
+                            .disabled(!studio.valid() || !studio.unsaved(cx))
                             .on_click(
                                 cx.listener(move |shell, _, _, cx| shell.review_ontology(id, cx)),
                             ),

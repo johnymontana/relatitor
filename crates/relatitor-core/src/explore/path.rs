@@ -24,7 +24,7 @@ impl PathStep {
     }
 
     /// The directions in which a schema pattern can be followed from a label.
-    pub(super) fn from_pattern(pattern: &SchemaPattern, from: &str) -> impl Iterator<Item = Self> {
+    pub fn from_pattern(pattern: &SchemaPattern, from: &str) -> impl Iterator<Item = Self> {
         [
             (pattern.from == from).then(|| Self {
                 rel_type: pattern.rel_type.clone(),

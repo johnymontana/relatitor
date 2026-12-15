@@ -1,6 +1,7 @@
 //! One review belongs to the writer lease. Keep a submitted batch frozen
 //! until its transaction ends, even if the user switches tabs or databases.
 
+mod receipt;
 mod view;
 pub(in crate::shell) use view::panel;
 
@@ -18,6 +19,7 @@ use gpui::{AppContext as _, ClipboardItem, Context, actions};
 use relatitor_core::{
     ask::Draft,
     edit::{CommitFailure, Counts, GroupId, Stage},
+    fleet::{clarification::Preview, references::RecordRef},
     graph::GraphModel,
     session::RunOptions,
     shell::{DatabaseId, DatabaseTab, ResultSlot},
@@ -88,11 +90,22 @@ pub(in crate::shell) fn on_actions<E: gpui::InteractiveElement>(
         .on_action(cx.listener(|s, _: &CommitChanges, _, cx| s.active_review(Op::Commit, cx)))
 }
 
+pub(in crate::shell) enum Proposal {
+    Ask(Draft, RunOptions),
+    Clarification {
+        preview: Box<Preview>,
+        source: Box<RecordRef>,
+        owner: gpui::EntityId,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct State {
     open: bool,
     pub(super) busy: bool,
     ask: bool,
+    clarification: Option<(GroupId, Box<receipt::Evidence>)>,
+    receipt: Option<Box<receipt::Receipt>>,
     error: Option<CommitFailure>,
     summary: Option<Summary>,
     discarding: bool,
@@ -252,11 +265,10 @@ impl Shell {
 
     /// Called only after a successful transition to the writer. A draft
     /// travels with that transition, never with whichever tab is now active.
-    pub(super) fn resolve_ask_write(
+    pub(super) fn resolve_write(
         &mut self,
         id: DatabaseId,
-        draft: Draft,
-        options: RunOptions,
+        proposal: Proposal,
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
@@ -265,27 +277,71 @@ impl Shell {
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
-        if !lease.stage.is_empty() || lease.review.busy {
+        if !lease.stage.is_empty()
+            || lease.stage.can_undo()
+            || lease.stage.can_redo()
+            || lease.review.busy
+        {
+            self.edit_warning(
+                "Finish the current stage before reviewing this proposal.",
+                cx,
+            );
             return;
         }
-        let pending = Stage::from_ask(session, draft, options);
         lease.review.open = true;
-        lease.review.ask = true;
+        lease.review.ask = matches!(proposal, Proposal::Ask(..));
         lease.review.busy = true;
-        let job = cx.background_spawn(async move { pending.wait() });
+        let job = match proposal {
+            Proposal::Ask(draft, options) => {
+                let pending = Stage::from_ask(session, draft, options);
+                cx.background_spawn(async move { (pending.wait(), None) })
+            }
+            Proposal::Clarification {
+                preview,
+                source,
+                owner,
+            } => {
+                let pending = preview.stage(session);
+                cx.background_spawn(async move {
+                    let result = pending.wait().and_then(|stage| {
+                        stage.map_err(|issue| relatitor_core::session::SessionError::Unsupported {
+                            message: crate::shell::home::investigation::clarification::problem(
+                                issue,
+                            )
+                            .into(),
+                        })
+                    });
+                    let evidence = result.as_ref().ok().and_then(|stage| {
+                        Some((
+                            owner,
+                            stage.group(0)?,
+                            receipt::Evidence::new(&preview, *source)?,
+                        ))
+                    });
+                    (result, evidence)
+                })
+            }
+        };
         cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let (result, evidence) = job.await;
             this.update(cx, |s, cx| {
                 let Some(lease) = s.edits.0.get_mut(&id) else {
                     return;
                 };
                 lease.review.busy = false;
+                let owner = evidence.map(|(owner, group, evidence)| {
+                    lease.review.clarification = Some((group, evidence));
+                    owner
+                });
                 match result {
                     Ok(stage) => lease.stage = stage,
                     Err(error) => {
                         lease.review.ask = false;
                         lease.review.error = Some(error.into());
                     }
+                }
+                if let Some(owner) = owner {
+                    s.clarification_staged(owner);
                 }
                 cx.notify();
             })
@@ -324,9 +380,17 @@ impl Shell {
                 };
                 match result {
                     Ok(changes) => {
+                        let receipt = lease
+                            .review
+                            .clarification
+                            .take()
+                            .filter(|(group, _)| lease.stage.group(0) == Some(*group))
+                            .and_then(|(_, evidence)| evidence.committed(&changes));
                         lease.finish_stage();
+                        lease.review.receipt = receipt;
                         s.keep_editing(id, cx);
                         s.refresh_committed(id, cx);
+                        s.check_receipt_source(id, cx);
                         if s.route.workspace().active_id() == Some(id) {
                             s.update_status_bar(cx, |bar| {
                                 bar.set_message(Some(StatusMessage {
