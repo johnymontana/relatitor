@@ -206,7 +206,7 @@ impl RecordRef {
 
     // A snapshot cannot change underneath the reads. An editor serializes
     // this whole job with commits. Live readers are refused at capture.
-    fn checked<T: Send + 'static>(
+    pub(super) fn checked<T: Send + 'static>(
         &self,
         session: &Session,
         after: impl FnOnce(
@@ -218,39 +218,61 @@ impl RecordRef {
         + 'static,
     ) -> Pending<Result<T, Issue>> {
         let record = self.clone();
-        let current = Origin::capture(session, self.origin.settings.as_deref());
-        session.submit(move |engine, cancel| {
-            let current = match current {
-                Ok(current) if current.loaded == engine.loaded_at() => current,
-                Ok(_) => return Ok(Err(Issue::Unverifiable)),
-                Err(issue) => return Ok(Err(issue)),
-            };
-            let (statement, params) = match record.query(&current) {
-                Ok(query) => query,
-                Err(issue) => return Ok(Err(issue)),
-            };
-            let result = engine.run(&statement, &params, &RunOptions::background(), cancel)?;
-            if result.truncated {
-                return Ok(Err(Issue::Unverifiable));
+        let current = self.current(session);
+        session.submit(move |engine, cancel| record.checked_on(current, engine, cancel, after))
+    }
+
+    pub(super) fn current(&self, session: &Session) -> Result<Origin, Issue> {
+        Origin::capture(session, self.origin.settings.as_deref())
+    }
+
+    fn checked_on<T>(
+        self,
+        current: Result<Origin, Issue>,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+        after: impl FnOnce(
+            Self,
+            &mut dyn EngineSession,
+            &CancelToken,
+        ) -> Result<Result<T, Issue>, SessionError>,
+    ) -> Result<Result<T, Issue>, SessionError> {
+        let record = self;
+        let current = match current {
+            Ok(current)
+                if current.worker == std::thread::current().id()
+                    && current.loaded == engine.loaded_at() =>
+            {
+                current
             }
-            match result.rows.as_slice() {
-                [] => return Ok(Err(Issue::Missing)),
-                [row] if row.as_slice() == std::slice::from_ref(&record.value) => {}
-                [_] => return Ok(Err(Issue::Changed)),
-                _ => return Ok(Err(Issue::Ambiguous)),
-            }
-            // An independent opener can see the same file ID after an
-            // in-place rewrite. A changed stamp rules out silent relinking
-            // even if the key, local ID and contents are indistinguishable.
-            let changed_stamp = record.origin.modified != current.modified
-                && !matches!((&record.origin.file, &current.file),
+            Ok(_) => return Ok(Err(Issue::Unverifiable)),
+            Err(issue) => return Ok(Err(issue)),
+        };
+        let (statement, params) = match record.query(&current) {
+            Ok(query) => query,
+            Err(issue) => return Ok(Err(issue)),
+        };
+        let result = engine.run(&statement, &params, &RunOptions::background(), cancel)?;
+        if result.truncated {
+            return Ok(Err(Issue::Unverifiable));
+        }
+        match result.rows.as_slice() {
+            [] => return Ok(Err(Issue::Missing)),
+            [row] if row.as_slice() == std::slice::from_ref(&record.value) => {}
+            [_] => return Ok(Err(Issue::Changed)),
+            _ => return Ok(Err(Issue::Ambiguous)),
+        }
+        // An independent opener can see the same file ID after an
+        // in-place rewrite. A changed stamp rules out silent relinking
+        // even if the key, local ID and contents are indistinguishable.
+        let changed_stamp = record.origin.modified != current.modified
+            && !matches!((&record.origin.file, &current.file),
                     (Some(old), Some(new)) if Arc::ptr_eq(old, new));
-            let checked = after(record, engine, cancel)?;
-            if changed_stamp && checked.is_ok() {
-                return Ok(Err(Issue::Unverifiable));
-            }
-            Ok(current.check_path().and(checked))
-        })
+        let checked = after(record, engine, cancel)?;
+        if changed_stamp && checked.is_ok() {
+            return Ok(Err(Issue::Unverifiable));
+        }
+        Ok(current.check_path().and(checked))
     }
 
     /// The caller supplies the exact source reference reviewed for sharing.
@@ -272,6 +294,7 @@ impl RecordRef {
             return None;
         }
         Some(Citation {
+            source: self.origin.clone(),
             reference: reference.into(),
             excerpt: excerpt.into(),
         })
@@ -284,11 +307,19 @@ pub const MAX_EXCERPT: usize = 512;
 /// No path, element, key, neighbouring text or lookup state is serialized.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Citation {
+    // Local only. Refuse this database as the destination, including aliases.
+    #[serde(skip)]
+    source: Origin,
     reference: String,
     excerpt: String,
 }
 
 impl Citation {
+    pub(super) fn separate_from(&self, target: &Origin) -> bool {
+        self.source.canonical != target.canonical
+            && matches!((&self.source.file, &target.file), (Some(a), Some(b)) if a != b)
+    }
+
     pub fn reference(&self) -> &str {
         &self.reference
     }
@@ -333,23 +364,35 @@ impl TaskRef {
     /// A successful comparison yields the checked local endpoint. Only
     /// stage with it in the same editor, after reviewing the mapping.
     pub fn recheck(&self, session: &Session) -> Pending<Result<i64, Issue>> {
-        let link = self.link.clone();
-        let expected = self.notes.clone();
-        self.record.checked(session, move |record, engine, cancel| {
-            let current = Self::read(record, link, engine, cancel)?;
-            Ok(current.and_then(|task| {
-                if expected != task.notes {
-                    return Err(Issue::Changed);
-                }
-                match task.record.value {
-                    Value::Node(n) => Ok(n.id),
-                    _ => Err(Issue::Unverifiable),
-                }
-            }))
-        })
+        let current = self.record.current(session);
+        let task = self.clone();
+        session.submit(move |engine, cancel| task.recheck_on(current, engine, cancel))
     }
 
-    fn read(
+    pub(super) fn recheck_on(
+        &self,
+        current: Result<Origin, Issue>,
+        engine: &mut dyn EngineSession,
+        cancel: &CancelToken,
+    ) -> Result<Result<i64, Issue>, SessionError> {
+        let link = self.link.clone();
+        self.record
+            .clone()
+            .checked_on(current, engine, cancel, |record, engine, cancel| {
+                let current = Self::read(record, link, engine, cancel)?;
+                Ok(current.and_then(|task| {
+                    if self.notes != task.notes {
+                        return Err(Issue::Changed);
+                    }
+                    match task.record.value {
+                        Value::Node(n) => Ok(n.id),
+                        _ => Err(Issue::Unverifiable),
+                    }
+                }))
+            })
+    }
+
+    pub(super) fn read(
         record: RecordRef,
         link: PathStep,
         engine: &mut dyn EngineSession,

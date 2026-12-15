@@ -3,6 +3,7 @@
 //! The caller can take a one-time snapshot or watch the same sources.
 
 pub mod across;
+pub mod clarification;
 pub mod compare;
 pub mod content;
 mod discover;
