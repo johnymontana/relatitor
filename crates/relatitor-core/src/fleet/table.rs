@@ -114,6 +114,7 @@ impl Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Name,
+    Ontology,
     Status,
     Form,
     Format,
@@ -145,6 +146,7 @@ impl Column {
     fn key(self, row: &Row) -> Option<Key> {
         let text = match self {
             Self::Name => row.name(),
+            Self::Ontology => row.context.group_label().to_owned(),
             Self::Path => row.path.to_string_lossy().into_owned(),
             Self::Form => row.form_name().into(),
             Self::Format => row.format()?,
@@ -303,19 +305,21 @@ impl Table {
         )
     }
 
-    pub fn apply_checks(&mut self, checks: Vec<Checked>) {
+    /// Return only accepted results for persistence. A superseded request
+    /// must not overwrite another window's settings for the same path.
+    pub fn apply_checks(&mut self, checks: Vec<Checked>) -> Vec<StoreIdentity> {
         let mut contexts: HashMap<_, _> = self
             .snapshot
             .rows
             .iter_mut()
             .map(|row| (row.identity(), &mut row.context))
             .collect();
-        for result in checks {
-            if let Some(context) = contexts.get_mut(&result.identity) {
-                context.apply(result);
-            }
-        }
+        let accepted = checks
+            .into_iter()
+            .filter_map(|result| contexts.get_mut(&result.identity)?.apply(result))
+            .collect();
         self.rebuild();
+        accepted
     }
 
     /// After a confirmed save or restore (including a history-only failure),
@@ -346,6 +350,7 @@ impl Table {
             .find(|row| row.identity() == *key)
         {
             row.context.invalidate();
+            row.context.status(&row.status);
             self.rebuild();
         }
     }

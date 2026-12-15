@@ -4,6 +4,7 @@
 pub(super) mod across;
 mod compare;
 pub(super) mod content;
+pub(super) mod context;
 pub(super) mod maintenance;
 mod table;
 mod view;
@@ -11,9 +12,10 @@ mod view;
 use gpui::{
     Context, Entity, Focusable, PathPromptOptions, Subscription, Task, actions, prelude::*, px,
 };
-use relatitor_core::fleet::{Snapshot, Sources, Status, Watcher, table::Table};
-use relatitor_core::settings::{Guardrails, StoreIdentity};
+use relatitor_core::fleet::{Row, Snapshot, Sources, Status, Watcher, table::Table};
+use relatitor_core::settings::{FleetEdit, FleetPreferences, Guardrails, StoreIdentity};
 use relatitor_core::shell::{Route, Scope};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -61,7 +63,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    let this = content::on_actions(this, cx);
+    let this = context::on_actions(content::on_actions(this, cx), cx);
     maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
@@ -94,9 +96,11 @@ pub fn recent_name(path: &Path) -> String {
 enum Destination {
     Compare,
     QueryAcross,
+    CheckNames,
 }
 
 enum Tool {
+    Review(context::Review),
     Maintenance(Box<maintenance::Panel>),
     Compare(compare::CompareTab),
     QueryAcross(Box<across::QueryTab>),
@@ -107,6 +111,13 @@ pub struct Fleet {
     list: VirtualListState,
     filter: Entity<TextInput>,
     tag: Entity<TextInput>,
+    name: Entity<TextInput>,
+    name_for: Option<Row>,
+    // Consume each saved context on first sight. Subsequent observations
+    // must use Table's live identity and request markers.
+    saved: HashMap<StoreIdentity, FleetPreferences>,
+    invalidated: HashSet<StoreIdentity>,
+    checking: bool,
     _subscriptions: Vec<Subscription>,
     sources: Sources,
     limits: Guardrails,
@@ -126,10 +137,20 @@ impl Fleet {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         let filter = cx.new(|cx| {
             TextInput::new(cx)
-                .placeholder("Filter by name, path, tag or status")
+                .placeholder("Filter by name, ontology, path, tag or status")
                 .clearable(true)
         });
         let tag = cx.new(|cx| TextInput::new(cx).placeholder("Tag").clearable(true));
+        let name = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder("Context name")
+                .clearable(true)
+        });
+        let corrected = cx.subscribe(&name, |shell, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submitted) {
+                shell.correct_name(false, cx);
+            }
+        });
         let changed = cx.subscribe(&filter, |shell, field, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
                 shell.fleet.table.filter(field.read(cx).text());
@@ -146,7 +167,12 @@ impl Fleet {
             list: VirtualListState::fixed(0, px(40.)),
             filter,
             tag,
-            _subscriptions: vec![changed, submitted],
+            name,
+            name_for: None,
+            saved: HashMap::new(),
+            invalidated: HashSet::new(),
+            checking: false,
+            _subscriptions: vec![changed, submitted, corrected],
             sources: Sources::default(),
             limits: Guardrails::default(),
             ready: false,
@@ -161,6 +187,21 @@ impl Fleet {
     }
 
     fn sync_list(&mut self, reset: bool, cx: &mut Context<Shell>) {
+        let preview = self.table.preview();
+        if !preview
+            .zip(self.name_for.as_ref())
+            .is_some_and(|(row, before)| row.same_store(before))
+        {
+            self.name_for = preview.cloned();
+            self.name.update(cx, |field, cx| {
+                field.set_text(
+                    preview
+                        .and_then(|r| r.context.correction.as_deref())
+                        .unwrap_or_default(),
+                    cx,
+                );
+            });
+        }
         self.list.set_count(self.table.entries().len());
         if reset && self.list.count() > 0 {
             self.list.scroll_to(0);
@@ -171,12 +212,11 @@ impl Fleet {
     fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Shell>) {
         // A snapshot in flight can still have the previous tags.
         for row in &mut snapshot.rows {
-            row.tags = self
-                .sources
-                .tags
-                .get(&StoreIdentity::new(&row.path, None))
-                .cloned()
-                .unwrap_or_default();
+            let id = row.identity();
+            if let Some(saved) = self.saved.remove(&id) {
+                row.restore_context(&id, &saved.context);
+            }
+            row.tags = self.sources.tags.get(&id).cloned().unwrap_or_default();
         }
         if let Some(Tool::QueryAcross(query)) = &mut self.tool {
             query.refresh(&snapshot.rows);
@@ -184,34 +224,6 @@ impl Fleet {
         self.table.replace(snapshot);
         self.scanning = false;
         self.sync_list(false, cx);
-    }
-
-    fn choose(&mut self, destination: Destination, cx: &mut Context<Shell>) {
-        if matches!(self.tool, Some(Tool::Maintenance(_))) {
-            return;
-        }
-        let targets = self.table.targets();
-        let selected = match destination {
-            Destination::Compare => {
-                compare::CompareTab::new(&targets, self.sources.settings_path.as_deref(), cx)
-                    .map(Tool::Compare)
-            }
-            Destination::QueryAcross if targets.is_empty() => {
-                Err("Check the databases to query.".into())
-            }
-            Destination::QueryAcross => Ok(Tool::QueryAcross(Box::new(across::QueryTab::new(
-                &self.table,
-                cx,
-            )))),
-        };
-        match selected {
-            Ok(tool) => {
-                self.tool = Some(tool);
-                self.notice = None;
-            }
-            Err(e) => self.notice = Some(e),
-        }
-        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Shell>) {
@@ -243,7 +255,7 @@ impl Fleet {
                     .update(cx, |shell, cx| {
                         let fleet = &mut shell.fleet;
                         if let Some(next) = fleet.watcher.as_ref().and_then(Watcher::take_changed) {
-                            fleet.replace(next, cx);
+                            shell.receive_fleet(next, cx);
                         }
                     })
                     .is_err()
@@ -268,11 +280,20 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         }
         if let Some(store) = shell.persist.store.clone() {
             fleet.loading = true;
-            let read = cx.background_spawn(async move { Sources::load(&store) });
+            let read =
+                cx.background_spawn(
+                    async move { (Sources::load(&store), store.fleet_preferences()) },
+                );
             cx.spawn(async move |this, cx| {
-                let result = read.await;
+                let (result, saved) = read.await;
                 this.update(cx, |shell, cx| {
                     let fleet = &mut shell.fleet;
+                    match saved {
+                        Ok(prefs) => fleet.saved = prefs,
+                        Err(e) => {
+                            fleet.notice = Some(format!("Could not load Fleet preferences. {e}"))
+                        }
+                    }
                     match result {
                         Ok(sources) => fleet.sources = sources,
                         Err(e) => {
@@ -310,6 +331,46 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl Shell {
+    fn receive_fleet(&mut self, snapshot: Snapshot, cx: &mut Context<Shell>) {
+        let fleet = &mut self.fleet;
+        let mut before = HashMap::new();
+        for row in &fleet.table.snapshot().rows {
+            if row.context.checked_at.is_some() {
+                before.insert(row.identity(), row.context.state.clone());
+            }
+        }
+        for row in &snapshot.rows {
+            let id = row.identity();
+            if let Some(saved) = fleet.saved.get(&id) {
+                before.insert(id, saved.context.state.clone());
+            }
+        }
+        fleet.replace(snapshot, cx);
+        let changed: Vec<_> = fleet
+            .table
+            .snapshot()
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let key = row.identity();
+                let observed = row.context.checked_at.is_some()
+                    && before
+                        .get(&key)
+                        .is_some_and(|prior| prior != &row.context.state);
+                (observed || fleet.invalidated.contains(&key)).then_some(key)
+            })
+            .collect();
+        for key in &changed {
+            if fleet.invalidated.remove(key) {
+                fleet.table.invalidate_ontology(key);
+            }
+        }
+        if !changed.is_empty() {
+            fleet.sync_list(false, cx);
+            self.persist_contexts(changed.into_iter().map(|key| (key, FleetEdit::Check)), cx);
+        }
+    }
+
     fn watch_dialog(&mut self, cx: &mut Context<Shell>) {
         if !self.fleet.ready {
             return;

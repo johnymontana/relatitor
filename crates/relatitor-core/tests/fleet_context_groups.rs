@@ -382,8 +382,8 @@ fn a_confirmed_change_beats_an_older_read_and_replacement_clears_attribution() {
         .run(None, &CancelToken::new())
         .unwrap();
     let at = latest[0].at;
-    table.apply_checks(latest);
-    table.apply_checks(earlier);
+    assert_eq!(table.apply_checks(latest), std::slice::from_ref(&key));
+    assert!(table.apply_checks(earlier).is_empty());
     assert_eq!(table.targets()[0].context.checked_at, Some(at));
     let late = table
         .ontology_check()

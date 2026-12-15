@@ -239,13 +239,13 @@ impl Context {
         self.attempted_at = Some(at);
     }
 
-    pub(super) fn apply(&mut self, check: Checked) {
+    pub(super) fn apply(&mut self, check: Checked) -> Option<StoreIdentity> {
         if self
             .request
             .as_ref()
             .is_none_or(|id| !Arc::ptr_eq(id, &check.request))
         {
-            return;
+            return None;
         }
         self.request = None;
         self.attempted_at = Some(check.at);
@@ -254,6 +254,7 @@ impl Context {
             Err(SessionError::Locked { .. }) => self.state = State::Busy,
             Err(error) => self.state = State::Failed(error.to_string()),
         }
+        Some(check.identity)
     }
 }
 

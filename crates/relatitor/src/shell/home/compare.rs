@@ -108,7 +108,7 @@ impl CompareTab {
                 state.push_str(" · Checkpoint only");
             }
             headers.push(
-                Column::new(identity(i, &column.name), px(238.))
+                Column::new(identity(i, &self.targets[i].context_name()), px(238.))
                     .filename(column.path.display().to_string())
                     .subtitle(state),
             );
