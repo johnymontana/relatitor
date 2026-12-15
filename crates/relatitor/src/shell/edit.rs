@@ -111,10 +111,7 @@ impl Shell {
 
     pub(super) fn switch_edit(
         &mut self,
-        ask: Option<(
-            relatitor_core::ask::Draft,
-            relatitor_core::session::RunOptions,
-        )>,
+        proposal: Option<review::Proposal>,
         cx: &mut Context<Self>,
     ) {
         let Some(db) = self.route.workspace().active() else {
@@ -132,7 +129,7 @@ impl Shell {
             return;
         }
         let entering = db.mode().is_read_only();
-        if ask.is_some() && !entering {
+        if proposal.is_some() && !entering {
             return;
         }
         if self.serve.served_read_write(id) {
@@ -172,8 +169,8 @@ impl Shell {
                     if db.mode() == Mode::Editing {
                         shell.edits.0.insert(id, Lease::default());
                         shell.keep_editing(id, cx);
-                        if let Some((draft,options))=ask {
-                            shell.resolve_ask_write(id,draft,options,cx);
+                        if let Some(proposal) = proposal {
+                            shell.resolve_write(id, proposal, cx);
                         }
                     }
                     if let Some(reason) = refused {

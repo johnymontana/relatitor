@@ -198,6 +198,16 @@ Each store shows completed fields and indexes, match counts, caps, omitted field
 
 **Show in graph** checks the original file and record against the read-only snapshot before selecting the node in Explore. A missing, changed or ambiguous source leaves the results available with an explanation. **Back to search** returns to the same position, text and selection. **Select** individual hits and connected records, then **Compare** their wording, date, project, release and references. Two mentions of D-17 remain separate. **Select for citation** and **Select as task** mark the evidence and destination in memory. Neither opens a writer.
 
+### Add a linked clarification
+
+In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference and excerpt. The excerpt must be one exact passage of up to 512 characters. The draft stays in memory.
+
+**Choose destination mapping** lists existing directed links and string properties. Map the wording, reference and excerpt to three distinct properties. **Propose new types** lets you name a label and relationship and choose the direction. **Review ontology proposal…** opens the separate Ontology review. Cancel to keep the draft and try another mapping. **Save ontology only** approves the document. It creates no note or link and remains in effect if you later discard the clarification.
+
+**Preview note and link** shows the target path, unchanged task, attached notes, new label, three values and relationship direction. Review a duplicate reference or wording before continuing. **Enter Edit mode and review** requests the destination writer lease and rechecks the task, notes and vocabulary. A busy or changed destination stops staging. Resolve any existing stage first.
+
+Review both typed statements in the destination. Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
+
 ## H. Operate
 
 The rest of the CLI as panels. Each names the command it runs. ADR-0040.

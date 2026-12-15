@@ -11,6 +11,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Query across (`fleet.run_across`, #81). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
+| `relate query --read-only` | Check the selected destination task and compose a linked clarification (`fleet.clarify`). The destination's Edit and Review controls handle the separate write. | Fleet |
 | `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |

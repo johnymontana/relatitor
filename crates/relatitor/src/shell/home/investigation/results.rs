@@ -66,17 +66,15 @@ fn title(record: &Record) -> String {
     format!("{label} #{id} · {reference}")
 }
 
-fn wording(record: &Record) -> Option<&str> {
+pub(super) fn wording_property(record: &Record) -> Option<&str> {
     record
         .field
         .as_ref()
-        .and_then(|f| record.text(&f.property))
-        .or_else(|| {
-            ["text", "body", "content", "summary", "result"]
-                .into_iter()
-                .chain(search::NAME_LIKE)
-                .find_map(|key| record.text(key))
-        })
+        .map(|f| f.property.as_str())
+        .into_iter()
+        .chain(["text", "body", "content", "summary", "result"])
+        .chain(search::NAME_LIKE)
+        .find(|key| record.text(key).is_some())
 }
 
 pub(super) fn index_summary(index: &meaning::Index) -> String {
@@ -196,7 +194,8 @@ fn link_text(link: &Link) -> String {
     } else {
         format!("←{kind}—")
     };
-    let text = wording(&link.record)
+    let text = wording_property(&link.record)
+        .and_then(|key| link.record.text(key))
         .map(|t| search::snippet(t, "", search::SNIPPET_WIDTH))
         .unwrap_or_default();
     format!("{edge} {} · {text}", title(&link.record))
@@ -476,6 +475,13 @@ impl Investigation {
         if let Some(task) = self.task_record() {
             bar = bar.child(format!("Task · {}", task.owner().name()));
         }
+        bar = bar.child(control(
+            shell,
+            "fleet-clarify",
+            "Add clarification…",
+            self.busy() || self.stale || self.citation.is_none() || self.task.is_none(),
+            Shell::start_clarification,
+        ));
         column().flex_1().min_h_0().child(bar)
             .child("Matching references may name the same source. Each record belongs to its own database.")
             .child(div().id("fleet-compare-records").flex_1().min_h_0().overflow_y_scroll().child(records))

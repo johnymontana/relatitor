@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{Context, Div, div, prelude::*, px};
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
 }
 
@@ -22,7 +22,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     let stage = &lease.stage;
     let summary = review.summary.as_ref()?;
     if !review.open && stage.is_empty() && !stage.can_redo() {
-        return None;
+        return review.receipt.as_ref().map(|r| r.render(id, cx));
     }
     let revision = summary.revision;
     let theme = cx.theme().clone();
@@ -68,10 +68,20 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     }
     if review.busy {
         body = body.child(if stage.is_empty() {
-            "Resolving Ask targets…"
+            if review.ask {
+                "Resolving Ask targets…"
+            } else {
+                "Checking the current task, vocabulary and linked notes…"
+            }
         } else {
             "Committing reviewed changes…"
         });
+    } else if review
+        .clarification
+        .as_ref()
+        .is_some_and(|(group, _)| stage.group(0) == Some(*group))
+    {
+        body=body.child("Fleet clarification · Current task and notes checked. Commit or discard the note and link together.");
     } else if review.ask && !stage.is_empty() {
         body = body.child(
             "From Ask · Review the resolved targets and statements below before committing.",

@@ -1,4 +1,4 @@
-//! Verify against the exact snapshot that will be shown on Explore.
+//! Verify the exact snapshot used in Explore or in the destination review.
 //! A previous local id, even with a matching path, cannot select a node.
 use super::*;
 use relatitor_core::{
@@ -20,6 +20,10 @@ fn unavailable(issue: Issue) -> &'static str {
 
 impl Shell {
     pub(super) fn inspect_evidence(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        self.open_record(pick, false, cx);
+    }
+
+    pub(super) fn open_record(&mut self, pick: Pick, destination: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
@@ -47,7 +51,11 @@ impl Shell {
                 .filter(|s| s.kind() == SessionKind::Snapshot)
             else {
                 tab.notice =
-                    Some("Open the database as a read-only snapshot to verify this record.".into());
+                    Some(if destination {
+                        "Finish any staged edits and open the destination as a read-only snapshot first."
+                    } else {
+                        "Open the database as a read-only snapshot to verify this record."
+                    }.into());
                 return;
             };
             Some((session.snapshot_time(), record.resolve(session)))
@@ -56,19 +64,35 @@ impl Shell {
         };
         let token = CancelToken::new();
         tab.job = Some(token.clone());
-        tab.notice = Some("Checking the original record…".into());
+        tab.notice = Some(
+            if destination {
+                "Checking the destination task…"
+            } else {
+                "Checking the original record…"
+            }
+            .into(),
+        );
         let stop = token.clone();
         let settings = self.persist.store.clone();
         let check = cx.background_spawn(async move {
-            record.origin().check_path().map_err(unavailable)?;
+            let problem = if destination {
+                clarification::problem
+            } else {
+                unavailable
+            };
+            record.origin().check_path().map_err(problem)?;
             let mut opened = None;
             let (stamp, pending) = if let Some((stamp, pending)) = reuse {
                 (Some(stamp), pending)
             } else {
                 let (session, guardrails) = Self::read_snapshot(&database, settings.as_ref());
-                let session = session.map_err(
-                    |_| "Source unavailable. Check for an active writer or a missing file.",
-                )?;
+                let session = session.map_err(|_| {
+                    if destination {
+                        "Destination unavailable. Check for an active writer or a missing file."
+                    } else {
+                        "Source unavailable. Check for an active writer or a missing file."
+                    }
+                })?;
                 let pending = record.resolve(&session);
                 opened = Some((session, guardrails));
                 (None, pending)
@@ -78,7 +102,7 @@ impl Shell {
             pending
                 .wait()
                 .map_err(|_| "Could not read the original record.")?
-                .map_err(unavailable)?;
+                .map_err(problem)?;
             Ok::<_, &'static str>((stamp, opened))
         });
         cx.spawn(async move |this, cx| {
@@ -141,7 +165,17 @@ impl Shell {
                 if existing.is_none() {
                     s.record_recent(path);
                 }
-                s.open_search_hit(id, &node, &label, cx);
+                if destination {
+                    s.route.show_fleet();
+                    if let Some(tab) = s.fleet.investigation_mut()
+                        && matches!(tab.page, Page::Compare)
+                        && tab.task == Some(pick)
+                    {
+                        tab.compose(id, cx);
+                    }
+                } else {
+                    s.open_search_hit(id, &node, &label, cx);
+                }
             })
             .ok();
             if let Some(unused) = opened {

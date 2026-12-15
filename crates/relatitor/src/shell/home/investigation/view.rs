@@ -58,6 +58,9 @@ impl Investigation {
             Page::Mapping(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Meaning(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Consent(p) => return body.child(p.review(cx)).into_any_element(),
+            Page::Clarification(form) => {
+                return body.child(form.render(&shell, cx)).into_any_element();
+            }
             Page::Compare => return body.child(self.comparison(&shell, cx)).into_any_element(),
             Page::Results => {}
         }

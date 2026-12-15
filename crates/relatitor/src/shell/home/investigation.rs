@@ -1,5 +1,6 @@
 //! Search selected Fleet contexts. A preview never starts a reader.
 //! Results belong to the frozen run and outlive setup and graph navigation.
+pub(in crate::shell) mod clarification;
 #[cfg(test)]
 #[path = "tests/fleet_context_search_ui.rs"]
 mod fleet_context_search_ui;
@@ -43,7 +44,13 @@ use setup::{column, row};
 
 actions!(
     fleet,
-    [SearchContexts, SearchLocal, ReviewMeaning, StopSearch]
+    [
+        SearchContexts,
+        SearchLocal,
+        ReviewMeaning,
+        StopSearch,
+        Clarify
+    ]
 );
 
 pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
@@ -67,6 +74,12 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
         Fleet,
         read,
     ))?;
+    r.register(ActionEntry::new::<Clarify>(
+        "fleet.clarify",
+        "Add a clarification to the selected task…",
+        Fleet,
+        read,
+    ))?;
     r.register(ActionEntry::new::<StopSearch>(
         "fleet.stop_search",
         "Stop context search",
@@ -79,6 +92,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
     this.on_action(cx.listener(|s, _: &SearchContexts, _, cx| s.fleet.search_contexts(cx)))
         .on_action(cx.listener(|s, _: &SearchLocal, _, cx| s.prepare_search(false, cx)))
         .on_action(cx.listener(|s, _: &ReviewMeaning, _, cx| s.prepare_search(true, cx)))
+        .on_action(cx.listener(|s, _: &Clarify, _, cx| s.start_clarification(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
@@ -94,6 +108,7 @@ enum Page {
     Mapping(Entity<setup::mapping::MappingSetup>),
     Meaning(Entity<setup::meaning::MeaningSetup>),
     Compare,
+    Clarification(Box<clarification::Form>),
 }
 
 pub(super) struct Investigation {
@@ -231,7 +246,7 @@ impl Investigation {
         if self.busy() {
             self.stop();
         }
-        if !matches!(self.page, Page::Compare) {
+        if !matches!(self.page, Page::Compare | Page::Clarification(_)) {
             self.page = Page::Results;
         }
     }
