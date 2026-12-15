@@ -292,7 +292,12 @@ fn commit_and_read_after_source_deletion(cx: &mut TestAppContext) {
                 panic!()
             };
             assert_eq!(form.task.value(), &task);
-            let review = form.preview.as_ref().unwrap();
+            let Step::Preview {
+                preview: review, ..
+            } = &form.step
+            else {
+                panic!()
+            };
             let cite = &review.draft().citation;
             assert_eq!(cite.excerpt(), EXCERPT);
             assert!(cite.reference().ends_with("Decision D-17"));
@@ -479,9 +484,7 @@ fn close_destination_keeps_clarification_draft(cx: &mut TestAppContext) {
                         .unwrap()
                         .contains("Select the destination")
                 );
-                assert!(form.needs_destination);
-                assert!(!form.waiting);
-                assert!(form.preview.is_none());
+                assert!(matches!(form.step, Step::Destination));
                 assert_eq!(form.wording.read(cx).text(), WORDING);
                 assert_eq!(form.reference.read(cx).text(), reference);
                 assert_eq!(form.excerpt.read(cx).text(), EXCERPT);
