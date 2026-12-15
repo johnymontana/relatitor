@@ -1,6 +1,7 @@
 //! The editor stays intact behind the version list or immutable review.
 //! A write is possible only on the final confirmation screen (#64).
 
+pub(in crate::shell) mod clarification;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -13,16 +14,18 @@ use relatitor_core::{
     engine::RelateEngine,
     ontology::{Document, Review, SaveError},
     query::history::store_identity,
-    session::RunOptions,
+    session::{RunOptions, SessionError},
     settings::OntologyVersion,
     shell::{DatabaseId, Mode, open_session_with_limits},
 };
 
-use super::{History, Save, Shell, Slot, Studio, TAB};
+use super::{History, Save, Shell, Slot, Studio, TAB, TypeReview};
+use clarification::Proposal;
 
 pub(super) struct Panel {
     studio: Option<Box<Studio>>,
     page: Page,
+    proposal: Option<Box<Proposal>>,
 }
 
 enum Page {
@@ -82,6 +85,7 @@ impl Shell {
         let settings = self.persist.store.clone();
         self.open_ontology_panel(
             id,
+            None,
             move || {
                 let settings = settings.ok_or("Local settings are unavailable.")?;
                 let entries = settings
@@ -105,7 +109,7 @@ impl Shell {
         }
         let draft = studio.draft.document().clone();
         let original = studio.original.clone();
-        self.open_ontology_panel(id, move || compare(original, Ok(draft), false), cx);
+        self.open_ontology_panel(id, None, move || compare(original, Ok(draft), false), cx);
     }
 
     fn review_restore(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
@@ -122,6 +126,7 @@ impl Shell {
         let original = panel.studio.as_ref().and_then(|s| s.original.clone());
         self.open_ontology_panel(
             id,
+            None,
             move || compare(original, Document::parse(source), true),
             cx,
         );
@@ -130,6 +135,7 @@ impl Shell {
     fn open_ontology_panel(
         &mut self,
         id: DatabaseId,
+        proposal: Option<Box<Proposal>>,
         load: impl FnOnce() -> Result<Page, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -142,6 +148,7 @@ impl Shell {
             Slot::Panel(Panel {
                 page: Page::Versions { .. },
                 studio,
+                ..
             }) => studio,
             Slot::Empty => None,
             other => {
@@ -152,6 +159,7 @@ impl Shell {
         *slot = Slot::Panel(Panel {
             studio,
             page: Page::Loading,
+            proposal,
         });
         cx.notify();
         let pending = cx.background_spawn(async move { load() });
@@ -171,14 +179,28 @@ impl Shell {
         let Some(Slot::Panel(panel)) = self.ontology.0.get_mut(&id) else {
             return;
         };
+        if matches!(panel.page, Page::Loading) {
+            return;
+        }
+        let proposal = panel.proposal.take().map(|proposal| {
+            let outcome = match &panel.page {
+                Page::Error(message) => TypeReview::Conflict(message.clone()),
+                Page::Recovery { message, .. } => TypeReview::Saved(Err(message.clone())),
+                _ => TypeReview::Declined,
+            };
+            (proposal, outcome)
+        });
         match panel.page {
-            Page::Loading => return,
+            _ if proposal.is_some() && panel.studio.is_none() => self.ontology.drop_for(id),
             Page::Error(_) if panel.studio.is_none() => self.ontology.drop_for(id),
             Page::Recovery { .. } => self.ontology.drop_for(id),
             _ => {
                 let slot = panel.studio.take().map_or(Slot::Empty, Slot::Ready);
                 self.ontology.0.insert(id, slot);
             }
+        }
+        if let Some((proposal, outcome)) = proposal {
+            proposal.finish(self, id, outcome, cx);
         }
         cx.notify();
     }
@@ -219,6 +241,23 @@ impl Shell {
             return;
         }
         let database = db.database().clone();
+        let refresh = panel
+            .proposal
+            .as_ref()
+            .map(|p| (p.draft.clone(), p.mapping.clone()));
+        if refresh.is_some()
+            && (mode != Mode::ReadOnlySnapshot
+                || panel
+                    .studio
+                    .as_ref()
+                    .is_some_and(|studio| studio.unsaved(cx)))
+        {
+            panel.page = Page::Error(
+                "The destination or Studio draft changed. Review the proposal again.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(session) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
@@ -235,12 +274,22 @@ impl Shell {
         cx.notify();
         let pending = cx.background_spawn(async move {
             drop(session);
-            let saved = review.confirm(&store_identity(&database), &settings, options);
+            let identity = store_identity(&database);
+            let saved = if refresh.as_ref().is_some_and(|(draft, _)| {
+                let origin = draft.task.origin();
+                origin.path() != identity.path || origin.check_path().is_err()
+            }) {
+                Err(SaveError::Database(SessionError::Unsupported {
+                    message: "The destination changed. Select the task again.".into(),
+                }))
+            } else {
+                review.confirm(&identity, &settings, options)
+            };
             let reopened =
                 open_session_with_limits(&RelateEngine, &database, mode, safe_mode, limits);
             // On a stale review, keep the unsaved editor text but compare it
             // against the fresh reader on the next attempt.
-            let latest = if matches!(saved, Err(SaveError::Database(_))) {
+            let latest = if refresh.is_none() && matches!(saved, Err(SaveError::Database(_))) {
                 reopened
                     .as_ref()
                     .ok()
@@ -248,10 +297,16 @@ impl Shell {
             } else {
                 None
             };
-            (saved, reopened, review, latest)
+            let preview = refresh.filter(|_| saved.is_ok()).map(|(draft, mapping)| {
+                reopened
+                    .as_ref()
+                    .map_err(|error| error.to_string())
+                    .and_then(|reader| clarification::refresh(reader, &settings, draft, mapping))
+            });
+            (saved, reopened, review, latest, preview)
         });
         cx.spawn(async move |this, cx| {
-            let (saved, reopened, review, latest) = pending.await;
+            let (saved, reopened, review, latest, preview) = pending.await;
             let mut result = Some(reopened);
             let unwanted = this
                 .update(cx, |shell, cx| {
@@ -261,7 +316,13 @@ impl Shell {
                         .finish_open(id, result.take().unwrap());
                     if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
                         match saved {
-                            Ok(()) => shell.ontology.drop_for(id), // read back the normalized YAML
+                            Ok(()) => {
+                                let proposal = panel.proposal.take();
+                                shell.ontology.drop_for(id); // read back the normalized YAML
+                                if let Some((proposal, preview)) = proposal.zip(preview) {
+                                    proposal.finish(shell, id, TypeReview::Saved(preview), cx);
+                                }
+                            }
                             Err(err @ SaveError::SavedWithoutHistory(_)) => {
                                 panel.page = Page::Recovery {
                                     message: err.to_string(),
@@ -269,7 +330,12 @@ impl Shell {
                                 };
                             }
                             Err(err) => {
-                                if let (Some(studio), Some(original)) = (&mut panel.studio, latest)
+                                if panel.proposal.is_some() {
+                                    // A proposal only hides a clean studio. Read the new version
+                                    // when it is next visited after a failed confirmation.
+                                    panel.studio = None;
+                                } else if let (Some(studio), Some(original)) =
+                                    (&mut panel.studio, latest)
                                 {
                                     studio.original = original;
                                 }
