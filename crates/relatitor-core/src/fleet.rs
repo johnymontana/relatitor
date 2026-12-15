@@ -5,6 +5,7 @@
 pub mod across;
 pub mod compare;
 pub mod content;
+pub mod context;
 mod discover;
 pub mod evidence;
 pub mod maintenance;
@@ -17,6 +18,7 @@ mod writers;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::catalog::EntityKind;
 use crate::engine::{StoreMetadata, store_metadata};
@@ -72,6 +74,7 @@ pub struct Row {
     pub path: PathBuf,
     pub form: StoreForm,
     pub group: String,
+    pub context: context::Context,
     pub status: Status,
     pub tags: Vec<String>,
     /// Windows may deny even a cold read of a writer-held bundle. In that
@@ -128,11 +131,17 @@ pub struct Snapshot {
 struct Cached {
     stamp: Stamp,
     metadata: Arc<StoreMetadata>,
+    // Keep a writer interval visible even if it ended during debounce.
+    writer_seen: Option<SystemTime>,
+    writer_active: bool,
+    // A disappearance and return can both fall inside one watch debounce.
+    arrived: Option<SystemTime>,
 }
 
 #[derive(Default)]
 pub struct Registry {
     cache: BTreeMap<PathBuf, Cached>,
+    scanned: bool,
 }
 
 impl Registry {
@@ -189,7 +198,31 @@ impl Registry {
                 .get(&StoreIdentity::new(&path, None))
                 .cloned()
                 .unwrap_or_default();
+            let mut context = match self.cache.get_mut(&path) {
+                Some(cached) => {
+                    let active = match status {
+                        Status::WriterActive | Status::Unknown => true,
+                        Status::Served { .. } => {
+                            writers.active(&path, kind == Kind::Bundle).unwrap_or(true)
+                        }
+                        _ => false,
+                    };
+                    if active && !cached.writer_active {
+                        cached.writer_seen = Some(SystemTime::now());
+                    }
+                    cached.writer_active = active;
+                    context::Context::observed(
+                        &cached.stamp,
+                        &cached.metadata,
+                        cached.writer_seen,
+                        cached.arrived,
+                    )
+                }
+                None => context::Context::default(),
+            };
+            context.status(&status);
             rows.push(Row {
+                context,
                 group: group_key(&path),
                 path,
                 form,
@@ -199,6 +232,7 @@ impl Registry {
                 metadata,
             });
         }
+        self.scanned = true;
         issues.sort_by(|a, b| a.path.cmp(&b.path));
         Snapshot { rows, issues }
     }
@@ -238,9 +272,16 @@ impl Registry {
             }
             _ => Arc::new(facts),
         };
+        let (writer_seen, writer_active, arrived) = match self.cache.get(path) {
+            Some(old) => (old.writer_seen, old.writer_active, old.arrived),
+            None => (None, false, self.scanned.then(SystemTime::now)),
+        };
         self.cache.insert(
             path.to_owned(),
             Cached {
+                writer_seen,
+                writer_active,
+                arrived,
                 stamp,
                 metadata: metadata.clone(),
             },

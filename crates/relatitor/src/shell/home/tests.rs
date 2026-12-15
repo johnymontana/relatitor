@@ -118,6 +118,7 @@ fn fleet_totals_wrap_as_whole_cards_with_ask_and_preview_visible(cx: &mut TestAp
             group: "large".into(),
             tags: vec![],
             cached_while_locked: false,
+            context: Default::default(),
             metadata: Some(
                 StoreMetadata {
                     store: Store {
@@ -190,6 +191,7 @@ fn a_long_group_keeps_the_count_and_disclosure_in_its_cell(cx: &mut TestAppConte
                 tags: vec![],
                 metadata: None,
                 cached_while_locked: false,
+                context: Default::default(),
             })
             .collect();
         shell.update(cx, |s, cx| {
@@ -237,6 +239,7 @@ fn virtualizes_500_rows_and_explains_a_writer(cx: &mut TestAppContext) {
                     tags: Vec::new(),
                     metadata: None,
                     cached_while_locked: false,
+                    context: Default::default(),
                 }
             })
             .collect();

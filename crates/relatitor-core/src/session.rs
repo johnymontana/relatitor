@@ -135,6 +135,7 @@ impl Session {
                 message: "only edit mode takes the writer lease (ADR-0006)".into(),
             });
         }
+        log::trace!(target: "relatitor_core::session::open", "Opening {:?} session", config.kind);
         Self::open_any(engine, location, config)
     }
 

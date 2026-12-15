@@ -199,6 +199,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
             let Some(entry) = table.entries().get(i) else {
                 return div().into_any_element();
             };
+            let revision = table.revision();
             let tooltip = match entry {
                 Entry::Store(index) => {
                     let row = &table.snapshot().rows[*index];
@@ -239,7 +240,9 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                     shell.update(cx, |shell, cx| {
                         let fleet = &mut shell.fleet;
                         fleet.notice = None;
-                        fleet.table.click(i, col == 0, event.modifiers().shift);
+                        fleet
+                            .table
+                            .click_at(revision, i, col == 0, event.modifiers().shift);
                         fleet.sync_list(false, cx);
                     });
                 })

@@ -11,6 +11,7 @@ fn row(path: &str, nodes: Option<u64>) -> Row {
         form: StoreForm::Bundle,
         tags: Vec::new(),
         cached_while_locked: false,
+        context: Default::default(),
         metadata: Some(
             StoreMetadata {
                 store: Store {

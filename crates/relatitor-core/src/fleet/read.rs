@@ -50,6 +50,17 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_verified(rows, settings, |_| Ok(()), run)
+    }
+
+    /// Check the frozen observation on the worker, including time spent
+    /// waiting in the queue. Recheck after closing the snapshot.
+    pub fn start_verified(
+        rows: &[Row],
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
             cancel: CancelToken::new(),
@@ -72,6 +83,7 @@ impl<T: Send + 'static> Reads<T> {
         let queue = Arc::new(queue);
         let next = Arc::new(AtomicUsize::new(0));
         let run = Arc::new(run);
+        let verify = Arc::new(verify);
         for _ in 0..MAX_READERS.min(queue.len()) {
             let (queue, next, run, tx, cancel, settings) = (
                 queue.clone(),
@@ -81,6 +93,7 @@ impl<T: Send + 'static> Reads<T> {
                 pool.cancel.clone(),
                 settings.clone(),
             );
+            let verify = verify.clone();
             thread::Builder::new()
                 .name("relatitor-fleet-read".into())
                 .spawn(move || {
@@ -89,8 +102,12 @@ impl<T: Send + 'static> Reads<T> {
                         if cancel.is_cancelled() || tx.send(Event::Started(*index)).is_err() {
                             break;
                         }
-                        let result = read(path, settings.as_deref(), &cancel, &|session| {
-                            run(*index, session)
+                        let result = verify(*index).and_then(|()| {
+                            let result = read(path, settings.as_deref(), &cancel, &|session| {
+                                run(*index, session)
+                            })?;
+                            verify(*index)?;
+                            Ok(result)
                         });
                         if tx.send(Event::Done(*index, result)).is_err() {
                             break;
