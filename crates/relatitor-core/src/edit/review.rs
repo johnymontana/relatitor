@@ -128,7 +128,7 @@ impl Stage {
         }
         let count = self.entries[index..]
             .iter()
-            .take_while(|e| e.group == Some(group))
+            .take_while(|e| e.group_id() == Some(group))
             .count();
         Some((group, count))
     }

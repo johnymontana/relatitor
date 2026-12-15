@@ -174,6 +174,10 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     assert!(stage.is_empty());
     assert!(stage.redo());
     assert_eq!(stage.len(), 2);
+    stage.create_node(vec!["Note".into()], Map::new());
+    let mixed = stage.commit(&editor, false, opts).wait().unwrap_err();
+    assert!(mixed.to_string().contains("on its own"));
+    assert!(stage.undo());
     // Feed the same two typed changes to the transaction with a missing
     // endpoint to exercise a failure *after* the CREATE has run.
     let mut changes: Vec<_> = stage.changes().cloned().collect();
@@ -333,7 +337,8 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
     assert_eq!(duplicate.duplicates().count(), 1);
     assert!(duplicate.stage(&editor).wait().is_err());
     duplicate.acknowledge_duplicates();
-    let stage = duplicate.stage(&editor).wait().unwrap().unwrap();
+    let mut stage = duplicate.stage(&editor).wait().unwrap().unwrap();
+    assert!(stage.remove(1));
     let mut correction = Stage::new();
     correction.push(Change::SetProperty {
         target: Target::Node(ElementId::Stored(
@@ -347,6 +352,8 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
         duplicate.stage(&editor).wait().unwrap().unwrap_err(),
         Issue::Changed
     );
+    assert!(stage.undo());
+    assert_eq!(stage.len(), 2);
     assert!(stage.commit(&editor, false, opts).wait().is_err());
     assert_eq!(one(&editor, NOTES), Value::Integer(2));
     assert!(preview(&draft, &editor).stage(&editor).wait().is_err());

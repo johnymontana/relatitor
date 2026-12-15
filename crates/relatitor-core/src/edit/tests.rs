@@ -362,3 +362,100 @@ fn field_revert_preserves_other_changes_and_undo_restores_their_order() {
     assert!(stage.redo() && stage.redo());
     assert_eq!(stage.compile(), plan[1..2]);
 }
+
+#[test]
+fn guarded_group_history_restores_the_check_and_keeps_ordinary_edits_independent() {
+    #[derive(Debug)]
+    struct Stale;
+    impl Precommit for Stale {
+        fn check(
+            &self,
+            _: &mut dyn crate::engine::EngineSession,
+            _: &crate::session::CancelToken,
+        ) -> Result<(), crate::session::SessionError> {
+            Err(crate::session::SessionError::Unsupported {
+                message: "Stale review".into(),
+            })
+        }
+    }
+
+    let (_dir, editor) = open();
+    let commit = |stage: &Stage| stage.commit(&editor, false, RunOptions::default()).wait();
+    let mut stage = Stage::new();
+    let create = |stage: &mut Stage| Change::CreateNode {
+        temporary: stage.temporary_id(),
+        labels: vec!["Person".into()],
+        properties: Map::new(),
+    };
+    let changes = [create(&mut stage), create(&mut stage), create(&mut stage)];
+    let guarded = stage
+        .push_group_with(
+            changes,
+            GroupPolicy {
+                indivisible: true,
+                exclusive: true,
+                precommit: Some(Arc::new(Stale)),
+            },
+        )
+        .unwrap();
+    assert!(stage.undo());
+    assert!(commit(&stage).unwrap().is_empty());
+    assert!(stage.redo());
+    assert_eq!(stage.group_heading(0), Some((guarded, 3)));
+    assert!(
+        commit(&stage)
+            .unwrap_err()
+            .to_string()
+            .contains("Stale review")
+    );
+
+    let ordinary = [create(&mut stage), create(&mut stage)];
+    stage.push_group(ordinary);
+    assert!(stage.remove(3));
+    assert_eq!(stage.len(), 4);
+    assert!(
+        commit(&stage)
+            .unwrap_err()
+            .to_string()
+            .contains("on its own")
+    );
+    assert!(stage.remove(1));
+    assert_eq!(stage.len(), 1);
+    assert!(stage.undo());
+    assert!(stage.undo());
+    assert!(stage.undo());
+    assert!(
+        commit(&stage)
+            .unwrap_err()
+            .to_string()
+            .contains("Stale review")
+    );
+    assert!(stage.redo() && stage.redo() && stage.redo());
+    assert_eq!(commit(&stage).unwrap().len(), 1);
+    assert!(stage.undo());
+    stage.clear();
+    assert!(!stage.undo() && !stage.redo());
+    node(&mut stage);
+    assert_eq!(commit(&stage).unwrap().len(), 1);
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        vec![vec![Value::Integer(2)]]
+    );
+}
+
+#[test]
+fn reverting_a_field_keeps_indivisible_groups_together() {
+    let mut stage = Stage::new();
+    let target = Target::Node(ElementId::Stored(1));
+    stage.push_group_with(
+        [set(target, "a", date()), set(target, "b", date())],
+        GroupPolicy {
+            indivisible: true,
+            ..Default::default()
+        },
+    );
+    assert!(stage.revert_property(target, "b"));
+    assert!(stage.is_empty());
+    assert!(stage.undo());
+    assert_eq!(stage.len(), 2);
+}
