@@ -8,7 +8,7 @@ pub use vocabulary::Vocabulary;
 use std::sync::Arc;
 
 use super::references::{Citation, Issue, Origin, RecordRef, TaskRef};
-use crate::edit::{Change, ElementId, GroupId, Stage};
+use crate::edit::{Change, ElementId, GroupPolicy, Precommit, Stage};
 use crate::engine::EngineSession;
 use crate::explore::lines::PathStep;
 use crate::inspect::Neighbour;
@@ -183,8 +183,8 @@ impl Preview {
                     Value::String(citation.excerpt().into()),
                 ),
             ]);
-            let group = stage
-                .push_group([
+            stage.push_group_with(
+                [
                     Change::CreateNode {
                         temporary: note,
                         labels: vec![map.link.to.clone()],
@@ -197,13 +197,13 @@ impl Preview {
                         kind: map.link.rel_type.clone(),
                         properties: Map::new(),
                     },
-                ])
-                .expect("two changes");
-            stage.clarification = Some(Arc::new(Lease {
-                group,
-                editor,
-                preview,
-            }));
+                ],
+                GroupPolicy {
+                    indivisible: true,
+                    exclusive: true,
+                    precommit: Some(Arc::new(Lease { editor, preview })),
+                },
+            );
             Ok(Ok(stage))
         })
     }
@@ -228,14 +228,13 @@ impl Preview {
 /// Recheck on the same writer thread immediately before the transaction.
 /// Even a second commit queued on this lease must see the first one's note.
 #[derive(Debug)]
-pub(crate) struct Lease {
-    pub(crate) group: GroupId,
+struct Lease {
     editor: Origin,
     preview: Preview,
 }
 
-impl Lease {
-    pub(crate) fn check(
+impl Precommit for Lease {
+    fn check(
         &self,
         engine: &mut dyn EngineSession,
         cancel: &CancelToken,
