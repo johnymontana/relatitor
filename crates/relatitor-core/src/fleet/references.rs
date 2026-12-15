@@ -274,6 +274,43 @@ impl RecordRef {
         })
     }
 
+    // Only the confirmed ontology write may account for a changed stamp.
+    // Keep all other identity checks, including the old handle and settings.
+    pub(super) fn after_type_save<T: Send + 'static>(
+        mut self,
+        session: &Session,
+        settings: &Path,
+        after: impl FnOnce(
+            Self,
+            &mut dyn EngineSession,
+            &CancelToken,
+        ) -> Result<Result<T, Issue>, SessionError>
+        + Send
+        + 'static,
+    ) -> Pending<Result<T, Issue>> {
+        let facts = SessionFacts::new(session, Some(settings));
+        let snapshot = session.kind() == SessionKind::Snapshot;
+        session.submit(move |engine, cancel| {
+            if !snapshot || self.key.is_empty() || self.origin.file.is_none() {
+                return Ok(Err(Issue::Unverifiable));
+            }
+            let current = match facts.verify() {
+                Ok(origin) => origin,
+                Err(issue) => return Ok(Err(issue)),
+            };
+            self.origin.modified = current.modified;
+            self.checked_on(
+                Ok(current.clone()),
+                engine,
+                cancel,
+                |mut record, engine, cancel| {
+                    record.origin = current;
+                    after(record, engine, cancel)
+                },
+            )
+        })
+    }
+
     pub(super) fn current(&self, session: &Session) -> SessionFacts {
         SessionFacts::new(session, self.origin.settings.as_deref())
     }

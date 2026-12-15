@@ -4,16 +4,17 @@
 use gpui::Context;
 use relatitor_core::{
     explore::lines::CandidatePath,
-    fleet::{
-        clarification::{Draft, Mapping, Preview},
-        references::Origin,
-    },
-    session::Session,
-    settings::SettingsStore,
+    fleet::clarification::{Draft, Mapping, Preview},
+    ontology::{Review, SaveError},
+    session::{RunOptions, Session, SessionError},
+    settings::{SettingsStore, StoreIdentity},
     shell::{DatabaseId, Mode},
 };
 
-use super::{Shell, Slot, TAB, compare};
+use super::{Page, Shell, Slot, Studio, TAB, compare};
+
+pub(super) type Refreshed = Result<Box<Preview>, String>;
+const RESELECT: &str = "Ontology saved. Select the destination task again.";
 
 /// A saved document is permanent even when refreshing the task fails.
 pub(in crate::shell) enum TypeReview {
@@ -134,31 +135,101 @@ impl Shell {
     }
 }
 
-/// Saving changed the file stamp. Rebind only the complete key and exact
-/// expected record, then let preview re-read and verify them and the mapping.
-pub(super) fn refresh(
-    reader: &Session,
-    settings: &SettingsStore,
-    mut draft: Draft,
-    mapping: Mapping,
-) -> Result<Box<Preview>, String> {
-    const RESELECT: &str = "Ontology saved. Select the destination task again.";
-    let task = &draft.task;
-    let origin = Origin::capture(reader, Some(&settings.store_path())).map_err(|_| RESELECT)?;
-    if task.key().is_empty()
-        || task.origin().path() != origin.path()
-        || task.origin().check_path().is_err()
-    {
-        return Err(RESELECT.into());
+impl Proposal {
+    pub(super) fn check_destination(
+        mode: Mode,
+        studio: Option<&Studio>,
+        cx: &Context<Shell>,
+    ) -> Result<(), String> {
+        if mode != Mode::ReadOnlySnapshot || studio.is_some_and(|studio| studio.unsaved(cx)) {
+            return Err(
+                "The destination or Studio draft changed. Review the proposal again.".into(),
+            );
+        }
+        Ok(())
     }
-    let keys = task.key().keys().cloned().collect::<Vec<_>>();
-    draft.task = origin
-        .record(task.owner().clone(), task.value().clone(), &keys)
-        .map_err(|_| RESELECT)?;
-    draft
-        .preview(reader, mapping)
-        .wait()
-        .map_err(|err| err.to_string())?
-        .map(Box::new)
-        .map_err(|_| RESELECT.into())
+
+    pub(super) fn closed(page: &Page) -> TypeReview {
+        match page {
+            Page::Recovery { message, .. } => TypeReview::Saved(Err(message.clone())),
+            _ => TypeReview::DestinationClosed,
+        }
+    }
+
+    pub(super) fn dismissed(page: &Page) -> TypeReview {
+        match page {
+            Page::Error(message) => TypeReview::Conflict(message.clone()),
+            Page::Recovery { .. } => Self::closed(page),
+            _ => TypeReview::Declined,
+        }
+    }
+
+    pub(super) fn prepare(&self) -> TypeSave {
+        TypeSave {
+            draft: self.draft.clone(),
+            mapping: self.mapping.clone(),
+        }
+    }
+
+    pub(super) fn complete(
+        self: Box<Self>,
+        shell: &mut Shell,
+        id: DatabaseId,
+        saved: Result<Refreshed, SaveError>,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Ok(preview) = saved {
+            shell.ontology.drop_for(id);
+            self.finish(shell, id, TypeReview::Saved(preview), cx);
+        } else if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
+            panel.studio = None;
+            panel.proposal = Some(self);
+        }
+    }
+
+    pub(super) fn finish_closed(
+        self,
+        shell: &mut Shell,
+        id: DatabaseId,
+        saved: Result<Refreshed, SaveError>,
+        cx: &mut Context<Shell>,
+    ) {
+        let outcome = match saved {
+            Ok(_) | Err(SaveError::SavedWithoutHistory(_)) => {
+                TypeReview::Saved(Err(RESELECT.into()))
+            }
+            Err(_) => TypeReview::DestinationClosed,
+        };
+        self.finish(shell, id, outcome, cx);
+    }
+}
+
+pub(super) struct TypeSave {
+    draft: Draft,
+    mapping: Mapping,
+}
+
+impl TypeSave {
+    pub(super) fn confirm(
+        self,
+        review: &Review,
+        identity: &StoreIdentity,
+        settings: &SettingsStore,
+        options: RunOptions,
+        reopen: impl FnOnce() -> Result<Session, SessionError>,
+    ) -> (Result<Refreshed, SaveError>, Result<Session, SessionError>) {
+        let saved = self
+            .draft
+            .confirm_types(self.mapping, review, identity, settings, options);
+        let reopened = reopen();
+        let saved = saved.map(|confirmed| {
+            reopened
+                .as_ref()
+                .ok()
+                .and_then(|reader| confirmed.refresh(reader).wait().ok()?.ok())
+                .map(Box::new)
+                .ok_or_else(|| RESELECT.into())
+        });
+        (saved, reopened)
+    }
 }

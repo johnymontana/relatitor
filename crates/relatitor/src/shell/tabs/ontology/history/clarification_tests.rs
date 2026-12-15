@@ -32,12 +32,16 @@ fn exercise_types(choice: ThemeChoice, cx: &mut TestAppContext) {
     store::build_store(&src, "coding.cypher", None, &first).unwrap();
     // A directory allows another writer while our snapshot stays open.
     let stale = temp.0.join("stale");
-    store::build_store(&src, "coding.cypher", Some("coding.yaml"), &stale).unwrap();
+    let close_saved = temp.0.join("close-saved");
+    let close_stale = temp.0.join("close-stale");
+    for path in [&stale, &close_saved, &close_stale] {
+        store::build_store(&src, "coding.cypher", Some("coding.yaml"), path).unwrap();
+    }
 
     let settings = SettingsStore::at(&temp.0);
     let (shell, cx) = window(choice, &settings, cx);
     let options = RunOptions::background();
-    for path in [&stores.coding, &first, &stale] {
+    for path in [&stores.coding, &first, &stale, &close_saved, &close_stale] {
         let identity = StoreIdentity::from_path(path, None);
         let id = shell.update(cx, |s, cx| {
             let id = s.open_database(DatabaseRef::from_path(path), cx);
@@ -147,7 +151,42 @@ fn exercise_types(choice: ThemeChoice, cx: &mut TestAppContext) {
         assert!(settings.ontology_versions(&identity).unwrap().is_empty());
         offer(cx);
         wait(&shell, cx, id, "clarification-types");
-        let changed = path == &stale;
+        if path == &stores.coding {
+            // Inject the archive failure at the worker boundary. The previous
+            // YAML must stay available until the user leaves Recovery.
+            shell.update(cx, |s, cx| {
+                let Some(Slot::Panel(panel)) = s.ontology.0.get_mut(&id) else {
+                    panic!()
+                };
+                let proposal = panel.proposal.take().unwrap();
+                let error = SaveError::SavedWithoutHistory(
+                    relatitor_core::settings::SettingsError::NoConfigDir,
+                );
+                s.apply_save(
+                    id,
+                    SaveOutcome::Clarification(proposal, Err(error)),
+                    original.clone().unwrap(),
+                    cx,
+                );
+                cx.notify();
+            });
+            settle(&shell, cx, |s| {
+                matches!(
+                    s.ontology.0.get(&id),
+                    Some(Slot::Panel(Panel {
+                        page: Page::Recovery { original: previous, .. },
+                        ..
+                    })) if Some(previous) == original.as_ref()
+                )
+            });
+            click(cx, "ontology-dismiss");
+            assert!(
+                matches!(outcome.take(), Some(TypeReview::Saved(Err(message))) if message.contains("previous version"))
+            );
+            offer(cx);
+            wait(&shell, cx, id, "clarification-types");
+        }
+        let changed = path == &stale || path == &close_stale;
         if changed {
             let document = Document::parse(
                 original
@@ -163,6 +202,29 @@ fn exercise_types(choice: ThemeChoice, cx: &mut TestAppContext) {
                 options,
             )
             .unwrap();
+        }
+        if path == &close_saved || path == &close_stale {
+            shell.update(cx, |s, cx| {
+                s.confirm_ontology(id, cx);
+                s.close_database(id, cx);
+            });
+            settle(&shell, cx, |_| {
+                let event = outcome.take();
+                let completed = event.is_some();
+                outcome.set(event);
+                completed
+            });
+            let event = outcome.take();
+            if changed {
+                assert!(matches!(event, Some(TypeReview::DestinationClosed)));
+            } else {
+                assert!(
+                    matches!(event, Some(TypeReview::Saved(Err(msg))) if msg.contains("Select the destination"))
+                );
+            }
+            let saved = ontology::get(&open(path), options).wait().unwrap().unwrap();
+            assert_eq!(saved.contains("CLARIFIES"), !changed);
+            continue;
         }
         click(cx, "ontology-confirm");
         if changed {

@@ -17,6 +17,7 @@ use relatitor_core::{
     ontology::{self, ConfirmedEdit, Review},
     result::{Map, Value},
     session::{Params, RunOptions, Session, SessionError},
+    settings::{SettingsStore, StoreIdentity},
 };
 
 const NOTES: &str = "MATCH (n:Note) RETURN count(n)";
@@ -218,7 +219,7 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
         let reader = open(&path);
         let constraints = one(&reader, "SHOW CONSTRAINTS YIELD name RETURN name");
         assert_eq!(constraints, Value::String("keep_key".into()));
-        let mut draft = draft(&open(&stores.docs), &reader);
+        let draft = draft(&open(&stores.docs), &reader);
         let vocab = draft.inspect(&reader).wait().unwrap().unwrap();
         let mut map = mapping();
         map.link = PathStep {
@@ -246,19 +247,20 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
         assert!(draft.preview(&reader, map.clone()).wait().is_err());
         drop(reader);
         let opts = RunOptions::background();
-        ontology::commit(
-            &path,
-            review.original(),
-            ConfirmedEdit::Save(proposal.document()),
-            opts,
-        )
-        .unwrap();
+        let confirmed = draft
+            .confirm_types(
+                map.clone(),
+                &review,
+                &StoreIdentity::from_path(&path, None),
+                &SettingsStore::at(temp.path()),
+                opts,
+            )
+            .unwrap();
         let reader = open(&path);
-        draft.task = node(&reader, TASK, "Task");
-        let refreshed = draft.inspect(&reader).wait().unwrap().unwrap();
-        refreshed.validate(&map).unwrap();
         let saved = ontology(&reader);
-        let review = draft.preview(&reader, map).wait().unwrap().unwrap();
+        let review = confirmed.refresh(&reader).wait().unwrap().unwrap();
+        assert_eq!(review.mapping(), &map);
+        assert_eq!(review.target().record(), &review.draft().task);
         let editor = reader.enter_edit().unwrap();
         let mut stage = review.stage(&editor).wait().unwrap().unwrap();
         stage.clear();
@@ -281,6 +283,75 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
             one(&editor, "SHOW CONSTRAINTS YIELD name RETURN name"),
             constraints
         );
+    }
+}
+
+#[test]
+fn only_a_confirmed_save_can_refresh_an_unchanged_keyed_task_in_the_original_file() {
+    for case in ["same", "replacement", "keyless", "changed"] {
+        let temp = tempfile::tempdir().unwrap();
+        let stores = store::agent_context(&temp.path().join("stores")).unwrap();
+        let path = &stores.coding;
+        let reader = open(path);
+        let mut draft = draft(&open(&stores.docs), &reader);
+        if case == "keyless" {
+            draft.task = draft
+                .task
+                .origin()
+                .record(draft.task.owner().clone(), draft.task.value().clone(), &[])
+                .unwrap();
+        }
+        let original = draft.task.clone();
+        let vocab = draft.inspect(&reader).wait().unwrap().unwrap();
+        let mut map = mapping();
+        map.link.to = "Update".into();
+        map.link.rel_type = "HAS_UPDATE".into();
+        let proposal = vocab.propose(&map).unwrap();
+        let review = Review::new(vocab.original(), proposal.document().clone()).unwrap();
+        drop(reader);
+        let saved = draft
+            .confirm_types(
+                map,
+                &review,
+                &StoreIdentity::from_path(path, None),
+                &SettingsStore::at(temp.path()),
+                RunOptions::background(),
+            )
+            .unwrap();
+        match case {
+            "replacement" => {
+                let old = temp.path().join("old.rl");
+                std::fs::rename(path, &old).unwrap();
+                std::fs::copy(old, path).unwrap();
+            }
+            "changed" => {
+                let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+                db.connect()
+                    .unwrap()
+                    .query("MATCH (t:Task) SET t.title = 'Different'")
+                    .unwrap();
+            }
+            "same" => std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap(),
+            _ => {}
+        }
+        let reader = open(path);
+        let result = saved.refresh(&reader).wait().unwrap();
+        match case {
+            "same" => {
+                assert_eq!(
+                    original.resolve(&reader).wait().unwrap(),
+                    Err(Issue::Unverifiable)
+                );
+                assert_eq!(result.unwrap().draft().task.value(), original.value());
+            }
+            "changed" => assert_eq!(result.unwrap_err(), Issue::Changed),
+            _ => assert_eq!(result.unwrap_err(), Issue::Unverifiable),
+        }
     }
 }
 
