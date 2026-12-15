@@ -61,6 +61,18 @@ impl<T: Send + 'static> Reads<T> {
         verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
         run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_jobs(rows, settings, verify, move |index, session, cancel| {
+            wait(run(index, session), cancel)
+        })
+    }
+
+    /// A worker can chain several pending reads in its own snapshot.
+    pub fn start_jobs(
+        rows: &[Row],
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
             cancel: CancelToken::new(),
@@ -104,7 +116,7 @@ impl<T: Send + 'static> Reads<T> {
                         }
                         let result = verify(*index).and_then(|()| {
                             let result = read(path, settings.as_deref(), &cancel, &|session| {
-                                run(*index, session)
+                                run(*index, session, &cancel)
                             })?;
                             verify(*index)?;
                             Ok(result)
@@ -150,7 +162,7 @@ fn read<T>(
     path: &Path,
     settings: Option<&Path>,
     cancel: &CancelToken,
-    run: &impl Fn(&Session) -> Pending<T>,
+    run: &impl Fn(&Session) -> Result<T, SessionError>,
 ) -> Result<T, SessionError> {
     // Registry rows are canonical. A symlink may have replaced a target
     // after selection. Never follow a changed path or read app settings.
@@ -174,7 +186,10 @@ fn read<T>(
     if cancel.is_cancelled() {
         return Err(SessionError::Cancelled);
     }
-    let pending = run(&session);
+    run(&session)
+}
+
+pub(super) fn wait<T>(pending: Pending<T>, cancel: &CancelToken) -> Result<T, SessionError> {
     let stop = pending.cancel_token();
     cancel.on_cancel(move || stop.cancel());
     pending.wait()

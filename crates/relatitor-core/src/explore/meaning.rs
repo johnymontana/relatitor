@@ -7,7 +7,7 @@ use crate::{
     catalog::{VECTOR_INDEX_OPTIONS, declared_dimensions},
     cypher::quote_name,
     inspect::similar::{DEFAULT_NEIGHBOURS, SimilarRequest, VectorIndexChoice},
-    model::{ModelClient, ModelError},
+    model::{Embedding, ModelClient, ModelError},
     ontology::{self, Document},
     result::Value,
     session::{CancelToken, Params, Pending, RunOptions, Session, SessionError},
@@ -23,9 +23,9 @@ pub const UNSUPPORTED: &str =
 
 const SEMANTIC: &str = "CALL db.index.vector.queryNodes($index, $k, $vector) YIELD node, score \
 RETURN node, score ORDER BY score DESC, id(node) LIMIT $k";
-const NO_DIMENSION: &str =
+pub(crate) const NO_DIMENSION: &str =
     "The vector index has no declared dimension. Select a node to use Find similar.";
-const CONFLICT: &str =
+pub(crate) const CONFLICT: &str =
     "These vectors name different embedding models. Select a node to use Find similar.";
 const KEYS: [&str; 2] = ["embedding_model", "embeddingModel"];
 
@@ -180,21 +180,20 @@ impl Target {
         let Some((name, _)) = &self.model else {
             return Err("Choose the model that created these vectors.".into());
         };
-        let model = supported(name).ok_or_else(|| UNSUPPORTED.to_owned())?;
-        if text.trim().is_empty() {
-            return Err("Type something to search for.".into());
-        }
-        if cancel.is_cancelled() {
-            return Err(ModelError::Cancelled.to_string());
-        }
-        let embedding = client
-            .embed(model, text, cancel)
-            .map_err(|e| e.to_string())?;
-        if cancel.is_cancelled() {
-            return Err(ModelError::Cancelled.to_string());
-        }
+        let embedding = embed_text(client, name, text, cancel)?;
+        self.request(&embedding)
+    }
+
+    /// Fleet shares a response across indexes with the same model. Each
+    /// index still requires its own dimension check before a local scan.
+    pub(crate) fn request(&self, embedding: &Embedding) -> Result<SimilarRequest, String> {
         let n = embedding.vector.len();
         if n != self.dimension {
+            let model = self
+                .model
+                .as_ref()
+                .and_then(|(name, _)| supported(name))
+                .unwrap_or("The model");
             return Err(format!(
                 "{model} returned {n} dimensions. The index requires {}. Check the embedding model. No search ran.",
                 self.dimension
@@ -215,8 +214,8 @@ impl Target {
                     Value::List(
                         embedding
                             .vector
-                            .into_iter()
-                            .map(|v| Value::Float(f64::from(v)))
+                            .iter()
+                            .map(|&v| Value::Float(f64::from(v)))
                             .collect(),
                     ),
                 ),
@@ -224,6 +223,28 @@ impl Target {
             count: DEFAULT_NEIGHBOURS,
         })
     }
+}
+
+pub(crate) fn embed_text(
+    client: &dyn ModelClient,
+    model: &str,
+    text: &str,
+    cancel: &CancelToken,
+) -> Result<Embedding, String> {
+    let model = supported(model).ok_or_else(|| UNSUPPORTED.to_owned())?;
+    if text.trim().is_empty() {
+        return Err("Type something to search for.".into());
+    }
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled.to_string());
+    }
+    let embedding = client
+        .embed(model, text, cancel)
+        .map_err(|e| e.to_string())?;
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled.to_string());
+    }
+    Ok(embedding)
 }
 
 #[cfg(test)]

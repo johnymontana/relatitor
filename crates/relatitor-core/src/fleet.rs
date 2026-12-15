@@ -10,6 +10,7 @@ pub mod context;
 mod discover;
 pub mod evidence;
 pub mod maintenance;
+pub mod meaning;
 mod read;
 pub mod references;
 pub mod table;
