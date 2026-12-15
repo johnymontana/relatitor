@@ -1,0 +1,28 @@
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.3.0
+id: coding-memory
+name: Agent Memory
+nodes:
+  task:
+    label: Task
+    description: A proposed project change.
+    properties:
+      id: {type: STRING, unique: true}
+      title: {type: STRING}
+      status: {type: STRING}
+      project: {type: STRING}
+      release: {type: STRING}
+      date: {type: DATE}
+  note:
+    label: Note
+    description: A comment or clarification attached to a task.
+    properties:
+      text: {type: STRING}
+      citation: {type: STRING, description: Reference to the source decision.}
+      excerpt: {type: STRING, description: Reviewed quotation from that decision.}
+relationships:
+  about:
+    type: ABOUT
+    description: Links a note to its task.
+    from: {node: note}
+    to: {node: task}

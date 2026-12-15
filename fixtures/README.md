@@ -10,7 +10,7 @@ scripts/build-fixtures.sh
 
 The script runs `cargo run -p relatitor-core --example build_fixtures --locked`, which builds the fixtures in process with the embedded engine, the same `relate` 1.6.0 the app links (ADR-0005, ADR-0045). It needs no `relate` CLI. It deletes `fixtures/out/` and builds it again from the Cypher files in `fixtures/src/`, so running it twice gives the same stores. Each desktop fixture is built as a directory store, `fixtures/out/<name>/`, and as a single file, `fixtures/out/<name>.rl`. `fixtures/out/` is ignored by git. Each desktop fixture is under 50 KB except `lens`, about 120 KB in either form. At the end it prints the counts the engine reads back from every store.
 
-How it builds, in `crates/relatitor-core/tests/support/builder.rs`, which the example and the tests share:
+The example and tests share `crates/relatitor-core/tests/support/builder.rs` and `store.rs`.
 
 - Each Cypher file runs through the engine's own script runner, `relate::run_script_wire`, which splits statements on `;` the way the CLI does: not inside strings, backtick names or comments. Each statement commits on its own.
 - The `ontology` fixture opens its store with the ontology preview and stores `src/ontology.yaml` with `CALL db.ontology.set($ontology)`, the document passed as a parameter.
@@ -103,6 +103,25 @@ RELATITOR_SHELL_START='open:fixtures/out/lens,query,run:MATCH p=(:Member)-[:LINK
 ```
 
 The paths come back in one row, so the "Show first 1,000 rows" limit does not cut them. About 2.5 s after the run the graph is still spreading past the view; the 3 s timer fits it; when the layout settles, at about 5 s, the page fits it again, whole and with a margin.
+
+## Agent context in Fleet
+
+The [release 2.4 example](../docs/design/agent-context-fleet/design.md) uses three synthetic stores built on demand from [agent-context](src/agent-context/). They stay in the test's temporary folder. No prebuilt fixtures, CLI, network or credentials are needed.
+
+- **Docs** (`docs.rl`, Agent Memory 1.2.0) stores the statement `S-1` about keeping the legacy download endpoint through 2.4. Follow `EXTRACTED_FROM` to message `M-8` and `CITES` to decision `D-17`. A separate `MENTIONS` link goes to unrelated message `M-9`.
+- **Coding** (`exporter.rl`, Agent Memory 1.3.0) has the open task `T-42`, “Remove export API in 2.4”, and an existing `(Note)-[:ABOUT]->(Task)` link. A note can hold `text`, `citation` and `excerpt`.
+- **Compatibility run 81** (`run-81.rl`, Test Results 1.0.0) records “Export API compatibility test passed.” in `TestResult.result`. It has no vector index.
+
+Use `AGENT_QUERY` (“export API”) with `AGENT_VECTOR` as the recorded reply. The four synthetic coordinates exercise the cosine index on `Statement.embedding` locally. The statement does not contain the search phrase. Run `cargo test --locked -p relatitor-core --test fleet_agent_examples` to check the stored documents, index and paths.
+
+In a core test with `mod support;`, keep the temporary directory alive until all readers close.
+
+```rust
+let root = tempfile::tempdir().unwrap();
+let stores = support::builder::agent_context(&root.path().join("stores")).unwrap();
+```
+
+A headless GPUI test in `crates/relatitor/src/shell/home/tests.rs` can include the same builder with `#[path = "../../../../relatitor-core/tests/support/store.rs"] mod store;`. Use a fresh temporary `root` as in `watch_group_preview_and_tag_fixture_copies`. Create the root first, then call `store::agent_context(&root.join("stores"))`. The builder creates the watched folder and refuses an existing one. Both callers get `stores.docs`, `stores.coding` and `stores.compatibility` as paths. Keep settings separate with `SettingsStore::at(root.join("settings"))` and remove the temporary root after closing the test window.
 
 ## In tests
 
