@@ -39,6 +39,9 @@ impl Form {
                 false,
                 |s, _| {
                     if let Some(tab) = s.fleet.investigation_mut() {
+                        if let Some(job) = tab.job.take() {
+                            job.cancel();
+                        }
                         tab.page = Page::Compare;
                         tab.notice = None;
                     }
@@ -52,6 +55,9 @@ impl Form {
         let mut actions = row();
         let (selector, action) = if self.waiting {
             ("clarification-wait", "Review in progress…")
+        } else if self.needs_destination {
+            content = content.child(self.compose_view(shell));
+            ("clarification-reselect", "Select destination task again")
         } else if let Some(preview) = &self.preview {
             content = content.child(shared_fields(preview));
             let notes = preview.target().notes();
@@ -144,7 +150,11 @@ impl Form {
             .child(
                 div()
                     .debug_selector(|| "clarification-destination".into())
-                    .child(format!("Destination · {path}")),
+                    .child(if self.needs_destination {
+                        "Destination selection required".to_owned()
+                    } else {
+                        format!("Destination · {path}")
+                    }),
             )
             .child(
                 div()

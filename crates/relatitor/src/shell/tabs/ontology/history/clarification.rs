@@ -18,6 +18,7 @@ use super::{Shell, Slot, TAB, compare};
 /// A saved document is permanent even when refreshing the task fails.
 pub(in crate::shell) enum TypeReview {
     Declined,
+    DestinationClosed,
     Conflict(String),
     Saved(Result<Box<Preview>, String>),
 }
@@ -87,7 +88,7 @@ impl Shell {
         let available = match self.ontology.0.get(&id) {
             None | Some(Slot::Empty) => true,
             Some(Slot::Ready(studio)) => {
-                studio.valid() && studio.form.is_none() && !studio.unsaved(cx)
+                !studio.pending && studio.valid() && studio.form.is_none() && !studio.unsaved(cx)
             }
             _ => false,
         };

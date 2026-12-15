@@ -417,3 +417,92 @@ fn decline_then_save_types_and_discard_the_note(cx: &mut TestAppContext) {
         assert_eq!(d.count(), Value::Integer(1));
     }
 }
+
+#[gpui::test]
+fn close_destination_keeps_clarification_draft(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut d = contexts(theme, &mut app);
+        d.prepare_draft();
+        let path = fs::canonicalize(&d.dest).unwrap();
+        let before = fs::read(&path).unwrap();
+        let (destination, other, reference) = d.shell.read_with(d.ui, |s, cx| {
+            let Page::Clarification(form) = &s.fleet.investigation().unwrap().page else {
+                panic!("expected the clarification draft");
+            };
+            (
+                form.id,
+                s.workspace()
+                    .iter()
+                    .map(|db| db.id())
+                    .find(|id| *id != form.id)
+                    .unwrap(),
+                form.reference.read(cx).text().to_owned(),
+            )
+        });
+
+        d.click("clarification-propose");
+        d.click("clarification-types-review");
+        d.wait("clarification-types");
+        d.shell.update(d.ui, |s, cx| s.close_database(other, cx));
+        d.wait("clarification-types");
+
+        // Close during the diff, then during loading on the next attempt.
+        for loading in [false, true] {
+            d.shell.update(d.ui, |s, cx| {
+                if loading {
+                    s.advance_clarification(cx);
+                }
+                let id = s.workspace().active_id().unwrap();
+                s.close_database(id, cx);
+                assert!(s.edits.stage(id).is_none());
+            });
+            d.wait("clarification-reselect");
+            for _ in 0..400 {
+                d.ui.executor().advance_clock(Duration::from_millis(60));
+                d.ui.run_until_parked();
+                if d.shell
+                    .read_with(d.ui, |s, _| s.workspace().find(&path).is_none())
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            d.shell.read_with(d.ui, |s, cx| {
+                let tab = s.fleet.investigation().unwrap();
+                let Page::Clarification(form) = &tab.page else {
+                    panic!("expected the retained draft");
+                };
+                assert!(
+                    tab.notice
+                        .as_deref()
+                        .unwrap()
+                        .contains("Select the destination")
+                );
+                assert!(form.needs_destination);
+                assert!(!form.waiting);
+                assert!(form.preview.is_none());
+                assert_eq!(form.wording.read(cx).text(), WORDING);
+                assert_eq!(form.reference.read(cx).text(), reference);
+                assert_eq!(form.excerpt.read(cx).text(), EXCERPT);
+                assert!(s.workspace().find(&path).is_none());
+            });
+            assert_eq!(fs::read(&d.dest).unwrap(), before);
+
+            d.click("clarification-reselect");
+            d.wait("clarification-map");
+            d.shell.read_with(d.ui, |s, _| {
+                assert_ne!(s.workspace().find(&path), Some(destination));
+            });
+            d.click("clarification-map");
+            d.wait("clarification-propose");
+            d.click("clarification-propose");
+            d.wait("clarification-types-review");
+        }
+        d.click("clarification-types-review");
+        d.wait("clarification-types");
+        d.click("ontology-dismiss");
+        d.wait("clarification-types-review");
+        assert_eq!(fs::read(&d.dest).unwrap(), before);
+    }
+}
