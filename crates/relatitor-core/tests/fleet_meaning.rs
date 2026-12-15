@@ -11,7 +11,7 @@ use relatitor_core::{
     explore::meaning::{MODELS, Source},
     fleet::{
         Registry, Row, Sources, Status,
-        context_search::{Reason, Run, State as RunState, Target},
+        context_search::{Proposal, Reason, Run, State as RunState, Target},
         meaning::{Database, Issue, State, check},
     },
     inspect::similar::SimilarHit,
@@ -105,8 +105,9 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
     let stores = agent_context(&temp.path().join("stores")).unwrap();
     let other = temp.path().join("another.rl");
     write(&other, &[INDEX, SMALL]);
-    let mut busy = row(&stores.coding);
-    busy.status = Status::WriterActive;
+    let _writer = relate::Database::open(stores.coding.to_str().unwrap()).unwrap();
+    let busy = row(&stores.coding);
+    assert_eq!(busy.status, Status::WriterActive);
     let rows = [
         row(&other),
         row(&stores.compatibility),
@@ -129,41 +130,29 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
     );
     // A local search and a search after declining consent both omit the plan.
     for text in ["private content", AGENT_QUERY] {
-        let run = wait(Run::start(targets(&rows), None, text, None).unwrap());
+        let run = wait(Run::start(targets(&rows), None, text).unwrap());
         let report = run.databases()[0].report.as_ref().unwrap();
         assert_eq!(report.meaning.as_ref().unwrap_err(), &Issue::NotRequested);
         assert_eq!(report.hits.len(), usize::from(text == "private content"));
     }
     assert!(
-        Run::start(
-            targets(&rows),
-            None,
-            "  ",
-            Some((plan.clone(), client.clone()))
-        )
-        .is_err()
+        Proposal::new(targets(&rows), "  ", plan.clone())
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .is_err()
     );
     let mut reordered = targets(&rows);
     reordered.swap(0, 3);
     assert!(
-        Run::start(
-            reordered,
-            None,
-            AGENT_QUERY,
-            Some((plan.clone(), client.clone()))
-        )
-        .is_err()
+        Proposal::new(reordered, AGENT_QUERY, plan.clone())
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .is_err()
     );
     assert!(client.take_requests().is_empty());
 
     let run = wait(
-        Run::start(
-            targets(&rows),
-            None,
-            AGENT_QUERY,
-            Some((plan, client.clone())),
-        )
-        .unwrap(),
+        Proposal::new(targets(&rows), AGENT_QUERY, plan)
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .unwrap(),
     );
     assert!(client.take_requests() == [request(MODELS[0], AGENT_QUERY)]);
     let databases = run.databases();
@@ -198,6 +187,61 @@ fn one_payload_for_shared_models_and_attributed_paraphrase_matches() {
 }
 
 #[test]
+fn busy_target_must_still_be_the_reviewed_file_when_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready.rl");
+    let busy = dir.path().join("busy.rl");
+    write(&ready, &[INDEX, SMALL]);
+    write(&busy, &[SMALL]);
+    let writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
+    let rows = [row(&ready), row(&busy)];
+    assert_eq!(rows[1].status, Status::WriterActive);
+    let client = Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)]));
+    let text = "  private content  ";
+    let review = |rows: &[Row]| {
+        let plan = check(rows, None, &secrets(), &CancelToken::new());
+        assert_eq!(plan.models(), [MODELS[0]]);
+        assert!(plan.databases()[1].result.is_err());
+        Proposal::new(targets(rows), text, plan).unwrap()
+    };
+    let proposal = review(&rows);
+    let submit = |p: Proposal| p.submit(None, client.clone(), CancelToken::new());
+    let control = wait(submit(proposal.clone()).unwrap());
+    assert!(client.take_requests() == [request(MODELS[0], text)]);
+    assert_eq!(control.databases()[1].state, RunState::Busy);
+    assert_eq!(
+        control.databases()[0].report.as_ref().unwrap().hits.len(),
+        1
+    );
+
+    let stop = CancelToken::new();
+    stop.cancel();
+    assert!(proposal.clone().submit(None, client.clone(), stop).is_err());
+    assert!(client.take_requests().is_empty());
+
+    let rejected = |p| {
+        assert!(submit(p).is_err(), "no replacement run or hits");
+        assert!(client.take_requests().is_empty());
+    };
+    let mut unidentified = rows.clone();
+    unidentified[1].context = Default::default();
+    rejected(review(&unidentified));
+
+    drop(writer);
+    let original = dir.path().join("original.rl");
+    std::fs::rename(&busy, &original).unwrap();
+    rejected(proposal.clone());
+    std::fs::copy(&original, &busy).unwrap();
+    let _writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
+    assert_eq!(row(&busy).status, Status::WriterActive);
+    assert_eq!(
+        std::fs::read(&original).unwrap(),
+        std::fs::read(&busy).unwrap()
+    );
+    rejected(proposal);
+}
+
+#[test]
 fn replacing_an_approved_bundle_before_start_prevents_submission() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("item.rl");
@@ -208,18 +252,12 @@ fn replacing_an_approved_bundle_before_start_prevents_submission() {
     let client = Arc::new(RecordedClient::new([reply(&AGENT_VECTOR)]));
     let text = "  private content  ";
     let submit = |settings: Option<&Path>| {
-        wait(
-            Run::start(
-                targets(&rows),
-                settings,
-                text,
-                Some((plan.clone(), client.clone())),
-            )
-            .unwrap(),
-        )
+        Proposal::new(targets(&rows), text, plan.clone())
+            .unwrap()
+            .submit(settings, client.clone(), CancelToken::new())
     };
 
-    let unchanged = submit(None);
+    let unchanged = wait(submit(None).unwrap());
     assert!(client.take_requests() == [request(MODELS[0], text)]);
     assert_eq!(
         unchanged.databases()[0].report.as_ref().unwrap().hits.len(),
@@ -227,11 +265,8 @@ fn replacing_an_approved_bundle_before_start_prevents_submission() {
     );
 
     let rejected = |settings| {
-        let run = submit(settings);
+        assert!(submit(settings).is_err());
         assert!(client.take_requests().is_empty());
-        let database = &run.databases()[0];
-        assert!(matches!(database.state, RunState::Failed(_)));
-        assert!(database.report.is_none());
     };
     let alias = dir.path().join("settings.rl");
     std::fs::hard_link(&path, &alias).unwrap();
@@ -274,13 +309,9 @@ fn distinct_models_share_neither_scores_nor_failures() {
     ]));
     for attempt in 0..3 {
         let run = wait(
-            Run::start(
-                targets(&rows),
-                None,
-                text,
-                Some((plan.clone(), client.clone())),
-            )
-            .unwrap(),
+            Proposal::new(targets(&rows), text, plan.clone())
+                .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+                .unwrap(),
         );
         assert_eq!(run.databases()[0].state, RunState::Partial);
         let report = run.databases()[0].report.as_ref().unwrap();
@@ -364,13 +395,15 @@ fn a_confirmed_choice_and_local_recheck_enable_search_without_persisting_text() 
     for plan in [&local, &missing] {
         assert!(plan.models().is_empty());
         wait(
-            Run::start(
-                targets(&rows),
-                Some(&settings.store_path()),
-                AGENT_QUERY,
-                Some((plan.clone(), client.clone())),
-            )
-            .unwrap(),
+            Proposal::new(targets(&rows), AGENT_QUERY, plan.clone())
+                .and_then(|p| {
+                    p.submit(
+                        Some(&settings.store_path()),
+                        client.clone(),
+                        CancelToken::new(),
+                    )
+                })
+                .unwrap(),
         );
     }
     assert!(client.take_requests().is_empty());
@@ -384,13 +417,15 @@ fn a_confirmed_choice_and_local_recheck_enable_search_without_persisting_text() 
     assert_eq!(ready.models(), [MODELS[0]]);
     assert!(client.take_requests().is_empty());
     let run = wait(
-        Run::start(
-            targets(&rows),
-            Some(&settings.store_path()),
-            AGENT_QUERY,
-            Some((ready, client.clone())),
-        )
-        .unwrap(),
+        Proposal::new(targets(&rows), AGENT_QUERY, ready)
+            .and_then(|p| {
+                p.submit(
+                    Some(&settings.store_path()),
+                    client.clone(),
+                    CancelToken::new(),
+                )
+            })
+            .unwrap(),
     );
     assert_eq!(
         hits(
@@ -458,13 +493,9 @@ fn invalid_embeddings_suppress_semantic_hits() {
     ]));
     for _ in 0..3 {
         let run = wait(
-            Run::start(
-                targets(&rows),
-                None,
-                AGENT_QUERY,
-                Some((plan.clone(), client.clone())),
-            )
-            .unwrap(),
+            Proposal::new(targets(&rows), AGENT_QUERY, plan.clone())
+                .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+                .unwrap(),
         );
         assert_eq!(run.databases()[0].state, RunState::Empty);
         let report = run.databases()[0].report.as_ref().unwrap();
@@ -530,13 +561,9 @@ fn late_replies_cannot_search_changed_targets_or_deliver_cancelled_hits() {
             release: Mutex::new(gate),
             returning,
         });
-        let mut run = Run::start(
-            targets(&rows),
-            None,
-            AGENT_QUERY,
-            Some((plan.clone(), client.clone())),
-        )
-        .unwrap();
+        let mut run = Proposal::new(targets(&rows), AGENT_QUERY, plan.clone())
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .unwrap();
         waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         if stop {
             run.stop();
@@ -602,7 +629,9 @@ fn withdrawal_cancels_preparation_only_when_no_targets_remain() {
             release: Mutex::new(gate),
             returning,
         });
-        let mut run = Run::start(targets(&rows), None, AGENT_QUERY, Some((plan, client))).unwrap();
+        let mut run = Proposal::new(targets(&rows), AGENT_QUERY, plan)
+            .and_then(|p| p.submit(None, client, CancelToken::new()))
+            .unwrap();
         let cancel = waiting.recv_timeout(timeout).unwrap();
         run.withdraw(0, writer);
         run.withdraw(0, !writer);

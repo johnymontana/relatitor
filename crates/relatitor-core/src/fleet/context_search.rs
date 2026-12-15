@@ -238,29 +238,97 @@ enum Stage {
     Finished,
 }
 
+/// Exact disclosure, including unavailable targets in display order.
+#[derive(Clone)]
+pub struct Proposal {
+    targets: Vec<Target>,
+    text: String,
+    plan: meaning::Plan,
+}
+
+impl Proposal {
+    pub fn new(targets: Vec<Target>, text: &str, plan: meaning::Plan) -> Result<Self, String> {
+        validate(&targets, text)?;
+        if !plan
+            .databases()
+            .iter()
+            .map(|d| &d.row)
+            .eq(targets.iter().map(|t| &t.row))
+        {
+            return Err("Check search by meaning again for these contexts.".into());
+        }
+        Ok(Self {
+            targets,
+            text: text.to_owned(),
+            plan,
+        })
+    }
+
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn plan(&self) -> &meaning::Plan {
+        &self.plan
+    }
+
+    pub fn matches(&self, rows: &[Row]) -> bool {
+        self.targets.len() == rows.len()
+            && rows
+                .iter()
+                .zip(&self.targets)
+                .all(|(row, target)| row.same_observation(&target.row))
+    }
+
+    /// Call on a worker after Send. Check every reviewed row before
+    /// replacing the previous results. Cancellation carries into the run.
+    pub fn submit(
+        self,
+        settings: Option<&Path>,
+        client: Arc<dyn ModelClient>,
+        cancel: CancelToken,
+    ) -> Result<Run, String> {
+        let verified = self
+            .plan
+            .verify(settings, &cancel)
+            .map_err(|e| e.to_string())?;
+        Run::launch(
+            self.targets,
+            settings,
+            self.text,
+            Some((verified, client)),
+            cancel,
+        )
+    }
+}
+
+fn validate(targets: &[Target], text: &str) -> Result<(), String> {
+    if targets.is_empty() || text.trim().is_empty() {
+        return Err("Choose at least one context and enter search text.".into());
+    }
+    Ok(())
+}
+
 impl Run {
-    /// Display the frozen targets first. None is entirely local. Pass a
-    /// meaning::check plan and client only after approval of this exact
-    /// text and its models. The provider runs before any reader opens.
+    /// Local search never receives a provider client.
     pub fn start(
         targets: Vec<Target>,
         settings: Option<&Path>,
         text: &str,
-        approved: Option<(meaning::Plan, Arc<dyn ModelClient>)>,
     ) -> Result<Self, String> {
-        if targets.is_empty() || text.trim().is_empty() {
-            return Err("Choose at least one context and enter search text.".into());
-        }
-        if let Some((plan, _)) = &approved
-            && !plan
-                .databases()
-                .iter()
-                .map(|d| &d.row)
-                .eq(targets.iter().map(|t| &t.row))
-        {
-            return Err("Check search by meaning again for these contexts.".into());
-        }
+        validate(&targets, text)?;
+        Self::launch(targets, settings, text.to_owned(), None, CancelToken::new())
+    }
 
+    fn launch(
+        targets: Vec<Target>,
+        settings: Option<&Path>,
+        text: String,
+        approved: Option<(meaning::Verified, Arc<dyn ModelClient>)>,
+        cancel: CancelToken,
+    ) -> Result<Self, String> {
         let databases = targets
             .iter()
             .map(|t| Database {
@@ -269,26 +337,14 @@ impl Run {
                 report: None,
             })
             .collect::<Vec<_>>();
-        let cancel = CancelToken::new();
         let stop = cancel.clone();
         let (tx, rx) = mpsc::channel();
-        let text = text.to_owned();
         let path = settings.map(Path::to_owned);
         thread::Builder::new()
             .name("relatitor-context-search".into())
             .spawn(move || {
-                let scan = match approved
-                    .map(|(plan, client)| {
-                        plan.prepare(path.as_deref(), &text, client.as_ref(), &stop)
-                    })
-                    .transpose()
-                {
-                    Ok(scan) => scan,
-                    Err(error) => {
-                        let _ = tx.send(Err(std::io::Error::other(error)));
-                        return;
-                    }
-                };
+                let scan = approved
+                    .map(|(verified, client)| verified.prepare(&text, client.as_ref(), &stop));
                 if stop.is_cancelled() {
                     return;
                 }

@@ -26,7 +26,7 @@ use gpui::{
 use relatitor_core::{
     fleet::{
         Row, Status,
-        context_search::{self, Database, Hit, Reason, Report, Run, State, Target},
+        context_search::{self, Database, Hit, Proposal, Reason, Report, Run, State, Target},
         evidence::{Link, Mapping, Outcome, Record},
         meaning,
         references::{Issue, RecordRef},
@@ -90,29 +90,28 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &SearchContexts, _, cx| s.fleet.search_contexts(cx)))
-        .on_action(cx.listener(|s, _: &SearchLocal, _, cx| s.prepare_search(false, cx)))
-        .on_action(cx.listener(|s, _: &ReviewMeaning, _, cx| s.prepare_search(true, cx)))
+        .on_action(
+            cx.listener(|s, _: &SearchLocal, _, cx| s.check_search(SearchRequest::Local, cx)),
+        )
+        .on_action(
+            cx.listener(|s, _: &ReviewMeaning, _, cx| s.check_search(SearchRequest::Review, cx)),
+        )
         .on_action(cx.listener(|s, _: &Clarify, _, cx| s.start_clarification(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
 const REVIEW_AGAIN: &str = "Search changed. Review again before sending.";
 
-#[derive(Clone)]
-struct Proposal {
-    text: String,
-    targets: Vec<Target>,
-    plan: meaning::Plan,
+enum SearchRequest {
+    Local,
+    Review,
+    Send(Proposal),
 }
 
-impl Proposal {
-    fn matches(&self, rows: &[Row]) -> bool {
-        self.targets.len() == rows.len()
-            && rows
-                .iter()
-                .zip(&self.targets)
-                .all(|(row, target)| row.same_observation(&target.row))
-    }
+enum SearchOutcome {
+    Local(Vec<Target>),
+    Disclosure(Proposal),
+    Send(Run),
 }
 
 enum Page {
@@ -185,8 +184,16 @@ impl Fleet {
                     .placeholder("Search these contexts")
             });
             let input = cx.subscribe(&query, |s, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Changed)
+                    && let Some(tab) = s.fleet.investigation_mut()
+                    && tab.pending_send.is_some()
+                {
+                    tab.cancel_check();
+                    tab.notice = Some(REVIEW_AGAIN.into());
+                    cx.notify();
+                }
                 if matches!(event, InputEvent::Submitted) {
-                    s.prepare_search(false, cx);
+                    s.check_search(SearchRequest::Local, cx);
                 }
             });
             let secrets = cx
@@ -273,7 +280,7 @@ impl Fleet {
         };
         if approval.is_some_and(|p| {
             !tab.unavailable.is_empty()
-                || self.table.selected().len() != p.targets.len()
+                || self.table.selected().len() != p.targets().len()
                 || (from_watcher && !p.matches(&self.table.targets()))
         }) {
             tab.cancel_check();
@@ -314,15 +321,8 @@ impl Investigation {
         }
     }
 
-    fn start(
-        &mut self,
-        targets: Vec<Target>,
-        text: String,
-        approved: Option<(meaning::Plan, Arc<dyn ModelClient>)>,
-        settings: Option<&std::path::Path>,
-        cx: &mut Context<Shell>,
-    ) {
-        let run = match Run::start(targets, settings, &text, approved) {
+    fn start(&mut self, result: Result<Run, String>, text: String, cx: &mut Context<Shell>) {
+        let run = match result {
             Ok(run) => run,
             Err(e) => {
                 self.notice = Some(e);
@@ -387,11 +387,7 @@ impl Shell {
         }
     }
 
-    fn prepare_search(&mut self, semantic: bool, cx: &mut Context<Self>) {
-        self.check_search(semantic, None, cx);
-    }
-
-    fn check_search(&mut self, semantic: bool, approved: Option<Proposal>, cx: &mut Context<Self>) {
+    fn check_search(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
         if !showing(&self.route) {
             return;
         }
@@ -402,7 +398,7 @@ impl Shell {
         if tab.stale || !matches!(tab.page, Page::Results) {
             return;
         }
-        if semantic
+        if !matches!(request, SearchRequest::Local)
             && (!tab.unavailable.is_empty() || self.fleet.table.selected().len() != tab.rows.len())
         {
             tab.notice = Some(
@@ -423,10 +419,13 @@ impl Shell {
         tab.notice = None;
         // Review the same checked files with the watcher's latest history.
         // Keep the original rows and completed results frozen.
-        let selected = if semantic {
-            self.fleet.table.targets()
-        } else {
-            tab.rows.clone()
+        let selected = match &request {
+            SearchRequest::Local => tab.rows.clone(),
+            SearchRequest::Review => self.fleet.table.targets(),
+            SearchRequest::Send(p) => {
+                tab.pending_send = Some(p.clone());
+                Vec::new()
+            }
         };
         let overrides = tab.overrides.clone();
         let token = CancelToken::new();
@@ -437,32 +436,43 @@ impl Shell {
             .cloned()
             .unwrap_or_else(AppSecrets::memory);
         let stop = token.clone();
-        tab.pending_send = approved.clone();
-        let read = cx.background_spawn(async move {
-            if let Some(p) = approved {
-                if !p.targets.iter().all(|target| {
-                    target
-                        .row
-                        .refreshed(settings.as_ref().map(|s| s.store_path()))
-                        .is_ok_and(|row| row.same_observation(&target.row))
-                }) {
-                    return Err(REVIEW_AGAIN.to_owned());
+        let query = text.clone();
+        let client = tab.client.clone();
+        let read = async move {
+            match request {
+                SearchRequest::Send(p) => {
+                    let run = p
+                        .submit(
+                            settings.as_ref().map(|s| s.store_path()).as_deref(),
+                            client,
+                            stop,
+                        )
+                        .map_err(|_| REVIEW_AGAIN.to_owned())?;
+                    Ok((SearchOutcome::Send(run), false))
                 }
-                return Ok((p.targets, Some(p.plan), false));
+                SearchRequest::Local => {
+                    let (targets, failed) =
+                        context_search::refresh(selected, settings.as_ref(), &overrides);
+                    Ok((SearchOutcome::Local(targets), failed))
+                }
+                SearchRequest::Review => {
+                    let (targets, failed) =
+                        context_search::refresh(selected, settings.as_ref(), &overrides);
+                    let rows = targets.iter().map(|t| t.row.clone()).collect::<Vec<_>>();
+                    let plan =
+                        meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop);
+                    Ok((
+                        SearchOutcome::Disclosure(Proposal::new(targets, &query, plan)?),
+                        failed,
+                    ))
+                }
             }
-            let (targets, failed) =
-                context_search::refresh(selected, settings.as_ref(), &overrides);
-            let plan = semantic.then(|| {
-                let rows = targets
-                    .iter()
-                    .map(|target| target.row.clone())
-                    .collect::<Vec<_>>();
-                meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop)
-            });
-            Ok((targets, plan, failed))
-        });
+        };
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            if token.is_cancelled() {
+                return;
+            }
+            let result = cx.background_spawn(read).await;
             this.update(cx, |s, cx| {
                 s.fleet.check_investigation_selection(false);
                 let settings = s.persist.store.as_ref().map(|store| store.store_path());
@@ -473,8 +483,11 @@ impl Shell {
                     return;
                 };
                 tab.job = None;
-                let sending = tab.pending_send.take().is_some();
-                let (mut targets, plan, failed) = match result {
+                tab.pending_send = None;
+                if tab.stale || !matches!(tab.page, Page::Results) {
+                    return;
+                }
+                let (outcome, failed) = match result {
                     Ok(data) => data,
                     Err(message) => {
                         tab.notice = Some(message);
@@ -486,50 +499,42 @@ impl Shell {
                     tab.notice =
                         Some("Could not read saved mappings. Review generic results.".into());
                 }
-                if let Some(plan) = plan {
-                    if !tab.unavailable.is_empty() {
-                        tab.notice = Some("Selection changed. Select the databases again in Fleet before sending.".into());
-                        cx.notify();
-                        return;
+                if !matches!(outcome, SearchOutcome::Local(_))
+                    && (!tab.unavailable.is_empty()
+                        || s.fleet.table.selected().len() != tab.rows.len()
+                        || text != tab.query.read(cx).text())
+                {
+                    tab.notice = Some(REVIEW_AGAIN.into());
+                    cx.notify();
+                    return;
+                }
+                match outcome {
+                    SearchOutcome::Disclosure(p) => {
+                        // A writer may have come and gone while preparing the disclosure.
+                        if s.fleet
+                            .table
+                            .targets()
+                            .iter()
+                            .zip(p.targets())
+                            .any(|(row, target)| row.saw_writer_since(&target.row))
+                        {
+                            tab.notice = Some(REVIEW_AGAIN.into());
+                        } else {
+                            tab.page = Page::Consent(p);
+                        }
                     }
-                    // The watcher can also publish while the review is being
-                    // prepared, before there is a consent page to withdraw.
-                    if !sending && s.fleet.table.targets().iter().zip(&targets)
-                        .any(|(row, target)| row.saw_writer_since(&target.row))
-                    {
-                        tab.notice = Some(REVIEW_AGAIN.into());
-                        cx.notify();
-                        return;
+                    SearchOutcome::Send(run) => {
+                        tab.start(Ok(run), text, cx);
                     }
-                    if text != tab.query.read(cx).text() {
-                        tab.notice =
-                            Some("The text changed. Review the new search before sending.".into());
-                        cx.notify();
-                        return;
+                    SearchOutcome::Local(mut targets) => {
+                        // A returned path still needs a new selection.
+                        for (&i, status) in &tab.unavailable {
+                            targets[i] = Target::from(tab.rows[i].clone());
+                            targets[i].row.status = status.clone();
+                        }
+                        let run = Run::start(targets, settings.as_deref(), &text);
+                        tab.start(run, text, cx);
                     }
-                    if sending {
-                        tab.start(
-                            targets,
-                            text,
-                            Some((plan, tab.client.clone())),
-                            settings.as_deref(),
-                            cx,
-                        );
-                    } else {
-                        tab.page = Page::Consent(Proposal {
-                            text,
-                            targets,
-                            plan,
-                        });
-                    }
-                } else {
-                    // The file can return before refresh finishes. Do not
-                    // follow it or reuse its mapping without a new selection.
-                    for (&i, status) in &tab.unavailable {
-                        targets[i] = Target::from(tab.rows[i].clone());
-                        targets[i].row.status = status.clone();
-                    }
-                    tab.start(targets, text, None, settings.as_deref(), cx);
                 }
                 cx.notify();
             })
@@ -550,14 +555,14 @@ impl Shell {
         let Page::Consent(proposal) = &tab.page else {
             return;
         };
-        if tab.stale || proposal.plan.models().is_empty() {
+        if tab.stale || proposal.plan().models().is_empty() {
             return;
         }
-        if proposal.text != tab.query.read(cx).text() {
+        if proposal.text() != tab.query.read(cx).text() {
             tab.notice = Some("The text changed. Review the new search before sending.".into());
             tab.page = Page::Results;
         } else if let Page::Consent(p) = std::mem::replace(&mut tab.page, Page::Results) {
-            self.check_search(true, Some(p), cx);
+            self.check_search(SearchRequest::Send(p), cx);
         }
         cx.notify();
     }

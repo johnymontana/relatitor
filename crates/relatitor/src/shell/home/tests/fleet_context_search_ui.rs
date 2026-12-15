@@ -180,10 +180,10 @@ fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
             let Page::Consent(proposal) = &tab.page else {
                 panic!("no consent")
             };
-            assert_eq!(proposal.text, AGENT_QUERY);
-            assert_eq!(proposal.plan.models(), ["text-embedding-3-small"]);
+            assert_eq!(proposal.text(), AGENT_QUERY);
+            assert_eq!(proposal.plan().models(), ["text-embedding-3-small"]);
             assert_eq!(
-                proposal.plan.databases()[3].result.as_ref().unwrap_err(),
+                proposal.plan().databases()[3].result.as_ref().unwrap_err(),
                 &meaning::Issue::NoIndex
             );
         });
@@ -304,7 +304,7 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         );
         // Deliver the watcher update before the worker can publish a new run.
         demo.shell.update(demo.ui, |s, cx| {
-            s.prepare_search(false, cx);
+            s.check_search(SearchRequest::Local, cx);
             assert!(s.fleet.investigation().unwrap().busy());
             s.fleet.replace(Default::default(), cx);
         });
@@ -336,7 +336,7 @@ fn stop_syncs_completed_hits_into_the_results_list(cx: &mut TestAppContext) {
             demo.read(|tab| tab.rows[0].clone()),
             demo.settings.store_path(),
         );
-        let mut run = Run::start(vec![row.into()], Some(&settings), AGENT_QUERY, None).unwrap();
+        let mut run = Run::start(vec![row.into()], Some(&settings), AGENT_QUERY).unwrap();
         // Collect the real report without letting the GPUI poller rebuild the list.
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while run.pending() > 0 {
@@ -385,7 +385,7 @@ fn setup_rechecks_in_place_and_reviews_the_new_index(cx: &mut TestAppContext) {
             };
             let db = &tab.run.as_ref().unwrap().databases()[0];
             assert_eq!(
-                p.plan.databases()[0].result.as_ref().unwrap_err(),
+                p.plan().databases()[0].result.as_ref().unwrap_err(),
                 &meaning::Issue::NoIndex
             );
             db.row.clone()
@@ -408,11 +408,11 @@ fn setup_rechecks_in_place_and_reviews_the_new_index(cx: &mut TestAppContext) {
             let Page::Consent(p) = &tab.page else {
                 panic!()
             };
-            assert_eq!(p.plan.models(), ["text-embedding-3-small"]);
-            assert!(!p.targets[0].row.same_observation(&original));
-            assert_eq!(p.targets[0].row.context_name(), "Docs");
-            assert_eq!(p.targets[0].row, p.plan.databases()[0].row);
-            assert!(p.targets[0].mapping.is_some());
+            assert_eq!(p.plan().models(), ["text-embedding-3-small"]);
+            assert!(!p.targets()[0].row.same_observation(&original));
+            assert_eq!(p.targets()[0].row.context_name(), "Docs");
+            assert_eq!(p.targets()[0].row, p.plan().databases()[0].row);
+            assert!(p.targets()[0].mapping.is_some());
             assert_eq!(tab.run.as_ref().unwrap().databases()[0].row, original);
         });
         demo.click("fleet-results-back");
@@ -437,6 +437,48 @@ fn setup_rechecks_in_place_and_reviews_the_new_index(cx: &mut TestAppContext) {
                 assert_eq!(hit.origin.path(), db[i].row.path);
                 assert!(matches!(hit.reasons[0], Reason::Meaning { rank: 1, .. }));
             }
+        });
+    }
+}
+
+#[gpui::test]
+fn late_send_cannot_replace_a_new_local_search_or_renew_consent(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+            s.check_search(SearchRequest::Local, cx);
+        });
+        demo.wait();
+        demo.read(|tab| {
+            assert!(matches!(tab.page, Page::Results));
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-search-disclosure").is_some());
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert_eq!(recorded.take_requests().len(), 1);
+        demo.read(|tab| {
+            assert_eq!(
+                tab.run.as_ref().unwrap().databases()[0]
+                    .report
+                    .as_ref()
+                    .unwrap()
+                    .hits
+                    .len(),
+                1
+            )
         });
     }
 }
@@ -524,7 +566,7 @@ fn watcher_drops_one_pending_read_and_keeps_the_other_hit_usable(cx: &mut TestAp
         // Hold both the refresh callback and the GPUI poller until the
         // watcher has reported the disappearance and the same file's return.
         demo.shell.update(demo.ui, |s, cx| {
-            s.prepare_search(false, cx);
+            s.check_search(SearchRequest::Local, cx);
             assert!(s.fleet.investigation().unwrap().busy());
             s.fleet.replace(removed, cx);
             fs::rename(&away, docs).unwrap();
@@ -581,7 +623,11 @@ fn watcher_rejects_a_late_read_only_for_the_removed_store(cx: &mut TestAppContex
             let mut snapshot = s.fleet.table.snapshot().clone();
             let tab = s.fleet.investigation_mut().unwrap();
             let targets = tab.rows.iter().cloned().map(Target::from).collect();
-            tab.start(targets, AGENT_QUERY.into(), None, Some(&settings), cx);
+            tab.start(
+                Run::start(targets, Some(&settings), AGENT_QUERY),
+                AGENT_QUERY.into(),
+                cx,
+            );
             assert_eq!(tab.run.as_ref().unwrap().pending(), 2);
             snapshot.rows.retain(|row| row.path != tab.rows[0].path);
             s.fleet.replace(snapshot, cx);
@@ -668,7 +714,7 @@ fn a_debounced_writer_withdraws_consent_and_pending_send_until_reviewed(cx: &mut
             assert_eq!(idle.rows[0].metadata, original.metadata);
             demo.shell.update(demo.ui, |s, cx| {
                 match stage {
-                    Stage::Checking => s.prepare_search(true, cx),
+                    Stage::Checking => s.check_search(SearchRequest::Review, cx),
                     Stage::Consent => {}
                     Stage::Sending => {
                         s.approve_meaning(cx);
@@ -696,8 +742,8 @@ fn a_debounced_writer_withdraws_consent_and_pending_send_until_reviewed(cx: &mut
             let Page::Consent(p) = &s.fleet.investigation().unwrap().page else {
                 panic!("an unchanged idle snapshot withdrew fresh consent")
             };
-            assert_eq!(p.targets[0].row.context_name(), "Docs");
-            assert!(!p.targets[0].row.same_observation(&original));
+            assert_eq!(p.targets()[0].row.context_name(), "Docs");
+            assert!(!p.targets()[0].row.same_observation(&original));
         });
         demo.ui.run_until_parked();
         demo.click("fleet-search-send");
@@ -805,8 +851,8 @@ fn missing_context_preserves_other_hits_and_withdraws_send(cx: &mut TestAppConte
             let Page::Consent(p) = &tab.page else {
                 panic!()
             };
-            assert!(p.plan.databases()[0].result.is_err());
-            assert!(p.targets[0].mapping.is_none());
+            assert!(p.plan().databases()[0].result.is_err());
+            assert!(p.targets()[0].mapping.is_none());
             assert!(tab.selected[0].reference(tab).is_ok());
         });
         assert!(recorded.take_requests().is_empty());

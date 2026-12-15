@@ -13,7 +13,7 @@ use std::{
 use relatitor_core::{
     fleet::{
         Registry, Sources,
-        context_search::{Reason, Report, Run, State, Target},
+        context_search::{Proposal, Reason, Report, Run, State, Target},
         evidence::{self, Field, Outcome},
         meaning::{self, Issue},
     },
@@ -95,6 +95,7 @@ fn compare_the_three_examples_with_a_locked_fourth_and_reused_ids() {
     let stores = agent_context(&dir).unwrap();
     let busy = dir.join("writer.rl");
     std::fs::copy(&stores.coding, &busy).unwrap();
+    let _writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
     let mut selected = select(&dir);
     assert_eq!(selected.len(), 4);
     selected[0].row.context.correction = Some("Docs".into());
@@ -106,10 +107,13 @@ fn compare_the_three_examples_with_a_locked_fourth_and_reused_ids() {
             .mapping
             .clone(),
     );
-    let _writer = relate::Database::open(busy.to_str().unwrap()).unwrap();
     let plan = plan(&selected);
     let client = Arc::new(RecordedClient::new([RecordedReply::Embedding(embedding())]));
-    let run = wait(Run::start(selected, None, AGENT_QUERY, Some((plan, client.clone()))).unwrap());
+    let run = wait(
+        Proposal::new(selected, AGENT_QUERY, plan)
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .unwrap(),
+    );
     assert_eq!(run.databases()[3].state, State::Busy);
     assert!(run.databases()[3].report.is_none());
     assert!(
@@ -174,7 +178,7 @@ fn fulltext_titles_alone_miss_a_custom_body_then_a_confirmed_mapping_adds_it() {
         CREATE (:Message {title:'Navigation', `mail``body`: 'Private export API details'})",
     );
     let mut selected = select(temp.path());
-    let run = wait(Run::start(selected.clone(), None, AGENT_QUERY, None).unwrap());
+    let run = wait(Run::start(selected.clone(), None, AGENT_QUERY).unwrap());
     let first = report(&run, 0);
     assert_eq!(run.databases()[0].state, State::Empty);
     assert!(first.partial);
@@ -192,14 +196,14 @@ fn fulltext_titles_alone_miss_a_custom_body_then_a_confirmed_mapping_adds_it() {
             .confirm(body.clone(), vec![])
             .unwrap(),
     );
-    let run = wait(Run::start(selected.clone(), None, AGENT_QUERY, None).unwrap());
+    let run = wait(Run::start(selected.clone(), None, AGENT_QUERY).unwrap());
     let next = report(&run, 0);
     assert!(next.omitted.is_empty());
     assert_eq!(next.text[0].limit, FALLBACK_HITS);
     assert_eq!(next.hits[0].passage, "Private export API details");
     assert!(matches!(&next.hits[0].reasons[0], Reason::Text{field, ..} if field == &body));
     assert!(matches!(next.meaning, Err(Issue::NotRequested)));
-    let miss = wait(Run::start(selected, None, "zznohits", None).unwrap());
+    let miss = wait(Run::start(selected, None, "zznohits").unwrap());
     assert_eq!(miss.databases()[0].state, State::Empty);
     assert!(!report(&miss, 0).partial);
 }
@@ -226,13 +230,9 @@ fn mapping_and_provider_errors_leave_text_and_generic_links_usable() {
     let plan = plan(&selected);
     for failed in [true, false] {
         let run = wait(
-            Run::start(
-                selected.clone(),
-                None,
-                "legacy download",
-                Some((plan.clone(), client.clone())),
-            )
-            .unwrap(),
+            Proposal::new(selected.clone(), "legacy download", plan.clone())
+                .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+                .unwrap(),
         );
         let r = report(&run, 0);
         assert!(r.partial && r.mapping_issue.is_some());
@@ -268,13 +268,9 @@ fn unavailable_model_and_settings_alias_do_not_silence_local_results() {
     let plan = plan(&selected);
     let client = Arc::new(RecordedClient::new([]));
     let run = wait(
-        Run::start(
-            selected.clone(),
-            None,
-            AGENT_QUERY,
-            Some((plan, client.clone())),
-        )
-        .unwrap(),
+        Proposal::new(selected.clone(), AGENT_QUERY, plan)
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .unwrap(),
     );
     assert!(client.take_requests().is_empty());
     let r = report(&run, 0);
@@ -285,7 +281,7 @@ fn unavailable_model_and_settings_alias_do_not_silence_local_results() {
     ));
     let alias = temp.path().join("alias.rl");
     std::fs::hard_link(&path, &alias).unwrap();
-    let skipped = wait(Run::start(selected, Some(&alias), AGENT_QUERY, None).unwrap());
+    let skipped = wait(Run::start(selected, Some(&alias), AGENT_QUERY).unwrap());
     assert!(matches!(skipped.databases()[0].state, State::Failed(_)));
 }
 
@@ -333,25 +329,17 @@ fn selection_is_frozen_and_late_replies_cannot_reach_a_replacement() {
         release: Mutex::new(gate),
         returned,
     });
-    let mut run = Run::start(
-        targets.clone(),
-        None,
-        AGENT_QUERY,
-        Some((plan.clone(), client.clone())),
-    )
-    .unwrap();
+    let mut run = Proposal::new(targets.clone(), AGENT_QUERY, plan.clone())
+        .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+        .unwrap();
     let token = waiting.recv_timeout(Duration::from_secs(10)).unwrap();
     std::fs::copy(&stores.coding, dir.join("other.rl")).unwrap();
     let more = select(&dir);
     assert_eq!(more.len(), 4);
     assert!(
-        Run::start(
-            more,
-            None,
-            AGENT_QUERY,
-            Some((plan.clone(), client.clone()))
-        )
-        .is_err()
+        Proposal::new(more, AGENT_QUERY, plan.clone())
+            .and_then(|p| p.submit(None, client.clone(), CancelToken::new()))
+            .is_err()
     );
     release.send(()).unwrap();
     done.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -361,12 +349,14 @@ fn selection_is_frozen_and_late_replies_cannot_reach_a_replacement() {
     assert!(!token.is_cancelled());
     drop(run);
 
-    let mut run = Run::start(targets.clone(), None, AGENT_QUERY, Some((plan, client))).unwrap();
+    let mut run = Proposal::new(targets.clone(), AGENT_QUERY, plan)
+        .and_then(|p| p.submit(None, client, CancelToken::new()))
+        .unwrap();
     let token = waiting.recv_timeout(Duration::from_secs(10)).unwrap();
     // No reader lease should be held across provider work.
     drop(relate::Database::open(stores.docs.to_str().unwrap()).unwrap());
     assert_eq!(run.pending(), 3);
-    run = Run::start(targets[1..].to_vec(), None, "zznohits", None).unwrap();
+    run = Run::start(targets[1..].to_vec(), None, "zznohits").unwrap();
     assert!(token.is_cancelled());
     release.send(()).unwrap();
     done.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -387,7 +377,7 @@ fn bounded_readers_stop_active_and_waiting_targets() {
         std::fs::copy(&path, temp.path().join(format!("{i}.rl"))).unwrap();
     }
     let targets = select(temp.path());
-    let mut run = Run::start(targets.clone(), None, AGENT_QUERY, None).unwrap();
+    let mut run = Run::start(targets.clone(), None, AGENT_QUERY).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         run.poll();
@@ -412,7 +402,7 @@ fn bounded_readers_stop_active_and_waiting_targets() {
             .filter(|db| db.report.is_none())
             .all(|db| db.state == State::Stopped)
     );
-    let run = wait(Run::start(targets, None, AGENT_QUERY, None).unwrap());
+    let run = wait(Run::start(targets, None, AGENT_QUERY).unwrap());
     for db in run.databases() {
         assert_eq!(db.state, State::Partial);
         assert_eq!(db.report.as_ref().unwrap().hits.len(), FALLBACK_HITS);
@@ -427,16 +417,16 @@ fn explicit_fields_use_literal_text_and_only_count_strings() {
         "CREATE (:`odd label` {custom:'42 notes'}), (:`odd label` {custom:42})",
     );
     let mut targets = select(temp.path());
-    let skipped = wait(Run::start(targets.clone(), None, "42", None).unwrap());
+    let skipped = wait(Run::start(targets.clone(), None, "42").unwrap());
     assert_eq!(skipped.databases()[0].state, State::Partial);
     assert!(report(&skipped, 0).text.is_empty());
     targets[0].fields = vec![Field::new("odd label", "custom")];
-    let result = wait(Run::start(targets.clone(), None, "42", None).unwrap());
+    let result = wait(Run::start(targets.clone(), None, "42").unwrap());
     let r = report(&result, 0);
     assert_eq!(r.text[0].matches, Ok(1));
     assert_eq!(r.hits.len(), 1);
     assert_eq!(r.hits[0].passage, "42 notes");
-    let literal = wait(Run::start(targets, None, "42' OR true //", None).unwrap());
+    let literal = wait(Run::start(targets, None, "42' OR true //").unwrap());
     assert_eq!(literal.databases()[0].state, State::Empty);
     assert_eq!(report(&literal, 0).text[0].matches, Ok(0));
 }

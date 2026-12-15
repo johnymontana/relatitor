@@ -480,7 +480,10 @@ mod tests {
                 vector: store::AGENT_VECTOR.to_vec(),
                 usage: Usage::default(),
             })]);
-            let scan = plan.prepare(None, EXCERPT, &client, &cancel).unwrap();
+            let scan = plan
+                .verify(None, &cancel)
+                .unwrap()
+                .prepare(EXCERPT, &client, &cancel);
             assert!(
                 client.take_requests()
                     == [RecordedRequest::Embedding {
