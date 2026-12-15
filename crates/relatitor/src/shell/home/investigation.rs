@@ -96,6 +96,8 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
+const REVIEW_AGAIN: &str = "Search changed. Review again before sending.";
+
 #[derive(Clone)]
 struct Proposal {
     text: String,
@@ -276,7 +278,7 @@ impl Fleet {
         }) {
             tab.cancel_check();
             tab.page = Page::Results;
-            tab.notice = Some("Search changed. Review again before sending.".into());
+            tab.notice = Some(REVIEW_AGAIN.into());
         }
     }
 }
@@ -394,13 +396,15 @@ impl Shell {
             return;
         }
         self.fleet.check_investigation_selection(false);
-        let Some(tab) = self.fleet.investigation_mut() else {
+        let Some(Tool::Investigation(tab)) = &mut self.fleet.tool else {
             return;
         };
         if tab.stale || !matches!(tab.page, Page::Results) {
             return;
         }
-        if semantic && !tab.unavailable.is_empty() {
+        if semantic
+            && (!tab.unavailable.is_empty() || self.fleet.table.selected().len() != tab.rows.len())
+        {
             tab.notice = Some(
                 "Select the databases again in Fleet before reviewing search by meaning.".into(),
             );
@@ -417,7 +421,13 @@ impl Shell {
             tab.stop();
         }
         tab.notice = None;
-        let selected = tab.rows.clone();
+        // Review the same checked files with the watcher's latest history.
+        // Keep the original rows and completed results frozen.
+        let selected = if semantic {
+            self.fleet.table.targets()
+        } else {
+            tab.rows.clone()
+        };
         let overrides = tab.overrides.clone();
         let token = CancelToken::new();
         tab.job = Some(token.clone());
@@ -436,7 +446,7 @@ impl Shell {
                         .refreshed(settings.as_ref().map(|s| s.store_path()))
                         .is_ok_and(|row| row.same_observation(&target.row))
                 }) {
-                    return Err("Search changed. Review again before sending.".to_owned());
+                    return Err(REVIEW_AGAIN.to_owned());
                 }
                 return Ok((p.targets, Some(p.plan), false));
             }
@@ -459,7 +469,7 @@ impl Shell {
                 if token.is_cancelled() || !showing(&s.route) {
                     return;
                 }
-                let Some(tab) = s.fleet.investigation_mut() else {
+                let Some(Tool::Investigation(tab)) = &mut s.fleet.tool else {
                     return;
                 };
                 tab.job = None;
@@ -479,6 +489,15 @@ impl Shell {
                 if let Some(plan) = plan {
                     if !tab.unavailable.is_empty() {
                         tab.notice = Some("Selection changed. Select the databases again in Fleet before sending.".into());
+                        cx.notify();
+                        return;
+                    }
+                    // The watcher can also publish while the review is being
+                    // prepared, before there is a consent page to withdraw.
+                    if !sending && s.fleet.table.targets().iter().zip(&targets)
+                        .any(|(row, target)| row.saw_writer_since(&target.row))
+                    {
+                        tab.notice = Some(REVIEW_AGAIN.into());
                         cx.notify();
                         return;
                     }

@@ -97,6 +97,11 @@ impl Row {
         {
             return Err(changed());
         }
+        // A one-store scan timestamps an already active writer as new.
+        // Only the watcher can distinguish another interval in this case.
+        if self.status == Status::WriterActive && row.status == Status::WriterActive {
+            row.context.writer_seen = self.context.writer_seen;
+        }
         row.restore_context(&self.identity(), &self.context);
         // A one-store scan has no history of arrivals in the watcher.
         // Keep that continuity only after verifying the selected file.
@@ -115,11 +120,17 @@ impl Row {
         self
     }
 
-    /// Consent covers the same file, checkpoint and writer status.
+    /// A writer may have come and gone between two published snapshots.
+    pub fn saw_writer_since(&self, earlier: &Row) -> bool {
+        self.context.writer_seen > earlier.context.writer_seen
+    }
+
+    /// Consent covers the same file, checkpoint and writer interval.
     pub fn same_observation(&self, earlier: &Row) -> bool {
         self.same_store(earlier)
             && self.context.stamp == earlier.context.stamp
             && self.status == earlier.status
+            && !self.saw_writer_since(earlier)
     }
 
     /// Reattach a settings record only to the path and file it came from.
@@ -135,7 +146,7 @@ impl Row {
                 Some(seen) > saved.writer_seen && Some(seen) > saved.checked_at
             });
         next.stamp = current.stamp;
-        next.writer_seen = current.writer_seen;
+        next.writer_seen = current.writer_seen.max(saved.writer_seen);
         next.arrived = current.arrived;
         if changed {
             next.invalidate();

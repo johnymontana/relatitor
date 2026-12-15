@@ -363,6 +363,44 @@ fn same_facts_still_invalidate_a_changed_stamp_or_an_observed_writer() {
 }
 
 #[test]
+fn a_review_keeps_writer_history_across_single_store_refreshes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("store.rl");
+    make(&path, Some("Agent Memory"));
+    let sources = watched(temp.path());
+    let mut registry = Registry::default();
+    let mut table = Table::default();
+    table.replace(registry.scan(&sources));
+    select_all(&mut table);
+    let key = table.targets()[0].identity();
+    table.correct_context(&key, "Docs");
+    check(&mut table);
+    let before = table.targets()[0].refreshed(None).unwrap();
+    let writer = Database::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        registry.scan(&sources).rows[0].status,
+        relatitor_core::fleet::Status::WriterActive
+    );
+    drop(writer);
+    table.replace(registry.scan(&sources));
+    let after = &table.targets()[0];
+    assert_eq!(after.metadata, before.metadata);
+    assert_eq!(after.status, before.status);
+    assert!(!after.same_observation(&before));
+    let reviewed = after.refreshed(None).unwrap();
+    assert_eq!(reviewed.context_name(), "Docs");
+    assert_eq!(reviewed.context.state, State::NeedsCheck);
+    assert!(!reviewed.same_observation(&before));
+    assert!(registry.scan(&sources).rows[0].same_observation(&reviewed));
+    assert!(
+        reviewed
+            .refreshed(None)
+            .unwrap()
+            .same_observation(&reviewed)
+    );
+}
+
+#[test]
 fn a_confirmed_change_beats_an_older_read_and_replacement_clears_attribution() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("store.rl");
