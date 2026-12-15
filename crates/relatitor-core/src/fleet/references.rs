@@ -53,29 +53,59 @@ pub struct Origin {
     modified: Option<SystemTime>,
 }
 
-impl Origin {
-    /// Capture once per store on the Fleet worker, before returning its
-    /// results. Pass the settings bundle when the app has one.
-    pub fn capture(session: &Session, settings: Option<&Path>) -> Result<Self, Issue> {
-        if session.kind() != SessionKind::Snapshot && !session.is_editor() {
-            return Err(Issue::Unverifiable);
-        }
+/// Copy only in-memory facts at submission. A queued job must verify the
+/// worker and load time it was sent to, even after a snapshot refresh.
+pub(super) struct SessionFacts {
+    opened: Option<PathBuf>,
+    form: StoreForm,
+    file: Option<Arc<same_file::Handle>>,
+    settings: Option<PathBuf>,
+    worker: ThreadId,
+    loaded: SystemTime,
+}
+
+impl SessionFacts {
+    fn new(session: &Session, settings: Option<&Path>) -> Self {
         let store = session.store();
-        let opened = store.location.as_path().ok_or(Issue::Unverifiable)?;
-        let canonical = opened.canonicalize().map_err(path_issue)?;
-        let origin = Self {
-            opened: opened.to_owned(),
-            modified: canonical.metadata().map_err(path_issue)?.modified().ok(),
-            canonical,
+        Self {
+            opened: store
+                .location
+                .as_path()
+                .filter(|_| session.kind() == SessionKind::Snapshot || session.is_editor())
+                .map(Path::to_owned),
             form: store.form,
             file: session.original_file(),
             settings: settings.map(Path::to_owned),
             worker: session.worker_id(),
             loaded: session.snapshot_time(),
+        }
+    }
+
+    /// Filesystem access belongs on the Fleet worker or the session thread.
+    pub(super) fn verify(self) -> Result<Origin, Issue> {
+        let opened = self.opened.ok_or(Issue::Unverifiable)?;
+        let canonical = opened.canonicalize().map_err(path_issue)?;
+        let origin = Origin {
+            opened,
+            modified: canonical.metadata().map_err(path_issue)?.modified().ok(),
+            canonical,
+            form: self.form,
+            file: self.file,
+            settings: self.settings,
+            worker: self.worker,
+            loaded: self.loaded,
             observed: SystemTime::now(),
         };
         origin.check_path()?;
         Ok(origin)
+    }
+}
+
+impl Origin {
+    /// Capture once per store on the Fleet worker, before returning its
+    /// results. Pass the settings bundle when the app has one.
+    pub fn capture(session: &Session, settings: Option<&Path>) -> Result<Self, Issue> {
+        SessionFacts::new(session, settings).verify()
     }
 
     pub fn path(&self) -> &Path {
@@ -239,11 +269,13 @@ impl RecordRef {
     ) -> Pending<Result<T, Issue>> {
         let record = self.clone();
         let current = self.current(session);
-        session.submit(move |engine, cancel| record.checked_on(current, engine, cancel, after))
+        session.submit(move |engine, cancel| {
+            record.checked_on(current.verify(), engine, cancel, after)
+        })
     }
 
-    pub(super) fn current(&self, session: &Session) -> Result<Origin, Issue> {
-        Origin::capture(session, self.origin.settings.as_deref())
+    pub(super) fn current(&self, session: &Session) -> SessionFacts {
+        SessionFacts::new(session, self.origin.settings.as_deref())
     }
 
     fn checked_on<T>(
@@ -386,7 +418,7 @@ impl TaskRef {
     pub fn recheck(&self, session: &Session) -> Pending<Result<i64, Issue>> {
         let current = self.record.current(session);
         let task = self.clone();
-        session.submit(move |engine, cancel| task.recheck_on(current, engine, cancel))
+        session.submit(move |engine, cancel| task.recheck_on(current.verify(), engine, cancel))
     }
 
     pub(super) fn recheck_on(
