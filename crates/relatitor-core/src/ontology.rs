@@ -57,6 +57,37 @@ pub(crate) fn read(
     })
 }
 
+/// A stored document observed in one snapshot, including the bytes of invalid YAML.
+pub(crate) enum StoredDocument {
+    Absent,
+    Valid(Document),
+    Invalid {
+        source: String,
+        problems: Vec<Problem>,
+    },
+    PreviewDisabled,
+}
+
+impl StoredDocument {
+    pub(crate) fn parse(source: String) -> Self {
+        match Document::parse(&source) {
+            Ok(document) => Self::Valid(document),
+            Err(problems) => Self::Invalid { source, problems },
+        }
+    }
+}
+
+pub(crate) fn observe(session: &Session) -> Pending<StoredDocument> {
+    let preview = session.ontology_preview();
+    session.submit(move |engine, cancel| {
+        if !preview {
+            return Ok(StoredDocument::PreviewDisabled);
+        }
+        read(engine, &RunOptions::background(), cancel)
+            .map(|yaml| yaml.map_or(StoredDocument::Absent, StoredDocument::parse))
+    })
+}
+
 /// A reviewed edit. For a file, load it with [`Document::from_file`] and
 /// review that document. Save uses the bytes reviewed even if the file changes.
 #[derive(Debug)]

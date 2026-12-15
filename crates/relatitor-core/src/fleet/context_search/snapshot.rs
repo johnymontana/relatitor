@@ -15,6 +15,7 @@ use crate::{
         references::Origin,
     },
     inspect::similar::DEFAULT_NEIGHBOURS,
+    ontology,
     result::{Node, Value},
     search::{self, FALLBACK_HITS, HITS_PER_INDEX, LabelScan, SearchPlan},
     session::{CancelToken, RunOptions, Session, SessionError},
@@ -32,8 +33,9 @@ pub(super) fn read(
         message: "The selected database cannot be verified.".into(),
     })?;
     let catalog = wait(Catalog::load(session, RunOptions::background()), cancel)?;
+    let document = wait(ontology::observe(session), cancel).map(Arc::new);
     let mapping = match wait(
-        evidence::mapping::inspect_catalog(session, &catalog),
+        evidence::mapping::inspect_catalog(session, &catalog, document.clone()),
         cancel,
     ) {
         Ok(report) => Ok(Arc::new(report)),
@@ -49,7 +51,7 @@ pub(super) fn read(
     });
     let valid = target.mapping.as_ref().filter(|_| mapping_issue.is_none());
     let meaning = match scan {
-        Some((scan, i)) => scan.in_snapshot(i, session, &origin, &catalog, cancel),
+        Some((scan, i)) => scan.in_snapshot(i, session, &origin, &catalog, document, cancel),
         None => Err(meaning::Issue::NotRequested),
     };
     let mut report = Report {
@@ -391,6 +393,7 @@ mod tests {
     use crate::{
         engine::{RelateEngine, recording},
         fleet::{Registry, Sources},
+        model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage},
         session::Location,
     };
 
@@ -398,11 +401,37 @@ mod tests {
     const EXCERPT: &str = "legacy download endpoint";
     const WORDING: &str = "Keep the legacy download endpoint available through 2.4";
 
-    fn recorded_search(fail: Option<&'static str>) -> (Report, Vec<String>) {
+    const INDEX: &str = "decision_embedding";
+    const CREATE_SECOND_INDEX: &str = "
+        CREATE VECTOR INDEX decision_embedding FOR (d:Decision) ON (d.embedding)
+        OPTIONS {indexConfig:{`vector.dimensions`:4,`vector.similarity_function`:'cosine'}};
+        MATCH (d:Decision) SET d.embedding = vector([1.0,0.0,0.0,0.0],4,FLOAT32),
+            d.embeddingModel = 'text-embedding-3-small'";
+
+    fn write(path: &Path, script: &str) {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        store::run_script(&mut db.connect().unwrap(), script).unwrap();
+        db.checkpoint().unwrap();
+    }
+
+    fn recorded_search(
+        fail: Option<&'static str>,
+        semantic: bool,
+        change_index: bool,
+    ) -> (Report, Vec<String>) {
         let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("watched");
-        let stores = store::agent_context(&folder).unwrap();
-        let docs = stores.docs.canonicalize().unwrap();
+        let docs = temp.path().join("docs");
+        store::build_store(
+            &store::repository_root().join("fixtures/src"),
+            "agent-context/docs.cypher",
+            Some("agent-context/docs.yaml"),
+            &docs,
+        )
+        .unwrap();
+        let docs = docs.canonicalize().unwrap();
+        if semantic {
+            write(&docs, CREATE_SECOND_INDEX);
+        }
         let location = Location::path(&docs);
         let session = Session::open_snapshot(&RelateEngine, &location).unwrap();
         let mapping = evidence::inspect(&session).wait().unwrap().suggestions[0]
@@ -411,7 +440,7 @@ mod tests {
         drop(session);
         let row = Registry::default()
             .scan(&Sources {
-                watched_folders: vec![folder],
+                recents: vec![docs.clone()],
                 ..Sources::default()
             })
             .rows
@@ -425,19 +454,123 @@ mod tests {
             Field::new("Message", "text"),
             Field::new("Decision", "text"),
         ];
+        let cancel = CancelToken::new();
+        let scan = semantic.then(|| {
+            let (tx, calls) = mpsc::channel();
+            let session =
+                Session::open_snapshot(&recording::RecordingEngine(tx, None), &location).unwrap();
+            let plan = meaning::Plan::recorded_snapshot(target.row.clone(), &session, &cancel);
+            assert_eq!(plan.models(), [crate::explore::meaning::MODELS[0]]);
+            let indexes = &plan.databases()[0].result.as_ref().unwrap().indexes;
+            assert_eq!(indexes.len(), 2);
+            assert!(
+                indexes
+                    .iter()
+                    .all(|index| matches!(index.state, meaning::State::Ready))
+            );
+            drop(session);
+            assert_metadata_count(
+                &calls
+                    .try_iter()
+                    .map(|(statement, _)| statement)
+                    .collect::<Vec<_>>(),
+                1,
+            );
+            let client = RecordedClient::new([RecordedReply::Embedding(Embedding {
+                vector: store::AGENT_VECTOR.to_vec(),
+                usage: Usage::default(),
+            })]);
+            let scan = plan.prepare(EXCERPT, &client, &cancel);
+            assert!(
+                client.take_requests()
+                    == [RecordedRequest::Embedding {
+                        model: crate::explore::meaning::MODELS[0].into(),
+                        text: EXCERPT.into(),
+                    }]
+            );
+            if change_index {
+                write(&docs, "DROP INDEX decision_embedding");
+            }
+            scan
+        });
         let (tx, calls) = mpsc::channel();
         let session =
             Session::open_snapshot(&recording::RecordingEngine(tx, fail), &location).unwrap();
-        let report = read(&session, &CancelToken::new(), &target, EXCERPT, None, None).unwrap();
+        let report = read(
+            &session,
+            &cancel,
+            &target,
+            EXCERPT,
+            None,
+            scan.as_ref().map(|scan| (scan, 0)),
+        )
+        .unwrap();
         (
             report,
             calls.try_iter().map(|(statement, _)| statement).collect(),
         )
     }
 
+    fn assert_metadata_count(calls: &[String], dimensions: usize) {
+        for (statement, expected) in [
+            (crate::catalog::VECTOR_INDEX_OPTIONS, dimensions),
+            (ONTOLOGY, 1),
+        ] {
+            assert_eq!(
+                calls.iter().filter(|s| *s == statement).count(),
+                expected,
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_indexes_share_snapshot_metadata_and_recheck_changed_targets() {
+        let (report, calls) = recorded_search(None, true, false);
+        assert_metadata_count(&calls, 1);
+        let mut semantic: Vec<_> = report
+            .hits
+            .iter()
+            .flat_map(|hit| &hit.reasons)
+            .filter_map(|reason| match reason {
+                Reason::Meaning {
+                    index, rank, score, ..
+                } => Some((index.as_str(), *rank, *score)),
+                _ => None,
+            })
+            .collect();
+        semantic.sort_by_key(|(name, _, _)| *name);
+        assert_eq!(semantic.len(), 2);
+        assert_eq!((semantic[0].0, semantic[0].1), (INDEX, 1));
+        assert_eq!((semantic[1].0, semantic[1].1), ("statement_embedding", 1));
+        assert_ne!(semantic[0].2, semantic[1].2);
+        assert!(report.hits.iter().any(|hit| {
+            hit.trace
+                .paths
+                .iter()
+                .any(|path| path.outcome == evidence::Outcome::Source)
+        }));
+
+        let (report, calls) = recorded_search(None, true, true);
+        assert_metadata_count(&calls, 1);
+        let indexes = report.meaning.unwrap();
+        assert!(indexes.iter().any(|index| index.choice.index == INDEX
+            && matches!(
+                index.state,
+                meaning::State::Unavailable(meaning::Issue::Changed)
+            )));
+        assert!(
+            indexes
+                .iter()
+                .any(|index| index.choice.index == "statement_embedding"
+                    && matches!(index.state, meaning::State::Complete(_)))
+        );
+    }
+
     #[test]
     fn reuses_catalog_and_hit_nodes_for_a_multi_hit_search() {
-        let (report, calls) = recorded_search(None);
+        let (report, calls) = recorded_search(None, false, false);
+        assert_metadata_count(&calls, 0);
         assert_eq!(report.hits.len(), 3);
         for statement in [
             "CALL db.schema.nodeTypeProperties()",
@@ -493,13 +626,18 @@ mod tests {
     #[test]
     fn failed_mapping_reads_keep_text_and_generic_neighbours() {
         for statement in [ONTOLOGY, crate::catalog::OBSERVED] {
-            let (report, _) = recorded_search(Some(statement));
+            let (report, calls) = recorded_search(Some(statement), true, false);
+            assert_metadata_count(&calls, 1);
             assert!(report.partial);
             let issue = report.mapping.unwrap_err();
             assert!(issue.contains(statement));
             assert_eq!(report.hits.len(), 3);
             for hit in report.hits {
-                assert!(matches!(hit.reasons.as_slice(), [Reason::Text { .. }]));
+                assert!(
+                    hit.reasons
+                        .iter()
+                        .any(|reason| matches!(reason, Reason::Text { .. }))
+                );
                 assert!(hit.graph_error.is_none());
                 assert!(!hit.trace.neighbours.is_empty());
                 assert_eq!(hit.trace.mapping_issue.as_deref(), Some(issue.as_str()));
