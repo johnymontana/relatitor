@@ -60,7 +60,7 @@ pub(crate) fn read(
 /// A stored document observed in one snapshot, including the bytes of invalid YAML.
 pub(crate) enum StoredDocument {
     Absent,
-    Valid(Document),
+    Valid(Box<Document>),
     Invalid {
         source: String,
         problems: Vec<Problem>,
@@ -71,7 +71,7 @@ pub(crate) enum StoredDocument {
 impl StoredDocument {
     pub(crate) fn parse(source: String) -> Self {
         match Document::parse(&source) {
-            Ok(document) => Self::Valid(document),
+            Ok(document) => Self::Valid(Box::new(document)),
             Err(problems) => Self::Invalid { source, problems },
         }
     }
