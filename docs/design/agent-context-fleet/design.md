@@ -1,12 +1,12 @@
 # Agent context in Fleet
 
-**Design in progress.** The first discussion settled the goal and the kinds of databases Fleet needs to support. The [user stories](user-stories.md) work through a release decision and propose what the developer should be able to do.
+**Design in progress.** The [user stories](user-stories.md) follow a release decision across three agents. The remaining choices concern search coverage, citations and destinations with no place for a clarification.
 
 ## Destination
 
 I can find what my agents recorded about a topic, trace it to its sources and propose a change to another agent's database for my approval.
 
-## Decisions from the first discussion
+## Decisions
 
 | Decision | Why it matters | Alternative set aside |
 |---|---|---|
@@ -14,10 +14,14 @@ I can find what my agents recorded about a topic, trace it to its sources and pr
 | Support long-lived agents, project contexts and individual runs (AF1) | The same agent can leave several databases behind. The developer needs to distinguish the relevant project, task or run. | Treating an agent name as a unique database identifier |
 | Support a mix of shared and custom schemas (AF2–AF4, AF11) | A known schema can explain source links. A custom graph may still contain the deciding evidence. | Requiring every agent to adopt a single memory schema before its records are useful |
 | Let the developer propose a change to another agent's database (AF12–AF15) | The developer can act on verified evidence and decide exactly what crosses the database boundary. | Ending at inspection or clipboard export, or propagating records automatically |
+| Suggest an agent, project or run name from the path and available metadata, with a user correction (AF1) | Many stores have the same filename. A hint saves setup, and the developer can distinguish a working copy from a backup. | Requiring agents to register, making the user label everything or treating an inferred name as definitive |
+| Include text, graph connections and semantic similarity in the first version (AF2–AF4, AF16) | A task may use “export API” while the decision calls it a “legacy download endpoint”. A source can be linked without matching either phrase. | A first version limited to exact wording or links from literal matches |
+| Use each database's stored ontology alongside its schema, suggested and manual mappings, and generic graph browsing (AF11, AF17, AF18) | The ontology can explain what a relationship means. The developer can correct a suggestion or keep exploring without a mapping. | Guessing from label names alone, requiring an ontology, or supporting only known schemas |
+| Add a clarification linked to the destination record and cite the source (AF12–AF15) | The agent's original task remains available for inspection. The developer can see why the clarification was added. | Overwriting the task or copying the entire source conversation |
 
 ## Scope
 
-The leading stories cover choosing local contexts in desktop Fleet, searching them, inspecting available sources and reviewing a proposed change in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
+The leading stories cover choosing local contexts in desktop Fleet, searching them by text and meaning, following evidence through local graph relationships and reviewing a cited clarification in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
 
 Activity monitoring, tracing what a run retrieved, clipboard handoffs, bulk corrections and archiving are separate candidates. Agent orchestration, continuous synchronisation and a merged graph fall outside this proposed workflow.
 
@@ -32,6 +36,8 @@ Fleet already answers “Which databases do I have?” The next question is “W
 - [Fleet home](../screens.md#a-fleet-home) finds recents and watched folders. It groups similar names, supports tags and reports checkpoint and writer information. Two copies called `memory.rl` can belong to different projects. A writer lease alone identifies neither the agent nor its task.
 - [Compare and Query across](../screens.md#g-compare-and-query-across-the-fleet) compare contents using fields chosen per database or run the same read across selected databases. The [Fleet reader](../../../crates/relatitor-core/src/fleet/read.rs) uses up to three readers and skips active writers. Each store has its own snapshot.
 - [Node search](../../../crates/relatitor-core/src/search.rs) searches one database using fulltext indexes or a limited set of name-like properties. This can miss the body of a message. The inspector can follow relationships within that database.
+- [Search by meaning](../../../crates/relatitor-core/src/explore/meaning.rs) already resolves the embedding model and index dimensions per database. The ontology can declare the model for a property, node or whole graph. A matching dimension alone cannot identify the model.
+- [Ontology](../../adr/ADR/0035-ontology-studio.md) reads the stored document and checks for drift. [Reader](../../adr/ADR/0030-source-reader.md) already lets the user correct a detected mapping. Fleet needs equivalents for claims, evidence and the links between them.
 - The [design brief](../../../design/relatitor-design-brief/index.html#data) includes an agent memory graph where a statement links to a message through `EXTRACTED_FROM`. That is one example of evidence an agent might store. Other graphs may lack sources entirely.
 
 ## Constraints from existing decisions
@@ -40,23 +46,58 @@ Fleet already answers “Which databases do I have?” The next question is “W
 - [Read-only access](../../adr/ADR/0006-read-only-by-default.md) and [busy databases](../../adr/ADR/0038-busy-databases.md) apply. A busy store must not prevent checking others. A directory can be followed live when opened individually. A writer-held `.rl` cannot be read directly.
 - [Across databases](../../adr/ADR/0039-across-databases.md) keeps results attributed to each database. No cross-database joins. Equal node IDs in separate stores carry no shared identity.
 - [Settings](../../adr/ADR/0051-settings-in-a-relate-store.md) currently uses canonical paths for these stores. Moving a database or reusing its path complicates identity. [AI sharing choices](../../adr/ADR/0033-ai-data-sharing.md) belong to individual databases.
+- [Semantic search](../../adr/ADR/0028-search-by-meaning.md) currently uses OpenAI for the typed query. Explain what leaves the device before submission. The [existing flow](../../architecture.md#search-by-meaning-issue-93) keeps database vectors and matches local. A user can still search locally by text and follow relationships.
 - [Staged editing](../../adr/ADR/0036-staged-editing.md) keeps the target database in charge of validation and commit. The [Ask review flow](../../../crates/relatitor-core/src/edit/generated.rs) provides a precedent. The user enters edit mode, the app resolves targets under the writer lease and the user reviews the actual changes. Only Commit writes them, in one transaction.
 
-## Worked example for discussion
+## How the stories fit together
 
-A long-lived docs agent records “Support the export API through 2.4”. Its graph links the statement to a message citing release decision D-17. A coding agent's project database lists “Remove export API in 2.4” as a task. A test agent's one-off run stores results in a custom graph. The developer searches all three for “export API” and checks the sources. The test result establishes that a compatibility test passed. Only D-17 specifies the support commitment.
+### Recognise the context
 
-The developer chooses the coding agent's project database and proposes “Keep the export API through 2.4. Revisit removal after 2.4.” The review identifies D-17, the destination and the proposed record. The developer can reject the proposal. If they proceed, the destination's editing rules apply. The docs and test databases remain unchanged. Whether to add a clarification or revise the existing task is still open.
+A watched folder contains three stores named `memory.rl`. Fleet suggests “Docs”, “Exporter project” and “Compatibility run 81” from the paths and metadata. Correcting “Exporter project” to “Coding agent · Exporter” changes the display name. The original path stays visible. Opening Fleet alone never reads the ontology or asks a model to identify the agent.
+
+### Search and follow the source
+
+The developer selects the three contexts and searches for “export API”. These illustrative results show why each record belongs in the investigation.
+
+| Context | What the developer sees | Why it appeared |
+|---|---|---|
+| Coding agent · Exporter | Task T-42 says “Remove export API in 2.4”. | Text match in the title |
+| Docs | A statement says “Keep the legacy download endpoint available through 2.4”. | Similar meaning in a database with a compatible index |
+| Docs | The statement links to a message citing decision D-17. | The stored relationship leads from the statement to its source |
+| Compatibility run 81 | “Export API compatibility test passed.” | Text match in a test result |
+
+A similar phrase gives the developer a lead. Inspecting the message and D-17 lets them check that both names refer to the same endpoint and that the release commitment applies. A passing test alone cannot establish that commitment. Keep each result's agent and database visible. Show which forms of search ran per database.
+
+### Interpret each graph
+
+Once the developer requests a read, use the stored ontology's descriptions, types, properties and relationship endpoints with the actual schema. For example, the docs ontology may describe `Statement.text` as an extracted claim and `EXTRACTED_FROM` as the link to its original `Message`. Show why Fleet suggested that interpretation and let the developer confirm, correct or replace it. A manual mapping can be saved and reused where it fits. Changing the mapping leaves the database's ontology intact.
+
+If the document is missing, invalid or disagrees with the data, explain the gap and keep generic search and graph browsing available. A relationship called `MENTIONS` may lead to useful context without establishing a source. Show the actual path and avoid assigning a meaning the user cannot verify.
+
+### Add the clarification
+
+The developer selects D-17 and proposes “Keep the export API through 2.4. Revisit removal after 2.4.” In a destination that supports notes on tasks, the review could look like this.
+
+| Record | Proposed result | Where it lives |
+|---|---|---|
+| Task T-42 | Keep the original task text and status. | Coding agent |
+| New note | Store the clarification and the reviewed citation to D-17. | Coding agent |
+| New relationship | Link the new note to T-42 using the destination's existing vocabulary. | Coding agent |
+| Decision and message | Leave both untouched. | Docs |
+
+The relationship connects two records in the destination. The citation identifies evidence in the source database. The distinction matters because Relate IDs are local to a database. `Note` and `Task` illustrate one possible mapping. The developer sees the actual target types, properties, link direction and citation before committing. No ontology change is implicit.
+
+Recheck the chosen task when entering edit mode. A busy database or a changed task calls for a fresh look. [Validation](../../../crates/relatitor-core/src/edit/validation.rs) blocks constraint violations and requires acknowledgement of ontology warnings for the reviewed revision. Committing the note and link together leaves the task intact. It does not establish whether an agent has read the note.
 
 ## Open questions for the next discussion
 
-1. How should a developer recognise the right agent, project or run when several stores have similar paths?
-2. Should a topic search find direct text matches, related graph records or results similar in meaning?
-3. What should the developer be able to do when Fleet does not recognise a graph's schema?
-4. How should a proposal handle an existing record that conflicts with the evidence?
+1. How should Fleet handle databases that lack compatible embeddings for semantic search?
+2. What should the citation keep if the source database later moves or disappears?
+3. What should happen when the destination has no suitable way to attach a clarification?
 
 ## Questions to verify later
 
-- What durable reference, if any, lets a developer reopen the same source after its database moves or a run's directory is reused?
-- Which records can be searched and traced in representative agent databases, and what coverage can Fleet report accurately?
-- Can a proposal be resolved against the current target under its writer lease without accidentally applying it to a different record? Check changes between the search and the review.
+- Can a citation reliably reopen its source after a move or detect a different database at the same path? Check stable record keys where available.
+- Which real agent ontologies explicitly describe claims and evidence? Check what can be mapped confidently, including missing or outdated declarations.
+- How should searches across different embedding models present relevant results without treating raw similarity scores as interchangeable? Check search coverage and cost on representative stores.
+- Can a proposal be resolved against the current target under its writer lease without applying it to a different record? Check changes between search and review.

@@ -1,8 +1,8 @@
 # User stories for agent context in Fleet
 
-As a developer working with several local agents, I want to find what each recorded about a topic, check the sources and propose a change to another agent's context. I decide whether to commit it.
+As a developer working with several local agents, I want to find what each recorded about a topic, check the sources and propose a linked clarification in another agent's context. I decide whether to commit it.
 
-The [design](design.md) records the agreed direction. The stories below explore how it could work. They extend the [existing Fleet stories](../user-stories.md) and keep their IDs from the first discussion.
+The [design](design.md) records the agreed direction. The stories below explore how it could work. They extend the [existing Fleet stories](../user-stories.md) and retain the earlier story IDs.
 
 ## Find the right contexts
 
@@ -10,32 +10,42 @@ My docs agent has years of conversations. My coding agent keeps separate project
 
 | Id | I want to | So that |
 |---|---|---|
-| AF1 | distinguish the docs agent, the coding agent's project and the relevant test run, even when the databases are all called `memory.rl` | I can select the right contexts and leave out backups and unrelated projects |
+| AF1 | check and correct the agent, project or run names that Fleet suggests from paths and metadata | I can select the right contexts and leave out backups and unrelated projects |
 | AF2 | search those contexts once for “export API” and see the matching passage, agent and database together | I can find the discussion without knowing what each graph calls a decision |
-| AF3 | see what each search covered, including skipped, limited and unavailable sources | I know whether the test agent had no matches or its database was busy |
-| AF11 | search a custom graph and see which fields and relationships Fleet can interpret | I can still use the test results even when the test agent stores no conversations |
+| AF3 | see which databases supported text, connected evidence and search by meaning, and where a read was limited or skipped | I know whether the test agent had no matches or its database was busy |
+| AF16 | find a reference to the “legacy download endpoint” when I search for “export API”, and see why it matched | I can investigate the same concept under different names |
 
-## Follow the evidence
+## Understand an unfamiliar graph
 
-The coding agent has a task labelled “Remove export API in 2.4”. The docs agent records “Support the export API through 2.4”. The test agent has a passing compatibility test.
+One database describes its memory model in an ontology. Another uses a custom schema shared across test runs. A third has only labels and properties.
 
 | Id | I want to | So that |
 |---|---|---|
-| AF4 | follow a claim to the message, document or test it cites and return to my search | I can read the original wording and tell when a source is missing |
+| AF17 | see how the stored ontology and observed schema led Fleet to suggest a claim, its text and a path to its source | I can confirm that the proposed interpretation matches what the agent records |
+| AF18 | correct a suggestion or define and reuse my own mapping for a custom schema | I can interpret repeated runs consistently without editing the agent's ontology |
+| AF11 | continue with generic search and graph browsing when a mapping is missing or incomplete | I can still investigate a one-off test graph without configuring it first |
+
+## Follow the evidence
+
+The coding agent has a task labelled “Remove export API in 2.4”. The docs agent records “Keep the legacy download endpoint available through 2.4”. The test agent has a passing compatibility test.
+
+| Id | I want to | So that |
+|---|---|---|
+| AF4 | see connected evidence alongside a match, follow the actual path to its source and return to my search | I can read the original wording and tell when a source is missing |
 | AF5 | compare the records with their dates, project, release and sources where available | I can distinguish a proposed task, an approved decision and an observation |
 
-In this example the docs agent's graph links a statement to a message citing release decision D-17. The decision promises support through 2.4. The passing test tells me what works today. It says nothing about how long we promised to support it.
+In this example the docs agent's graph links a statement to a message citing release decision D-17. I check that the endpoint is the same one. The decision promises support through 2.4. The passing test tells me what works today. It says nothing about how long we promised to support it.
 
-## Propose a change to another agent's context
+## Add a linked clarification
 
 I want the coding agent to have the release decision before it acts on the task. My proposed clarification is “Keep the export API through 2.4. Revisit removal after 2.4.” The source is D-17.
 
 | Id | I want to | So that |
 |---|---|---|
 | AF12 | select the decision and its citation, choose the coding agent's project database and review what will be shared | I can leave the rest of the conversation private |
-| AF13 | see how the clarification would appear in the destination graph, including any affected task and fields that have no clear match | I can check that the change preserves the meaning of the original decision |
-| AF14 | compare the proposed change with the destination's current records and resolve a conflict or duplicate before approving it | I can avoid replacing a newer decision or adding the same one twice |
-| AF15 | review the exact changes and validation results, then commit or discard them | I control what reaches the chosen database and can verify the outcome |
+| AF13 | preview the new clarification, its citation to D-17 and its link to task T-42 using the destination's vocabulary | I can keep the original task and its history intact |
+| AF14 | check the proposed clarification against the current task and any notes already attached | I can avoid adding duplicate or obsolete guidance |
+| AF15 | review the exact changes and validation results, then commit the clarification and link together or discard both | I control what reaches the chosen database and can verify the outcome |
 
 After a successful commit I can inspect the resulting record. Evidence that an agent subsequently retrieved it would require a separate run record (AF7).
 
@@ -44,7 +54,9 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 - **Partial search (AF3).** The test agent holds its `.rl` file open. The other two contexts return results. I can tell that the tests remain unchecked. A search limited to titles also states that limit.
 - **Missing source (AF4).** A summary has no source link. I can inspect it and see that I cannot verify the original message from this graph.
 - **Shared source (AF5).** Two agents cite D-17. I can see both references when I compare their records and recognise that I have one underlying decision.
-- **Different schemas (AF11, AF13).** The source has a `Statement` linked to a `Message`. The destination has a `Task` with a description. I can check the proposed wording and where the citation would go before any change.
+- **Similar wording (AF16).** A result about a different download endpoint looks promising. I can see that it matched by meaning and check its project and source before using it.
+- **Ontology drift (AF11, AF17, AF18).** The ontology declares a source relationship that the agent no longer writes. I can inspect actual edges, correct the mapping or browse without one.
+- **Different schemas (AF12, AF13).** The docs agent stores a `Statement` linked to a `Message`. The coding agent stores a `Task` with linked notes. I can see which note and relationship Fleet will add and exactly which source details they will contain.
 - **Busy or changed destination (AF14).** The coding agent is writing or has already corrected the task. I can tell why the edit cannot proceed or see the revised task before committing anything.
 - **Declined proposal (AF15).** I discard the proposal. All three agent databases retain their original contents.
 
