@@ -6,6 +6,7 @@ pub mod across;
 pub mod compare;
 pub mod content;
 mod discover;
+pub mod evidence;
 pub mod maintenance;
 mod read;
 pub mod table;
