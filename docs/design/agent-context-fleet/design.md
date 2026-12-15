@@ -1,10 +1,10 @@
 # Agent context in Fleet
 
-**Design in progress.** The [user stories](user-stories.md) follow a release decision across three agents. The remaining choices concern search coverage, citations and destinations with no place for a clarification.
+**Draft for review.** The [user stories](user-stories.md) follow a release decision across three agents, from choosing databases to reviewing a clarification.
 
 ## Destination
 
-I can find what my agents recorded about a topic, trace it to its sources and propose a change to another agent's database for my approval.
+I can search my agents' databases individually or by shared ontology name, follow a claim to its source and approve a linked clarification in another agent's graph.
 
 ## Decisions
 
@@ -18,10 +18,14 @@ I can find what my agents recorded about a topic, trace it to its sources and pr
 | Include text, graph connections and semantic similarity in the first version (AF2–AF4, AF16) | A task may use “export API” while the decision calls it a “legacy download endpoint”. A source can be linked without matching either phrase. | A first version limited to exact wording or links from literal matches |
 | Use each database's stored ontology alongside its schema, suggested and manual mappings, and generic graph browsing (AF11, AF17, AF18) | The ontology can explain what a relationship means. The developer can correct a suggestion or keep exploring without a mapping. | Guessing from label names alone, requiring an ontology, or supporting only known schemas |
 | Add a clarification linked to the destination record and cite the source (AF12–AF15) | The agent's original task remains available for inspection. The developer can see why the clarification was added. | Overwriting the task or copying the entire source conversation |
+| Group Fleet databases by the name of their stored ontology (AF22) | Agents using the same vocabulary can be found together even when their projects and file names differ. | Relying on the database filename, a tag or a manually maintained list |
+| Offer guided setup when semantic search is unavailable (AF19) | The developer can keep investigating while learning what that database needs for search by meaning. | A silent fallback or automatic indexing of every database |
+| Keep the source reference and a short reviewed excerpt with the clarification (AF20) | The evidence remains readable after a temporary run disappears. The developer chooses what leaves the source context. | A fragile link alone or a full copy of the source |
+| Offer an existing mapping first, then a separately approved new node type and relationship (AF21) | The developer can adapt a destination with no suitable place for notes while retaining control of its ontology. | Requiring an existing mapping in every case or silently changing the ontology when saving a note |
 
 ## Scope
 
-The leading stories cover choosing local contexts in desktop Fleet, searching them by text and meaning, following evidence through local graph relationships and reviewing a cited clarification in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
+The leading stories cover choosing local contexts in desktop Fleet by agent or named ontology, searching them by text and meaning, following evidence through local graph relationships and reviewing a cited clarification in a chosen destination. A search can end with a useful answer even if the developer decides to change nothing.
 
 Activity monitoring, tracing what a run retrieved, clipboard handoffs, bulk corrections and archiving are separate candidates. Agent orchestration, continuous synchronisation and a merged graph fall outside this proposed workflow.
 
@@ -35,6 +39,7 @@ Fleet already answers “Which databases do I have?” The next question is “W
 
 - [Fleet home](../screens.md#a-fleet-home) finds recents and watched folders. It groups similar names, supports tags and reports checkpoint and writer information. Two copies called `memory.rl` can belong to different projects. A writer lease alone identifies neither the agent nor its task.
 - [Compare and Query across](../screens.md#g-compare-and-query-across-the-fleet) compare contents using fields chosen per database or run the same read across selected databases. The [Fleet reader](../../../crates/relatitor-core/src/fleet/read.rs) uses up to three readers and skips active writers. Each store has its own snapshot.
+- The [Fleet table](../../../crates/relatitor-core/src/fleet/table.rs) groups by filename and keeps selection by path. [Listing metadata](../../../crates/relatitor-core/src/engine.rs) lacks the ontology name. The [ontology service](../../../crates/relatitor-core/src/ontology.rs) reads the stored document through a database session. The [fixture](../../../fixtures/src/ontology.yaml) illustrates separate top-level `name`, `id` and `version` fields.
 - [Node search](../../../crates/relatitor-core/src/search.rs) searches one database using fulltext indexes or a limited set of name-like properties. This can miss the body of a message. The inspector can follow relationships within that database.
 - [Search by meaning](../../../crates/relatitor-core/src/explore/meaning.rs) already resolves the embedding model and index dimensions per database. The ontology can declare the model for a property, node or whole graph. A matching dimension alone cannot identify the model.
 - [Ontology](../../adr/ADR/0035-ontology-studio.md) reads the stored document and checks for drift. [Reader](../../adr/ADR/0030-source-reader.md) already lets the user correct a detected mapping. Fleet needs equivalents for claims, evidence and the links between them.
@@ -55,6 +60,22 @@ Fleet already answers “Which databases do I have?” The next question is “W
 
 A watched folder contains three stores named `memory.rl`. Fleet suggests “Docs”, “Exporter project” and “Compatibility run 81” from the paths and metadata. Correcting “Exporter project” to “Coding agent · Exporter” changes the display name. The original path stays visible. Opening Fleet alone never reads the ontology or asks a model to identify the agent.
 
+### Group by ontology name
+
+Choose **Group by → Ontology name** in Fleet to see databases that share the same stored ontology name. In this example the developer can select the two databases in *Agent Memory* to search together, then add a test run by hand.
+
+| Ontology name | Databases | What the developer can check |
+|---|---|---|
+| Agent Memory (2) | `docs.rl` and `exporter.rl` | The first uses version 1.2 and the second uses 1.3. |
+| Test Results (1) | `run-81.rl` | The test agent uses different terms for observations and sources. |
+
+**Proposed defaults for review**
+
+- Keep filename grouping available. Use the stored top-level `name` as the group key after trimming surrounding whitespace, preserving case. Show version and identifier per database when available. An unsaved ontology draft leaves membership unchanged.
+- Listing uses names already read, showing when they were last checked. Offer **Check ontology names** as an explicit read-only action on the chosen databases, with the scope visible before the read. Refresh membership after a successful check or a confirmed ontology save. A changed or unverified database needs a fresh check before Fleet counts it as a verified member.
+- Distinguish a checked database with **No ontology** or an **Unnamed ontology** from **Not checked** or an unavailable read with a reason. Show an earlier name only as a hint if a refresh fails. Other databases can still be grouped.
+- Group selection respects filters and includes only the displayed members. Show the actual targets before search, Compare or Query across. A shared name alone says nothing about matching definitions or embedding models. Mapping and validation stay per database. A proposed clarification always has one chosen destination.
+
 ### Search and follow the source
 
 The developer selects the three contexts and searches for “export API”. These illustrative results show why each record belongs in the investigation.
@@ -67,6 +88,8 @@ The developer selects the three contexts and searches for “export API”. Thes
 | Compatibility run 81 | “Export API compatibility test passed.” | Text match in a test result |
 
 A similar phrase gives the developer a lead. Inspecting the message and D-17 lets them check that both names refer to the same endpoint and that the release commitment applies. A passing test alone cannot establish that commitment. Keep each result's agent and database visible. Show which forms of search ran per database.
+
+If Compatibility run 81 lacks a usable vector index, search its available text and follow connections. Show “Search by meaning unavailable · No vector index” beside the result and offer **Set up search by meaning** for that database. Explain the missing step, whether it involves choosing the original model, identifying an embedding property or preparing a compatible index. State which text would leave the device and any changes required before the developer proceeds. They can dismiss setup without losing results, or recheck readiness and rerun search after setup. A Fleet search never creates an index or embeds stored records on its own.
 
 ### Interpret each graph
 
@@ -81,22 +104,34 @@ The developer selects D-17 and proposes “Keep the export API through 2.4. Revi
 | Record | Proposed result | Where it lives |
 |---|---|---|
 | Task T-42 | Keep the original task text and status. | Coding agent |
-| New note | Store the clarification and the reviewed citation to D-17. | Coding agent |
+| New note | Store the clarification, a reference to D-17 and a short excerpt the developer reviewed. | Coding agent |
 | New relationship | Link the new note to T-42 using the destination's existing vocabulary. | Coding agent |
 | Decision and message | Leave both untouched. | Docs |
 
 The relationship connects two records in the destination. The citation identifies evidence in the source database. The distinction matters because Relate IDs are local to a database. `Note` and `Task` illustrate one possible mapping. The developer sees the actual target types, properties, link direction and citation before committing. No ontology change is implicit.
 
+### Keep the evidence readable
+
+Review the proposed wording separately from the quotation. For example, the developer chooses a reference to the Docs agent's release decision D-17 and the excerpt “Keep the legacy download endpoint available through 2.4”. They can shorten the selection before sharing. Show exactly which reference and words will be copied. If the source moves, changes or disappears, the approved excerpt remains as it was when shared. Identify an unavailable source and avoid linking to a different record that reused the path.
+
+### When the destination needs new types
+
+First offer to map the clarification and citation to an existing type and relationship. If neither fits, let the developer keep the draft or propose a type such as `Clarification` and a relationship such as `CLARIFIES` to `Task`. These names are examples.
+
+1. Review the proposed type, properties and relationship direction separately. With a stored ontology, show the [Ontology studio diff](../screens.md#f-ontology-studio) before a confirmed save. With no stored ontology, make any proposed first document explicit. Saving a document leaves graph constraints unchanged.
+2. Once the mapping is valid, review the actual note, excerpt, citation and link in the destination. Only the later Commit writes these records. If the developer declines the type proposal, keep the draft available for remapping. If they save an ontology and then discard the note, the earlier ontology save remains in effect.
+
 Recheck the chosen task when entering edit mode. A busy database or a changed task calls for a fresh look. [Validation](../../../crates/relatitor-core/src/edit/validation.rs) blocks constraint violations and requires acknowledgement of ontology warnings for the reviewed revision. Committing the note and link together leaves the task intact. It does not establish whether an agent has read the note.
 
-## Open questions for the next discussion
+## Open for review
 
-1. How should Fleet handle databases that lack compatible embeddings for semantic search?
-2. What should the citation keep if the source database later moves or disappears?
-3. What should happen when the destination has no suitable way to attach a clarification?
+- Should names that differ only in case share a group? The draft preserves case and keeps different versions with the same name together.
+- Should Fleet offer a separate read to check names, or offer that read when the developer first chooses ontology grouping? Either way, opening Fleet alone leaves stores closed.
 
 ## Questions to verify later
 
+- Which changes can invalidate an earlier ontology name without a detectable change to the checkpoint metadata? Verify behaviour when a database is replaced, renamed or locked.
+- Which setup steps can Relatitor guide directly for existing vectors, missing vectors and unsupported models? Verify the path to a usable index without implicit writes or sharing stored text.
 - Can a citation reliably reopen its source after a move or detect a different database at the same path? Check stable record keys where available.
 - Which real agent ontologies explicitly describe claims and evidence? Check what can be mapped confidently, including missing or outdated declarations.
 - How should searches across different embedding models present relevant results without treating raw similarity scores as interchangeable? Check search coverage and cost on representative stores.

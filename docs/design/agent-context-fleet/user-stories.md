@@ -1,6 +1,6 @@
 # User stories for agent context in Fleet
 
-As a developer working with several local agents, I want to find what each recorded about a topic, check the sources and propose a linked clarification in another agent's context. I decide whether to commit it.
+As a developer working with several local agents, I want to choose contexts by agent or shared ontology name, find what each recorded about a topic and check the sources. I can then propose a linked clarification in another agent's context and decide whether to commit it.
 
 The [design](design.md) records the agreed direction. The stories below explore how it could work. They extend the [existing Fleet stories](../user-stories.md) and retain the earlier story IDs.
 
@@ -11,9 +11,13 @@ My docs agent has years of conversations. My coding agent keeps separate project
 | Id | I want to | So that |
 |---|---|---|
 | AF1 | check and correct the agent, project or run names that Fleet suggests from paths and metadata | I can select the right contexts and leave out backups and unrelated projects |
+| AF22 | group Fleet databases by the name of their stored ontology and select a group for search or comparison | I can find related contexts across projects even when every database has a different filename |
 | AF2 | search those contexts once for “export API” and see the matching passage, agent and database together | I can find the discussion without knowing what each graph calls a decision |
 | AF3 | see which databases supported text, connected evidence and search by meaning, and where a read was limited or skipped | I know whether the test agent had no matches or its database was busy |
 | AF16 | find a reference to the “legacy download endpoint” when I search for “export API”, and see why it matched | I can investigate the same concept under different names |
+| AF19 | see why a database cannot search by meaning and get guided setup while I continue with text and graph results | I can investigate now and include that database in a later semantic search |
+
+For example, `docs.rl` and `exporter.rl` both name their ontology “Agent Memory”. I select that group, check the versions and add `run-81.rl` from “Test Results”. I can also use the group to compare the two memory graphs before choosing which to search.
 
 ## Understand an unfamiliar graph
 
@@ -43,7 +47,9 @@ I want the coding agent to have the release decision before it acts on the task.
 | Id | I want to | So that |
 |---|---|---|
 | AF12 | select the decision and its citation, choose the coding agent's project database and review what will be shared | I can leave the rest of the conversation private |
+| AF20 | review a short excerpt alongside its source reference and choose exactly which words travel with the clarification | I can verify the original wording even after a temporary source database disappears |
 | AF13 | preview the new clarification, its citation to D-17 and its link to task T-42 using the destination's vocabulary | I can keep the original task and its history intact |
+| AF21 | use an existing type and relationship, or review a proposal for new ones separately when no mapping fits | I can decide how this graph represents a clarification before I commit one |
 | AF14 | check the proposed clarification against the current task and any notes already attached | I can avoid adding duplicate or obsolete guidance |
 | AF15 | review the exact changes and validation results, then commit the clarification and link together or discard both | I control what reaches the chosen database and can verify the outcome |
 
@@ -51,6 +57,9 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 
 ## Cases to try against the stories
 
+- **One ontology name, two versions (AF22).** I find Agent Memory 1.2 and 1.3 in one group. I can see each version and select both. A database with the same filename and a different ontology stays outside the group.
+- **Unknown membership (AF22).** I can distinguish a database with no stored ontology from one Fleet could not check. I can retry a locked database later. A confirmed rename moves that database to the new group after refresh.
+- **Missing vector index (AF19).** The test run still returns a text match. I can open the setup guide, see what is missing and close it without losing results or changing the database.
 - **Partial search (AF3).** The test agent holds its `.rl` file open. The other two contexts return results. I can tell that the tests remain unchecked. A search limited to titles also states that limit.
 - **Missing source (AF4).** A summary has no source link. I can inspect it and see that I cannot verify the original message from this graph.
 - **Shared source (AF5).** Two agents cite D-17. I can see both references when I compare their records and recognise that I have one underlying decision.
@@ -58,7 +67,9 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 - **Ontology drift (AF11, AF17, AF18).** The ontology declares a source relationship that the agent no longer writes. I can inspect actual edges, correct the mapping or browse without one.
 - **Different schemas (AF12, AF13).** The docs agent stores a `Statement` linked to a `Message`. The coding agent stores a `Task` with linked notes. I can see which note and relationship Fleet will add and exactly which source details they will contain.
 - **Busy or changed destination (AF14).** The coding agent is writing or has already corrected the task. I can tell why the edit cannot proceed or see the revised task before committing anything.
-- **Declined proposal (AF15).** I discard the proposal. All three agent databases retain their original contents.
+- **Deleted source (AF20).** I can read the exact excerpt I approved and its reference to D-17. Fleet reports that the original is unavailable. The rest of the source conversation stayed private.
+- **No suitable link (AF21).** I can review a proposed `Clarification` type and `CLARIFIES` relationship, decline them and keep my draft. If I approve and save an ontology change, Fleet still waits for me to review and commit the actual note.
+- **Discarded clarification (AF15, AF21).** Discard adds no note or relationship. Any separately confirmed ontology save remains in effect.
 
 ## Other candidates
 
