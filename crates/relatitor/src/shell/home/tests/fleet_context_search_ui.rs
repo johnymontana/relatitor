@@ -278,6 +278,7 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         demo.click("fleet-search-local");
         demo.click("fleet-search-stop");
         demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-coverage-0").is_some());
         demo.read(|tab| {
             assert_eq!(
                 tab.run.as_ref().unwrap().databases()[0].state,
@@ -313,6 +314,42 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         });
         demo.click("fleet-search-back");
         assert!(demo.shell.read_with(demo.ui, |s, _| s.fleet.tool.is_none()));
+    }
+}
+
+#[gpui::test]
+fn stop_syncs_completed_hits_into_the_results_list(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        let (row, settings) = (
+            demo.read(|tab| tab.rows[0].clone()),
+            demo.settings.store_path(),
+        );
+        let mut run = Run::start(vec![row.into()], Some(&settings), AGENT_QUERY, None).unwrap();
+        // Collect the real report without letting the GPUI poller rebuild the list.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while run.pending() > 0 {
+            assert!(std::time::Instant::now() < until);
+            run.poll();
+            std::thread::yield_now();
+        }
+        let pending_check = CancelToken::new();
+        demo.shell.update(demo.ui, |s, cx| {
+            let tab = s.fleet.investigation_mut().unwrap();
+            tab.run = Some(run);
+            tab.job = Some(pending_check.clone());
+            cx.notify();
+        });
+        demo.ui.run_until_parked();
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_none());
+        demo.click("fleet-search-stop");
+        assert!(pending_check.is_cancelled());
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_some());
+        demo.click("fleet-select-0-0");
+        demo.read(|tab| assert_eq!(tab.selected.len(), 1));
     }
 }
 

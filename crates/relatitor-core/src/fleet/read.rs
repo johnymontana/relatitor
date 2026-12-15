@@ -36,6 +36,16 @@ impl<T> Drop for Reads<T> {
     }
 }
 
+#[cfg(test)]
+impl<T> Reads<T> {
+    pub(super) fn from_updates(updates: mpsc::Receiver<Event<T>>) -> Self {
+        Self {
+            cancel: CancelToken::new(),
+            updates,
+        }
+    }
+}
+
 impl<T: Send + 'static> Reads<T> {
     pub fn start(
         rows: &[Row],
