@@ -85,6 +85,16 @@ pub fn commit(
     edit: ConfirmedEdit<'_>,
     options: RunOptions,
 ) -> Result<ResultSet, SessionError> {
+    commit_checked(path, expected, edit, options, || Ok(()))
+}
+
+fn commit_checked(
+    path: &Path,
+    expected: Option<&str>,
+    edit: ConfirmedEdit<'_>,
+    options: RunOptions,
+    check_destination: impl FnOnce() -> Result<(), SessionError>,
+) -> Result<ResultSet, SessionError> {
     let (statement, params) = match edit {
         ConfirmedEdit::Save(doc) => (
             SET,
@@ -105,6 +115,7 @@ pub fn commit(
                 .into(),
         });
     }
+    check_destination()?;
     writer.run(statement, params, options).wait()
 }
 
