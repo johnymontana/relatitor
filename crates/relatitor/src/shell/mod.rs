@@ -51,6 +51,9 @@ mod shortcuts;
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 mod start;
 mod status_bar;
+#[cfg(test)]
+#[path = "../../../relatitor-core/tests/support/store.rs"]
+mod store;
 mod style;
 mod surfaces;
 mod tabs;
@@ -374,38 +377,9 @@ impl Shell {
         })
         .detach();
         let path = database.path().to_path_buf();
-        let defaults = self
-            .persist
-            .store
-            .as_ref()
-            .map(|s| s.load_app())
-            .unwrap_or_default();
-        let default_safe_mode = defaults.default_guardrails.safe_mode;
-        let limits = defaults.default_limits;
         let settings = self.persist.store.clone();
-        let opening = cx.background_spawn(async move {
-            // The pills chosen for this database (issues #276, #321), safe
-            // mode included; one not changed there follows the defaults.
-            let remembered = settings.and_then(|store| {
-                let identity = relatitor_core::query::history::store_identity(&database);
-                store
-                    .load_guardrails(&identity)
-                    .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
-                    .ok()
-                    .flatten()
-            });
-            let safe_mode = remembered
-                .and_then(|g| g.safe_mode)
-                .unwrap_or(default_safe_mode);
-            let session = open_session_with_limits(
-                &RelateEngine,
-                &database,
-                Mode::ReadOnlySnapshot,
-                safe_mode,
-                limits,
-            );
-            (session, remembered)
-        });
+        let opening =
+            cx.background_spawn(async move { Self::read_snapshot(&database, settings.as_ref()) });
         cx.spawn(async move |this, cx| {
             let (session, remembered) = opening.await;
             let mut result = Some(session);
@@ -436,6 +410,41 @@ impl Shell {
         })
         .detach();
         id
+    }
+
+    /// Open on a worker. Fleet also uses this path so it can verify a
+    /// record against the actual snapshot before showing the database.
+    fn read_snapshot(
+        database: &DatabaseRef,
+        settings: Option<&SettingsStore>,
+    ) -> (
+        Result<Session, relatitor_core::session::SessionError>,
+        Option<relatitor_core::settings::DatabaseGuardrails>,
+    ) {
+        let defaults = settings.map(|s| s.load_app()).unwrap_or_default();
+        let default_safe_mode = defaults.default_guardrails.safe_mode;
+        let limits = defaults.default_limits;
+        // The pills chosen for this database (issues #276, #321), safe
+        // mode included; one not changed there follows the defaults.
+        let remembered = settings.and_then(|store| {
+            let identity = relatitor_core::query::history::store_identity(database);
+            store
+                .load_guardrails(&identity)
+                .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
+                .ok()
+                .flatten()
+        });
+        let safe_mode = remembered
+            .and_then(|g| g.safe_mode)
+            .unwrap_or(default_safe_mode);
+        let session = open_session_with_limits(
+            &RelateEngine,
+            database,
+            Mode::ReadOnlySnapshot,
+            safe_mode,
+            limits,
+        );
+        (session, remembered)
     }
 
     /// The guardrails a new Query tab starts with: the saved defaults, or the

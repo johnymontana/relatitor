@@ -11,6 +11,8 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Query across (`fleet.run_across`, #81). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
+| `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). | Fleet |
+| `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |
 | `db.ontology.set` | `fleet.ontology` shows a separate diff before confirming one document for several stores (#82). | M5 |
 | `relate info` | Headline numbers when a database is opened (M1). Fleet registry (#76) and preview panel (M5). The registry reads the last checkpoint without opening a session. Its label names are limited to those in the catalog. Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. Built: the Overview's headline tiles show the totals, indexes and constraints from the cold read at once, and the size on disk from file metadata; for a JSON or Markdown codec store they read "unknown" until the store is counted. | M1, M5 |
@@ -96,6 +98,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.previous_tab` | Show the previous database tab | Ctrl+Shift+Tab, ⌥⌘← |
 | `fleet.watch_folder` | Add a watched folder | none |
 | `fleet.reveal` | Reveal the previewed database | none |
+| `fleet.search_contexts` | Preview selected contexts and paths for search | none |
+| `fleet.stop_search` | Stop Fleet search and keep completed results | none |
 | `fleet.tag` | Tag selected databases | none |
 | `fleet.edit_name` | Focus the context name field for the previewed database | none |
 | `fleet.reset_name` | Return to the name suggested from the database path | none |

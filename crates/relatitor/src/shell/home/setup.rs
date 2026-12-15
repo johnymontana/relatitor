@@ -24,7 +24,7 @@ pub(super) enum Event {
     Rerun(StoreIdentity),
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
 }
 
@@ -81,6 +81,6 @@ fn body(cx: &App) -> gpui::Stateful<Div> {
         .p_3()
 }
 
-fn column() -> Div {
-    div().flex().flex_col().gap_2()
+pub(super) fn column() -> Div {
+    div().flex().flex_col().min_w_0().gap_2()
 }

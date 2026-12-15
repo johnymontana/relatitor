@@ -5,8 +5,8 @@ pub(super) mod across;
 mod compare;
 pub(super) mod content;
 pub(super) mod context;
+pub(super) mod investigation;
 pub(super) mod maintenance;
-#[cfg_attr(not(test), allow(dead_code))] // Consumed by the Fleet context search screen.
 mod setup;
 mod table;
 mod view;
@@ -66,6 +66,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     let this = context::on_actions(content::on_actions(this, cx), cx);
+    let this = investigation::on_actions(this, cx);
     maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
@@ -102,6 +103,7 @@ enum Destination {
 }
 
 enum Tool {
+    Investigation(Box<investigation::Investigation>),
     Review(context::Review),
     Maintenance(Box<maintenance::Panel>),
     Compare(compare::CompareTab),
@@ -224,6 +226,7 @@ impl Fleet {
             query.refresh(&snapshot.rows);
         }
         self.table.replace(snapshot);
+        self.check_investigation_selection();
         self.scanning = false;
         self.sync_list(false, cx);
     }
@@ -272,6 +275,9 @@ impl Fleet {
 pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let fleet = &mut shell.fleet;
     if !showing(&shell.route) {
+        if let Some(search) = fleet.investigation_mut() {
+            search.leave();
+        }
         fleet.watcher = None;
         fleet.poll = None;
         return;
