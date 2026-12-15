@@ -26,7 +26,7 @@ use gpui::{
 use relatitor_core::{
     fleet::{
         Row,
-        context_search::{Database, Hit, Reason, Report, Run, State, Target},
+        context_search::{self, Database, Hit, Reason, Report, Run, State, Target},
         evidence::{Link, Mapping, Outcome, Record},
         meaning,
         references::{Issue, RecordRef},
@@ -394,37 +394,26 @@ impl Shell {
         let stop = token.clone();
         tab.pending_send = approved.clone();
         let read = cx.background_spawn(async move {
-            let rows = selected
-                .iter()
-                .map(|row| row.refreshed(settings.as_ref().map(|s| s.store_path())))
-                .collect::<Result<Vec<_>, _>>()?;
             if let Some(p) = approved {
-                if !p.matches(&rows) {
+                if !p.targets.iter().all(|target| {
+                    target
+                        .row
+                        .refreshed(settings.as_ref().map(|s| s.store_path()))
+                        .is_ok_and(|row| row.same_observation(&target.row))
+                }) {
                     return Err("Search changed. Review again before sending.".to_owned());
                 }
                 return Ok((p.targets, Some(p.plan), false));
             }
-            let saved = settings.as_ref().map(|s| s.fleet_preferences()).transpose();
-            let failed = saved.is_err();
-            let mut saved = saved.ok().flatten().unwrap_or_default();
-            let targets = rows
-                .iter()
-                .cloned()
-                .map(|row| {
-                    let key = row.identity();
-                    let mut check = row.clone();
-                    let mut target = Target::from(row);
-                    target.mapping = overrides.get(&key).cloned().unwrap_or_else(|| {
-                        saved
-                            .remove(&key)
-                            .filter(|p| check.restore_context(&key, &p.context))
-                            .and_then(|p| p.mapping)
-                    });
-                    target
-                })
-                .collect::<Vec<_>>();
-            let plan = semantic
-                .then(|| meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop));
+            let (targets, failed) =
+                context_search::refresh(selected, settings.as_ref(), &overrides);
+            let plan = semantic.then(|| {
+                let rows = targets
+                    .iter()
+                    .map(|target| target.row.clone())
+                    .collect::<Vec<_>>();
+                meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop)
+            });
             Ok((targets, plan, failed))
         });
         cx.spawn(async move |this, cx| {

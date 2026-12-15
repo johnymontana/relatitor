@@ -295,8 +295,10 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
             demo.shell
                 .read_with(demo.ui, |s, _| s.workspace().is_empty())
         );
-        demo.click("fleet-search-local");
+        // Deliver the watcher update before the worker can publish a new run.
         demo.shell.update(demo.ui, |s, cx| {
+            s.prepare_search(false, cx);
+            assert!(s.fleet.investigation().unwrap().busy());
             s.fleet.replace(Default::default(), cx);
         });
         demo.wait();
@@ -452,5 +454,61 @@ fn replaced_store_cannot_receive_consent_or_replace_results(cx: &mut TestAppCont
             assert!(tab.selected[0].reference(tab).is_ok());
             assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
         });
+    }
+}
+
+#[gpui::test]
+fn missing_context_preserves_other_hits_and_withdraws_send(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        demo.click("fleet-search-review");
+        demo.wait();
+        let path = demo.read(|tab| tab.rows[0].path.clone());
+        let moved = path.with_extension("moved");
+        fs::rename(&path, &moved).unwrap();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(recorded.take_requests().is_empty());
+        demo.read(|tab| {
+            assert!(tab.notice.as_ref().unwrap().contains("changed"));
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+        });
+        demo.click("fleet-search-local");
+        demo.wait();
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            assert_eq!(db.len(), 2);
+            assert_eq!(db[0].row.context_name(), "Docs");
+            assert!(matches!(&db[0].state, State::Failed(reason) if !reason.is_empty()));
+            assert!(db[0].report.is_none());
+            let task = &db[1].report.as_ref().unwrap().hits[0];
+            assert_eq!(task.origin.path(), db[1].row.path);
+            assert!(task.passage.contains("Remove export API"));
+            assert_eq!(task.trace.neighbours[0].relationship.rel_type, "ABOUT");
+        });
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.read(|tab| {
+            let Page::Consent(p) = &tab.page else {
+                panic!()
+            };
+            assert!(p.plan.databases()[0].result.is_err());
+            assert!(p.targets[0].mapping.is_none());
+            assert!(tab.selected[0].reference(tab).is_ok());
+        });
+        assert!(recorded.take_requests().is_empty());
+        demo.click("fleet-results-back");
+        fs::rename(moved, path).unwrap();
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert_eq!(recorded.take_requests().len(), 1);
     }
 }

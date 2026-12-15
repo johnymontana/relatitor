@@ -65,23 +65,51 @@ impl Row {
     /// Blocking, read-only observation of this selected store. Preserve the
     /// reviewed name even when a checkpoint invalidates the ontology hint.
     pub fn refreshed(&self, settings_path: Option<PathBuf>) -> Result<Row, String> {
+        self.observe(settings_path)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn observe(&self, settings_path: Option<PathBuf>) -> Result<Row, SessionError> {
         let snapshot = Registry::default().scan(&Sources {
             recents: vec![self.path.clone()],
             settings_path,
             ..Default::default()
         });
-        let mut row = snapshot
+        let row = snapshot
             .rows
             .into_iter()
-            .find(|r| r.context.file_id.is_some() && r.same_store(self))
-            .ok_or_else(|| {
-                format!(
-                    "Database changed or missing. Select {} again in Fleet.",
-                    self.path.display()
-                )
-            })?;
+            .find(|r| r.path == self.path)
+            .ok_or_else(changed)?;
+        self.accept_observation(row)
+    }
+
+    fn accept_observation(&self, mut row: Row) -> Result<Row, SessionError> {
+        // A Windows writer may deny the handle needed to identify the file.
+        if row.status == Status::WriterActive && row.context.file_id.is_none() {
+            return Err(SessionError::Locked {
+                path: self.path.clone(),
+            });
+        }
+        if row.status == Status::Unknown
+            || row.context.file_id.is_none()
+            || !row.same_store(self)
+            || self.path.canonicalize().ok().as_ref() != Some(&self.path)
+        {
+            return Err(changed());
+        }
         row.restore_context(&self.identity(), &self.context);
         Ok(row)
+    }
+
+    /// Retain attribution for a failed search target without letting a
+    /// cached identity satisfy a later Send check.
+    pub(super) fn unavailable(mut self, error: SessionError) -> Self {
+        self.status = match error {
+            SessionError::Locked { .. } => Status::WriterActive,
+            _ => Status::Unknown,
+        };
+        self.context.file_id = None;
+        self
     }
 
     /// Consent covers the same file, checkpoint and writer status.
@@ -382,33 +410,50 @@ fn parse(yaml: String) -> Result<OntologyName, SessionError> {
         })
 }
 
-pub(super) fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(), SessionError> {
-    let path = &expected.path;
-    let current = Registry::default().scan(&Sources {
-        recents: vec![path.clone()],
-        settings_path,
-        ..Default::default()
-    });
-    if let Some(row) = current.rows.first().filter(|row| row.path == *path) {
-        match row.status {
-            Status::WriterActive => return Err(SessionError::Locked { path: path.clone() }),
-            Status::Unknown => {
-                return Err(SessionError::Unsupported {
-                    message: "Writer state is unavailable.".into(),
-                });
-            }
-            _ => {}
-        }
-        if row.context.file_id.is_some()
-            && row.context.stamp == expected.context.stamp
-            && path.canonicalize().ok().as_ref() == Some(path)
-        {
-            return Ok(());
-        }
-    }
-    Err(SessionError::Unsupported {
+fn changed() -> SessionError {
+    SessionError::Unsupported {
         message:
             "The selected database changed or is unavailable. Refresh Fleet and select it again."
                 .into(),
-    })
+    }
+}
+
+pub(super) fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(), SessionError> {
+    // A failed refresh stays failed for this run, even if the file returns
+    // while waiting for a reader.
+    if expected.status == Status::Unknown {
+        return Err(changed());
+    }
+    let row = expected.observe(settings_path)?;
+    if row.status == Status::WriterActive {
+        return Err(SessionError::Locked { path: row.path });
+    }
+    if row.context.stamp != expected.context.stamp {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+#[test]
+fn locked_bundle_without_file_identity_is_busy() {
+    let selected = Row {
+        path: "locked.rl".into(),
+        form: StoreForm::Bundle,
+        group: String::new(),
+        status: Status::Idle,
+        context: Context {
+            file_id: Some((1, 2)),
+            ..Default::default()
+        },
+        tags: vec![],
+        metadata: None,
+        cached_while_locked: false,
+    };
+    let mut locked = selected.clone();
+    locked.status = Status::WriterActive;
+    locked.context = Context::default();
+    let error = selected.accept_observation(locked).unwrap_err();
+    let busy = selected.clone().unavailable(error);
+    assert_eq!(busy.status, Status::WriterActive);
+    assert!(!busy.same_store(&selected));
 }
