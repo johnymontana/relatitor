@@ -62,6 +62,10 @@ impl Shell {
         } else {
             None
         };
+        let reselect = match &tab.page {
+            Page::Clarification(form) if destination => form.destination_pending(),
+            _ => None,
+        };
         let token = CancelToken::new();
         tab.job = Some(token.clone());
         tab.notice = Some(
@@ -74,6 +78,7 @@ impl Shell {
         );
         let stop = token.clone();
         let settings = self.persist.store.clone();
+        let destination_record = reselect.map(|_| record.clone());
         let check = cx.background_spawn(async move {
             let problem = if destination {
                 clarification::problem
@@ -131,6 +136,12 @@ impl Shell {
                 };
                 tab.job = None;
                 cx.notify();
+                if let Some(owner) = reselect
+                    && !matches!(&tab.page, Page::Clarification(form)
+                        if form.destination_pending() == Some(owner))
+                {
+                    return;
+                }
                 let workspace = s.route.workspace_mut();
                 let current = workspace.find(&path);
                 let id = match (current, existing, stamp) {
@@ -168,10 +179,18 @@ impl Shell {
                 if destination {
                     s.route.show_fleet();
                     if let Some(tab) = s.fleet.investigation_mut()
-                        && matches!(tab.page, Page::Compare)
                         && tab.task == Some(pick)
                     {
-                        tab.compose(id, cx);
+                        match &mut tab.page {
+                            Page::Compare => tab.compose(id, cx),
+                            Page::Clarification(form) if reselect.is_some() => {
+                                form.reselect(
+                                    id,
+                                    destination_record.expect("verified destination"),
+                                );
+                            }
+                            _ => {}
+                        }
                     }
                 } else {
                     s.open_search_hit(id, &node, &label, cx);

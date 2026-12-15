@@ -49,6 +49,7 @@ pub(super) struct Form {
     preview: Option<Box<Preview>>,
     acknowledged: bool,
     waiting: bool,
+    needs_destination: bool,
 }
 
 fn first_excerpt(text: &str) -> String {
@@ -105,11 +106,30 @@ impl Investigation {
             preview: None,
             acknowledged: false,
             waiting: false,
+            needs_destination: false,
         }));
     }
 }
 
 impl Form {
+    fn clear_destination(&mut self) {
+        self.needs_destination = true;
+        self.preview = None;
+        self.vocabulary = None;
+        self.link = None;
+        self.acknowledged = false;
+    }
+
+    pub(super) fn reselect(&mut self, id: DatabaseId, task: RecordRef) {
+        self.id = id;
+        self.task = task;
+        self.needs_destination = false;
+    }
+
+    pub(super) fn destination_pending(&self) -> Option<gpui::EntityId> {
+        self.needs_destination.then(|| self.wording.entity_id())
+    }
+
     fn original(&self) -> &str {
         let Value::Node(node) = self.source.value() else {
             unreachable!()
@@ -252,6 +272,12 @@ impl Shell {
         if form.waiting {
             return;
         }
+        if form.needs_destination {
+            if let Some(task) = tab.task {
+                self.open_record(task, true, cx);
+            }
+            return;
+        }
         tab.notice = None;
         let id = form.id;
         let Some(session) = self
@@ -312,6 +338,11 @@ impl Shell {
                 &draft,
                 &mapping,
                 move |shell, id, result, cx| {
+                    let closed = shell
+                        .workspace()
+                        .get(id)
+                        .and_then(|db| db.session())
+                        .is_none();
                     let Some(tab) = shell.fleet.investigation_mut() else {
                         return;
                     };
@@ -322,7 +353,13 @@ impl Shell {
                         return;
                     }
                     f.waiting = false;
+                    if closed || matches!(result, TypeReview::DestinationClosed) {
+                        f.clear_destination();
+                    }
                     tab.notice = Some(match result {
+                        TypeReview::DestinationClosed => {
+                            "Select the destination task again.".into()
+                        }
                         TypeReview::Declined => {
                             "Ontology unchanged. Choose another mapping or revise the proposal."
                                 .into()

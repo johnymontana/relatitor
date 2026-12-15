@@ -175,6 +175,27 @@ impl Shell {
         .detach();
     }
 
+    pub(in crate::shell) fn close_ontology_panel(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Self>,
+    ) {
+        let review = match self.ontology.0.get_mut(&id) {
+            Some(Slot::Panel(panel)) => panel.proposal.take().map(|proposal| {
+                let outcome = match &panel.page {
+                    Page::Recovery { message, .. } => TypeReview::Saved(Err(message.clone())),
+                    _ => TypeReview::DestinationClosed,
+                };
+                (proposal, outcome)
+            }),
+            _ => None,
+        };
+        self.ontology.drop_for(id);
+        if let Some((proposal, outcome)) = review {
+            proposal.finish(self, id, outcome, cx);
+        }
+    }
+
     fn dismiss_ontology_panel(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         let Some(Slot::Panel(panel)) = self.ontology.0.get_mut(&id) else {
             return;
@@ -261,6 +282,7 @@ impl Shell {
         let Some(session) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
+        let mut proposal = panel.proposal.take();
         panel.page = Page::Loading;
         self.route
             .workspace_mut()
@@ -316,6 +338,7 @@ impl Shell {
                         .workspace_mut()
                         .finish_open(id, result.take().unwrap());
                     if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
+                        panel.proposal = proposal.take();
                         match saved {
                             Ok(()) => {
                                 let proposal = panel.proposal.take();
@@ -343,6 +366,14 @@ impl Shell {
                                 panel.page = Page::Error(err.to_string());
                             }
                         }
+                    } else if let Some(proposal) = proposal.take() {
+                        let outcome = match saved {
+                            Ok(()) | Err(SaveError::SavedWithoutHistory(_)) => TypeReview::Saved(
+                                Err("Ontology saved. Select the destination task again.".into()),
+                            ),
+                            Err(_) => TypeReview::DestinationClosed,
+                        };
+                        proposal.finish(shell, id, outcome, cx);
                     }
                     cx.notify();
                     unwanted

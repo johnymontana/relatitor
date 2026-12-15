@@ -479,14 +479,15 @@ impl Shell {
         cx.notify();
         self.overview.drop_for(id);
         self.schema.drop_for(id);
-        self.ontology.drop_for(id);
         self.explore.drop_for(id);
         self.operate.drop_for(id);
         self.limits.drop_for(id);
         self.serve.drop_for(id);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
-        let Some(session) = self.route.workspace_mut().begin_close(id) else {
+        let session = self.route.workspace_mut().begin_close(id);
+        self.close_ontology_panel(id, cx);
+        let Some(session) = session else {
             // Opening or failed: nothing to release. A session still opening is
             // handed back by `finish_open` and dropped then.
             self.route.workspace_mut().finish_close(id);
