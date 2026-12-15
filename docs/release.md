@@ -29,7 +29,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing an alpha on another Mac
 
-Relatitor 0.3.0 is the fourth alpha for macOS on Apple silicon. Look for `Relatitor-0.3.0-macos-arm64.zip` on the [Releases page](https://github.com/johnymontana/relatitor/releases) once published. See the [release notes](releases/0.3.0.md) and [Fleet walkthrough](tour.md#search-agent-contexts).
+[Download Relatitor 0.3.0 Alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) (ZIP, macOS 11 or later). The [published release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) include the build commit and SHA-256 checksum. The [Fleet walkthrough](tour.md#search-agent-contexts) shows how to try the new agent context features.
 
 **Before upgrading from 0.1.0, 0.2.0 or 0.2.1**, quit Relatitor and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` if it exists. This file includes settings, saved queries and history. If you use a custom settings directory, back up the file there. Back up databases separately before testing edits.
 
@@ -40,7 +40,7 @@ Relatitor 0.3.0 is the fourth alpha for macOS on Apple silicon. Look for `Relati
 **Try Fleet on copies.** Check several databases, review their paths in **Search contexts…** and choose **Search locally**. Check coverage per database. Compare a source record and a task from different stores. Preview a clarification, then discard the staged group or commit both changes to the destination copy. The [tour](tour.md#add-a-linked-clarification) shows how to verify the result.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
-- **Opening it.** Unzip it and move `Relatitor.app` to Applications. An unsigned (ad-hoc) build is blocked by Gatekeeper the first time it opens: choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open), as in "Building one locally" above. A signed and notarised build opens without this step.
+- **Opening it.** Unzip the download and move `Relatitor.app` to Applications. The published 0.3.0 app is signed with Developer ID and notarised. For an ad-hoc build, see [Building one locally](#building-one-locally).
 - **Installed CLI.** Use `relate` 1.6.0 for Serve, CSV and Parquet import, Neo4j sync and command extensions. The app checks `PATH` and the usual install folders, including `~/.local/bin` (#460). The status bar compares the CLI version with the embedded engine (#88). Serve warns on a mismatch and allows only read-only service.
 - **Optional AI.** Set a provider and model in Settings → AI provider. The app keeps API keys in the system keychain. Ask and Draft from data work with OpenAI or Anthropic. Search by meaning uses an OpenAI embedding model. These requests can incur charges. Review the [data sent to each provider](model-client.md#what-leaves-the-device) before testing.
 - **The log.** The app keeps its notices and the thread and source location of any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Check the file for private paths and messages from older builds before sending it with a report.
@@ -89,7 +89,7 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 
 ## Cutting a release
 
-1. Write the release notes in `docs/releases/<version>.md`, including upgrade and rollback steps when the settings schema changes. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
+1. Write the release notes in `docs/releases/<version>.md`, including upgrade and rollback steps when the settings schema changes. See the [0.3.0 notes](releases/0.3.0.md) for an example. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
 2. The owner tags the merge commit `v<version>`, for example `v0.3.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
 3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. Replace the template in the draft with the versioned notes. Check the Package summary for signing and notarisation and verify the attached zip. Add the build commit and the SHA-256 of that exact archive to the draft.

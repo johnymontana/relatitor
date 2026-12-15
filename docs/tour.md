@@ -1,6 +1,8 @@
 # A tour of Relatitor
 
-Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) covers the new Fleet features in [0.3.0](releases/0.3.0.md). The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
+[Download v0.3.0 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0)
+
+Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) covers the new Fleet features in 0.3.0. The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
 
 | Follow a workflow | Jump to a screen |
 |---|---|
@@ -86,7 +88,7 @@ Confirmation rechecks the reviewed targets and processes them one at a time. A s
 
 **Should the Exporter team remove its API in release 2.4?** A coding agent has a task to remove it. A test run says the API works. The documentation agent calls it the “legacy download endpoint”. Use Fleet to find the release decision behind that wording, then attach it to the task.
 
-Use the [0.3.0 macOS alpha](../README.md#getting-started) or a current desktop build. This example uses three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet).
+[Download the 0.3.0 macOS alpha](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) or use a current desktop build. If you’re upgrading, [back up your settings](release.md#testing-an-alpha-on-another-mac) first. This example uses three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet).
 
 #### Choose the databases
 

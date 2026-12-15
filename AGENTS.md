@@ -8,7 +8,9 @@ Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an emb
 
 ## Where things stand
 
-**0.3.0 is the fourth macOS alpha for Apple silicon.** The [release notes](docs/releases/0.3.0.md) cover Fleet agent contexts. The settings schema advances from 12 to 13. Before opening 0.3.0 with settings from 0.1.0 or 0.2.x, quit the app and [back up `settings.rl`](docs/release.md#testing-an-alpha-on-another-mac). The [tour](docs/tour.md) includes the [agent context walkthrough](docs/tour.md#search-agent-contexts) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
+**0.3.0 is the fourth macOS alpha for Apple silicon.** [Download the app (ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) or read the [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) for Fleet agent contexts and the SHA-256 checksum.
+
+The settings schema advances from 12 to 13. Before opening 0.3.0 with settings from 0.1.0 or 0.2.x, quit the app and [back up `settings.rl`](docs/release.md#testing-an-alpha-on-another-mac). The [tour](docs/tour.md) includes the [agent context walkthrough](docs/tour.md#search-agent-contexts) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
 
 The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 
