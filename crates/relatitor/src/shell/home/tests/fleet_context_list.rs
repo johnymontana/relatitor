@@ -7,17 +7,6 @@ use relatitor_core::{
     session::{CancelToken, Location, RunOptions, Session},
 };
 
-#[path = "../../../../../relatitor-core/tests/support/store.rs"]
-mod store;
-
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn create(choice: ThemeChoice) -> (Temp, SettingsStore, Vec<PathBuf>) {
     let root = Temp(std::env::temp_dir().join(format!(
         "relatitor-agent-context-{choice:?}-{}-{:?}",

@@ -2,6 +2,7 @@
 //! snapshot, the other reads real fixture copies and the settings store.
 
 mod fleet_context_list;
+mod fleet_context_setup;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use relatitor_core::fleet::Row;
@@ -13,6 +14,17 @@ use std::fs;
 use super::*;
 use crate::shell::{SurfacePolicy, key_bindings};
 use crate::{theme, ui};
+
+#[path = "../../../../relatitor-core/tests/support/store.rs"]
+mod store;
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn window(
     choice: ThemeChoice,

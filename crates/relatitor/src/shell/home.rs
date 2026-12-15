@@ -6,6 +6,8 @@ mod compare;
 pub(super) mod content;
 pub(super) mod context;
 pub(super) mod maintenance;
+#[cfg_attr(not(test), allow(dead_code))] // Consumed by the Fleet context search screen.
+mod setup;
 mod table;
 mod view;
 
