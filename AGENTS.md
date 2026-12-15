@@ -8,7 +8,7 @@ Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an emb
 
 ## Where things stand
 
-**0.2.1 is the third macOS alpha for Apple silicon.** It shares the 0.2.0 settings format. See the [release guide](docs/release.md) for packaging and the settings backup to make before upgrading from 0.1.0. The [tour](docs/tour.md) shows the 0.2.1 desktop and browser viewer. It includes [Fleet examples](docs/tour.md#fleet) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
+**0.3.0 is the fourth macOS alpha for Apple silicon.** The [release notes](docs/releases/0.3.0.md) cover Fleet agent contexts. The settings schema advances from 12 to 13. Before opening 0.3.0 with settings from 0.1.0 or 0.2.x, quit the app and [back up `settings.rl`](docs/release.md#testing-an-alpha-on-another-mac). The [tour](docs/tour.md) includes the [agent context walkthrough](docs/tour.md#search-agent-contexts) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
 
 The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 
@@ -24,7 +24,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Contents compares normalised names, directed relationships, typed values or vectors. Select a pair in the matrix to inspect matches and differences. Show queries includes parameters (#80).
 - Query across takes one statement and a JSON parameter object. It stacks rows by column name with their source and reports failures per store. Compare and Query across each use at most three simultaneous readers (#81, ADR-0039).
 - The Actions menu previews timestamped backups, checkpoints or a YAML ontology diff for each target. Confirmation rechecks each target and processes them one at a time. Close a database before a checkpoint or ontology replacement. Backups can use an open reader (#82).
-- The desktop source build adds [agent contexts](docs/design/agent-context-fleet/design.md) after 0.2.1 (PR #625). Context names can be corrected locally. Group by filename or cached, case-sensitive ontology name. Checking ontology names requires an explicit read. Compare and Query across preview the selected paths before continuing.
+- Fleet supports [agent contexts](docs/design/agent-context-fleet/design.md) from 0.3.0 (PR #625). Context names can be corrected locally. Group by filename or cached, case-sensitive ontology name. Checking ontology names requires an explicit read. Compare and Query across preview the selected paths before continuing.
 - Search contexts reads text and graph evidence locally. Review mappings per database, compare records or open a verified hit in Explore. [Search by meaning](docs/model-client.md#setting-up-fleet-context-search) requires review and sends the search text once per distinct approved OpenAI model.
 - [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. The destination ontology has its own review and save. Commit applies the two staged statements together.
 
@@ -270,7 +270,8 @@ docs/
   adr/                    decision records: a Relate markdown vault
     ADR/NNNN-slug.md      one decision each
     Area/                 the areas decisions belong to
-  release.md              how the macOS bundle is built, signed and released; the secret names
+  release.md              how the macOS bundle is built, signed and released
+  releases/               versioned release notes, starting with 0.3.0
   start-words.md          the words of RELATITOR_SHELL_START, one line each, by area
   tour.md                 the app in pictures, area by area, and how the pictures are made
   screenshots/            the pictures the README and the tour show

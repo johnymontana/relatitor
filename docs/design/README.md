@@ -5,6 +5,7 @@ The written form of the Relatitor design brief, Draft 6, approved on 11 Dec 2026
 | File | What |
 |---|---|
 | [screens.md](screens.md) | Every screen, in words: shell, fleet home, overview, query, editing, ask, ontology, compare, operate, map, time, vectors, reader, vector pictures |
+| [Agent context in Fleet](agent-context-fleet/design.md) | Search, evidence mapping and linked clarifications in 0.3.0, with [user stories](agent-context-fleet/user-stories.md) |
 | [tokens.md](tokens.md) | Brand colours, role tokens for both themes, label colours, scales, fonts |
 | [basemap.md](basemap.md) | Natural Earth layers, features by zoom, tier sizes, what is not yet done |
 | [user-stories.md](user-stories.md) | User stories by id, with the milestone each belongs to |

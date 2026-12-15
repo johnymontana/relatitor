@@ -1,6 +1,6 @@
 # A tour of Relatitor
 
-Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) shows the desktop source build after 0.2.1. The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
+Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) covers the new Fleet features in [0.3.0](releases/0.3.0.md). The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
 
 | Follow a workflow | Jump to a screen |
 |---|---|
@@ -27,7 +27,7 @@ Here, seven databases include the full archive, three state extracts, two versio
 
 ### Compare schemas
 
-Check two to eight stores and choose **Compare**. In source builds after 0.2.1, review the paths and choose **Start comparison**. Each column starts with checkpoint facts and fills in as its read-only snapshot loads. The first readable schema is the reference. Letters identify the same stores throughout the comparison. Hover over a name for the full path.
+Check two to eight stores and choose **Compare**. In 0.3.0, review the paths and choose **Start comparison**. Each column starts with checkpoint facts and fills in as its read-only snapshot loads. The first readable schema is the reference. Letters identify the same stores throughout the comparison. Hover over a name for the full path.
 
 ![Compare schemas uses California as A, Florida as B and Texas as C. All have twelve Article nodes, but their counts for Geo, Topic and ABOUT_GEO differ.](screenshots/fleet-compare.png)
 
@@ -52,7 +52,7 @@ The matrix compares pairs. Cross-check the two **Shared** lists for California a
 
 ### Query across
 
-Go back to Fleet with the three extracts selected. Choose **Query across**. In source builds after 0.2.1, review the paths and choose **Open query editor**. Enter this statement, set **Params · JSON** to `{"top":3}` and click **Run on 3**. Switch on **Group by database**.
+Go back to Fleet with the three extracts selected. Choose **Query across**. In 0.3.0, review the paths and choose **Open query editor**. Enter this statement, set **Params · JSON** to `{"top":3}` and click **Run on 3**. Switch on **Group by database**.
 
 ```cypher
 MATCH (a:Article)
@@ -86,7 +86,7 @@ Confirmation rechecks the reviewed targets and processes them one at a time. A s
 
 **Should the Exporter team remove its API in release 2.4?** A coding agent has a task to remove it. A test run says the API works. The documentation agent calls it the “legacy download endpoint”. Use Fleet to find the release decision behind that wording, then attach it to the task.
 
-This walkthrough uses the [desktop source build](../README.md#build-and-run-from-source) after 0.2.1 and three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet). The 0.2.1 download predates these controls.
+Use the [0.3.0 macOS alpha](../README.md#getting-started) or a current desktop build. This example uses three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet).
 
 #### Choose the databases
 

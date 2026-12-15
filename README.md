@@ -10,9 +10,11 @@ Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded 
 
 ## Getting started
 
-**0.2.1** is the third alpha for Apple silicon Macs running macOS 11 or later. Download the `-macos-arm64.zip` archive from [Releases](https://github.com/johnymontana/relatitor/releases), unzip it and move `Relatitor.app` to Applications. The Relate 1.6.0 engine and graph view are bundled.
+**0.3.0** is the fourth alpha for Apple silicon Macs running macOS 11 or later. It brings [agent context search and linked clarifications](#search-agent-contexts-in-fleet) to Fleet. Read the [release notes](docs/releases/0.3.0.md) for the changes since 0.2.1.
 
-**Upgrading from 0.1.0?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening a 0.2.x build. The app upgrades this file automatically. Versions 0.2.0 and 0.2.1 share the same settings format. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
+**Upgrading from 0.1.0 or 0.2.x?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.3.0. The app upgrades this file automatically. Earlier alphas need the old file to load and save your settings. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
+
+Download `Relatitor-0.3.0-macos-arm64.zip` from [Releases](https://github.com/johnymontana/relatitor/releases) once published, unzip it and move `Relatitor.app` to Applications. The Relate 1.6.0 engine and graph view are bundled.
 
 1. Drop a Relate folder or `.rl` file on the window, or choose **Open…**. Each store opens as a read-only snapshot. Directory stores can follow a writer live. You can also [open a folder of Markdown notes](docs/tour.md#markdown-vaults).
 2. In **Overview**, drag the grip below the schema graph and click **Fit**. Select a label to see its properties, indexes and constraints. In **Schema**, profile a property to check its coverage, types and values.
@@ -40,7 +42,7 @@ Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded 
 
 ### Search agent contexts in Fleet
 
-The [desktop source build](#build-and-run-from-source) adds **Search contexts** after 0.2.1. In the [Fleet walkthrough](docs/tour.md#search-agent-contexts), a coding agent has a task to remove the export API in release 2.4. Searching three databases turns up a decision to keep the “legacy download endpoint” through that release.
+Use **Search contexts…** to find evidence across your agents’ databases. In the [Fleet walkthrough](docs/tour.md#search-agent-contexts), a coding agent has a task to remove the export API in release 2.4. Searching three databases turns up a decision to keep the “legacy download endpoint” through that release.
 
 | [Trace a search result to its source](docs/tour.md#follow-a-claim-to-its-source) | [Compare the evidence](docs/tour.md#compare-the-evidence) |
 |---|---|

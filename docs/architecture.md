@@ -218,13 +218,15 @@ Fleet actions (#82) freeze the selection and build a plan on a background thread
 
 ### Agent contexts in Fleet
 
-The [agent context workflow](design/screens.md#search-contexts) arrived after 0.2.1 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
+The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
 
 A clarification carries a citation and excerpt from a source record to a destination task. The destination ontology review can save new types independently. The staged note and relationship share a single commit or discard in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
 
 ### Settings in a Relate store (ADR-0051)
 
 The desktop app keeps its settings in `settings.rl`, a single-file Relate store (issue #137). Global settings include layout, theme, resource limits, guardrails, provider and model choice, history preferences, recent paths, watched folders, Neo4j profiles and the query library. Per-database records include tags, styles, saved queries, guardrail overrides, lens choices, Reader mappings, embedding model, sharing and image permissions, dismissed findings, place overrides, up to 500 history entries and the 20 most recent previous ontology documents. Credentials stay out of this store. No JSON settings file is read or written, and an old `settings.json` is ignored. The graph model is written down in the module documentation of `relatitor-core/src/settings/mod.rs`; every statement is a constant in `settings/model.rs`, and migrations are a chain of steps in `settings/migrate.rs`, run with the version bump in one transaction.
+
+Version 0.3.0 advances the settings schema from 12 to 13. The migration from 0.2.x changes only the version marker. The optional `fleet_json` property stores context name corrections, cached ontology checks and evidence mappings per database. Without it, Fleet suggests a name from the path and starts with no ontology check or saved roles. Earlier alphas refuse to write schema 13. See [backup and rollback](release.md#testing-an-alpha-on-another-mac).
 
 `SettingsStore` creates nothing until it is used. The first read, when the theme is set up before the first window, opens a read-only snapshot, loads the app settings into memory and closes it. Changes go through `update_app`, so the theme and the layout never overwrite each other. Saves are queued and written by the store's own thread: it takes everything queued, opens the store with the crate-private writer path (`Session::create_writer` or `Session::open_writer`), writes it in one transaction (`Session::run_in_transaction`) and closes the store, releasing the lease. Per-database data and history are read on demand from a short snapshot. `flush` waits for queued saves on quit, during ontology saves and in tests. On macOS the layout is known 72 to 78 ms after the process starts, in debug and release builds alike; most of that is the app's own start-up, not the store.
 
@@ -722,7 +724,7 @@ Still open:
 - **Week start on macOS (#412).** Still to check by hand against a change to First day of week in Language & Region. Leave and reopen Time, then check the first heatmap row and the first column of both date pickers.
 - **Week start on Windows (#412).** Repeat the same check after changing the first day of the week in Regional format.
 - **Week start on Linux (#412).** Repeat with a changed glibc time locale. A desktop that exports a new `LC_TIME` only to new processes needs a fresh launch for that environment change to reach the app.
-- **The alpha build on another Mac.** Version 0.2.1 is an alpha for macOS on Apple silicon (`docs/release.md`). Whether a build runs on a Mac other than the one that built it is checked outside this document.
+- **The alpha build on another Mac.** Version 0.3.0 is an alpha for macOS on Apple silicon (`docs/release.md`). Whether a build runs on a Mac other than the one that built it is checked outside this document.
 
 Facts found so far that later work must allow for (details in "Sessions" above):
 
