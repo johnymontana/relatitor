@@ -156,6 +156,9 @@ impl Registry {
             paths, mut issues, ..
         } = Discovery::scan(sources);
         self.cache.retain(|path, _| paths.contains_key(path));
+        // Linux reads /proc/locks once. Other hosts check each file separately.
+        #[cfg(target_os = "linux")]
+        let observed_at = SystemTime::now();
         let writers = Writers::read();
         let served: BTreeMap<_, _> = sources
             .served
@@ -176,6 +179,8 @@ impl Registry {
             let form = metadata
                 .as_ref()
                 .map_or(StoreForm::Bundle, |m| m.store.form);
+            #[cfg(not(target_os = "linux"))]
+            let observed_at = SystemTime::now();
             let status = if let Some(&ports) = served.get(&path).filter(|p| !p.is_empty()) {
                 Status::Served {
                     ports: ports.clone(),
@@ -207,7 +212,7 @@ impl Registry {
                 _ => false,
             };
             if active && !cached.writer_active {
-                cached.writer_seen = Some(SystemTime::now());
+                cached.writer_seen = Some(observed_at);
             }
             cached.writer_active = active;
             // A cached checkpoint is for display only. A cold scan of a locked

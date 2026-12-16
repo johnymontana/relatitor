@@ -11,6 +11,7 @@ use std::sync::{
     mpsc::{self, TryRecvError},
 };
 use std::thread;
+use std::time::SystemTime;
 
 use super::{
     Row, context,
@@ -226,6 +227,7 @@ pub struct Database {
 }
 
 pub struct Run {
+    started_at: SystemTime,
     databases: Vec<Database>,
     pending: usize,
     cancel: CancelToken,
@@ -329,6 +331,7 @@ impl Run {
         approved: Option<(meaning::Verified, Arc<dyn ModelClient>)>,
         cancel: CancelToken,
     ) -> Result<Self, String> {
+        let started_at = SystemTime::now();
         let databases = targets
             .iter()
             .map(|t| Database {
@@ -371,6 +374,7 @@ impl Run {
             })
             .map_err(|error| error.to_string())?;
         Ok(Self {
+            started_at,
             pending: databases.len(),
             databases,
             cancel,
@@ -414,6 +418,14 @@ impl Run {
             changed = true;
         }
         changed
+    }
+
+    /// A delayed watcher update may describe a writer that closed before
+    /// this search. The reader independently checks the lock before opening.
+    pub fn observe_writer(&mut self, index: usize, row: &Row) {
+        if row.new_writer_since(self.started_at) {
+            self.withdraw(index, true);
+        }
     }
 
     /// A watcher can lose a selected store while its read is queued or
@@ -541,6 +553,7 @@ mod tests {
         });
 
         let mut run = Run {
+            started_at: SystemTime::now(),
             databases: rows
                 .into_iter()
                 .map(|row| Database {

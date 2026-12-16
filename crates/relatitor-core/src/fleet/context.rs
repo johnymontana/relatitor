@@ -125,6 +125,11 @@ impl Row {
         self.context.writer_seen > earlier.context.writer_seen
     }
 
+    pub(super) fn new_writer_since(&self, start: SystemTime) -> bool {
+        self.status == Status::WriterActive
+            && self.context.writer_seen.is_none_or(|seen| seen >= start)
+    }
+
     /// Consent covers the same file, checkpoint and writer interval.
     pub fn same_observation(&self, earlier: &Row) -> bool {
         self.same_store(earlier)
@@ -487,9 +492,9 @@ pub(super) fn verify(expected: &Row, settings_path: Option<PathBuf>) -> Result<(
     Ok(())
 }
 
-#[test]
-fn locked_bundle_without_file_identity_is_busy() {
-    let selected = Row {
+#[cfg(test)]
+fn selected_bundle() -> Row {
+    Row {
         path: "locked.rl".into(),
         form: StoreForm::Bundle,
         group: String::new(),
@@ -501,7 +506,26 @@ fn locked_bundle_without_file_identity_is_busy() {
         tags: vec![],
         metadata: None,
         cached_while_locked: false,
-    };
+    }
+}
+
+#[test]
+fn only_a_known_earlier_writer_is_ignored_during_search() {
+    let mut row = selected_bundle();
+    let start = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    row.status = Status::WriterActive;
+    assert!(row.new_writer_since(start));
+    row.context.writer_seen = Some(SystemTime::UNIX_EPOCH);
+    assert!(!row.new_writer_since(start));
+    row.context.writer_seen = Some(start);
+    assert!(row.new_writer_since(start));
+    row.status = Status::Idle;
+    assert!(!row.new_writer_since(start));
+}
+
+#[test]
+fn locked_bundle_without_file_identity_is_busy() {
+    let selected = selected_bundle();
     let mut locked = selected.clone();
     locked.status = Status::WriterActive;
     locked.context = Context::default();

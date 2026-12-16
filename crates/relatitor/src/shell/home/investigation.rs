@@ -256,10 +256,12 @@ impl Fleet {
                     },
                 );
             }
-            if (lost || (from_watcher && writer))
-                && let Some(run) = &mut tab.run
-            {
-                run.withdraw(i, writer);
+            if let Some(run) = &mut tab.run {
+                if lost {
+                    run.withdraw(i, writer);
+                } else if from_watcher && let Some(row) = current {
+                    run.observe_writer(i, row);
+                }
             }
         }
         if tab.unavailable.len() == tab.rows.len() {

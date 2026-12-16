@@ -618,6 +618,48 @@ fn watcher_drops_one_pending_read_and_keeps_the_other_hit_usable(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn delayed_writer_update_does_not_withdraw_a_fresh_search(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        let rows = demo.read(|tab| tab.rows.clone());
+        let writer = relate::Database::open(rows[1].path.to_str().unwrap()).unwrap();
+        let delayed = demo.registry.scan(&demo.sources);
+        assert_eq!(delayed.rows[1].status, Status::WriterActive);
+        drop(writer);
+
+        // A second writer is first observed after launch. Deliver both
+        // snapshots before GPUI polls either reader's reply.
+        let _writer = relate::Database::open(rows[0].path.to_str().unwrap()).unwrap();
+        demo.shell.update(demo.ui, |s, cx| {
+            let targets = rows.into_iter().map(Target::from).collect();
+            s.fleet.investigation_mut().unwrap().start(
+                Run::start(targets, None, AGENT_QUERY),
+                AGENT_QUERY.into(),
+                cx,
+            );
+            s.fleet.replace(delayed, cx);
+            let current = demo.registry.scan(&demo.sources);
+            assert_eq!(current.rows[0].status, Status::WriterActive);
+            assert_eq!(current.rows[1].status, Status::Idle);
+            s.fleet.replace(current, cx);
+            let run = s.fleet.investigation().unwrap().run.as_ref().unwrap();
+            assert_eq!(run.databases()[0].state, State::Busy);
+            assert_eq!(run.databases()[1].state, State::Waiting);
+        });
+        demo.wait();
+        demo.read(|tab| {
+            let db = tab.run.as_ref().unwrap().databases();
+            let hit = &db[1].report.as_ref().unwrap().hits[0];
+            assert!(hit.passage.contains("Remove export API"));
+        });
+    }
+}
+
+#[gpui::test]
 fn watcher_rejects_a_late_read_only_for_the_removed_store(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
         let mut app = cx.clone();
