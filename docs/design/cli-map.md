@@ -240,4 +240,6 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 ### Operate
 
-None yet.
+| Action | Effect | Shortcut |
+|---|---|---|
+| `operate.jump` | Search the six Operate sections and scroll to a heading in the current database (#720). | ⇧⌘O or Ctrl+Shift+O |

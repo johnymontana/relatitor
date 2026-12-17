@@ -36,6 +36,17 @@ enum State {
     Preview(Box<Checked>),
     Imported(PathBuf, Report),
 }
+
+impl Panel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        match self.state {
+            State::Busy(_) => Some("Running"),
+            State::Preview(_) => Some("Review"),
+            _ => None,
+        }
+    }
+}
+
 fn input(value: &str, cx: &mut Context<Shell>) -> Entity<TextInput> {
     cx.new(|cx| TextInput::new(cx).mono(true).text_value(value))
 }
@@ -100,10 +111,7 @@ impl Shell {
             return;
         }
         ensure(self, id, cx);
-        self.operate
-            .scroll
-            .requested_panel
-            .set(Some("import-panel"));
+        self.operate.jump(id, super::Section::Import, cx);
         cx.notify();
     }
 }

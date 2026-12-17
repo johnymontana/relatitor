@@ -46,6 +46,17 @@ enum State {
     Running(Instant, Arc<Mutex<Progress>>),
     Done(PathBuf, StoreCounts),
 }
+
+impl Panel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        match self.state {
+            State::Loading | State::Preparing | State::Running(..) => Some("Running"),
+            State::Review(_) => Some("Review"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     bytes: u64,
@@ -121,10 +132,7 @@ impl Shell {
             return;
         }
         ensure(self, id, cx);
-        self.operate
-            .scroll
-            .requested_panel
-            .set(Some("extensions-panel"));
+        self.operate.jump(id, super::Section::Extensions, cx);
         if self
             .operate
             .extensions

@@ -25,8 +25,8 @@ pub(super) use explore::{ExploreTabs, register_actions as register_explore_actio
 pub(super) use explore::{on_map_actions, register_map_actions};
 pub(super) use operate::{
     BackUp as OperateBackUp, Extensions as OperateExtensions, Import as OperateImport,
-    Neo4jSync as OperateSync, OperateTabs, Serve as OperateServe, ServePanels,
-    register_actions as register_operate_actions,
+    JumpToSection, Neo4jSync as OperateSync, OperateTabs, Serve as OperateServe, ServePanels,
+    prepare as prepare_operate, register_actions as register_operate_actions, register_navigation,
 };
 pub(super) use overview::ensure_catalog;
 pub(super) use overview::{
@@ -38,7 +38,7 @@ pub(super) use schema::{SchemaTabs, prepare as prepare_schema};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState};
+use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState, RAIL_WIDTH};
 
 use super::Shell;
 use super::pages::{arrives, placeholder, tab_icon};
@@ -49,6 +49,15 @@ use crate::ui::progress::InlineProgress;
 pub(super) use query::{
     QueryTabs, prepare as prepare_query, register_actions as register_query_actions,
 };
+
+/// The width of the space between the rail and the panels, where the tab
+/// draws, from the shell's own panel widths. The panels' borders are inside
+/// their widths.
+fn centre_width(shell: &Shell, window: &Window) -> f32 {
+    let (sidebar, right) = shell.panel_widths(f32::from(window.viewport_size().width));
+    let panels = sidebar.unwrap_or(0.) + right.map_or(0., |(_, width)| width);
+    (f32::from(window.viewport_size().width) - RAIL_WIDTH - panels).max(0.)
+}
 
 /// The content of `tab` for the database showing, or the state it is in.
 pub fn content(

@@ -67,8 +67,8 @@ pub struct OperateTabs {
     pub(super) imports: HashMap<DatabaseId, super::import::Panel>,
     /// The Limits and durability panel of every open database (issue #232).
     pub engine_settings: super::engine_settings::EngineSettingsPanels,
-    /// The tab's scroll position and where its panels are (issue #392).
-    pub scroll: super::OperateScroll,
+    pub(super) navigation: HashMap<DatabaseId, super::navigation::Navigation>,
+    pub(super) picker: Option<super::navigation::Picker>,
 }
 
 impl OperateTabs {
@@ -93,6 +93,7 @@ impl OperateTabs {
         self.sync.panels.remove(&id);
         self.extensions.remove(&id);
         self.engine_settings.drop_for(id);
+        self.navigation.remove(&id);
     }
 }
 
