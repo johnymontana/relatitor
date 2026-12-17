@@ -3,7 +3,7 @@
 mod support;
 use relatitor_core::fleet::{
     Registry, Row, Sources, Status,
-    across::{Across, Progress, Totals, parameters},
+    across::{Across, Entry, Progress, Totals, parameters},
     context::source_label,
 };
 use relatitor_core::result::Value;
@@ -50,7 +50,7 @@ fn counts_across_four_stores_and_one_locked_status() {
         wait(&mut run);
         let stack = run.stack();
         assert_eq!(stack.len(false), 4);
-        assert_eq!(stack.len(true), 8);
+        assert_eq!(stack.len(true), 8 - usize::from(locked));
         let successes = if locked { 3 } else { 4 };
         assert_eq!(
             stack.totals(),
@@ -74,14 +74,14 @@ fn counts_across_four_stores_and_one_locked_status() {
         assert_eq!(stack.columns()[..3], ["database", "n", "marker"]);
         for (i, row) in rows.iter().enumerate() {
             let entry = stack.entry(i, false).unwrap();
-            assert_eq!(
-                stack.cell(entry, 0),
-                Some(&Value::String(source_label(i, &row.context_name())))
-            );
+            let source = source_label(i, &row.context_name());
+            assert_eq!(stack.targets()[i].name(), source);
             if locked && i == 1 {
-                assert_eq!(stack.cell(entry, 1), Some(&Value::Null));
-                assert_eq!(stack.cell(entry, 3), Some(&Value::String("Locked".into())));
+                assert_eq!(entry, Entry::Group(i));
+                assert_eq!(stack.cell(entry, 1), None);
+                assert_eq!(stack.targets()[i].progress, Progress::Locked);
             } else {
+                assert_eq!(stack.cell(entry, 0), Some(&Value::String(source)));
                 assert_eq!(
                     stack.cell(entry, 1),
                     Some(&Value::Integer(row.catalog().unwrap().nodes as i64))

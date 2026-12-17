@@ -568,7 +568,11 @@ fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppC
             let summary = wait_for_across(cx, expected);
             assert!(summary.left() >= px(0.) && summary.right() <= px(1280.));
             assert!(summary.top() >= px(0.) && summary.bottom() <= px(800.));
-            assert!(summary.bottom() <= cx.debug_bounds("across-cell-0-0").unwrap().top());
+            let first = cx
+                .debug_bounds("across-cell-0-0")
+                .or_else(|| cx.debug_bounds("across-heading-0"))
+                .unwrap();
+            assert!(summary.bottom() <= first.top());
             // Leave the editor and pass the three target checkboxes.
             press("escape shift-tab shift-tab shift-tab", cx);
             // Back through the list and Run to Group.
@@ -581,6 +585,127 @@ fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppC
             });
             assert!(cx.debug_bounds(expected).is_some(), "{expected}");
         }
+    }
+}
+
+#[gpui::test]
+fn across_groups_disclose_each_problem_once_and_fold_only_the_data(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::Registry;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = Temp(std::env::temp_dir().join(format!(
+            "relatitor-across-groups-{choice:?}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let stores = store::agent_context(&dir.0).unwrap();
+        let mut snapshot = Registry::default().scan(&Sources {
+            recents: vec![stores.docs, stores.coding.clone(), stores.compatibility],
+            ..Default::default()
+        });
+        for row in &mut snapshot.rows {
+            row.context.correction = Some("Agent".into());
+        }
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        cx.simulate_accessibility_activation();
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-2", true);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+        click(cx, "across-group", false);
+
+        let edit = |text: &str, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, window, cx| {
+                let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                    panic!()
+                };
+                tab.editor.update(cx, |e, cx| e.set_text(text, cx));
+                window.focus(&tab.editor.focus_handle(cx), cx);
+            });
+            press(
+                if cfg!(target_os = "macos") {
+                    "cmd-enter"
+                } else {
+                    "ctrl-enter"
+                },
+                cx,
+            );
+        };
+        edit("MATCH (n) RETURN n", cx);
+        wait_for_across(
+            cx,
+            "Last run · 3 of 3 databases finished · 0 rows · 0 succeeded · 3 errors",
+        );
+        press("escape tab tab tab tab enter", cx);
+        assert!(cx.debug_bounds("across-error-message-0").is_some());
+        press("escape", cx);
+        assert!(cx.debug_bounds("across-error-message-0").is_none());
+        for grouped in [true, false] {
+            if !grouped {
+                click(cx, "across-group", false);
+            }
+            let mut bottom = px(0.);
+            for selector in ["across-heading-0", "across-heading-1", "across-heading-2"] {
+                let rect = cx.debug_bounds(selector).unwrap();
+                assert!(rect.top() >= bottom && rect.bottom() <= px(800.));
+                assert!(rect.left() >= px(0.) && rect.right() <= px(1280.));
+                assert!(rect.size.width > px(800.));
+                bottom = rect.bottom();
+            }
+            assert!(cx.debug_bounds("across-heading-3").is_none());
+            let tree = fleet_accessibility::tree(cx);
+            let nodes = tree["nodes"].as_object().unwrap();
+            for label in ["A · Agent", "B · Agent", "C · Agent"] {
+                let status = format!("{label} · Safe mode · add LIMIT");
+                assert_eq!(
+                    nodes
+                        .values()
+                        .filter(|n| n["aria"]["label"] == status)
+                        .count(),
+                    1
+                );
+            }
+        }
+
+        let _writer = relate::Database::open(stores.coding.to_str().unwrap()).unwrap();
+        click(cx, "across-group", false);
+        edit("UNWIND [7, 8] AS v RETURN v", cx);
+        const MIXED: &str =
+            "Last run · 3 of 3 databases finished · 4 rows · 2 succeeded · 1 locked";
+        wait_for_across(cx, MIXED);
+        for status in [
+            "across-outcome-0-2 rows",
+            "across-outcome-1-Locked",
+            "across-outcome-2-2 rows",
+        ] {
+            assert!(cx.debug_bounds(status).is_some());
+        }
+        for cell in ["across-cell-0-1", "across-cell-3-1", "across-cell-4-1"] {
+            assert!(cx.debug_bounds(cell).is_none(), "heading used {cell}");
+        }
+        assert!(cx.debug_bounds("across-cell-6-1").is_some());
+        press("escape tab tab tab", cx);
+        for (key, expanded) in [("enter", false), ("space", true)] {
+            press(key, cx);
+            let tree = fleet_accessibility::tree(cx);
+            let focus = tree["gpui_focus"].as_str().unwrap();
+            let aria = &tree["nodes"][focus]["aria"];
+            assert_eq!(aria["label"], "A · Agent · 2 rows");
+            assert_eq!(aria["expanded"], expanded);
+            assert_eq!(cx.debug_bounds("across-cell-1-1").is_some(), expanded);
+            assert_eq!(cx.debug_bounds("across-heading-1").is_some(), !expanded);
+            assert!(cx.debug_bounds(MIXED).is_some());
+        }
+        click(cx, "across-group", false);
+        assert!(cx.debug_bounds("across-heading-2").is_some());
+        assert!(cx.debug_bounds("across-cell-2-1").is_none());
+        assert!(cx.debug_bounds("across-cell-3-1").is_some());
+        assert!(cx.debug_bounds("across-cell-4-1").is_some());
+        assert!(cx.debug_bounds("across-cell-5-1").is_none());
     }
 }
 
@@ -650,7 +775,7 @@ fn across_export_reviews_the_frozen_run_and_saves_from_the_keyboard(cx: &mut Tes
         press("escape shift-tab shift-tab shift-tab", cx);
         press("shift-tab shift-tab shift-tab space", cx);
         assert!(
-            cx.debug_bounds("across-source-5-C · Agent").is_some(),
+            cx.debug_bounds("across-source-4-C · Agent").is_some(),
             "groups"
         );
         press("shift-tab enter", cx);

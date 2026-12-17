@@ -149,6 +149,8 @@ pub type Resize = Rc<dyn Fn(usize, Pixels, &mut Window, &mut App)>;
 /// Whether a row is selected.
 pub type RowSelected = Rc<dyn Fn(usize) -> bool>;
 
+type FullWidthRow = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
+
 type AccessibleRow = Rc<dyn Fn(usize, Div, &mut Window, &mut App) -> AnyElement>;
 
 /// A virtualized table. See the module documentation for an example.
@@ -158,6 +160,7 @@ pub struct VirtualTable {
     state: VirtualListState,
     columns: Rc<[Column]>,
     render_cell: RenderCell,
+    full_width_row: Option<FullWidthRow>,
     focus: Option<FocusHandle>,
     selected: Option<usize>,
     rows_selected: Option<RowSelected>,
@@ -180,6 +183,7 @@ impl VirtualTable {
             state: state.clone(),
             columns: columns.into(),
             render_cell: Rc::new(render_cell),
+            full_width_row: None,
             focus: None,
             selected: None,
             rows_selected: None,
@@ -206,6 +210,16 @@ impl VirtualTable {
     /// several rows. Asked for the rows in view only.
     pub fn rows_selected(mut self, selected: impl Fn(usize) -> bool + 'static) -> Self {
         self.rows_selected = Some(Rc::new(selected));
+        self
+    }
+
+    /// Let section headings span the table. Returning None builds the
+    /// usual cells for this row instead.
+    pub fn full_width_rows(
+        mut self,
+        row: impl Fn(usize, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.full_width_row = Some(Rc::new(row));
         self
     }
 
@@ -473,6 +487,11 @@ impl RenderOnce for VirtualTable {
         let (label, accessible_row) = self.accessible_rows.unzip();
         let (line, wash) = (theme.line, theme.select_wash);
         let render_row: RenderRow = Rc::new(move |row, window, cx| {
+            if let Some(render) = &self.full_width_row
+                && let Some(heading) = render(row, window, cx)
+            {
+                return heading;
+            }
             let body =
                 div()
                     .flex()
