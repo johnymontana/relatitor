@@ -3,7 +3,9 @@
 
 pub(in crate::shell) mod committed;
 mod receipt;
+pub(in crate::shell) mod recovery;
 mod view;
+use recovery::Backup;
 pub(in crate::shell) use view::panel;
 
 use super::{EditModes, Lease, Shell, impact::Preview as Impact};
@@ -22,7 +24,7 @@ use gpui::{
 };
 use relatitor_core::{
     ask::Draft,
-    edit::{CommitFailure, Counts, GroupId, Stage},
+    edit::{CommitFailure, Counts, GroupId, Stage, recovery::RecoveryPlan},
     fleet::{clarification::Preview, references::RecordRef},
     graph::GraphModel,
     session::RunOptions,
@@ -162,6 +164,7 @@ pub(super) struct State {
     error: Option<CommitFailure>,
     summary: Option<Summary>,
     discarding: bool,
+    backup: Backup,
 }
 
 struct Summary {
@@ -175,6 +178,7 @@ struct Summary {
     list_focus: FocusHandle,
     open_focus: FocusHandle,
     undo_focus: FocusHandle,
+    backup_focus: FocusHandle,
     previous: Option<FocusHandle>,
     checkpoint: bool,
     impact: Option<Impact>,
@@ -226,6 +230,11 @@ impl EditModes {
     }
 
     fn can_commit(&self, id: DatabaseId) -> bool {
+        if self.0.get(&id).is_some_and(|lease| {
+            lease.review.backup.blocks_commit() && lease.stage.checkpoint_by_default()
+        }) {
+            return false;
+        }
         if self
             .0
             .get(&id)
@@ -275,6 +284,7 @@ pub(super) fn prepare(
         return;
     }
     if review.summary.is_some() {
+        review.backup.invalidate();
         review.error = None;
     }
     review.discarding = false;
@@ -307,6 +317,7 @@ pub(super) fn prepare(
         large: false,
         list_focus: cx.focus_handle(),
         open_focus: cx.focus_handle(),
+        backup_focus: cx.focus_handle(),
         // Removing the pair replaces this revision and unmounts its button.
         undo_focus: review
             .summary
@@ -340,6 +351,10 @@ enum Op {
     Remove(usize),
     RemoveGroup(GroupId),
     Checkpoint(bool),
+    ReviewBackup,
+    CreateBackup,
+    CancelBackup,
+    SkipBackup,
     Discard,
     Keep,
     ConfirmDiscard,
@@ -447,7 +462,11 @@ impl Shell {
                 lease.stage.undo();
             }
             Op::Redo => {
-                lease.stage.redo();
+                if lease.stage.redo() && !matches!(review.backup, Backup::Optional) {
+                    // The last Redo loses its tab stop. Undo survives this
+                    // revision change, so the backup options remain reachable.
+                    window.focus(&summary.undo_focus, cx);
+                }
             }
             Op::Remove(i) => {
                 lease.stage.remove(i);
@@ -458,6 +477,38 @@ impl Shell {
                 }
             }
             Op::Checkpoint(on) => summary.checkpoint = on,
+            Op::ReviewBackup
+                if review.open
+                    && summary.counts.deletes > 0
+                    && matches!(review.backup, Backup::Optional | Backup::Failed(_)) =>
+            {
+                let Some(session) = self
+                    .route
+                    .workspace()
+                    .get(id)
+                    .and_then(|db| db.session())
+                    .filter(|s| RecoveryPlan::supported(s))
+                else {
+                    return;
+                };
+                review.backup = match RecoveryPlan::review(session, revision) {
+                    Ok(plan) => Backup::Review(plan),
+                    Err(reason) => Backup::Failed(reason),
+                };
+                window.focus(&summary.backup_focus, cx);
+            }
+            Op::CreateBackup if review.open && !review.discarding => {
+                review.backup.start(id, revision, cx);
+                window.focus(&summary.list_focus, cx);
+            }
+            Op::CancelBackup if matches!(review.backup, Backup::Running { .. }) => {
+                review.backup.cancel();
+                window.focus(&summary.backup_focus, cx);
+            }
+            Op::SkipBackup if matches!(review.backup, Backup::Review(_) | Backup::Failed(_)) => {
+                review.backup = Backup::Optional;
+                window.focus(&summary.backup_focus, cx);
+            }
             Op::Discard => {
                 review.open = true;
                 review.discarding = true;
@@ -586,9 +637,14 @@ impl Shell {
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
-        let commit = lease
-            .stage
-            .commit_reviewed(session, checkpoint, options, approval);
+        let backup = lease.review.backup.verified();
+        let commit = lease.stage.commit_with_recovery(
+            session,
+            checkpoint,
+            options,
+            approval,
+            backup.clone(),
+        );
         lease.review.busy = true;
         lease.review.error = None;
         let op = self
@@ -624,7 +680,7 @@ impl Shell {
                         lease.finish_stage();
                         lease.review.receipt = receipt;
                         if let Some(targets) = targets {
-                            s.show_commit_receipt(id, summary.clone(), targets, cx);
+                            s.show_commit_receipt(id, summary.clone(), targets, backup, cx);
                         } else {
                             s.receipts.remove(&id);
                         }
@@ -647,6 +703,11 @@ impl Shell {
                             (error.index, lease.review.summary.as_mut())
                         {
                             summary.reveal(index);
+                        }
+                        if backup.is_some() {
+                            lease.review.backup = Backup::Failed(
+                                "Commit failed. Review a fresh backup before retrying.".into(),
+                            );
                         }
                         lease.review.error = Some(error);
                     }

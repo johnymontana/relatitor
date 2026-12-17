@@ -1,5 +1,5 @@
 //! A measured list keeps both long parameter blocks and large groups readable.
-use super::{DatabaseId, GroupId, Op, Shell, Summary};
+use super::{Backup, DatabaseId, GroupId, Op, RecoveryPlan, Shell, Summary};
 use crate::{
     theme::ActiveTheme,
     typography::{MONO, SMALL},
@@ -36,6 +36,9 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         }
         if matches!(op, Op::Undo) {
             button = button.track_focus(&summary.undo_focus);
+        }
+        if matches!(op, Op::ReviewBackup | Op::CreateBackup) {
+            button = button.track_focus(&summary.backup_focus);
         }
         if matches!(op, Op::Commit) {
             button = button.kind(ButtonKind::Primary);
@@ -176,6 +179,108 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
                     )),
             ),
         );
+    }
+    if counts.deletes > 0 {
+        let explanation = "A checkpoint saves committed data in this database. A backup makes a separate copy you can reopen.";
+        let mut options = row().child(div().w_full().whitespace_normal().child(explanation));
+        if !shell
+            .workspace()
+            .get(id)?
+            .session()
+            .is_some_and(RecoveryPlan::supported)
+        {
+            let reason = "Edit locks this .rl file. Copy as script keeps the changes staged. Save the script before discarding, then leave Edit, use Operate → Back up and convert and recheck IDs before restaging.";
+            options = options.child(
+                div()
+                    .id("backup-locked")
+                    .debug_selector(|| "backup-locked".into())
+                    .role(gpui::Role::Status)
+                    .aria_label(reason)
+                    .w_full()
+                    .whitespace_normal()
+                    .text_color(theme.warn)
+                    .child(reason),
+            );
+        } else {
+            let mut status = None;
+            match &review.backup {
+                Backup::Optional | Backup::Failed(_) => {
+                    options = options.child(button(
+                        "backup-review",
+                        "Review backup…",
+                        Op::ReviewBackup,
+                        false,
+                    ));
+                    if let Backup::Failed(reason) = &review.backup {
+                        status = Some(("backup-failed", reason.clone(), theme.danger));
+                    }
+                }
+                Backup::Review(plan) => {
+                    options = options.child(button(
+                        "backup-create",
+                        "Create verified backup",
+                        Op::CreateBackup,
+                        false,
+                    ));
+                    status = Some((
+                        "backup-path",
+                        format!("New file · {}", plan.destination().display()),
+                        theme.text,
+                    ));
+                }
+                Backup::Running { path, .. } => {
+                    options = options.child(button(
+                        "backup-cancel",
+                        "Cancel request",
+                        Op::CancelBackup,
+                        false,
+                    ));
+                    status = Some((
+                        "backup-running",
+                        format!(
+                            "Copying and checking counts · {} · Cancellation cannot stop the copy.",
+                            path.display()
+                        ),
+                        theme.text,
+                    ));
+                }
+                Backup::Verified(copy) => {
+                    status = Some((
+                        "backup-verified",
+                        format!(
+                            "Counts verified · {} · {}",
+                            copy.counts(),
+                            copy.path().display()
+                        ),
+                        theme.ok,
+                    ));
+                }
+            }
+            if matches!(review.backup, Backup::Review(_) | Backup::Failed(_)) {
+                options = options.child(button(
+                    "backup-skip",
+                    "Continue without backup",
+                    Op::SkipBackup,
+                    false,
+                ));
+            }
+            if let Some((name, text, color)) = status {
+                options = options.child(
+                    div()
+                        .id("recovery-status")
+                        .debug_selector(move || name.into())
+                        .role(gpui::Role::Status)
+                        .aria_label(text.clone())
+                        .max_h(px(60.))
+                        .overflow_y_scroll()
+                        .w_full()
+                        .whitespace_normal()
+                        .text_color(color)
+                        .child(text),
+                );
+            }
+        }
+        body = body.child(options);
     }
     let controls = row()
         .child(

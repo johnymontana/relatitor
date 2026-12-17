@@ -427,6 +427,16 @@ impl std::error::Error for CloneError {}
 /// opened read-only. Counting uses a background timeout and safe mode, as
 /// other background reads do (ADR-0048).
 pub fn run_clone(engine: &dyn Engine, plan: &ClonePlan) -> Result<CloneReport, CloneError> {
+    run_clone_with_stamp(engine, plan, |_| ()).map(|(report, _)| report)
+}
+
+/// Capture the new target's identity before opening either snapshot. A
+/// recovery copy must still refer to this same file after both counts.
+pub(crate) fn run_clone_with_stamp<T>(
+    engine: &dyn Engine,
+    plan: &ClonePlan,
+    stamp: impl FnOnce(&Path) -> T,
+) -> Result<(CloneReport, T), CloneError> {
     let check = check_target(plan);
     if check != TargetCheck::Free {
         return Err(CloneError::Target(check));
@@ -440,6 +450,7 @@ pub fn run_clone(engine: &dyn Engine, plan: &ClonePlan) -> Result<CloneReport, C
         )
         .map_err(CloneError::Clone)?;
     let elapsed = started.elapsed();
+    let stamp = stamp(&plan.target);
     let target = count_store(engine, &plan.target).map_err(|error| CloneError::Verify {
         side: Side::Target,
         error,
@@ -448,11 +459,12 @@ pub fn run_clone(engine: &dyn Engine, plan: &ClonePlan) -> Result<CloneReport, C
         side: Side::Source,
         error,
     })?;
-    Ok(CloneReport {
+    let report = CloneReport {
         source,
         target,
         elapsed,
-    })
+    };
+    Ok((report, stamp))
 }
 
 /// Opens the store at `path` read-only as a snapshot and counts its nodes and

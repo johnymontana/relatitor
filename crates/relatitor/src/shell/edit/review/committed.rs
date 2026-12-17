@@ -16,12 +16,13 @@ use gpui::{
     px,
 };
 use relatitor_core::{
-    edit::CommittedTarget,
+    edit::{CommittedTarget, recovery::RecoveryCopy},
     graph::result_view::truncate_caption,
     inspect::query_to_open,
     session::Namespace,
     shell::{OpenState, Selected},
 };
+use std::sync::Arc;
 
 actions!(edit, [InspectCommitted, OpenVerification, DismissReceipt]);
 
@@ -81,6 +82,7 @@ const PAGE: usize = 3;
 pub(in crate::shell) struct Receipt {
     summary: String,
     targets: Vec<CommittedTarget>,
+    pub(super) backup: Option<Arc<RecoveryCopy>>,
     search: Entity<TextInput>,
     _subscription: Subscription,
     matches: Vec<usize>,
@@ -91,6 +93,7 @@ pub(in crate::shell) struct Receipt {
 
 #[derive(Clone, Copy)]
 enum Op {
+    OpenBackup,
     Inspect,
     Verify,
     Replace,
@@ -106,6 +109,7 @@ impl Shell {
         id: DatabaseId,
         summary: String,
         mut targets: Vec<CommittedTarget>,
+        backup: Option<Arc<RecoveryCopy>>,
         cx: &mut Context<Self>,
     ) {
         // Captions help identify targets, but only the transaction ids
@@ -149,6 +153,7 @@ impl Shell {
                 summary,
                 matches: (0..targets.len()).collect(),
                 targets,
+                backup,
                 search,
                 _subscription: subscription,
                 start: 0,
@@ -171,6 +176,34 @@ impl Shell {
         self.receipts.get(&id)
     }
 
+    pub(super) fn open_backup(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if self.workspace().active_id() != Some(id) {
+            return;
+        }
+        let Some(copy) = self.commit_receipt(id).and_then(|r| r.backup.clone()) else {
+            return;
+        };
+        if let Err(reason) = copy.check_backup() {
+            self.receipts.get_mut(&id).unwrap().backup = None;
+            self.edit_warning(id, reason, cx);
+            return;
+        }
+        if self
+            .workspace()
+            .find(copy.path())
+            .and_then(|at| self.workspace().get(at))
+            .is_some_and(|db| !db.mode().is_read_only() || db.state() != &OpenState::Open)
+        {
+            self.edit_warning(
+                id,
+                "Close the active backup before reopening it read-only.",
+                cx,
+            );
+            return;
+        }
+        self.open_recent(copy.path(), cx);
+    }
+
     fn receipt_action(
         &mut self,
         id: DatabaseId,
@@ -186,6 +219,7 @@ impl Shell {
         let confirming = receipt.confirming.take();
         cx.notify();
         match op {
+            Op::OpenBackup => self.open_backup(id, cx),
             Op::Dismiss => {
                 self.receipts.remove(&id);
                 window.focus(&self.focus_handle, cx);
@@ -242,6 +276,7 @@ impl Receipt {
         let total = self.matches.len();
         let button = |op: Op, index: Option<usize>| {
             let (name, label, disabled) = match op {
+                Op::OpenBackup => ("receipt-backup", "Open backup", false),
                 Op::Inspect => ("receipt-inspect", "Inspect", false),
                 Op::Verify => ("receipt-verify", "Open verification query", false),
                 Op::Cancel => ("receipt-cancel", "Cancel", false),
@@ -309,6 +344,15 @@ impl Receipt {
             .border_b_1()
             .border_color(theme.line)
             .child(head);
+        if let Some(copy) = &self.backup {
+            body = body.child(row().child(button(Op::OpenBackup, None)).child(
+                div().flex_1().min_w_0().whitespace_normal().child(format!(
+                    "Before commit · {} · {}",
+                    copy.counts(),
+                    copy.path().display()
+                )),
+            ));
+        }
         for i in self.page() {
             let target = &self.targets[i];
             let mut line = row()

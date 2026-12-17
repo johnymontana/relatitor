@@ -417,6 +417,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::edit::review::register_actions,
     super::edit::review::register_list_actions,
     super::edit::review::committed::register_actions,
+    super::edit::review::recovery::register_actions,
     super::edit::bulk::register_actions,
     super::home::register_actions,
     super::home::table::register_actions,
