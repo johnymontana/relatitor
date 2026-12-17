@@ -1116,6 +1116,132 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
 }
 
 #[gpui::test]
+fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppContext) {
+    use crate::shell::{
+        tabs::query::ResultView,
+        tests::{focused_label, press},
+    };
+    use relatitor_core::{
+        edit::{Change, ElementId},
+        query::RunKind,
+    };
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("pending-counts");
+    let file = dir.join("graph.rl");
+    copy_store(&source, &file);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_accessibility_activation();
+        let id = edit_copy(&shell, &file, cx);
+        select_people(&shell, id, "chip-1-0", 2, cx);
+        shell.update(cx, |s, cx| {
+            s.show_result_view(id, ResultView::Graph, cx);
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.create_node(vec!["Person".into()], Default::default());
+            stage.create_relationship(
+                ElementId::Stored(20),
+                ElementId::Stored(21),
+                "KNOWS".into(),
+                Default::default(),
+            );
+            cx.notify();
+        });
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        let check =
+            |visible: &str, label: &str, pending: &str, rows: usize, cx: &mut VisualTestContext| {
+                redraw(&shell, cx);
+                let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                let original =
+                    format!("Original result · {rows} rows · {rows} nodes · 0 relationships");
+                for text in [visible, label, &original] {
+                    assert!(tree.contains(text), "missing {text}");
+                }
+                assert_eq!(drawn("graph-pending-counts", cx), !pending.is_empty());
+                if !pending.is_empty() {
+                    assert!(
+                        tree.contains(&format!("Pending · {pending}\"")),
+                        "{pending}"
+                    );
+                    let legend = cx.debug_bounds("graph-legend").unwrap();
+                    let counts = cx.debug_bounds("graph-pending-counts").unwrap();
+                    assert!(legend.left() <= counts.left() && counts.right() <= legend.right());
+                    assert!(counts.bottom() <= legend.bottom() && legend.right() <= px(1280.));
+                }
+                let status = cx.debug_bounds("query-status").unwrap();
+                let summary = cx.debug_bounds("query-result-summary").unwrap();
+                assert!(summary.right() <= status.right() && status.bottom() < px(800.));
+            };
+        let all = "6 nodes · 1 relationship in view";
+        let pending = "+1 Person · +1 KNOWS";
+        check(all, "Person 6", pending, 5, cx);
+        click("graph-search", cx);
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Person 6");
+        press("tab enter", cx);
+        assert_eq!(focused_label(cx), "Show Person in the graph");
+        check(
+            "0 nodes · 0 relationships in view",
+            "Person 6 · hidden",
+            pending,
+            5,
+            cx,
+        );
+        press("enter", cx);
+        check(all, "Person 6", pending, 5, cx);
+        palette_action("Undo the last staged edit", cx);
+        check(
+            "6 nodes · 0 relationships in view",
+            "Person 6",
+            "+1 Person",
+            5,
+            cx,
+        );
+        palette_action("Redo the last staged edit", cx);
+        check(all, "Person 6", pending, 5, cx);
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push(Change::DeleteNode {
+                id: ElementId::Stored(24),
+                detach: true,
+            });
+            cx.notify();
+        });
+        check(all, "Person 6", "+1 Person · −1 Person · +1 KNOWS", 5, cx);
+        shell.update(cx, |s, cx| {
+            s.open_in_query(
+                id,
+                "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 2".into(),
+                Default::default(),
+                cx,
+            );
+            s.run_query(id, RunKind::Run, cx);
+        });
+        wait_for_read(&shell, cx, |s| {
+            s.query
+                .get(id)
+                .unwrap()
+                .summary
+                .is_some_and(|summary| summary.rows == 2)
+        });
+        check(
+            "3 nodes · 1 relationship in view",
+            "Person 3",
+            pending,
+            2,
+            cx,
+        );
+        palette_action("Discard staged changes", cx);
+        click("review-discard-confirm", cx);
+        check("2 nodes · 0 relationships in view", "Person 2", "", 2, cx);
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
 fn undo_off_query_drops_the_preview_before_another_writer_lease(cx: &mut TestAppContext) {
     use relatitor_core::{edit::canvas::graph_id, graph::Selection, shell::DatabaseTab};
 

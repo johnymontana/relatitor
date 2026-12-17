@@ -235,6 +235,13 @@ pub fn render(
         db.and_then(|db| db.session()).map(|s| s.snapshot_time()),
         SystemTime::now(),
     );
+    if !runner.is_busy()
+        && tab.view == super::ResultView::Graph
+        && tab.history.shown().is_none()
+        && matches!(slot, ResultSlot::Ready(result) if result.output.rows().is_some())
+    {
+        status.text = format!("Original result · {}", status.text);
+    }
     if !runner.is_busy() && matches!(slot, ResultSlot::Empty) {
         if tab.cleared_by_commit {
             status.text = "Result cleared after commit. Run a statement for fresh rows.".into();
@@ -259,15 +266,23 @@ pub fn render(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.))
-        .h(px(if error.is_some() { 34. } else { 26. }))
+        .flex_wrap()
+        .gap_x(px(8.))
+        .min_h(px(if error.is_some() { 34. } else { 26. }))
         .px(px(12.))
         .bg(theme.ground)
         .border_t_1()
         .border_color(theme.line)
         .text_color(theme.muted)
         .child(icon(status.icon).size(px(12.)))
-        .child(div().whitespace_nowrap().child(status.text))
+        .child(
+            div()
+                .id("query-result-summary")
+                .debug_selector(|| "query-result-summary".into())
+                .role(gpui::Role::Status)
+                .aria_label(status.text.clone())
+                .child(status.text),
+        )
         .when_some(error, |this, message| {
             this.child(
                 div().debug_selector(|| "query-copy-error".into()).child(

@@ -217,10 +217,29 @@ pub fn keep_hidden_chips(
 /// `base`, the result's graph, merged with what `exploration` added, without
 /// what it removed. Each element once, the result's first.
 pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph {
+    let mut graph = expanded(base, exploration);
+    if !exploration.removed_nodes.is_empty() {
+        graph
+            .nodes
+            .retain(|node| !exploration.is_removed(&node.id.to_string()));
+    }
+    if !exploration.removed_relationships.is_empty() {
+        graph.relationships.retain(|rel| {
+            !exploration
+                .removed_relationships
+                .contains(&rel.id.to_string())
+        });
+    }
+    graph
+}
+
+/// Include removed elements while counting pending edits. Their visibility
+/// cannot change the stage, including edges whose endpoints were removed.
+fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
     let mut nodes = Vec::with_capacity(base.nodes.len() + exploration.added.nodes.len());
     let mut seen = HashSet::new();
     for node in base.nodes.iter().chain(&exploration.added.nodes) {
-        if seen.insert(node.id) && !exploration.removed_nodes.contains(&node.id.to_string()) {
+        if seen.insert(node.id) {
             nodes.push(node.clone());
         }
     }
@@ -231,13 +250,7 @@ pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph 
         .iter()
         .chain(&exploration.added.relationships)
     {
-        if seen.insert(rel.id)
-            && !exploration
-                .removed_relationships
-                .contains(&rel.id.to_string())
-        {
-            // A relationship whose end was removed is dropped by the model,
-            // which draws only relationships with both ends.
+        if seen.insert(rel.id) {
             relationships.push(rel.clone());
         }
     }
@@ -258,7 +271,27 @@ pub fn explored_graph(
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
 ) -> ResultGraph {
-    let mut graph = graph_of(&merged(base, exploration), prefs);
+    let mut graph = draw(&merged(base, exploration), exploration, prefs);
+    keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
+    graph
+}
+
+/// All elements of the current result and its expansions, before applying
+/// view-only filters. The edit preview builds its legend after projection.
+pub(crate) fn before_visibility(
+    base: &result::Graph,
+    exploration: &Exploration,
+    prefs: Option<&DatabasePreferences>,
+) -> ResultGraph {
+    draw(&expanded(base, exploration), exploration, prefs)
+}
+
+fn draw(
+    elements: &result::Graph,
+    exploration: &Exploration,
+    prefs: Option<&DatabasePreferences>,
+) -> ResultGraph {
+    let mut graph = graph_of(elements, prefs);
     if !exploration.pins.is_empty() {
         let pinned: Vec<GraphNode> = graph
             .model
@@ -279,7 +312,6 @@ pub fn explored_graph(
                 .expect("every pinned node is in the model");
         }
     }
-    keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
     graph
 }
 
@@ -289,20 +321,24 @@ pub fn is_hidden_node(labels: &[String], exploration: &Exploration) -> bool {
     !labels.is_empty() && labels.iter().all(|l| exploration.is_hidden(l))
 }
 
-/// `full` without the nodes of hidden labels ([`is_hidden_node`]) and their
-/// relationships.
+/// Hide labels, removed elements (including pending creations) and the
+/// relationships of any hidden or removed node.
 pub fn visible(full: &GraphModel, exploration: &Exploration) -> GraphModel {
     let mut model = full.clone();
-    if exploration.hidden_labels.is_empty() {
+    if exploration.hidden_labels.is_empty()
+        && exploration.removed_nodes.is_empty()
+        && exploration.removed_relationships.is_empty()
+    {
         return model;
     }
     let hidden: Vec<String> = full
         .nodes()
         .iter()
-        .filter(|n| is_hidden_node(&n.labels, exploration))
+        .filter(|n| exploration.is_removed(&n.id) || is_hidden_node(&n.labels, exploration))
         .map(|n| n.id.clone())
         .collect();
-    model.remove(&hidden, &[]);
+    let edges: Vec<_> = exploration.removed_relationships.iter().cloned().collect();
+    model.remove(&hidden, &edges);
     model
 }
 

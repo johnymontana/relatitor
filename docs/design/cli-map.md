@@ -196,11 +196,11 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `graph.toggle_select` | Switch a drag on the graph between drawing a selection box and panning (Query result and schema graph) | none |
 | `graph.style` | Open the graph style panel: per label its colour slot, caption, size and colour by a property; per relationship type its caption and width. Saved in the app's settings store, not in Relate (Query result) | none |
 | `graph.remove_from_view` | Remove the selected nodes and relationships from the Query graph's view; nothing is read or written in the store (Query result, issue #33) | none |
-| `graph.reset_view` | Show the last result again as it came: what was added leaves, what was removed or hidden comes back (Query result, issue #33) | none |
+| `graph.reset_view` | Reset exploration and show hidden elements again. Pending edits stay on the graph (#33, #692) | none |
 | `graph.layout_force` | Lay the Query graph out by force (issue #33) | none |
 | `graph.layout_hierarchy` | Lay the Query graph out as a hierarchy (issue #33) | none |
 | `graph.relayout` | Unpin every node of the Query graph and lay it out again (issue #33) | none |
-| Legend eye | Hide a label's nodes from the Query graph's view, or show them again; the chip stays and says "hidden" (issue #33) | none |
+| Legend eye | Hide or show a label’s nodes and their relationships. The chip keeps its count and pending changes stay the same (#33, #692) | Enter when focused |
 
 ### Inspector
 

@@ -260,6 +260,99 @@ fn chips_of(legend: &Legend) -> Vec<(String, u32, usize)> {
 }
 
 #[test]
+fn pending_counts_ignore_visibility_and_do_not_count_the_same_element_twice() {
+    use crate::edit::{Change, ElementId::Stored, Stage, preview::projected_graph};
+
+    let mut base = base();
+    base.relationships.push(rel(1, 1, 1)); // A self-loop sharing a node's numeric id.
+    let mut view = Exploration::new();
+    view.add(&base.nodes, &base.relationships);
+    let mut stage = Stage::new();
+    let created = stage.create_node(vec!["Person".into(), "Author".into()], Map::new());
+    let edge = stage.create_relationship(Stored(3), created, "KNOWS".into(), Map::new());
+    stage.push(Change::DeleteRelationship { id: Stored(10) });
+    for id in [Stored(1), Stored(2)] {
+        stage.push(Change::DeleteNode { id, detach: true });
+    }
+    let project = |view: &Exploration, stage: &Stage| {
+        projected_graph(&base, view, None, stage, &Default::default())
+    };
+    let (full, pending) = project(&view, &stage);
+    assert_eq!(view_counts(&full.model), (4, 4));
+    assert_eq!(chips_of(&full.legend), [("Person".into(), 0, 4)]);
+    assert_eq!(pending, "+1 Person · −2 Person · +1 KNOWS · −3 LINKS");
+    assert!(
+        full.model
+            .relationship("11")
+            .unwrap()
+            .caption
+            .starts_with("Delete")
+    );
+    view.remove(&Selection {
+        nodes: vec!["1".into()],
+        relationships: vec![crate::edit::canvas::graph_id(edge)],
+    });
+    let (removed, deltas) = project(&view, &stage);
+    assert_eq!(removed, full);
+    assert_eq!(deltas, pending);
+    assert_eq!(view_counts(&visible(&removed.model, &view)), (3, 1));
+    view.hide_label("Person");
+    view.hide_label("Author");
+    let (hidden, deltas) = project(&view, &stage);
+    assert_eq!(deltas, pending);
+    assert_eq!(view_counts(&visible(&hidden.model, &view)), (0, 0));
+    assert_eq!(chips_of(&hidden.legend)[0].2, 4);
+    stage.push(Change::DeleteNode {
+        id: created,
+        detach: true,
+    });
+    assert_eq!(project(&view, &stage).1, "−2 Person · −3 LINKS");
+    assert!(stage.undo());
+    assert_eq!(project(&view, &stage).1, pending);
+    assert_eq!((base.nodes.len(), base.relationships.len()), (3, 3));
+    // A different result lacks the stored endpoint and the deleted targets.
+    let (next, deltas) = projected_graph(
+        &result::Graph::default(),
+        &view.for_new_result(),
+        None,
+        &stage,
+        &Default::default(),
+    );
+    assert_eq!(deltas, "+1 Person");
+    assert_eq!(view_counts(&next.model), (1, 0));
+}
+
+#[test]
+fn pending_counts_keep_property_groups_and_absent_hidden_labels() {
+    use crate::edit::{Stage, preview::projected_graph};
+    let mut prefs = DatabasePreferences::default();
+    prefs
+        .graph_style
+        .set_colour_by("Person", Some("name".into()));
+    let mut view = Exploration::new();
+    view.hide_label("City");
+    let mut stage = Stage::new();
+    stage.create_node(vec!["Person".into()], Map::new());
+    stage.create_node(vec!["Company".into()], Map::new());
+    let (projected, pending) =
+        projected_graph(&base(), &view, Some(&prefs), &stage, &Default::default());
+    assert_eq!(pending, "+1 Company · +1 Person");
+    let Legend::Groups {
+        groups,
+        other,
+        labels,
+        ..
+    } = projected.legend
+    else {
+        panic!("expected property groups")
+    };
+    assert_eq!(groups.iter().map(|g| g.count).sum::<usize>(), 3);
+    assert_eq!(other, 1);
+    assert_eq!((labels[0].label.as_str(), labels[0].count), ("Company", 1));
+    assert_eq!((labels[1].label.as_str(), labels[1].count), ("City", 0));
+}
+
+#[test]
 fn a_hidden_label_with_no_nodes_keeps_a_chip_in_its_slot() {
     let prefs = DatabasePreferences {
         label_colours: [
