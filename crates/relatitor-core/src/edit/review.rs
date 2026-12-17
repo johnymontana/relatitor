@@ -18,7 +18,7 @@ impl Counts {
     }
 }
 
-fn element(id: ElementId) -> String {
+pub(super) fn element(id: ElementId) -> String {
     match id {
         ElementId::Stored(n) => format!("#{n}"),
         ElementId::Temporary(t) => format!("new #{}", t.get()),

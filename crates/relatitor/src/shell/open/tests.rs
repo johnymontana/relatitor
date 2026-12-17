@@ -832,12 +832,141 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[gpui::test]
-fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut TestAppContext) {
+fn select_people(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    last: &'static str,
+    count: usize,
+    cx: &mut VisualTestContext,
+) {
     use crate::query_runner::POLL_INTERVAL;
     use crate::shell::tabs::query::ResultView;
     use relatitor_core::query::RunKind;
-    use relatitor_core::shell::{DatabaseTab, ResultSlot};
+    use relatitor_core::shell::ResultSlot;
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 5".into(),
+            Default::default(),
+            cx,
+        );
+        s.run_query(id, RunKind::Run, cx);
+    });
+    for _ in 0..250 {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        if shell.read_with(cx, |s, _| {
+            matches!(
+                s.workspace().get(id).unwrap().result(),
+                ResultSlot::Ready(_)
+            )
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
+    redraw(shell, cx);
+    click("chip-0-0", cx);
+    let at = cx.debug_bounds(last).expect("last selected node").center();
+    cx.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .unwrap()
+            .selected_elements()
+            .len()),
+        count
+    );
+}
+
+#[gpui::test]
+fn detach_impact_before_confirmation_and_in_review(cx: &mut TestAppContext) {
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("detach");
+    let path = dir.join("ontology.rl");
+    copy_store(&source, &path);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&path, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        select_people(&shell, id, "chip-3-0", 4, cx);
+        click("bulk-open", cx);
+        click("bulk-action-4", cx);
+        crate::shell::tests::press("tab space", cx);
+        crate::shell::tests::press("tab enter", cx);
+        assert!(drawn("bulk-confirm", cx));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        let check = |selectors: &[&'static str], cx: &mut VisualTestContext| {
+            for _ in 0..250 {
+                cx.run_until_parked();
+                if drawn(selectors[0], cx) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for &selector in selectors {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("missing {selector}"));
+                assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+                assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+            }
+        };
+        check(
+            &[
+                "bulk-impact-4-21",
+                "bulk-impact-KNOWS-13",
+                "bulk-impact-WORKS_AT-4",
+                "bulk-impact-LIVES_IN-4",
+            ],
+            cx,
+        );
+        click("bulk-confirm", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            4
+        );
+        click("review-open", cx);
+        check(
+            &[
+                "review-impact-4-21",
+                "review-impact-KNOWS-13",
+                "review-impact-WORKS_AT-4",
+                "review-impact-LIVES_IN-4",
+            ],
+            cx,
+        );
+        assert!(shell.read_with(cx, |s, _| s.edits.checkpoint_for_test(id)));
+        assert!(cx.debug_bounds("review-commit").unwrap().bottom() < px(800.));
+        click("review-remove-0", cx);
+        assert!(!drawn("review-impact-4-21", cx));
+        check(&["review-impact-3-16"], cx);
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(!drawn("review-impact", cx));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut TestAppContext) {
+    use relatitor_core::shell::DatabaseTab;
     let dir = scratch("bulk");
     let Some((folder, _)) = basic_copies(&dir) else {
         return;
@@ -849,49 +978,7 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
         wait_until(&shell, cx, "open", |s| settled(s, &[id]));
         shell.update(cx, |s, cx| s.toggle_edit(cx));
         wait_until(&shell, cx, "editing", editing);
-        shell.update(cx, |s, cx| {
-            s.open_in_query(
-                id,
-                "MATCH (p:Person) RETURN p LIMIT 5".into(),
-                Default::default(),
-                cx,
-            );
-            s.run_query(id, RunKind::Run, cx);
-        });
-        for _ in 0..250 {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            if shell.read_with(cx, |s, _| {
-                matches!(
-                    s.workspace().get(id).unwrap().result(),
-                    ResultSlot::Ready(_)
-                )
-            }) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
-        redraw(&shell, cx);
-        click("chip-0-0", cx);
-        let at = cx.debug_bounds("chip-2-0").expect("third node").center();
-        cx.simulate_click(
-            at,
-            Modifiers {
-                shift: true,
-                ..Modifiers::none()
-            },
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            shell.read_with(cx, |s, _| s
-                .workspace()
-                .get(id)
-                .unwrap()
-                .selected_elements()
-                .len()),
-            3
-        );
+        select_people(&shell, id, "chip-2-0", 3, cx);
         click("bulk-open", cx);
         click("bulk-name", cx);
         cx.simulate_keystrokes("r a n k");
