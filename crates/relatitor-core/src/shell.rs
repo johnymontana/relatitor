@@ -21,7 +21,7 @@ pub use layout::{
     Rect, SIDEBAR, STATUS_BAR_HEIGHT, ShellLayout, WindowPlacement, default_size, fit_panels,
     initial_placement,
 };
-pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};
+pub use opening::{STORE_FILE_EXTENSION, absolute, is_store_file, store_candidates};
 pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,
 };
