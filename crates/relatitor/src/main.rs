@@ -5,6 +5,8 @@
 mod assets;
 mod build_info;
 mod device_zone;
+#[cfg(target_os = "macos")]
+mod finder;
 mod gallery;
 mod graph;
 mod icons;
@@ -112,14 +114,14 @@ impl Args {
                 other => return Err(format!("unknown argument {other:?}")),
             }
         }
-        let other_mode = parsed.gallery
-            || parsed.selftest.is_some()
-            || parsed.key_probe
-            || parsed.popup_probe.is_some();
-        if other_mode && !parsed.open.is_empty() {
+        if !parsed.opens_main_window() && !parsed.open.is_empty() {
             return Err("a path opens only in the main window".into());
         }
         Ok(parsed)
+    }
+
+    fn opens_main_window(&self) -> bool {
+        !self.gallery && self.selftest.is_none() && !self.key_probe && self.popup_probe.is_none()
     }
 }
 
@@ -152,6 +154,13 @@ fn main() {
     let app = graph::linux::application();
     #[cfg(not(target_os = "linux"))]
     let app = gpui_platform::application();
+    // AppKit can deliver documents before the launch closure runs.
+    #[cfg(target_os = "macos")]
+    let finder = args.opens_main_window().then(|| {
+        let (enqueue, requests) = finder::channel();
+        app.on_open_urls(enqueue);
+        requests
+    });
     app.with_assets(assets::Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "linux")]
         graph::linux::dispatch_gtk(cx);
@@ -190,7 +199,12 @@ fn main() {
             // The keychain and the relate CLI, for the Serve panel (issue #332).
             // Only the main window has them; nothing is touched until it is used.
             services::init(cx);
-            window::open_main_window(args.open.clone(), cx);
+            window::open_main_window(
+                args.open,
+                #[cfg(target_os = "macos")]
+                finder,
+                cx,
+            );
         }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);

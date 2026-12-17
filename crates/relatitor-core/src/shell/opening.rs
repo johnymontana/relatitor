@@ -30,7 +30,7 @@ pub fn store_candidates(
 }
 
 /// Whether `path` names a single-file store: it ends in `.rl`, in any case.
-fn is_store_file(path: &Path) -> bool {
+pub fn is_store_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(STORE_FILE_EXTENSION))
 }

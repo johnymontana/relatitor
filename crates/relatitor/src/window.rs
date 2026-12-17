@@ -111,7 +111,11 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
 
 /// Opens the main window, and in it the stores at `paths` (from the command
 /// line), read-only.
-pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
+pub fn open_main_window(
+    paths: Vec<PathBuf>,
+    #[cfg(target_os = "macos")] finder: Option<crate::finder::Requests>,
+    cx: &mut App,
+) {
     cx.bind_keys(shell::key_bindings());
     let (store, layout) = saved_layout(cx);
     let options = window_options(opening_bounds(layout.window.as_ref(), cx));
@@ -124,6 +128,10 @@ pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
             shell.hold(appearance);
             shell.load_recents(cx);
             shell.open_paths(paths, cx);
+            #[cfg(target_os = "macos")]
+            if let Some(requests) = finder {
+                crate::finder::listen(requests, window, cx);
+            }
             #[cfg(debug_assertions)]
             if let Ok(start) = std::env::var(START_VAR) {
                 shell.start_from(&start, window, cx);
