@@ -355,14 +355,10 @@ fn chunk_total_uses_singular_and_groups_thousands() {
 
 #[gpui::test]
 fn reader_comparison(cx: &mut TestAppContext) {
-    use crate::shell::tests::press;
+    use crate::shell::tests::{focused_label, press};
     use gpui::{VisualTestContext, px, size};
 
     let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    let focused = |cx: &mut VisualTestContext| {
-        let json: serde_json::Value = serde_json::from_str(&tree(cx)).unwrap();
-        json["nodes"][json["gpui_focus"].as_str().unwrap()]["aria"]["label"].clone()
-    };
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let Some((_one, path, _)) = copy_of("document.rl") else {
             return;
@@ -395,7 +391,7 @@ fn reader_comparison(cx: &mut TestAppContext) {
         settle(&shell, cx, "Reader", ready);
         click("reader-next", cx);
         press("tab", cx);
-        assert_eq!(focused(cx), "By position");
+        assert_eq!(focused_label(cx), "By position");
         press("enter", cx);
         settle(&shell, cx, "position", ready);
         let counts = "Chunk 1 · 1 entity · 0 located · 1 unlocated · 0 mentions · 0 relationships";
@@ -408,7 +404,7 @@ fn reader_comparison(cx: &mut TestAppContext) {
         settle(&shell, cx, "previous position", ready);
         press("tab tab tab enter", cx);
         settle(&shell, cx, "text", ready);
-        assert_eq!(focused(cx), "By text, active");
+        assert_eq!(focused_label(cx), "By text, active");
         assert_eq!(tree(cx).matches(counts).count(), 2);
         assert!(!tree(cx).contains("No matching chunk"));
         let run = cx.debug_bounds("reader-run-2").unwrap();
@@ -416,22 +412,25 @@ fn reader_comparison(cx: &mut TestAppContext) {
         assert!(run.bottom() <= stores.top() && stores.bottom() < px(780.));
         press("tab tab", cx);
         assert_eq!(
-            focused(cx),
+            focused_label(cx),
             "Current · document.rl · Unlocated · river (Waterway)"
         );
         press("tab", cx);
-        assert_eq!(focused(cx), "document.rl · Unlocated · river (Waterway)");
+        assert_eq!(
+            focused_label(cx),
+            "document.rl · Unlocated · river (Waterway)"
+        );
         press("tab", cx);
-        assert_eq!(focused(cx), "Show 2 unmatched stores");
+        assert_eq!(focused_label(cx), "Show 2 unmatched stores");
         press("space", cx);
         assert_eq!(tree(cx).matches("No matching chunk").count(), 2);
         press("tab", cx);
-        assert_eq!(focused(cx), "basic.rl · No matching chunk");
+        assert_eq!(focused_label(cx), "basic.rl · No matching chunk");
         press("shift-tab enter", cx);
         for _ in 0..6 {
             press("shift-tab", cx);
         }
-        assert_eq!(focused(cx), "Next");
+        assert_eq!(focused_label(cx), "Next");
         press("enter", cx);
         settle(&shell, cx, "next text", ready);
         assert!(tree(cx).contains("By text, active"));
@@ -441,12 +440,12 @@ fn reader_comparison(cx: &mut TestAppContext) {
         }
         assert!(cx.debug_bounds("reader-run-2").unwrap().bottom() < px(780.));
         assert_eq!(
-            focused(cx),
+            focused_label(cx),
             "document.rl · Relationship · mill (Place) — NEAR → river (Waterway)"
         );
         press("tab", cx);
         assert_eq!(
-            focused(cx),
+            focused_label(cx),
             "document.rl · Added · mill (Place) — NEAR → river (Waterway)"
         );
     }
