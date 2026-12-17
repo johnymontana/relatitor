@@ -34,6 +34,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - One main window: title bar, rail, database header with the mode pill, tabs, a sidebar and the inspector, and a status bar along the bottom that shows the engine version (#11, ADR-0049). Window position and panel sizes are kept between runs.
 - Several databases can be open at once, each with its own tab, selection and graph surface (#130). The database name in the header opens a menu to switch between them or close one (#166).
+- Quit and closing the main window check all open databases, including from Fleet. After pending commits finish, review any staged changes by database, cancel or explicitly discard them all and quit (#683).
 - Each graph tab of a database keeps its own zoom and pan when the user moves to another tab and back, in memory only (#165).
 - A fit zooms in on a small graph as far as the whole graph still fits, up to NVL's natural size, so its captions show when there is room (#315). A layout switch or Re-run layout fits again (#314).
 - Dark and light themes, following the system or pinned in Settings; `--theme` pins one for a run.

@@ -47,6 +47,7 @@ mod palette;
 mod panel;
 mod preferences;
 mod provider_settings;
+mod quit;
 mod registry;
 mod remote;
 mod shortcuts;
@@ -212,6 +213,7 @@ pub struct Shell {
     images: images::Images,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
+    quit: Option<quit::Dialog>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -253,6 +255,14 @@ impl Shell {
             cx,
         );
 
+        // Veto native destruction so the shell and its leases remain alive
+        // through the decision, including the normal on_app_quit cleanup.
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |s, cx| s.request_quit(window, cx))
+                .is_err()
+        });
         let owner = window.window_handle();
         let subscriptions = vec![
             // GPUI routes bound keys to their action before key-down listeners.
@@ -302,6 +312,7 @@ impl Shell {
             images: images::Images::new(store.as_ref()),
             ask: Default::default(),
             edits: edit::EditModes::default(),
+            quit: None,
             persist: Persist {
                 store,
                 pending: None,
@@ -796,7 +807,7 @@ impl Render for Shell {
         self.surfaces.end_frame(cx);
         let graph_popup = self.popup_layer(cx);
 
-        ui::focus_scope(
+        let workspace = ui::focus_scope(
             BODY.apply(div())
                 .id("shell")
                 .track_focus(&self.focus_handle),
@@ -929,7 +940,13 @@ impl Render for Shell {
             }),
         )
         .children(graph_popup)
-        .child(self.status.render(cx))
+        .child(self.status.render(cx));
+
+        // The dialog is a sibling, outside the workspace's action handlers.
+        div()
+            .size_full()
+            .child(workspace)
+            .children(self.quit_dialog(cx))
     }
 }
 

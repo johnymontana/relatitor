@@ -7,6 +7,8 @@
 //! folder, so nothing in `fixtures/out` is ever opened live or recorded. A
 //! missing fixture skips with a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
 
+mod guard_quit;
+
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -34,6 +36,8 @@ fn open_shell(
         theme::init_for_tests(choice, cx);
         ui::init(cx);
         cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::shell::registry().bindings_for("app.quit"));
+        cx.on_action(crate::window::quit);
     });
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let mut shell = Shell::new(
