@@ -149,6 +149,8 @@ pub type Resize = Rc<dyn Fn(usize, Pixels, &mut Window, &mut App)>;
 /// Whether a row is selected.
 pub type RowSelected = Rc<dyn Fn(usize) -> bool>;
 
+type AccessibleRow = Rc<dyn Fn(usize, Div, &mut Window, &mut App) -> AnyElement>;
+
 /// A virtualized table. See the module documentation for an example.
 #[derive(IntoElement)]
 pub struct VirtualTable {
@@ -159,6 +161,7 @@ pub struct VirtualTable {
     focus: Option<FocusHandle>,
     selected: Option<usize>,
     rows_selected: Option<RowSelected>,
+    accessible_rows: Option<(SharedString, AccessibleRow)>,
     sorted: Option<(usize, SortDirection)>,
     on_header_click: Option<HeaderClick>,
     on_resize: Option<Resize>,
@@ -180,6 +183,7 @@ impl VirtualTable {
             focus: None,
             selected: None,
             rows_selected: None,
+            accessible_rows: None,
             sorted: None,
             on_header_click: None,
             on_resize: None,
@@ -202,6 +206,17 @@ impl VirtualTable {
     /// several rows. Asked for the rows in view only.
     pub fn rows_selected(mut self, selected: impl Fn(usize) -> bool + 'static) -> Self {
         self.rows_selected = Some(Rc::new(selected));
+        self
+    }
+
+    /// Label the grid and let the owner identify each rendered row by its
+    /// data, even when the virtual list reuses a visible index.
+    pub fn accessible_rows(
+        mut self,
+        label: impl Into<SharedString>,
+        row: impl Fn(usize, Div, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.accessible_rows = Some((label.into(), Rc::new(row)));
         self
     }
 
@@ -455,28 +470,31 @@ impl RenderOnce for VirtualTable {
         let render_cell = self.render_cell;
         let selected = self.selected;
         let rows_selected = self.rows_selected;
+        let (label, accessible_row) = self.accessible_rows.unzip();
         let (line, wash) = (theme.line, theme.select_wash);
         let render_row: RenderRow = Rc::new(move |row, window, cx| {
-            div()
-                .flex()
-                .w_full()
-                .when(fixed, |this| this.h_full())
-                .items_center()
-                .border_b_1()
-                .border_color(line)
-                .when(
-                    selected == Some(row) || rows_selected.as_ref().is_some_and(|f| f(row)),
-                    |this| this.bg(wash),
-                )
-                .children(
-                    columns
-                        .iter()
-                        .enumerate()
-                        .map(|(col, column)| cell(column).child(render_cell(row, col, window, cx))),
-                )
-                .into_any_element()
+            let body =
+                div()
+                    .flex()
+                    .w_full()
+                    .when(fixed, |this| this.h_full())
+                    .items_center()
+                    .border_b_1()
+                    .border_color(line)
+                    .when(
+                        selected == Some(row) || rows_selected.as_ref().is_some_and(|f| f(row)),
+                        |this| this.bg(wash),
+                    )
+                    .children(columns.iter().enumerate().map(|(col, column)| {
+                        cell(column).child(render_cell(row, col, window, cx))
+                    }));
+            match &accessible_row {
+                Some(render) => render(row, body, window, cx),
+                None => body.into_any_element(),
+            }
         });
-        let rows = VirtualList::from_rc("rows", &self.state, render_row);
+        let rows = VirtualList::from_rc("rows", &self.state, render_row)
+            .when_some(label, |rows, label| rows.grid(label));
         let rows = match &self.focus {
             Some(focus) => rows.track_focus(focus),
             None => rows,

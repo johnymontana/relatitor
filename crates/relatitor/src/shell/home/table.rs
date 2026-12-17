@@ -3,18 +3,49 @@
 
 use super::{Shell, context};
 use crate::icons::{Icon, icon};
+use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::{MONO, SMALL};
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::tooltip::Tooltip;
+use crate::ui::virtual_list::{self, page_rows};
 use crate::ui::virtual_table::{Column as Header, VirtualTable};
-use gpui::{AnyElement, App, Context, FontWeight, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, FontWeight, Role, SharedString, Toggled, Window, actions, div,
+    prelude::*, px,
+};
 use relatitor_core::catalog::format_size;
 use relatitor_core::fleet::{
     Row, Status,
     table::{Column, Entry, Table},
 };
 use relatitor_core::result::group_thousands;
+
+pub(super) const ROW_HEIGHT: f32 = 40.;
+pub(in crate::shell) const CONTEXT: &str = "FleetTable";
+
+actions!(fleet, [ToggleTarget, ActivateEntry]);
+
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(
+        ActionEntry::new::<ToggleTarget>(
+            "fleet.toggle_target",
+            "Toggle the focused database or group",
+            ActionScope::Fleet,
+            MapsTo::AppOnly,
+        )
+        .shortcut("space", Some(CONTEXT), "Space"),
+    )?;
+    r.register(
+        ActionEntry::new::<ActivateEntry>(
+            "fleet.activate_entry",
+            "Preview a database or toggle a group’s expansion",
+            ActionScope::Fleet,
+            MapsTo::AppOnly,
+        )
+        .shortcut("enter", Some(CONTEXT), "Enter"),
+    )
+}
 
 const COLUMNS: [(Column, &str, f32); 11] = [
     (Column::Name, "Context · filename", 210.),
@@ -49,36 +80,34 @@ pub fn status(row: &Row, i: usize) -> Pill {
         .tone(tone)
 }
 
+fn checkmark(i: usize, state: Toggled, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .debug_selector(move || format!("fleet-check-{i}"))
+        .size(px(16.))
+        .rounded(px(4.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_color(theme.line_strong)
+        .bg(theme.deep)
+        .when(state != Toggled::False, |d| {
+            d.border_color(theme.accent)
+                .bg(theme.accent)
+                .text_color(theme.on_accent)
+        })
+        .when(state == Toggled::True, |d| {
+            d.child(icon(Icon::Check).size(px(12.)))
+        })
+        .when(state == Toggled::Mixed, |d| {
+            d.child(div().w(px(8.)).h(px(2.)).bg(theme.on_accent))
+        })
+}
+
 fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let entry = &table.entries()[i];
-    if col == 0 {
-        let count = table.checked(entry);
-        let total = match entry {
-            Entry::Store(_) => 1,
-            Entry::Group { members, .. } => members.len(),
-        };
-        return div()
-            .debug_selector(move || format!("fleet-check-{i}"))
-            .size(px(16.))
-            .rounded(px(4.))
-            .border_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_color(theme.line_strong)
-            .bg(theme.deep)
-            .when(count > 0, |d| {
-                d.border_color(theme.accent)
-                    .bg(theme.accent)
-                    .text_color(theme.on_accent)
-            })
-            .when(count == total, |d| d.child(icon(Icon::Check).size(px(12.))))
-            .when(count > 0 && count < total, |d| {
-                d.child(div().w(px(8.)).h(px(2.)).bg(theme.on_accent))
-            })
-            .into_any_element();
-    }
     let column = COLUMNS[col - 1].0;
     let index = match entry {
         Entry::Group {
@@ -188,7 +217,91 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
     }
 }
 
-pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
+fn label(table: &Table, entry: &Entry) -> String {
+    match entry {
+        Entry::Store(index) => {
+            let row = &table.snapshot().rows[*index];
+            format!("{} · {}", row.context_name(), row.name())
+        }
+        Entry::Group { key, members, .. } => {
+            format!("{} · {} databases", key.heading(), members.len())
+        }
+    }
+}
+
+fn cell_body(
+    cell: gpui::Stateful<gpui::Div>,
+    table: &Table,
+    i: usize,
+    col: usize,
+    active: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    if col > 1 {
+        return cell.child(cell_content(table, i, col, cx));
+    }
+    let entry = &table.entries()[i];
+    let name = label(table, entry);
+    let cell = if let Entry::Store(i) = entry {
+        cell.aria_description(table.snapshot().rows[*i].path.display().to_string())
+    } else {
+        cell
+    };
+    if col == 0 {
+        let count = table.checked(entry);
+        let mut name = format!("Select {name}");
+        let mixed =
+            matches!(entry, Entry::Group { members, .. } if count > 0 && count < members.len());
+        let state = if mixed {
+            Toggled::Mixed
+        } else if count == 0 {
+            Toggled::False
+        } else {
+            Toggled::True
+        };
+        if let Entry::Group { collapsed, .. } = entry {
+            // AccessKit macOS exposes mixed as true. Speak the exact
+            // group state too, including when the children are hidden.
+            let state = if *collapsed { "collapsed" } else { "expanded" };
+            let mixed = if mixed { "mixed · " } else { "" };
+            name.push_str(&format!(" · {state} · {mixed}{count} checked"));
+        }
+        cell.role(Role::CheckBox)
+            .aria_label(name)
+            .aria_toggled(state)
+            .when(active, |d| d.aria_active_descendant())
+            .child(checkmark(i, state, cx))
+    } else {
+        let button = cell
+            .role(Role::Button)
+            .child(cell_content(table, i, col, cx));
+        match entry {
+            Entry::Group { collapsed, .. } => {
+                let verb = if *collapsed { "Expand" } else { "Collapse" };
+                button
+                    .aria_label(format!("{verb} {name}"))
+                    .aria_expanded(!collapsed)
+            }
+            Entry::Store(index) => button.aria_label(format!("Preview {name}")).when(
+                table.preview() == Some(&table.snapshot().rows[*index]),
+                |b| b.aria_value("Current preview"),
+            ),
+        }
+    }
+}
+
+fn navigate<A: gpui::Action>(
+    index: usize,
+    cx: &Context<Shell>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _, _, cx| {
+        shell.fleet.table.move_to(index);
+        shell.fleet.sync_list(true, cx);
+        cx.stop_propagation();
+    })
+}
+
+pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let table = &shell.fleet.table;
     let (sorted, direction) = table.sort();
     let sort = COLUMNS
@@ -209,10 +322,16 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
             },
         );
     }
-    let active=table.entries().iter().position(|entry|matches!(entry,Entry::Store(i) if table.preview()==Some(&table.snapshot().rows[*i])));
+    let active = table.entries().iter().position(
+        |entry| matches!(entry,Entry::Store(i) if table.preview()==Some(&table.snapshot().rows[*i])),
+    );
+    let cursor = table.cursor().unwrap_or_default();
+    let last = table.entries().len().saturating_sub(1);
+    let page = page_rows(shell.fleet.list.viewport_height(), ROW_HEIGHT);
     let headers_owner = cx.entity().downgrade();
+    let rows_owner = cx.entity().downgrade();
     let owner = cx.entity().downgrade();
-    VirtualTable::new(
+    let grid = VirtualTable::new(
         "fleet-table",
         &shell.fleet.list,
         headers,
@@ -255,30 +374,59 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                     ))
                 }
             };
+            let activate = move |shift: bool, window: &mut Window, cx: &mut App| {
+                shell.update(cx, |shell, cx| {
+                    let fleet = &mut shell.fleet;
+                    window.focus(&fleet.list_focus, cx);
+                    fleet.notice = None;
+                    fleet.table.click_at(revision, i, col == 0, shift);
+                    fleet.sync_list(true, cx);
+                });
+            };
             div()
-                .id(("fleet-cell", i * (COLUMNS.len() + 1) + col))
+                .id(("fleet-cell", col))
                 .debug_selector(move || format!("fleet-cell-{i}-{col}"))
                 .w_full()
-                .h(px(39.))
+                .h(px(ROW_HEIGHT - 1.))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .when(matches!(col, 6..=9), |d| d.justify_end())
                 .when_some(tooltip, |d, t| d.tooltip(Tooltip::text(t, None)))
-                .child(cell_content(table, i, col, cx))
-                .on_click(move |event, _, cx| {
-                    shell.update(cx, |shell, cx| {
-                        let fleet = &mut shell.fleet;
-                        fleet.notice = None;
-                        fleet
-                            .table
-                            .click_at(revision, i, col == 0, event.modifiers().shift);
-                        fleet.sync_list(false, cx);
-                    });
+                .map(|cell| cell_body(cell, table, i, col, i == cursor, cx))
+                .when(col <= 1, |d| {
+                    // Activate the source entry even if a partially clipped
+                    // cell's centre is outside the viewport.
+                    let press = activate.clone();
+                    d.on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                        press(false, w, cx)
+                    })
                 })
+                .on_click(move |event, w, cx| activate(event.modifiers().shift, w, cx))
                 .into_any_element()
         },
     )
+    .track_focus(&shell.fleet.list_focus)
+    .accessible_rows("Fleet databases", move |i, body, window, cx| {
+        let Some(shell) = rows_owner.upgrade() else {
+            return body.into_any_element();
+        };
+        let fleet = &shell.read(cx).fleet;
+        let table = &fleet.table;
+        let entry = &table.entries()[i];
+        let id = SharedString::from(format!("fleet-{:?}", table.entry_key(entry)));
+        body.id(id.clone())
+            .accessibility_id(id)
+            .role(Role::Row)
+            .aria_row_index(i)
+            .aria_label(label(table, entry))
+            .when(i == cursor && fleet.list_focus.is_focused(window), |d| {
+                d.debug_selector(|| "fleet-cursor".into())
+                    .border_t_1()
+                    .border_color(cx.theme().accent)
+            })
+            .into_any_element()
+    })
     .rows_selected(move |index| active == Some(index))
     .sorted(sort)
     .on_header_click(move |col, _, cx| {
@@ -290,5 +438,39 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> VirtualTable {
                 }
             })
             .ok();
-    })
+    });
+    div()
+        .size_full()
+        .key_context(CONTEXT)
+        .capture_action(navigate::<virtual_list::ScrollUp>(
+            cursor.saturating_sub(1),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::ScrollDown>(
+            (cursor + 1).min(last),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::PageUp>(
+            cursor.saturating_sub(page),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::PageDown>(
+            (cursor + page).min(last),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::ScrollToTop>(0, cx))
+        .capture_action(navigate::<virtual_list::ScrollToBottom>(last, cx))
+        .on_action(cx.listener(|s, _: &ToggleTarget, _, cx| {
+            if let Some(index) = s.fleet.table.cursor() {
+                s.fleet.table.click(index, true, false);
+                s.fleet.sync_list(true, cx);
+            }
+        }))
+        .on_action(cx.listener(|s, _: &ActivateEntry, _, cx| {
+            if let Some(index) = s.fleet.table.cursor() {
+                s.fleet.table.click(index, false, false);
+                s.fleet.sync_list(true, cx);
+            }
+        }))
+        .child(grid)
 }

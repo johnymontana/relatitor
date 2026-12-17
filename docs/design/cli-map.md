@@ -106,6 +106,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.reset_demo` | Discard the demo stage and remove its three temporary stores (#682) | none |
 | `fleet.watch_folder` | Add a watched folder | none |
 | `fleet.reveal` | Reveal the previewed database | none |
+| `fleet.toggle_target` | Toggle the focused database or all matching members of its group (#667) | Space in the Fleet table |
+| `fleet.activate_entry` | Preview the focused database or toggle a group’s expansion (#667) | Enter in the Fleet table |
 | `fleet.search_contexts` | Preview selected contexts and paths for search | none |
 | `fleet.stop_search` | Stop Fleet search and keep completed results | none |
 | `fleet.tag` | Tag selected databases | none |

@@ -9,7 +9,7 @@ pub(super) mod demo_workspace;
 pub(super) mod investigation;
 pub(super) mod maintenance;
 mod setup;
-mod table;
+pub(super) mod table;
 mod view;
 
 use gpui::{
@@ -115,6 +115,7 @@ enum Tool {
 
 pub struct Fleet {
     demo_focus: gpui::FocusHandle,
+    list_focus: gpui::FocusHandle,
     table: Table,
     list: VirtualListState,
     filter: Entity<TextInput>,
@@ -142,7 +143,12 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    pub fn new(cx: &mut Context<Shell>) -> Self {
+    pub fn new(window: &mut gpui::Window, cx: &mut Context<Shell>) -> Self {
+        let list_focus = cx.focus_handle();
+        let focused = cx.on_focus(&list_focus, window, |shell, _, cx| {
+            shell.fleet.reveal_cursor();
+            cx.notify();
+        });
         let filter = cx.new(|cx| {
             TextInput::new(cx)
                 .placeholder("Filter by name, ontology, path, tag or status")
@@ -172,8 +178,9 @@ impl Fleet {
         });
         Self {
             demo_focus: cx.focus_handle(),
+            list_focus,
             table: Table::default(),
-            list: VirtualListState::fixed(0, px(40.)),
+            list: VirtualListState::fixed(0, px(table::ROW_HEIGHT)),
             filter,
             tag,
             name,
@@ -181,7 +188,7 @@ impl Fleet {
             saved: HashMap::new(),
             invalidated: HashSet::new(),
             checking: false,
-            _subscriptions: vec![changed, submitted, corrected],
+            _subscriptions: vec![changed, submitted, corrected, focused],
             sources: Sources::default(),
             limits: Guardrails::default(),
             ready: false,
@@ -195,7 +202,13 @@ impl Fleet {
         }
     }
 
-    fn sync_list(&mut self, reset: bool, cx: &mut Context<Shell>) {
+    fn reveal_cursor(&self) {
+        if let Some(index) = self.table.cursor() {
+            self.list.reveal(index);
+        }
+    }
+
+    fn sync_list(&mut self, reveal: bool, cx: &mut Context<Shell>) {
         let preview = self.table.preview();
         if !preview
             .zip(self.name_for.as_ref())
@@ -212,8 +225,8 @@ impl Fleet {
             });
         }
         self.list.set_count(self.table.entries().len());
-        if reset && self.list.count() > 0 {
-            self.list.scroll_to(0);
+        if reveal {
+            self.reveal_cursor();
         }
         cx.notify();
     }
@@ -230,10 +243,11 @@ impl Fleet {
         if let Some(Tool::QueryAcross(query)) = &mut self.tool {
             query.refresh(&snapshot.rows);
         }
+        let cursor = self.table.cursor();
         self.table.replace(snapshot);
         self.check_investigation_selection(true);
         self.scanning = false;
-        self.sync_list(false, cx);
+        self.sync_list(self.table.cursor() != cursor, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Shell>) {

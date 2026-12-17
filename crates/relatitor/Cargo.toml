@@ -24,6 +24,8 @@ wasm-bindgen = "=0.2.130"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit", "multithreaded"] }
+# GPUI's existing AccessKit version. Live region priority is not re-exported.
+accesskit = "=0.24.1"
 
 [dependencies]
 gpui.workspace = true
