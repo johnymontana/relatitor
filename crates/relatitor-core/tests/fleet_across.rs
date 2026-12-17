@@ -3,7 +3,7 @@
 mod support;
 use relatitor_core::fleet::{
     Registry, Row, Sources, Status,
-    across::{Across, Progress, parameters},
+    across::{Across, Progress, Totals, parameters},
 };
 use relatitor_core::result::Value;
 use relatitor_core::session::Params;
@@ -50,6 +50,17 @@ fn counts_across_four_stores_and_one_locked_status() {
         let stack = run.stack();
         assert_eq!(stack.len(false), 4);
         assert_eq!(stack.len(true), 8);
+        let successes = if locked { 3 } else { 4 };
+        assert_eq!(
+            stack.totals(),
+            Totals {
+                shown: successes,
+                total: successes as u64,
+                succeeded: successes,
+                locked: usize::from(locked),
+                ..Totals::default()
+            }
+        );
         assert!(
             stack.columns().len() >= 3,
             "{:?}",
@@ -123,6 +134,16 @@ fn writes_and_settings_are_refused_and_display_limits_are_per_store() {
     .unwrap();
     wait(&mut run);
     assert_eq!(run.stack().len(false), 1 + 2 * 3);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            shown: 6,
+            total: 30,
+            succeeded: 3,
+            failed: 1,
+            ..Totals::default()
+        }
+    );
     assert!(matches!(
         run.stack().targets()[0].progress,
         Progress::Failed(_)
@@ -165,6 +186,13 @@ fn bounded_readers_cancel_active_and_queued_stores() {
     run.stop();
     assert_eq!(run.pending(), 0);
     assert_eq!(run.stack().len(false), 4);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            stopped: 4,
+            ..Totals::default()
+        }
+    );
     assert!(
         run.stack()
             .targets()
@@ -186,5 +214,12 @@ fn a_timeout_is_one_labelled_row() {
     let mut run = Across::start(&rows[..1], None, LONG, Params::new(), limits).unwrap();
     wait(&mut run);
     assert_eq!(run.stack().len(false), 1);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            timed_out: 1,
+            ..Totals::default()
+        }
+    );
     assert_eq!(run.stack().targets()[0].progress, Progress::TimedOut);
 }

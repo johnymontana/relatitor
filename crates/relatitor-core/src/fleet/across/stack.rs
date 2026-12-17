@@ -44,6 +44,19 @@ impl Progress {
     }
 }
 
+/// Counts from completed reads. A successful empty result counts as one
+/// success, while a status row or a group heading contributes no data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub shown: usize,
+    pub total: u64,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub locked: usize,
+    pub timed_out: usize,
+    pub stopped: usize,
+}
+
 pub struct Target {
     pub path: PathBuf,
     pub progress: Progress,
@@ -197,12 +210,31 @@ impl Stack {
     pub fn targets(&self) -> &[Target] {
         &self.targets
     }
+    pub fn totals(&self) -> Totals {
+        let mut counts = Totals::default();
+        for target in &self.targets {
+            match target.progress {
+                Progress::Waiting | Progress::Reading => {}
+                Progress::Done { shown, total } => {
+                    counts.succeeded += 1;
+                    counts.shown += shown;
+                    counts.total += total;
+                }
+                Progress::Failed(_) => counts.failed += 1,
+                Progress::Locked => counts.locked += 1,
+                Progress::TimedOut => counts.timed_out += 1,
+                Progress::Stopped => counts.stopped += 1,
+            }
+        }
+        counts
+    }
     pub fn columns(&self) -> &[String] {
         &self.columns
     }
     pub fn status_column(&self) -> Option<usize> {
         self.status
     }
+    /// Virtual table entries, including status rows and any group headings.
     pub fn len(&self, grouped: bool) -> usize {
         self.len
             + if grouped {
@@ -300,6 +332,41 @@ mod tests {
             plan: None,
             notifications: vec![],
         }
+    }
+
+    #[test]
+    fn totals_count_successful_rows_even_when_null_and_keep_empty_successes() {
+        let mut stack = Stack::new(&[row("a"), row("b"), row("c"), row("d")]);
+        let mut data = result(&["v"], &[1]);
+        data.rows[0][0] = Value::Null;
+        data.total_rows = 4;
+        data.truncated = true;
+        stack.finish(0, Ok(data));
+        let mut empty = result(&["v"], &[]);
+        empty.rows.clear();
+        empty.total_rows = 0;
+        empty.kept_rows = 0;
+        stack.finish(1, Ok(empty));
+        stack.reading(2);
+        stack.align();
+        let completed = Totals {
+            shown: 1,
+            total: 4,
+            succeeded: 2,
+            ..Totals::default()
+        };
+        assert_eq!(stack.totals(), completed);
+        stack.end_pending(SessionError::Cancelled);
+        stack.align();
+        assert_eq!(stack.len(false), 3);
+        assert_eq!(stack.len(true), 7);
+        assert_eq!(
+            stack.totals(),
+            Totals {
+                stopped: 2,
+                ..completed
+            }
+        );
     }
 
     #[test]
