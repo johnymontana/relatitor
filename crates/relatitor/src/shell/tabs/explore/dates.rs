@@ -553,15 +553,17 @@ impl Shell {
     ) -> Result<(), &'static str> {
         let property =
             surface_property(self, id, surface).ok_or("the picker has no date property")?;
-        self.select_date_range(id, &property, chosen, cx)
+        self.select_date_range(id, &property, chosen, None, cx)
     }
 
-    /// The picker and brush both select a half-open range.
+    /// Charts also supply the active day, lost when sorting the endpoints
+    /// into a half-open range. The picker already moved its own cursor.
     pub(super) fn select_date_range(
         &mut self,
         id: DatabaseId,
         property: &TimeProperty,
         chosen: (Date, Date),
+        active: Option<Date>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if property.is_inferred() {
@@ -571,12 +573,18 @@ impl Shell {
         if !frame.select_dates(property, chosen) {
             return Err("the filter is not on the property's label");
         }
-        // A brush or popover choice may be outside the year now in view.
-        if frame.has_brush()
-            && let Some(tab) = self.explore.get_mut(id)
-        {
-            tab.time.state.year = i32::try_from(chosen.0.year).ok();
-            tab.dates.panel.update(cx, |p, cx| p.move_to(chosen.0, cx));
+        let reveal = active.filter(|_| frame.lens == Lens::Time);
+        let brush = frame.has_brush();
+        if let Some(tab) = self.explore.get_mut(id) {
+            if let Some(day) = reveal {
+                tab.dates
+                    .panel
+                    .update(cx, |p, cx| p.reveal(chosen, day, cx));
+            } else if brush {
+                // A brush or popover choice may be outside the year now in view.
+                tab.time.state.year = i32::try_from(chosen.0.year).ok();
+                tab.dates.panel.update(cx, |p, cx| p.move_to(chosen.0, cx));
+            }
         }
         cx.notify();
         Ok(())

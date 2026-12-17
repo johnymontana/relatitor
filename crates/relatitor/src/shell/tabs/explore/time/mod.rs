@@ -892,7 +892,7 @@ impl Shell {
             cx.notify();
             return Err("inferred dates cannot be filtered in the engine");
         }
-        self.select_date_range(id, &property, span(from, to), cx)
+        self.select_date_range(id, &property, span(from, to), Some(to), cx)
     }
 
     /// A press on a day starts a drag there.

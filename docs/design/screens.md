@@ -268,7 +268,9 @@ The [Time lens](../tour.md#time) counts nodes by a date property (ADR-0026). Cho
 
 Click a day or drag across several to set the shared date filter. It includes the first day and excludes the boundary after the last day. For zoned date-times, the heatmap and filter both use the value’s own calendar day (#411). The heatmap and date picker use the system’s first weekday when opened, with Monday as the fallback (#412).
 
-The picker on the right supports Day, Week, Month and Range. Its cells use the year’s day counts for shading. Use the arrows, Shift with the arrows, Enter, Page Up and Page Down. Moving into another year changes the year in view. The summary shows the range, count and up to five leading values for a chosen property (#44).
+The picker on the right shows the day you click or the day where you release a drag. Its keyboard cursor moves there without taking focus. You can then browse other months while the date filter stays in place (#694).
+
+The picker supports Day, Week, Month and Range. Its cells use the year’s day counts for shading. Use the arrows, Shift with the arrows, Enter, Page Up and Page Down. Moving into another year changes the year in view. The summary shows the range, count and up to five leading values for a chosen property (#44).
 
 The picker and **Over time** share one scroll area (#564). For the selected node, the sparkline plots a numeric relationship property against a date or date-time on that relationship type. **Choose series** lists the available pairs, using the first in catalog order by default. The chart names the series, draws up to 500 relationships and reports the date and value ranges or explains why there are no matches (#336, #457).
 

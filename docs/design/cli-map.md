@@ -206,7 +206,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `explore.lens_graph` | Show the Graph lens of the Explore tab (issue #42) | none |
 | `explore.lens_table` | Show the Table lens of the Explore tab (issue #42) | none |
 | `explore.lens_map` | Show the Map lens, when the data has a point property (issue #42) | none |
-| `explore.lens_time` | Show the Time lens, when the data has a date property (issue #42) | none |
+| `explore.lens_time` | Show the Time lens when the data has a date property (#42). Selecting days on the heatmap reveals the active end in the calendar (#694). | none |
 | `reader.mapping` | Set the document roles for this database or return to detection (#94) | none |
 | `reader.previous` | Read the previous source chunk (#94) | none |
 | `reader.next` | Read the next source chunk (#94) | none |
