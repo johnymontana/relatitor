@@ -428,13 +428,23 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .items_center()
         .gap(px(6.))
         .child(
-            Pill::new("fleet-clear", format!("{n} selected"))
-                .icon(Icon::Close)
-                .disabled(n == 0)
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.fleet.table.clear_selection();
-                    cx.notify();
-                })),
+            div()
+                .id("fleet-selection-count")
+                .role(gpui::Role::Status)
+                .aria_label("Fleet selection")
+                .aria_value(format!("{n} selected"))
+                .a11y_synthetic_children(|tree| {
+                    tree.parent_node().set_live(accesskit::Live::Polite)
+                })
+                .child(
+                    Pill::new("fleet-clear", format!("{n} selected"))
+                        .icon(Icon::Close)
+                        .disabled(n == 0)
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.fleet.table.clear_selection();
+                            cx.notify();
+                        })),
+                ),
         )
         .child(
             div().debug_selector(|| "fleet-search".into()).child(

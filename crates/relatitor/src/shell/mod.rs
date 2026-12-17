@@ -323,7 +323,7 @@ impl Shell {
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
-            fleet: home::Fleet::new(cx),
+            fleet: home::Fleet::new(window, cx),
             library: tabs::query::sidebar::library::LibraryState::default(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),

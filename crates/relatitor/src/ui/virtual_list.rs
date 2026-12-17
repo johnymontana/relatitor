@@ -254,6 +254,16 @@ impl VirtualListState {
         }
     }
 
+    /// Keep an active descendant fully visible with the smallest scroll.
+    pub fn reveal(&self, row: usize) {
+        match &self.scroll {
+            Scroll::Fixed { handle, .. } => {
+                handle.scroll_to_item(row, gpui::ScrollStrategy::Nearest)
+            }
+            Scroll::Measured(state) => state.scroll_to_reveal_item(row),
+        }
+    }
+
     /// The height of the list's viewport at the last frame, or 0 before the first.
     pub fn viewport_height(&self) -> f32 {
         match &self.scroll {
@@ -345,6 +355,7 @@ pub struct VirtualList {
     id: ElementId,
     state: VirtualListState,
     focus: Option<FocusHandle>,
+    grid_label: Option<gpui::SharedString>,
     render_row: RenderRow,
 }
 
@@ -368,6 +379,7 @@ impl VirtualList {
             id: id.into(),
             state: state.clone(),
             focus: None,
+            grid_label: None,
             render_row,
         }
     }
@@ -376,6 +388,13 @@ impl VirtualList {
     /// whether it has the focus. Without one the list makes its own.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
+        self
+    }
+
+    /// A virtual table with accessible rows needs its focused container in
+    /// the tree so GPUI can announce the active descendant.
+    pub(super) fn grid(mut self, label: gpui::SharedString) -> Self {
+        self.grid_label = Some(label);
         self
     }
 }
@@ -435,6 +454,11 @@ impl RenderOnce for VirtualList {
                 None => this.tab_index(0),
             })
             .key_context(CONTEXT)
+            .when_some(self.grid_label, |list, label| {
+                list.role(gpui::Role::Grid)
+                    .aria_label(label)
+                    .aria_row_count(state.count())
+            })
             .size_full()
             .min_h_0()
             .flex()
