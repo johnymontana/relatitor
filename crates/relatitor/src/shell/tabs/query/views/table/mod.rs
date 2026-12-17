@@ -140,6 +140,7 @@ pub enum TableSelection {
 /// A result's rows as a virtualized table. See the module documentation.
 pub struct ResultTable {
     result: Arc<ResultSet>,
+    neighbour_source: Option<String>,
     database: DatabaseId,
     shell: WeakEntity<Shell>,
     list: VirtualListState,
@@ -169,6 +170,7 @@ impl ResultTable {
         let count = rows.rows.len();
         Self {
             list: VirtualListState::fixed(count, px(ROW_HEIGHT)),
+            neighbour_source: None,
             sort: None,
             order: Rc::new((0..count).collect()),
             positions: (0..count).collect(),
@@ -517,6 +519,7 @@ impl Render for ResultTable {
         });
         let context = Rc::new(cells::CellContext {
             result: self.result.clone(),
+            ranked: self.neighbour_source.is_some(),
             order: self.order.clone(),
             slots: self.slots.clone(),
             expanded: self.expanded.clone(),
@@ -565,6 +568,22 @@ impl Render for ResultTable {
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
+            .when_some(self.neighbour_source.clone(), |bar, source| {
+                bar.child(
+                    SMALL
+                        .apply(div())
+                        .id("neighbour-source")
+                        .role(gpui::Role::Status)
+                        .debug_selector(|| "neighbour-source".into())
+                        .aria_label(source.clone())
+                        .flex_1()
+                        .min_w(px(200.))
+                        .truncate()
+                        .text_color(theme.muted)
+                        .tooltip(crate::ui::tooltip::Tooltip::text(source.clone(), None))
+                        .child(source),
+                )
+            })
             .when_some(note, |bar, note| {
                 bar.child(
                     div()
@@ -668,16 +687,24 @@ pub struct TableView {
 /// Database `id` has a new result in `db.result()`: a table for its rows, or
 /// none.
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let rows = shell
+    let result = shell
         .route
         .workspace()
         .get(id)
         .and_then(|db| match db.result() {
-            ResultSlot::Ready(result) => result.output.rows().cloned(),
+            ResultSlot::Ready(result) => Some(result),
             _ => None,
         });
     let weak = cx.entity().downgrade();
-    let table = rows.map(|rows| cx.new(|cx| ResultTable::new(Arc::new(rows), id, weak, cx)));
+    let table = result.and_then(|result| {
+        let rows = Arc::new(result.output.rows()?.clone());
+        Some(cx.new(|cx| {
+            let mut table = ResultTable::new(rows, id, weak, cx);
+            table.neighbour_source =
+                relatitor_core::explore::scatter::ranked_source(&result.request).map(str::to_owned);
+            table
+        }))
+    });
     if let Some(tab) = shell.query.get_mut(id) {
         tab.views.table.table = table;
     }
