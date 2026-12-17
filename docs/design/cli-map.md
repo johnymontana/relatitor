@@ -119,7 +119,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.edit_name` | Focus the context name field for the previewed database | none |
 | `fleet.reset_name` | Return to the name suggested from the database path | none |
 | `fleet.group_filename` | Group by filename | none |
-| `fleet.group_ontology` | Group by cached ontology name | none |
+| `fleet.group_ontology` | Group by cached ontology name and show each database’s version (#681) | none |
 | `fleet.compare_contents` | Choose fields from each loaded schema or type them. Review unobserved keys per row before comparing (#710). | none |
 | `fleet.switch_to_writer` | Switch to the first verified local editor in the comparison. Each row's Switch to database button goes to that editor (#672). | none |
 | `fleet.stop_comparison` | Stop content comparison reads | none |

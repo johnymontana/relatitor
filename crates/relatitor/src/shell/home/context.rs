@@ -101,19 +101,14 @@ pub(super) fn details(row: &Row) -> String {
         parts.push(format!("Tried {}", when_text(at, now)));
     }
     if let Some(at) = facts.checked_at {
-        if !matches!(
-            facts.state,
-            State::Named | State::NoOntology | State::Unnamed
-        ) {
+        if facts.has_stale_hint() {
             let hint = facts.last.as_ref().map_or("No ontology", |doc| {
                 doc.name.as_deref().unwrap_or("Unnamed ontology")
             });
             parts.push(format!("Previously {hint}"));
         }
         if let Some(doc) = &facts.last {
-            if let Some(version) = &doc.version {
-                parts.push(format!("v{version}"));
-            }
+            parts.push(doc.version_label());
             if let Some(id) = &doc.id {
                 parts.push(format!("ID {id}"));
             }

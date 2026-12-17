@@ -175,17 +175,46 @@ fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
             )
             .into_any_element(),
         Column::Ontology => {
-            let time = row.context.checked_at.map(|at| {
-                format!(
-                    "Checked {}",
-                    relatitor_core::query::history::when_text(at, std::time::SystemTime::now())
-                )
+            let facts = &row.context;
+            let stale = facts.has_stale_hint();
+            let time = facts.checked_at.map(|at| {
+                let when =
+                    relatitor_core::query::history::when_text(at, std::time::SystemTime::now());
+                if stale {
+                    format!("Stale · checked {when}")
+                } else {
+                    format!("Checked {when}")
+                }
             });
             div()
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(div().truncate().child(row.context.group_label().to_owned()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(facts.group_label().to_owned()),
+                        )
+                        .when_some(facts.last.as_ref().filter(|_| !stale), |d, doc| {
+                            let version = doc.version_label();
+                            d.child(
+                                SMALL
+                                    .apply(div())
+                                    .flex_none()
+                                    .max_w(px(96.))
+                                    .truncate()
+                                    .text_color(theme.muted)
+                                    .child(version.clone())
+                                    .debug_selector(move || format!("fleet-version-{i}-{version}")),
+                            )
+                        }),
+                )
                 .when_some(time, |d, time| {
                     d.child(
                         SMALL
@@ -242,7 +271,13 @@ fn cell_body(
     let entry = &table.entries()[i];
     let name = label(table, entry);
     let cell = if let Entry::Store(i) = entry {
-        cell.aria_description(table.snapshot().rows[*i].path.display().to_string())
+        let row = &table.snapshot().rows[*i];
+        let path = row.path.display();
+        cell.aria_description(if row.context.checked_at.is_some() {
+            format!("{path} · {}", context::details(row))
+        } else {
+            path.to_string()
+        })
     } else {
         cell
     };
