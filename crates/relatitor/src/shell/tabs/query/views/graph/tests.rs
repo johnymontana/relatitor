@@ -78,15 +78,19 @@ impl Drop for TempFolder {
 /// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
 /// message, when the fixtures are not built.
 pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+    fixture_copy("basic.rl")
+}
+
+fn fixture_copy(name: &str) -> Option<(TempFolder, PathBuf)> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .expect("the app crate is two folders below the repository root")
         .join("fixtures")
         .join("out")
-        .join("basic.rl");
+        .join(name);
     if !fixture.exists() {
-        let reason = "fixture `basic.rl` has not been built; run scripts/build-fixtures.sh";
+        let reason = format!("fixture {name} has not been built; run scripts/build-fixtures.sh");
         if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
             panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
         }
@@ -94,7 +98,7 @@ pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
         return None;
     }
     let dir = TempFolder::new();
-    let path = dir.0.join("basic.rl");
+    let path = dir.0.join(name);
     std::fs::copy(&fixture, &path).expect("copy the fixture");
     Some((dir, path))
 }
@@ -1801,6 +1805,22 @@ fn graph_editor_fields_accept_text_and_escape_in_both_themes(cx: &mut TestAppCon
     }
 }
 
+#[track_caller]
+fn wait_for_canvas(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&Shell) -> bool,
+) {
+    let started = Instant::now();
+    while !shell.read_with(cx, |s, _| ready(s)) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        assert!(started.elapsed() < PATIENCE, "waiting for canvas");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    redraw(shell, cx);
+}
+
 #[gpui::test]
 fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
@@ -1809,13 +1829,7 @@ fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     shell.update(cx, |s, cx| s.toggle_edit(cx));
-    let started = Instant::now();
-    while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some()) {
-        cx.executor().advance_clock(POLL_INTERVAL);
-        cx.run_until_parked();
-        assert!(started.elapsed() < PATIENCE);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
     run(&shell, id, PATHS, RunKind::Run, cx);
     let (nodes, _) = element_ids(&query_graph(&shell, id, cx));
     let group = Selection::of_nodes(nodes[..2].iter().cloned());
@@ -1857,17 +1871,9 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     let settle = |n: usize, cx: &mut VisualTestContext| {
-        let started = Instant::now();
-        while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some_and(|st| st.len() == n)) {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            assert!(
-                started.elapsed() < PATIENCE,
-                "waiting for {n} accepted edits"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        redraw(&shell, cx);
+        wait_for_canvas(&shell, cx, |s| {
+            s.edits.stage(id).is_some_and(|st| st.len() == n)
+        });
     };
     shell.update(cx, |s, cx| s.toggle_edit(cx));
     settle(0, cx);
@@ -1973,4 +1979,128 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     redraw(&shell, cx);
     assert!(selected_elements(&shell, id, cx).is_empty());
     assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
+}
+
+#[gpui::test]
+fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::result::Value;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(
+        &shell,
+        id,
+        "MATCH p=(n:Person)-[:WORKS_AT]->() RETURN p ORDER BY n.id LIMIT 5",
+        RunKind::Run,
+        cx,
+    );
+    let graph = query_graph(&shell, id, cx);
+    let node = |caption: &str| {
+        graph
+            .nodes()
+            .iter()
+            .find(|n| n.caption == caption)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let a = node("Person 01");
+    let b = node("Person 02");
+    let title = |cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds("graph-editor").expect("open editor");
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+        assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+        shell.read_with(cx, |s, _| s.graph_editor_title().unwrap().to_owned())
+    };
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let reverse = |cx: &mut VisualTestContext| {
+        press("tab tab tab enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.graph_editor_title().is_some());
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            cx,
+        );
+        cx.simulate_input("Connect nodes");
+        press("enter", cx);
+        assert_eq!(title(cx), "Choose nodes in view");
+        cx.simulate_input("Person 01");
+        press("tab", cx);
+        cx.simulate_input("Person 02");
+        press("enter", cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 01 · Person · #{a}\n→ To  Person 02 · Person · #{b}"
+        )));
+        press(select_all, cx);
+        cx.simulate_input("KNOWS");
+        press("tab", cx);
+        press(select_all, cx);
+        cx.simulate_input(r#"{"weight":1.5}"#);
+        press("shift-tab", cx);
+        reverse(cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 02 · Person · #{b}\n→ To  Person 01 · Person · #{a}"
+        )));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            let plan = stage.compile();
+            assert!(plan[0].statement.contains("KNOWS"));
+            assert_eq!(plan[0].params["p0"], Value::Float(1.5));
+            assert_eq!(plan[0].params["start"], Value::Integer(b.parse().unwrap()));
+            assert_eq!(plan[0].params["end"], Value::Integer(a.parse().unwrap()));
+            stage.clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+
+        let draw = |to: Option<String>, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.canvas_action("graph.draw", window, cx);
+                    s.canvas_event(
+                        id,
+                        &FromPage::DrawEnded {
+                            from: a.clone(),
+                            to,
+                            at: None,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            });
+            cx.run_until_parked();
+        };
+        draw(Some(node("Birch Works")), cx);
+        press(select_all, cx);
+        cx.simulate_input("WORKS_AT");
+        reverse(cx);
+        assert!(title(cx).contains("The ontology does not allow WORKS_AT"));
+        press("escape", cx);
+        draw(None, cx);
+        assert!(title(cx).contains("→ To  New node · #pending:"));
+        press("tab tab", cx);
+        cx.simulate_input("Person");
+        press("tab tab tab tab tab enter", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+    }
 }

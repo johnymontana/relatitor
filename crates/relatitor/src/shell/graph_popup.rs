@@ -61,6 +61,14 @@ fn includes_in_group(selection: &Selection, target: &Target) -> bool {
 }
 
 impl Shell {
+    pub(in crate::shell) fn graph_popup_id(&self, cx: &Context<Self>) -> Option<u32> {
+        self.graph_popups
+            .open
+            .as_ref()
+            .filter(|open| self.popup_current(open, cx))
+            .map(|open| open.popup.id)
+    }
+
     pub(in crate::shell) fn graph_menu_open(&self) -> bool {
         self.graph_popups.open.is_some()
     }
@@ -224,7 +232,11 @@ impl Shell {
                 menu = Some(entity);
             } else {
                 for field in &popup.fields {
-                    let input = cx.new(|cx| TextInput::new(cx).text_value(&field.value));
+                    let input = cx.new(|cx| {
+                        TextInput::new(cx)
+                            .placeholder(field.label.clone())
+                            .text_value(&field.value)
+                    });
                     subscriptions.push(cx.subscribe_in(
                         &input,
                         window,
@@ -342,8 +354,14 @@ impl Shell {
             self.canvas_command(id, action, open.target, open.popup.at, window, cx);
             return;
         }
-        if matches!(action, "graph.stage" | "graph.choose_type" | "graph.cancel")
-            || action.starts_with("graph.type.")
+        if matches!(
+            action,
+            "graph.stage"
+                | "graph.choose_type"
+                | "graph.cancel"
+                | "graph.preview"
+                | "graph.reverse"
+        ) || action.starts_with("graph.type.")
         {
             self.answer_gesture(id, action, values, window, cx);
             return;
@@ -433,7 +451,8 @@ impl Shell {
                         .occlude()
                         .flex()
                         .flex_col()
-                        .w(px(310.))
+                        .debug_selector(|| "graph-editor".into())
+                        .w(px(380.))
                         .p(px(10.))
                         .gap(px(6.))
                         .bg(theme.ground)
@@ -442,7 +461,13 @@ impl Shell {
                         .border_1()
                         .border_color(theme.line_strong)
                         .shadow(overlay_shadow(&theme))
-                        .child(open.popup.title.clone())
+                        .child(
+                            div()
+                                .id("graph-editor-title")
+                                .role(gpui::Role::Heading)
+                                .aria_label(open.popup.title.clone())
+                                .child(open.popup.title.clone()),
+                        )
                         .on_mouse_down_out(cx.listener(move |shell, _, window, cx| {
                             shell.answer_popup(token, None, &[], window, cx);
                             cx.stop_propagation();
@@ -464,22 +489,20 @@ impl Shell {
                                     .child(input.clone())
                             },
                         ));
-                let buttons =
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .children(open.popup.items.iter().enumerate().map(|(i, item)| {
-                            Button::new(("graph-popup-item", i), item.label.clone())
-                                .kind(if i == 0 {
-                                    ButtonKind::Primary
-                                } else {
-                                    ButtonKind::Default
-                                })
-                                .disabled(!item.enabled)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.submit_popup(token, i, window, cx)
-                                }))
-                        }));
+                let buttons = div().flex().flex_wrap().gap(px(6.)).children(
+                    open.popup.items.iter().enumerate().map(|(i, item)| {
+                        Button::new(("graph-popup-item", i), item.label.clone())
+                            .kind(if i == 0 {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Default
+                            })
+                            .disabled(!item.enabled)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.submit_popup(token, i, window, cx)
+                            }))
+                    }),
+                );
                 editor.child(buttons).into_any_element()
             };
         Some(
@@ -492,6 +515,11 @@ impl Shell {
 
 #[cfg(test)]
 impl Shell {
+    pub(in crate::shell) fn graph_editor_title(&self) -> Option<&str> {
+        let open = self.graph_popups.open.as_ref()?;
+        (open.popup.kind == PopupKind::Editor).then_some(&open.popup.title)
+    }
+
     pub(in crate::shell) fn submit_graph_test(
         &mut self,
         values: &[&str],

@@ -216,8 +216,13 @@ impl Stage {
     /// Undo and discard never reuse ids, so a stale selection cannot silently
     /// name a different new element.
     pub fn temporary_id(&mut self) -> TempId {
-        self.next_id += 1;
-        TempId(self.next_id)
+        let id = self.next_temporary_id();
+        self.next_id = id.get();
+        id
+    }
+
+    fn next_temporary_id(&self) -> TempId {
+        TempId(self.next_id + 1)
     }
 
     pub fn create_node(&mut self, labels: Vec<String>, properties: Map) -> ElementId {

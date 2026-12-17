@@ -198,7 +198,7 @@ mod tests {
     fn draw_and_discard_restore_the_exact_graph() {
         let base = result();
         let connect = Gesture::Connect {
-            from: "1".into(),
+            from: Some("1".into()),
             to: Some("2".into()),
         };
         let mut stage = propose(
