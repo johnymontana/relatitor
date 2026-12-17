@@ -25,7 +25,7 @@ pub(super) fn element(id: ElementId) -> String {
     }
 }
 
-fn target(t: Target) -> String {
+pub(super) fn target(t: Target) -> String {
     match t {
         Target::Node(n) => format!("node {}", element(n)),
         Target::Relationship(r) => format!("relationship {}", element(r)),

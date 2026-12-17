@@ -607,6 +607,25 @@ impl Shell {
         }
     }
 
+    /// A count for the inactive bulk scope, without reading all matching ids.
+    pub(in crate::shell) fn explore_match_count(
+        &self,
+        id: DatabaseId,
+        cx: &gpui::App,
+    ) -> Option<u64> {
+        let tab = self.explore.get(id)?;
+        let db = self.route.workspace().get(id)?;
+        let snapshot = db.session()?.snapshot_time();
+        if !self.explore_lens_settled(id, cx) {
+            return None;
+        }
+        match db.explore().frame.lens {
+            Lens::Graph => tab.graph.match_count(snapshot, cx),
+            Lens::Table => tab.table.match_count(snapshot, cx),
+            _ => None,
+        }
+    }
+
     /// Selects the `n`-th node, from 0, of the Graph lens's sample or the
     /// Table lens's page showing for `id`, as a click on it does.
     pub(crate) fn select_lens_node(

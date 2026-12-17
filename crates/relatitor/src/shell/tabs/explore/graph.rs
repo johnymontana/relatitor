@@ -131,6 +131,15 @@ impl GraphLens {
         self.ran_for.as_ref().map(|(query, _)| query)
     }
 
+    pub(super) fn match_count(&self, snapshot: SystemTime, cx: &gpui::App) -> Option<u64> {
+        if self.ran_for.as_ref()?.1 != snapshot
+            || !matches!(self.runner.read(cx).state(), RunState::Finished { .. })
+        {
+            return None;
+        }
+        self.counts()?.total
+    }
+
     /// Whether a read is running.
     pub(super) fn is_busy(&self, cx: &gpui::App) -> bool {
         self.runner.read(cx).is_busy()

@@ -146,6 +146,28 @@ impl Targets {
             .count()
     }
 
+    /// Use the same typed ids as Review, even when two elements share a caption.
+    pub fn sample(&self, graph: Option<&crate::graph::GraphModel>) -> String {
+        let mut examples = self
+            .0
+            .iter()
+            .take(3)
+            .map(|&target| {
+                let description = super::review::target(target);
+                if let Target::Node(ElementId::Stored(id)) = target
+                    && let Some(node) = graph.and_then(|graph| graph.node(&id.to_string()))
+                {
+                    return format!("{} ({description})", node.caption);
+                }
+                description
+            })
+            .collect::<Vec<_>>();
+        if examples.len() < self.count() {
+            examples.push("…".into());
+        }
+        examples.join(", ")
+    }
+
     /// All ids in order from the same editor, in one session job.
     /// Only exact polygon matches can enter the target list.
     pub fn from_filter(session: &Session, filter: Filter, options: RunOptions) -> Pending<Self> {
