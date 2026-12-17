@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::fleet::Row;
 use crate::result::{ResultSet, Value};
-use crate::session::SessionError;
+use crate::session::{Rejection, SessionError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
@@ -17,7 +17,7 @@ pub enum Progress {
     Locked,
     TimedOut,
     Stopped,
-    Failed(String),
+    Failed(SessionError),
 }
 
 impl Progress {
@@ -39,7 +39,11 @@ impl Progress {
             Self::Locked => "Locked".into(),
             Self::TimedOut => "Timed out".into(),
             Self::Stopped => "Stopped".into(),
-            Self::Failed(message) => format!("Failed · {message}"),
+            Self::Failed(SessionError::Rejected {
+                reason: Rejection::SafeMode,
+                ..
+            }) => "Safe mode · add LIMIT".into(),
+            Self::Failed(error) => format!("Failed · {error}"),
         }
     }
 }
@@ -76,6 +80,26 @@ impl Target {
             _ => unreachable!(),
         }
     }
+
+    /// The same complete text is shown and copied. Relate 1.6.0 wraps a
+    /// safe-mode refusal in a syntax error even for a well-formed read.
+    pub fn failure_detail(&self) -> Option<String> {
+        let Progress::Failed(error) = &self.progress else {
+            return None;
+        };
+        let reason = match error {
+            SessionError::Rejected {
+                reason: Rejection::SafeMode,
+                ..
+            } => "Safe mode refused this read because it could return every match. \
+                  The display limit only changes how many rows you see. \
+                  Add a LIMIT to the query and run it again.\n\nExample\nMATCH (n) RETURN n LIMIT 5"
+                .to_owned(),
+            _ => error.to_string(),
+        };
+        Some(format!("{}\n{reason}", self.name()))
+    }
+
     fn len(&self) -> usize {
         self.result.as_ref().map_or_else(
             || usize::from(self.progress.problem()),
@@ -148,7 +172,7 @@ impl Stack {
             Err(SessionError::Locked { .. }) => Progress::Locked,
             Err(SessionError::Cancelled) => Progress::Stopped,
             Err(SessionError::TimedOut { .. }) => Progress::TimedOut,
-            Err(e) => Progress::Failed(e.to_string()),
+            Err(e) => Progress::Failed(e),
         };
         if target.progress.problem() {
             target.status = Value::String(target.progress.label());
@@ -332,6 +356,64 @@ mod tests {
             plan: None,
             notifications: vec![],
         }
+    }
+
+    #[test]
+    fn safe_mode_detail_preserves_the_embedded_refusal_and_parse_error() {
+        use crate::engine::RelateEngine;
+        use crate::session::{Location, Params, RunOptions, Session};
+
+        let reader = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+        let snapshot = reader.snapshot_time();
+        let mut stack = Stack::new(&[row("docs.rl"), row("run-81.rl")]);
+        let params = Params::from([("v".into(), Value::String("2.4".into()))]);
+        for (i, statement) in ["MATCH (n) RETURN n.id AS ref, $v AS version", "MATCH ("]
+            .into_iter()
+            .enumerate()
+        {
+            stack.finish(
+                i,
+                reader
+                    .run(statement, params.clone(), RunOptions::default())
+                    .wait(),
+            );
+        }
+        stack.align();
+        assert_eq!(stack.totals().failed, 2);
+        let [refused, invalid] = stack.targets() else {
+            panic!()
+        };
+        assert!(
+            matches!(
+                refused.progress,
+                Progress::Failed(SessionError::Rejected {
+                    reason: Rejection::SafeMode,
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.progress
+        );
+        let detail = refused.failure_detail().unwrap();
+        assert!(detail.contains("LIMIT 5") && !detail.contains("syntax error"));
+        assert_eq!(
+            stack.cell(stack.entry(0, false).unwrap(), 1),
+            Some(&Value::String("Safe mode · add LIMIT".into()))
+        );
+        assert!(matches!(
+            invalid.progress,
+            Progress::Failed(SessionError::Rejected {
+                reason: Rejection::Invalid,
+                ..
+            })
+        ));
+        let detail = invalid.failure_detail().unwrap();
+        assert!(
+            detail.contains("syntax error") && !detail.contains("LIMIT 5"),
+            "{detail}"
+        );
+        assert!(reader.safe_mode());
+        assert_eq!(reader.snapshot_time(), snapshot);
     }
 
     #[test]

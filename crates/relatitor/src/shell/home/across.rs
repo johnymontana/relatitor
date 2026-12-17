@@ -11,7 +11,9 @@ use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind};
 use crate::ui::code_editor::{CodeEditor, EditorEvent};
+use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::switch::Switch;
+use crate::ui::text_clipboard;
 use crate::ui::text_input::TextInput;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_list::{VirtualList, VirtualListState};
@@ -19,7 +21,7 @@ use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, App, Context, Entity, Subscription, Task, actions, div, prelude::*, px};
 use relatitor_core::fleet::{
     Row,
-    across::{Across, Entry, Progress, parameters},
+    across::{Across, Entry, Progress, Target, parameters},
     table::Table,
 };
 use relatitor_core::result::{Value, group_thousands, table::cell_text};
@@ -113,6 +115,8 @@ pub(super) struct QueryTab {
     pub grouped: bool,
     pub run: Option<Across>,
     error: Option<String>,
+    /// Target index in the last run, independent of table grouping.
+    detail: Option<usize>,
     poll: Option<Task<()>>,
 }
 
@@ -150,6 +154,7 @@ impl QueryTab {
             run: None,
             results: VirtualListState::fixed(0, px(32.)),
             error: None,
+            detail: None,
             poll: None,
         }
     }
@@ -437,7 +442,7 @@ impl QueryTab {
                 if let Some(shell) = scope.upgrade()
                     && let Some(tab) = shell.read(cx).across()
                 {
-                    return tab.cell(row, col, cx);
+                    return tab.cell(row, col, &shell, cx);
                 }
                 div().into_any_element()
             },
@@ -445,7 +450,70 @@ impl QueryTab {
         .into_any_element()
     }
 
-    fn cell(&self, row: usize, col: usize, cx: &App) -> AnyElement {
+    fn failure_status(
+        &self,
+        index: usize,
+        target: &Target,
+        shell: &Entity<Shell>,
+        cx: &App,
+    ) -> AnyElement {
+        let open = self.detail == Some(index);
+        let owner = shell.downgrade();
+        let set_detail = move |detail, cx: &mut App| {
+            let _ = owner.update(cx, |s, cx| {
+                if let Some(tab) = s.across_mut() {
+                    tab.detail = detail;
+                    cx.notify();
+                }
+            });
+        };
+        let toggle = set_detail.clone();
+        let mut popover = Popover::new(("across-failure", index), open)
+            .trigger(
+                Button::new(("across-details", index), "Details")
+                    .aria_label(format!("Error details for {}", target.name()))
+                    .icon(Icon::ChevronDown)
+                    .on_click(move |_, _, cx| toggle((!open).then_some(index), cx)),
+            )
+            .on_dismiss(move |_, cx| set_detail(None, cx));
+        if open && let Some(detail) = target.failure_detail() {
+            popover = popover.content(
+                popover_panel(cx.theme())
+                    .w(px(360.))
+                    .child(
+                        div()
+                            .id("across-error-message")
+                            .debug_selector(move || format!("across-error-message-{index}"))
+                            .whitespace_normal()
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .child(detail.clone()),
+                    )
+                    .child(
+                        Button::new("across-copy-error", "Copy")
+                            .aria_label(format!("Copy error for {}", target.name()))
+                            .icon(Icon::Copy)
+                            .on_click(move |_, _, cx| text_clipboard::write(detail.clone(), cx)),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().warn)
+                    .child(target.progress.label()),
+            )
+            .child(popover)
+            .into_any_element()
+    }
+
+    fn cell(&self, row: usize, col: usize, shell: &Entity<Shell>, cx: &App) -> AnyElement {
         let Some(stack) = self.run.as_ref().map(Across::stack) else {
             return div().into_any_element();
         };
@@ -466,7 +534,13 @@ impl QueryTab {
                 let Some(value) = stack.cell(entry, col) else {
                     return div().into_any_element();
                 };
-                let problem = stack.targets()[target].progress.problem();
+                let source = &stack.targets()[target];
+                if Some(col) == stack.status_column()
+                    && matches!(source.progress, Progress::Failed(_))
+                {
+                    return self.failure_status(target, source, shell, cx);
+                }
+                let problem = source.progress.problem();
                 if matches!(value, Value::Null) {
                     ("null".into(), theme.muted)
                 } else {
@@ -534,6 +608,7 @@ impl Shell {
                 for (index, &candidate) in tab.checked.iter().enumerate() {
                     tab.progress[candidate] = Some(index);
                 }
+                tab.detail = None;
                 tab.run = Some(run);
                 tab.sync();
                 tab.results.scroll_to(0);

@@ -582,6 +582,125 @@ fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn safe_mode_detail_copies_per_store_and_waits_for_run(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::Registry;
+    use relatitor_core::result::Value;
+
+    let dir = Temp(std::env::temp_dir().join(format!(
+        "relatitor-safe-mode-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )));
+    let stores = store::agent_context(&dir.0).unwrap();
+    let snapshot = Registry::default().scan(&Sources {
+        recents: vec![stores.docs, stores.compatibility],
+        ..Default::default()
+    });
+    let run = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    const QUERY: &str = "MATCH (n) RETURN n.id AS ref, $v AS version";
+    const PARAMS: &str = r#"{"v":"2.4"}"#;
+    const REFUSED: &str = "Last run · 2 of 2 databases finished · 0 rows · 0 succeeded · 2 errors";
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot.clone(), cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-1", true);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+        let (editor, params, limits) = shell.read_with(cx, |s, _| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            (tab.editor.clone(), tab.params.clone(), s.fleet.limits)
+        });
+        assert!(limits.safe_mode);
+        params.update(cx, |p, cx| p.set_text(PARAMS, cx));
+        let edit = |text: &str, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |e, window, cx| {
+                e.set_text(text, cx);
+                window.focus(&e.focus_handle(cx), cx);
+            });
+            cx.run_until_parked();
+        };
+        edit(QUERY, cx);
+        press(run, cx);
+        wait_for_across(cx, REFUSED);
+
+        // From the editor, Tab through Params and the results list to Details.
+        for (keys, selector, name) in [
+            (
+                "escape tab tab tab enter",
+                "across-error-message-0",
+                "docs.rl",
+            ),
+            ("tab space", "across-error-message-1", "run-81.rl"),
+        ] {
+            press(keys, cx);
+            let detail = cx.debug_bounds(selector).expect("open error details");
+            assert!(detail.left() >= px(0.) && detail.right() <= px(1280.));
+            assert!(detail.top() >= px(0.) && detail.bottom() <= px(800.));
+            assert!(detail.size.height > px(80.), "wrapped {detail:?}");
+            press("tab enter", cx);
+            let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+            assert!(
+                copied.starts_with(name) && copied.contains("Safe mode"),
+                "{copied}"
+            );
+            assert!(copied.contains("LIMIT 5") && !copied.contains("syntax error"));
+            press("escape", cx);
+            assert!(cx.debug_bounds(selector).is_none());
+            assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), QUERY);
+            assert_eq!(params.read_with(cx, |p, _| p.text().to_owned()), PARAMS);
+        }
+
+        edit(&format!("{QUERY} LIMIT 5"), cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(REFUSED).is_some(), "no implicit rerun");
+        press(run, cx);
+        wait_for_across(
+            cx,
+            "Last run · 2 of 2 databases finished · 5 rows · 2 succeeded",
+        );
+        shell.read_with(cx, |s, _| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            let stack = tab.run.as_ref().unwrap().stack();
+            let mut ids = Vec::new();
+            for i in 0..stack.len(false) {
+                let entry = stack.entry(i, false).unwrap();
+                let Some(Value::String(id)) = stack.cell(entry, 1) else {
+                    panic!()
+                };
+                ids.push(id.as_str());
+                assert_eq!(stack.cell(entry, 2), Some(&Value::String("2.4".into())));
+            }
+            ids.sort_unstable();
+            assert_eq!(ids, ["D-17", "M-8", "M-9", "R-81", "S-1"]);
+        });
+        edit("MATCH (", cx);
+        press(run, cx);
+        wait_for_across(cx, REFUSED);
+        press("escape tab tab tab enter", cx);
+        press("tab enter", cx);
+        let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+        assert!(
+            copied.contains("syntax error") && !copied.contains("LIMIT 5"),
+            "{copied}"
+        );
+        assert_eq!(shell.read_with(cx, |s, _| s.fleet.limits), limits);
+    }
+}
+
+#[gpui::test]
 fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
     use relatitor_core::fleet::across::Progress;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out");

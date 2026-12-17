@@ -813,7 +813,7 @@ pub(crate) fn session_error(err: &relate::Error, path: Option<&Path>) -> Session
         E::Io(_) => SessionError::Io { message },
         E::Storage(detail) => storage_error(detail, message, path),
         E::Internal(_) => SessionError::Engine { message },
-        _ => {
+        cause => {
             let info = relate::error_info(err);
             if !info.neo4j_code.starts_with("Neo.ClientError.") {
                 return SessionError::Engine { message };
@@ -822,7 +822,8 @@ pub(crate) fn session_error(err: &relate::Error, path: Option<&Path>) -> Session
                 || message.contains("WriteOnReadOnlyAccessDatabase")
             {
                 Rejection::ReadOnly
-            } else if message.contains("SafeModeViolation:") {
+            } else if matches!(cause, E::Syntax(detail) if detail.starts_with("SafeModeViolation:"))
+            {
                 Rejection::SafeMode
             } else {
                 Rejection::Invalid
@@ -941,6 +942,18 @@ mod tests {
         assert!(has_write_clause("MATCH (n) SET n.x = 1"));
         assert!(!has_write_clause("MATCH (n) RETURN n"));
         assert!(!has_write_clause("RETURN 'CREATE' AS word // SET"));
+    }
+
+    #[test]
+    fn a_syntax_error_quoting_the_safe_mode_marker_is_still_invalid() {
+        let err = relate::Error::Syntax("unexpected input near 'SafeModeViolation:'".into());
+        assert!(matches!(
+            session_error(&err, None),
+            SessionError::Rejected {
+                reason: Rejection::Invalid,
+                ..
+            }
+        ));
     }
 
     #[test]
