@@ -9,6 +9,7 @@
 
 mod commit_receipt;
 mod guard_quit;
+mod vault_capability;
 
 use std::path::{Path, PathBuf};
 
@@ -1624,7 +1625,8 @@ fn session_notices_follow_the_vault_through_fleet_and_keyboard_switches(cx: &mut
         let notes = shell.update(cx, |s, cx| s.open_recent(&vault, cx));
         wait_until(&shell, cx, "vault opened", |s| settled(s, &[notes]));
         palette_action("Enter or leave edit mode", cx);
-        wait_until(&shell, cx, "reader restored", |s| settled(s, &[notes]));
+        assert!(drawn("vault-explanation", cx));
+        crate::shell::tests::press("escape", cx);
         let warning = message(&shell, cx).expect("vault edit warning");
         assert!(warning.contains("unbootstrapped"));
         let bar = cx.debug_bounds("status-bar").unwrap();
@@ -1646,12 +1648,13 @@ fn session_notices_follow_the_vault_through_fleet_and_keyboard_switches(cx: &mut
         assert!(!drawn("status-message", cx));
         palette_action("Show the previous open database", cx);
         assert_eq!(message(&shell, cx).as_ref(), Some(&warning));
-        // Leave before the writer refusal can reach GPUI.
+        // Leave before the next frame can draw the explanation.
         shell.update(cx, |s, cx| {
             s.toggle_edit(cx);
             s.activate_database(typed, cx);
         });
-        wait_until(&shell, cx, "late refusal", |s| settled(s, &[notes]));
+        redraw(&shell, cx);
+        assert!(!drawn("vault-explanation", cx));
         assert_eq!(message(&shell, cx), None);
         palette_action("Show the previous open database", cx);
         assert_eq!(message(&shell, cx), Some(warning));
@@ -1768,9 +1771,9 @@ fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppCont
         });
         redraw(&shell, cx);
         assert!(!drawn("mode-toggle", cx));
-        click("edit-toggle", cx);
-        wait_until(&shell, cx, "reader restored", |s| settled(s, &[id]));
-        assert!(message(&shell, cx).unwrap().contains("unbootstrapped"));
+        click("vault-why", cx);
+        assert!(drawn("vault-explanation", cx));
+        crate::shell::tests::press("escape", cx);
         let read = shell.read_with(cx, |s, _| {
             s.workspace().get(id).unwrap().session().unwrap().run(
                 "MATCH (n) RETURN id(n) LIMIT 1",

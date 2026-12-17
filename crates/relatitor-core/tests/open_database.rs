@@ -219,6 +219,38 @@ fn an_unbootstrapped_note_folder_refuses_edit_and_live_and_keeps_the_reader() {
 }
 
 #[test]
+fn vault_capability_copy_is_editable_and_leaves_the_notes_untouched() {
+    use relatitor_core::operate::clone::{ClonePlan, run_clone};
+    use relatitor_core::session::SnapshotFormat;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("notes");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("First.md"), "# First\n").unwrap();
+    std::fs::write(source.join("Second.md"), "# Second\n").unwrap();
+    let before = listing(&source);
+    let reader = open_session(&RelateEngine, &DatabaseRef::from_path(&source)).unwrap();
+    assert!(reader.store().unbootstrapped_vault());
+
+    let plan = ClonePlan {
+        source: source.clone(),
+        target: temp.path().join("editable.rl"),
+        format: Some(SnapshotFormat::Parquet),
+    };
+    let copy = run_clone(&RelateEngine, &plan).unwrap();
+    assert!(copy.matches());
+    assert_eq!(copy.target.nodes, 2);
+    let session = open_session(&RelateEngine, &DatabaseRef::from_path(&plan.target)).unwrap();
+    drop(
+        session
+            .enter_edit()
+            .expect("the separate copy can be edited"),
+    );
+    drop(reader);
+    assert_eq!(before, listing(&source));
+}
+
+#[test]
 fn a_committed_ontology_alone_is_sufficient_vault_evidence() {
     for name in ["ontology.yaml", "schema.yaml"] {
         let temp = tempfile::tempdir().unwrap();

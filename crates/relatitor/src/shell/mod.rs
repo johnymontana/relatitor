@@ -213,6 +213,7 @@ pub struct Shell {
     images: images::Images,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
+    vault_help: Option<DatabaseId>,
     /// A commit outlives the Query result and the writer lease.
     receipts: std::collections::HashMap<DatabaseId, edit::review::committed::Receipt>,
     quit: Option<quit::Dialog>,
@@ -324,6 +325,7 @@ impl Shell {
             images: images::Images::new(store.as_ref()),
             ask: Default::default(),
             edits: edit::EditModes::default(),
+            vault_help: None,
             receipts: Default::default(),
             quit: None,
             persist: Persist {
