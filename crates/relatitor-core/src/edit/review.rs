@@ -37,47 +37,49 @@ pub(super) fn target(t: Target) -> String {
     }
 }
 
+pub(super) fn typed_value(value: Option<&Value>, expanded: bool) -> (String, bool) {
+    let Some(value) = value else {
+        return ("absent".to_owned(), false);
+    };
+    if value == &Value::Null {
+        return ("NULL".to_owned(), false);
+    }
+    let text;
+    let raw = match value {
+        Value::String(s) => s.as_str(),
+        _ => {
+            text = cell_text(value);
+            &text
+        }
+    };
+    let folded = fold_text(raw, 1, 40);
+    let shown = if expanded { raw } else { folded.shown };
+    let suffix = if !expanded && folded.is_folded() {
+        "…"
+    } else {
+        ""
+    };
+    let typed = if matches!(value, Value::String(_)) {
+        format!("STRING {shown:?}{suffix}")
+    } else {
+        format!("{} {shown}{suffix}", value.type_name())
+    };
+    (typed, folded.is_folded())
+}
+
 impl PropertyDiff<'_> {
     /// Keep the type visible even when the value is folded. The flag
     /// indicates whether this row offers a local disclosure.
     pub fn review_text(&self, expanded: bool) -> (String, bool) {
-        let mut long = false;
-        let mut typed = |value: Option<&Value>| {
-            let Some(value) = value else {
-                return "absent".to_owned();
-            };
-            if value == &Value::Null {
-                return "NULL".to_owned();
-            }
-            let text;
-            let raw = match value {
-                Value::String(s) => s.as_str(),
-                _ => {
-                    text = cell_text(value);
-                    &text
-                }
-            };
-            let folded = fold_text(raw, 1, 40);
-            long |= folded.is_folded();
-            let shown = if expanded { raw } else { folded.shown };
-            let suffix = if !expanded && folded.is_folded() {
-                "…"
-            } else {
-                ""
-            };
-            if matches!(value, Value::String(_)) {
-                format!("STRING {shown:?}{suffix}")
-            } else {
-                format!("{} {shown}{suffix}", value.type_name())
-            }
-        };
-        let before = typed(self.before);
+        let (before, mut long) = typed_value(self.before, expanded);
         let after = if self.deleted {
             "target deleted".to_owned()
         } else if self.after == Some(&Value::Null) {
             "NULL (removes property)".to_owned()
         } else {
-            typed(self.after)
+            let (text, folded) = typed_value(self.after, expanded);
+            long |= folded;
+            text
         };
         (format!("Net · {before} → {after}"), long)
     }
@@ -123,6 +125,18 @@ impl Change {
             Change::DeleteNode { id, detach: false } => format!("Delete node {}", element(*id)),
             Change::DeleteRelationship { id } => format!("Delete relationship {}", element(*id)),
         }
+    }
+
+    /// Keep a revealed row and its accessibility announcement in sync.
+    pub fn review_target(&self, diff: Option<&PropertyDiff<'_>>) -> String {
+        let mut target = self.description();
+        if let Some(diff) = diff
+            && !diff.caption.is_empty()
+        {
+            target.push_str(" · ");
+            target.push_str(diff.caption);
+        }
+        target
     }
 
     /// A typed parameter block per statement avoids name collisions and

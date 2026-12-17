@@ -73,7 +73,7 @@ pub(super) fn constraints(
                     rule.kind,
                     ConstraintKind::Existence | ConstraintKind::NodeKey
                 ) {
-                    problems.push(Problem::new(
+                    let mut problem = Problem::new(
                         index,
                         true,
                         &rule.name,
@@ -83,7 +83,11 @@ pub(super) fn constraints(
                             rule.properties.join(", ")
                         ),
                         "Supply the missing value or revert the change.",
-                    ));
+                    );
+                    if let [key] = rule.properties.as_slice() {
+                        problem.missing_property = Some(key.clone());
+                    }
+                    problems.push(problem);
                 }
                 continue;
             };
@@ -100,13 +104,16 @@ pub(super) fn constraints(
                         && !types.is_empty()
                         && !types.iter().any(|kind| accepts(kind, value))
                     {
-                        problems.push(Problem::new(
-                            index,
-                            true,
-                            &rule.name,
-                            format!("{key} is {}.", value.type_name()),
-                            format!("Use {}.", types.join(" or ")),
-                        ));
+                        problems.push(
+                            Problem::new(
+                                index,
+                                true,
+                                &rule.name,
+                                format!("{key} is {}.", value.type_name()),
+                                format!("Use {}.", types.join(" or ")),
+                            )
+                            .with_value(key, value),
+                        );
                     }
                 }
                 continue;
@@ -129,13 +136,17 @@ pub(super) fn constraints(
                 None
             };
             if let Some(message) = duplicate {
-                problems.push(Problem::new(
+                let mut problem = Problem::new(
                     index,
                     true,
                     &rule.name,
                     message,
                     format!("Choose a unique value for {}.", rule.properties.join(", ")),
-                ));
+                );
+                if let [key] = rule.properties.as_slice() {
+                    problem = problem.with_value(key, parts[0]);
+                }
+                problems.push(problem);
             }
         }
     }
@@ -353,7 +364,9 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
                         format!("Use {} as declared in the ontology.", types.join(" or ")),
                     )
                 };
-                problems.push(Problem::new(index, false, "Ontology", message, fix));
+                problems.push(
+                    Problem::new(index, false, "Ontology", message, fix).with_value(key, value),
+                );
             }
         }
     }

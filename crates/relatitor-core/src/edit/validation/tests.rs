@@ -115,6 +115,49 @@ fn required_fields_and_declared_types_use_the_proposed_properties() {
 }
 
 #[test]
+fn reveal_problem_identifies_each_field_on_one_creation_and_rechecks_after_undo() {
+    let (_dir, session) = editor();
+    let mut stage = Stage::new();
+    stage.create_node(
+        vec!["Book".into()],
+        Map::from([
+            ("code".into(), Value::Integer(7)),
+            ("year".into(), Value::Float(2026.0)),
+        ]),
+    );
+    let check = |stage: &Stage| {
+        let report = stage
+            .validate(&session, RunOptions::default())
+            .wait()
+            .unwrap();
+        assert_eq!(stage.revision(), report.revision());
+        let mut markers = report
+            .problems()
+            .iter()
+            .map(|problem| {
+                assert_eq!(problem.index, 0);
+                problem.review_marker()
+            })
+            .collect::<Vec<_>>();
+        markers.sort();
+        markers
+    };
+    let markers = check(&stage);
+    assert_eq!(
+        markers,
+        [
+            "Check code · INTEGER 7",
+            "Check year · FLOAT 2026.0",
+            "Missing required property · title"
+        ]
+    );
+    stage.remove(0);
+    assert!(check(&stage).is_empty());
+    assert!(stage.undo());
+    assert_eq!(check(&stage), markers);
+}
+
+#[test]
 fn a_stored_value_released_before_the_next_create_is_available() {
     let (_dir, session) = editor();
     let mut stage = Stage::new();

@@ -9,6 +9,7 @@
 
 mod commit_receipt;
 mod guard_quit;
+mod reveal_problem;
 mod vault_capability;
 
 use std::path::{Path, PathBuf};

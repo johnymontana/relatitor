@@ -89,7 +89,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 | Action id | Title | Shortcut |
 |---|---|---|
-| `database.next_edit_problem` | Show the next constraint or ontology problem and reveal a missing required field when Review is open (#73, #684) | none |
+| `database.next_edit_problem` | Reveal the next staged problem and its field in Review (#73, #684, #687) | none |
+| `database.previous_edit_problem` | Reveal the previous staged problem and its field in Review (#687) | none |
 | `fleet.maintenance` | Review actions for selected Fleet databases (#82) | none |
 | `fleet.next_ontology_removal` | Jump to the next removal for the current Copy ontology destination (#711) | none |
 | `fleet.toggle_ontology_diff` | Switch between grouped changes and the YAML line diff for that destination (#711) | none |
@@ -149,7 +150,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
 | `edit.open_verification` | Load the committed target’s parameterized lookup into Query after confirming any replacement. Nothing runs (#713) | none |
 | `edit.dismiss_receipt` | Dismiss the current database’s receipt (#713) | none |
-| `edit.review` | Review the net typed property changes, expand long values locally and inspect individual statements with their typed parameters. Show in Review locates the change that leaves a required field missing. Remove note and link removes a Fleet clarification as one group (#72, #676, #684, #688) | none |
+| `edit.review` | Review the net typed property changes, expand long values locally and inspect individual statements with their typed parameters. Show in Review locates the affected change and marks its typed value or missing field. Remove note and link removes a Fleet clarification as one group (#72, #676, #684, #687, #688) | none |
 | `edit.expand_review` | Expand or restore Review at the current change (#677) | none |
 | `edit.review_statement` | Toggle Cypher and typed arguments for the selected change (#677) | Enter on the Review list |
 | `edit.hide_review` | Hide Review and restore focus (#677) | Esc in Review |
