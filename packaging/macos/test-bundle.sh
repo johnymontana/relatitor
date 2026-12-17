@@ -31,7 +31,32 @@ exec sleep 60
 STUB
 chmod +x "$tmp/codesign" "$tmp/otool" "$app/Contents/MacOS/relatitor"
 
-check=(bash packaging/macos/check-bundle.sh "$app" --launch)
+# Exercise the same check as the packaged app, before the optional launch.
+plist="$app/Contents/Info.plist"
+sed -e 's/@VERSION@/1.0.0/g' \
+    -e 's/@BUNDLE_ID@/io.github.johnymontana.relatitor/g' \
+    -e 's/@MIN_MACOS@/11.0/g' \
+    packaging/macos/Info.plist.in > "$tmp/valid.plist"
+check=(bash packaging/macos/check-bundle.sh "$app")
+cp "$tmp/valid.plist" "$plist"
+"${check[@]}"
+[[ ! -e "$report" ]]
+
+for change in \
+    'Delete :UTImportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0' \
+    'Set :CFBundleDocumentTypes:0:LSItemContentTypes:0 public.data' \
+    'Set :CFBundleDocumentTypes:0:LSHandlerRank Owner'
+do
+    cp "$tmp/valid.plist" "$plist"
+    /usr/libexec/PlistBuddy -c "$change" "$plist"
+    if "${check[@]}" > /dev/null 2>&1; then
+        echo "Expected an invalid document declaration to fail after $change" >&2
+        exit 1
+    fi
+done
+
+cp "$tmp/valid.plist" "$plist"
+check+=(--launch)
 if signature=invalid "${check[@]}"; then
     echo "Expected an invalid signature to fail before launch" >&2
     exit 1

@@ -28,6 +28,12 @@ Download [`Relatitor-0.3.0-macos-arm64.zip`](https://github.com/johnymontana/rel
 
 **Explain** shows the plan. **Profile** runs the statement and measures it. A timeout is always on. **Show first** limits displayed rows only. Pin a result, export CSV or JSON, keep a query with its database or copy it to the shared **Library**.
 
+**Opening files from Finder.** Finder support is new in the [macOS bundle built from this source](docs/release.md#building-one-locally). In the published 0.3.0 alpha, use **Open…** or drop the file on the window.
+
+With the new bundle, double-click a `.rl` file if Relatitor is your default. To open it once, Control-click and choose **Open With → Relatitor**. To [change the default](https://support.apple.com/guide/mac-help/mh35597/mac) for all `.rl` files, choose **Get Info → Open with**, select Relatitor and click **Change All**. Installing the app leaves your choice in place.
+
+To [check Finder opening](docs/release.md#testing-finder-opening), use fixture copies in a disposable macOS account. Double-click one file with the app quit, then another while it’s running. Both should open as read-only snapshots in the same window.
+
 ## Work across databases
 
 [Fleet](docs/tour.md#fleet) combines recent databases with watched folders. See sizes, checkpoint counts, active writers, tags and groups without opening each store. Click a row to preview it. Check the boxes beside the stores you want to work on.
