@@ -138,7 +138,10 @@ pub(super) struct Investigation {
     run: Option<Run>,
     text: String,
     list: VirtualListState,
-    entries: Vec<(usize, Option<usize>)>,
+    entries: Vec<(usize, usize)>,
+    coverage_list: VirtualListState,
+    expanded_coverage: Vec<usize>,
+    inspect_focus: Option<(Pick, gpui::FocusHandle)>,
     selected: Vec<Pick>,
     expanded_origins: Vec<Pick>,
     citation: Option<Pick>,
@@ -222,6 +225,9 @@ impl Fleet {
                 run: None,
                 text: String::new(),
                 entries: vec![],
+                coverage_list: VirtualListState::measured(0),
+                expanded_coverage: vec![],
+                inspect_focus: None,
                 list: VirtualListState::measured(0),
                 selected: vec![],
                 expanded_origins: vec![],
@@ -353,6 +359,9 @@ impl Investigation {
         self.citation = None;
         self.task = None;
         self.graph = None;
+        self.inspect_focus = None;
+        self.expanded_coverage.clear();
+        self.coverage_list = VirtualListState::measured(run.databases().len());
         self.text = text;
         self.run = Some(run);
         self.sync();
@@ -376,11 +385,8 @@ impl Investigation {
                         && run.poll()
                     {
                         tab.sync();
-                        if let Some(db) = focus
-                            && let Some(at) =
-                                tab.entries.iter().position(|entry| *entry == (db, None))
-                        {
-                            tab.list.scroll_to(at);
+                        if let Some(db) = focus {
+                            tab.scroll_to_matches(db);
                         }
                         cx.notify();
                     }
@@ -393,14 +399,19 @@ impl Investigation {
         }));
     }
 
+    fn scroll_to_matches(&self, db: usize) {
+        if let Ok(at) = self.entries.binary_search(&(db, 0)) {
+            self.list.scroll_to(at);
+        }
+    }
+
     fn sync(&mut self) {
         let Some(run) = &self.run else { return };
         self.entries.clear();
         for (db, result) in run.databases().iter().enumerate() {
-            self.entries.push((db, None));
             if let Some(report) = &result.report {
                 self.entries
-                    .extend((0..report.hits.len()).map(|hit| (db, Some(hit))));
+                    .extend((0..report.hits.len()).map(|hit| (db, hit)));
             }
         }
         self.list = VirtualListState::measured(self.entries.len());

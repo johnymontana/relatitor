@@ -8,22 +8,32 @@ pub(super) fn control(
     disabled: bool,
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Div {
+    button(
+        shell,
+        selector,
+        |id| Button::new(id, label).disabled(disabled),
+        move |s, _, cx| action(s, cx),
+    )
+}
+
+pub(super) fn button(
+    shell: &Entity<Shell>,
+    selector: impl Into<String>,
+    build: impl FnOnce(gpui::ElementId) -> Button,
+    action: impl Fn(&mut Shell, &mut gpui::Window, &mut Context<Shell>) + 'static,
+) -> Div {
     let name = selector.into();
     let id = gpui::ElementId::Name(name.clone().into());
     let weak = shell.downgrade();
     div()
         .debug_selector(move || name)
-        .child(
-            Button::new(id, label)
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |s, cx| {
-                        action(s, cx);
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        )
+        .child(build(id).on_click(move |_, window, cx| {
+            weak.update(cx, |s, cx| {
+                action(s, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }))
 }
 
 pub(super) fn back(shell: &Entity<Shell>) -> Div {
@@ -141,23 +151,46 @@ impl Investigation {
             let Some(tab) = shell.read(cx).fleet.investigation() else {
                 return div().into_any_element();
             };
-            let (db, hit) = tab.entries[i];
+            let (db, h) = tab.entries[i];
             let database = &tab.run.as_ref().unwrap().databases()[db];
-            match hit {
-                Some(h) => tab.passage(
-                    db,
-                    h,
-                    &database.report.as_ref().unwrap().hits[h],
-                    &shell,
-                    cx,
-                ),
-                None => tab.coverage(db, database, &shell, cx),
-            }
+            tab.passage(
+                db,
+                h,
+                &database.report.as_ref().unwrap().hits[h],
+                &shell,
+                cx,
+            )
             .into_any_element()
         });
+        let scope = shell.downgrade();
+        let coverage = VirtualList::new(
+            "fleet-search-coverage",
+            &self.coverage_list,
+            move |i, _, cx| {
+                let Some(shell) = scope.upgrade() else {
+                    return div().into_any_element();
+                };
+                let Some(tab) = shell.read(cx).fleet.investigation() else {
+                    return div().into_any_element();
+                };
+                let database = &tab.run.as_ref().unwrap().databases()[i];
+                tab.coverage(i, database, &shell, cx).into_any_element()
+            },
+        );
+        let passages = column()
+            .flex_1()
+            .min_h_0()
+            .debug_selector(|| "fleet-passages".into())
+            .when(self.entries.is_empty() && !self.busy(), |d| {
+                d.child("No matching passages. Check coverage for limits and skipped databases.")
+            })
+            .child(results);
         body.child(SMALL.apply(div()).text_color(cx.theme().muted)
             .child(format!("Results for “{}” · Select records to compare or cite. Each database has its own snapshot.", self.text)))
-            .child(div().flex_1().min_h_0().child(results)).into_any_element()
+            .child(div().flex().flex_1().min_h_0().gap_2()
+                .child(passages)
+                .child(div().w(px(392.)).flex_none().child(coverage)))
+            .into_any_element()
     }
 }
 

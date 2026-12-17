@@ -14,7 +14,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
 | `CREATE · db.ontology.set · MATCH` | From empty Fleet, `fleet.try_example` builds three temporary 2.4 databases and searches locally for “export API”. The guided review stages a note and link in memory (#682). | Fleet |
 | `relate query --read-only` | Check the selected destination task and map a linked clarification to three distinct string properties on the note type (`fleet.clarify`, #679). Choosing properties changes only the local draft. The destination's Edit and Review controls handle the separate write. | Fleet |
-| `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). In Compare, inspect the routes to each node in its snapshot and choose one for citation using the local results (#666). | Fleet |
+| `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). Jump to match and Show coverage use the displayed results locally (#671). In Compare, inspect the routes to each node in its snapshot and choose one for citation using the local results (#666). | Fleet |
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |

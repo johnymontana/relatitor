@@ -67,6 +67,7 @@ pub(super) fn read(
         hits: Vec::new(),
         text: Vec::new(),
         omitted: Vec::new(),
+        vector_indexes: meaning::declared_indexes(&catalog).len(),
         meaning,
         limited: mapping.is_err() || mapping_issue.is_some(),
         partial: false,
@@ -616,6 +617,14 @@ mod tests {
                 "{statement}"
             );
         }
+    }
+
+    #[test]
+    fn passages_first_shows_declared_indexes_without_checking_meaning() {
+        let (report, calls) = recorded_search(None, false, false);
+        assert_eq!(report.vector_indexes, 1);
+        assert!(matches!(report.meaning, Err(meaning::Issue::NotRequested)));
+        assert_metadata_count(&calls, 0);
     }
 
     #[test]

@@ -19,10 +19,6 @@ fn unavailable(issue: Issue) -> &'static str {
 }
 
 impl Shell {
-    pub(super) fn inspect_evidence(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        self.open_record(pick, false, cx);
-    }
-
     pub(super) fn open_record(&mut self, pick: Pick, destination: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
@@ -216,13 +212,19 @@ impl Shell {
 pub(in crate::shell) fn back_to_results(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
     let id = shell.fleet.investigation()?.graph?;
     (shell.workspace().active_id() == Some(id)).then(|| {
-        view::control(
+        view::button(
             &cx.entity(),
             "fleet-graph-back",
-            "Back to search",
-            false,
-            |s, cx| {
+            |id| Button::new(id, "Back to search"),
+            |s, window, cx| {
                 s.navigate(cx, Route::show_fleet);
+                if let Some((_, focus)) = s
+                    .fleet
+                    .investigation()
+                    .and_then(|tab| tab.inspect_focus.as_ref())
+                {
+                    window.focus(focus, cx);
+                }
             },
         )
     })
