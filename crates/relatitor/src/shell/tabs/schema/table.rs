@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, SharedString, WeakEntity, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Focusable, SharedString, WeakEntity, div, prelude::*, px};
 use relatitor_core::catalog::{
     Count, Mark, Owner, Profile, marks_with, profile_details, share_text,
 };
@@ -164,10 +164,13 @@ fn open_in_query_button(id: DatabaseId, at: usize, shell: WeakEntity<Shell>) -> 
                 Icon::Code,
                 "Open the profile's first statement in Query",
             )
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 shell
                     .update(cx, |shell, cx| {
-                        state::open_profile_in_query(shell, id, at, cx)
+                        state::open_profile_in_query(shell, id, at, cx);
+                        if let Some(tab) = shell.query.get(id) {
+                            window.focus(&tab.editor.focus_handle(cx), cx);
+                        }
                     })
                     .ok();
             }),

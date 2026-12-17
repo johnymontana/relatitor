@@ -123,6 +123,24 @@ pub fn toolbar(
         .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_query_params(id, cx))),
     );
 
+    let wrap = tagged(
+        "query-wrap",
+        Switch::new("query-wrap", tab.editor.read(cx).wraps())
+            .label("Wrap")
+            .on_change(cx.listener(move |shell, _, _, cx| shell.toggle_query_wrap(id, cx))),
+    );
+    let expand = tagged(
+        "query-expand",
+        Button::new(
+            "query-expand",
+            if tab.editor.read(cx).expanded() {
+                "Collapse editor"
+            } else {
+                "Expand editor"
+            },
+        )
+        .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_editor_size(id, cx))),
+    );
     let g = tab.guardrails;
     let (safe_text, safe_icon, safe_tone) = safe_mode_look(safe_mode);
     let pill = |selector: &'static str,
@@ -204,6 +222,8 @@ pub fn toolbar(
         .child(safe)
         .child(rows)
         .child(namespace)
+        .child(wrap)
+        .child(expand)
 }
 
 /// An inline error under a field: a warning icon and the reason.

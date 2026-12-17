@@ -73,6 +73,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Query**
 
+- Query wraps long statements by default. Use Wrap to switch to horizontal scrolling, or Expand editor to show more rows. Both controls have keyboard shortcuts (#698).
 - The Cypher editor: highlighting, line numbers, bracket matching, find, undo, and the engine's syntax error underlined (#21), with completion from the schema, the functions, the procedures and the parameters (#22).
 - Run, Explain and Profile under visible guardrails: a statement timeout that is always on, safe mode, a row limit that is a display limit, and the namespace (#23, ADR-0048). A guardrail pill changed for a database is kept for that database, each pill on its own (#276, #321).
 - The Params panel takes String, Integer, Float, Boolean, Date, Datetime, Time, Duration, Null and JSON values (#23, #193). A Datetime with neither a zone nor an offset is local (#346, decided). With a zone name alone it uses the first occurrence of a repeated time and moves a skipped time forward by the gap, showing the adjusted value (#352, decided). Time takes a time of day, zoned with an offset or local without, in one kind (#351, decided).

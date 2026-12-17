@@ -313,6 +313,21 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 }
             }),
         )
+        // Keep the editor controls available from the sidebar and inspector too.
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::query::ToggleEditorWrap, _, cx| {
+                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
+                    shell.toggle_query_wrap(id, cx);
+                }
+            }),
+        )
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::query::ToggleEditorSize, _, cx| {
+                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
+                    shell.toggle_editor_size(id, cx);
+                }
+            }),
+        )
         // The Overview's own handler wins inside it; this one reloads it from
         // anywhere while a database shows (#198).
         .on_action(

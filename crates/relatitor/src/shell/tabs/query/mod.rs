@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! ┌ toolbar: Run · Explain · Profile · Params   Timeout · Safe mode · Rows · ns ┐
-//! │ editor (8 lines)                                                           │
+//! │ editor (grows to four rows or expands on request)                           │
 //! │ params panel, when open                                                    │
 //! │ notice line, when there is something to say                                │
 //! │ Graph  Table  Plan  Raw                                                    │
@@ -56,6 +56,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scop
 
 pub use actions::register_actions;
 use actions::{ExplainStatement, ProfileStatement, StopStatement, ToggleResultStatement};
+pub(in crate::shell) use actions::{ToggleEditorSize, ToggleEditorWrap};
 #[allow(unused_imports)] // The next wave's views and tests name these.
 pub use messages::QueryNotice;
 pub use state::{QueryTab, ToolbarPopover};
@@ -639,6 +640,19 @@ impl Shell {
         self.update_query_tab(id, cx, |tab, cx| {
             let names = parameter_names(tab.editor.read(cx).text());
             tab.params.sync_names(&names, cx);
+        });
+    }
+
+    pub(in crate::shell) fn toggle_query_wrap(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, cx| {
+            tab.editor.update(cx, |editor, cx| editor.toggle_wrap(cx));
+        });
+    }
+
+    pub(in crate::shell) fn toggle_editor_size(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, cx| {
+            tab.editor
+                .update(cx, |editor, cx| editor.toggle_expanded(cx));
         });
     }
 

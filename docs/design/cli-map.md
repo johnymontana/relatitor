@@ -155,6 +155,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `table.copy` | Copy the selected cells (in a result table) | ⌘C |
 | `editor.show_completions` | Show completions: open the completion list at the cursor (in the Cypher editor) | Ctrl-Space; ⌥⎋ on macOS |
 | `query.pin_result` | Pin the result: move the current rows into a pinned tab, in a row under the result tabs, at most five; nothing runs again | none |
+| `query.toggle_wrap` | Toggle soft wrapping in Query (#698) | ⇧⌘L or Ctrl+Shift+L |
+| `query.toggle_editor` | Expand or collapse the Query editor (#698) | ⇧⌘E or Ctrl+Shift+E |
 | `query.toggle_result_statement` | Show or hide the original Cypher for the last successful result after a failed run or an edit (#714) | none |
 | `history.clear` | Clear the statement history of this database, in the app and in the settings store (asks first) | none |
 | `sidebar.open_row_menu` | Open the More menu on the focused saved or library row | Shift+F10 |
