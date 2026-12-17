@@ -120,6 +120,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.group_filename` | Group by filename | none |
 | `fleet.group_ontology` | Group by cached ontology name | none |
 | `fleet.compare_contents` | Choose fields from each loaded schema or type them. Review unobserved keys per row before comparing (#710). | none |
+| `fleet.switch_to_writer` | Switch to the first verified local editor in the comparison. Each row's Switch to database button goes to that editor (#672). | none |
 | `fleet.stop_comparison` | Stop content comparison reads | none |
 | `fleet.comparison_queries` | Show the statements and parameters for the comparison | none |
 | `fleet.query_across` | Choose query targets. On a failed read, Details shows the reason. Copy puts the database name and explanation on the clipboard. Safe-mode refusals include a bounded example (#669). | none |

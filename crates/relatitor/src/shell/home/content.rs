@@ -373,6 +373,10 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl ContentTab {
+    pub(super) fn locked(&self, i: usize) -> bool {
+        matches!(self.fields[i], Err(SessionError::Locked { .. }))
+    }
+
     fn enough_readers(&self) -> bool {
         self.fields.iter().flatten().count() >= 2
     }

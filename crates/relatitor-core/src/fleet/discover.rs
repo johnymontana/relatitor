@@ -163,6 +163,22 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
+/// Same identity as a registry stamp, from an already open session handle.
+pub(super) fn handle_id(handle: &same_file::Handle) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        (handle.dev(), handle.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        // The Windows handle hashes the volume and file index.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        handle.hash(&mut hash);
+        (0, hash.finish())
+    }
+}
+
 /// Cheap change triggers for the checkpoint cache. Checkpoint metadata is
 /// replaced atomically. A growing WAL can change the size between checkpoints.
 #[derive(PartialEq, Eq, Hash)]
@@ -191,13 +207,10 @@ impl Stamp {
             (meta.dev(), meta.ino())
         });
         #[cfg(not(unix))]
-        let file_id = same_file::Handle::from_path(path).ok().map(|handle| {
-            // The Windows handle hashes the volume and file index.
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut hash = DefaultHasher::new();
-            handle.hash(&mut hash);
-            (0, hash.finish())
-        });
+        let file_id = same_file::Handle::from_path(path)
+            .ok()
+            .as_ref()
+            .map(handle_id);
         let mut files = Vec::new();
         let mut add = |file: PathBuf| {
             if let Ok(meta) = file.symlink_metadata() {
