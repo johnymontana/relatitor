@@ -1,6 +1,7 @@
-use super::super::{ElementId, Target};
+use super::super::{ElementId, Target, canvas::node_keys};
 use super::*;
 use crate::engine::RelateEngine;
+use crate::query::ParamKind;
 use crate::result::{Map, Value};
 use crate::session::Location;
 
@@ -18,6 +19,7 @@ fn editor() -> (tempfile::TempDir, Session) {
             "CREATE CONSTRAINT code_unique FOR (b:Book) REQUIRE b.code IS UNIQUE",
             "CREATE CONSTRAINT title_required FOR (b:Book) REQUIRE b.title IS NOT NULL",
             "CREATE CONSTRAINT year_type FOR (b:Book) REQUIRE b.year IS :: INTEGER",
+            "CREATE CONSTRAINT edition_key FOR (e:Edition) REQUIRE e.isbn IS NODE KEY",
             "CREATE (:Book {code: 7, title:'First', year:2026})",
         ] {
             conn.query(statement).unwrap();
@@ -73,6 +75,43 @@ fn matches_stored_and_pending_keys_and_never_commits_a_blocker() {
         .wait()
         .unwrap();
     assert_eq!(rows.rows, [[Value::Integer(1)]]);
+}
+
+#[test]
+fn typed_create_and_validation_agree_on_required_catalog_keys() {
+    let (_dir, session) = editor();
+    let options = RunOptions::default();
+    let catalog = catalog::Catalog::load(&session, options).wait().unwrap();
+    let hints = node_keys("Book, Edition", Some(&catalog), None);
+    assert!(hints["title"].required && hints["isbn"].required);
+    assert!(!hints["code"].required && !hints["year"].required);
+    assert_eq!(hints["code"].kind, ParamKind::Integer);
+
+    let mut stage = Stage::new();
+    let id = stage.create_node(vec!["Book".into(), "Edition".into()], Map::new());
+    let report = stage.validate(&session, options).wait().unwrap();
+    assert_eq!(report.revision(), stage.revision());
+    let mut missing = report
+        .problems()
+        .iter()
+        .map(|p| {
+            assert!(p.blocking);
+            (p.index, p.missing_property.as_deref())
+        })
+        .collect::<Vec<_>>();
+    missing.sort();
+    assert_eq!(missing, [(0, Some("isbn")), (0, Some("title"))]);
+
+    for key in ["isbn", "title"] {
+        stage.push(Change::SetProperty {
+            target: Target::Node(id),
+            key: key.into(),
+            value: Value::String("Test".into()),
+        });
+    }
+    let corrected = stage.validate(&session, options).wait().unwrap();
+    assert_eq!(corrected.revision(), stage.revision());
+    assert!(corrected.problems().is_empty());
 }
 
 #[test]
@@ -191,8 +230,16 @@ nodes:
   person:
     label: Person
     properties:
-      name: {type: STRING, must_exist: true}
+      display: {name: name, type: STRING, must_exist: true}
       age: {type: INTEGER}
+  member:
+    label: Member
+    properties:
+      name: {type: STRING, must_exist: true}
+      number: {type: INTEGER}
+      email: {type: STRING, unique: true}
+    constraints:
+      required: {type: EXISTS, properties: [number]}
   other: {label: Other}
 relationships:
   knows:
@@ -206,6 +253,13 @@ relationships:
 "#,
     )
     .unwrap();
+    assert!(node_keys("Person", None, Some(&doc))["name"].required);
+    let hints = node_keys("Person, Member", None, Some(&doc));
+    assert!(!hints.contains_key("display"));
+    assert!(hints["name"].required && hints["number"].required);
+    assert!(!hints["age"].required && !hints["email"].required);
+    assert_eq!(hints["number"].kind, ParamKind::Integer);
+
     let check = |stage: &Stage| {
         let mut problems = Vec::new();
         let graph = data::overlay(
@@ -219,7 +273,7 @@ relationships:
         problems
     };
     let mut stage = Stage::new();
-    let a = stage.create_node(vec!["Person".into()], Map::new());
+    let a = stage.create_node(vec!["Person".into(), "Member".into()], Map::new());
     let b = stage.create_node(vec!["Other".into()], Map::new());
     let edge = stage.create_relationship(a, b, "KNOWS".into(), Map::new());
     stage.push(Change::AddLabel {
@@ -237,8 +291,18 @@ relationships:
             .iter()
             .map(|p| (p.index, p.missing_property.as_deref()))
             .collect::<Vec<_>>(),
-        [(0, Some("name")), (3, Some("name")), (3, Some("since"))]
+        [
+            (0, Some("name")), // Required by both labels, reported once.
+            (0, Some("number")),
+            (3, Some("name")),
+            (3, Some("since"))
+        ]
     );
+    stage.push(Change::SetProperty {
+        target: Target::Node(a),
+        key: "number".into(),
+        value: Value::Integer(1),
+    });
     for id in [a, b] {
         stage.push(Change::SetProperty {
             target: Target::Node(id),

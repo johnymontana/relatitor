@@ -18,6 +18,7 @@ use crate::engine::{EngineSession, RelateEngine};
 use crate::result::{ResultSet, Value};
 use crate::session::{CancelToken, Location, Params, Pending, RunOptions, Session, SessionError};
 
+pub(crate) use crate::engine::ontology::required_keys;
 pub use crate::engine::ontology::{
     Constraint, ConstraintType, Document, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION,
     Neo4jType, Node, PINNED_SCHEMA_URI, Position, Problem, Property, Relationship,
