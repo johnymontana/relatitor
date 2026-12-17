@@ -1805,6 +1805,22 @@ fn graph_editor_fields_accept_text_and_escape_in_both_themes(cx: &mut TestAppCon
     }
 }
 
+#[track_caller]
+fn wait_for_canvas(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&Shell) -> bool,
+) {
+    let started = Instant::now();
+    while !shell.read_with(cx, |s, _| ready(s)) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        assert!(started.elapsed() < PATIENCE, "waiting for canvas");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    redraw(shell, cx);
+}
+
 #[gpui::test]
 fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
@@ -1813,13 +1829,7 @@ fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     shell.update(cx, |s, cx| s.toggle_edit(cx));
-    let started = Instant::now();
-    while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some()) {
-        cx.executor().advance_clock(POLL_INTERVAL);
-        cx.run_until_parked();
-        assert!(started.elapsed() < PATIENCE);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
     run(&shell, id, PATHS, RunKind::Run, cx);
     let (nodes, _) = element_ids(&query_graph(&shell, id, cx));
     let group = Selection::of_nodes(nodes[..2].iter().cloned());
@@ -1861,17 +1871,9 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     let settle = |n: usize, cx: &mut VisualTestContext| {
-        let started = Instant::now();
-        while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some_and(|st| st.len() == n)) {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            assert!(
-                started.elapsed() < PATIENCE,
-                "waiting for {n} accepted edits"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        redraw(&shell, cx);
+        wait_for_canvas(&shell, cx, |s| {
+            s.edits.stage(id).is_some_and(|st| st.len() == n)
+        });
     };
     shell.update(cx, |s, cx| s.toggle_edit(cx));
     settle(0, cx);
@@ -1988,18 +1990,8 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
     };
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
-    let wait = |done: fn(&Shell, DatabaseId) -> bool, cx: &mut VisualTestContext| {
-        let started = Instant::now();
-        while !shell.read_with(cx, |s, _| done(s, id)) {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            assert!(started.elapsed() < PATIENCE, "waiting for canvas");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        redraw(&shell, cx);
-    };
     shell.update(cx, |s, cx| s.toggle_edit(cx));
-    wait(|s, id| s.edits.stage(id).is_some(), cx);
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
     run(
         &shell,
         id,
@@ -2032,7 +2024,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
     };
     let reverse = |cx: &mut VisualTestContext| {
         press("tab tab tab enter", cx);
-        wait(|s, _| s.graph_editor_title().is_some(), cx);
+        wait_for_canvas(&shell, cx, |s| s.graph_editor_title().is_some());
     };
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
         cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
@@ -2066,7 +2058,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
         )));
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
         press("enter", cx);
-        wait(|s, id| s.edits.stage(id).unwrap().len() == 1, cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
         shell.update(cx, |s, cx| {
             let stage = s.edits.stage_mut(id).unwrap();
             let plan = stage.compile();
