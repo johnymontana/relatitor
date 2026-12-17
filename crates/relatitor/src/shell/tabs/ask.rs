@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Entity, Focusable, Task, Window, actions};
+use gpui::{
+    AppContext as _, Context, Entity, EntityInputHandler, Focusable, Task, Window, actions,
+};
 use relatitor_core::ask::{Answer, Conversation, Outcome, Question, Turn};
 use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
 use relatitor_core::model::{ModelClient, ProviderClient};
@@ -30,12 +32,19 @@ actions!(
         NewQuestion,
         SendQuestion,
         StopAsk,
+        ToggleStarterSchema,
         ReviewContext,
         ReviewWrite
     ]
 );
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ToggleStarterSchema>(
+        "ask.toggle_starter_schema",
+        "Show or hide the schema behind Ask starter questions",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
     registry.register(ActionEntry::new::<ReviewContext>(
         "ask.review_context",
         "Review Ask context",
@@ -112,6 +121,7 @@ struct Thread {
     graph: bool,
     expanded: Option<usize>,
     show_diagnostics: bool,
+    show_starter_schema: bool,
     controls_scroll: gpui::ScrollHandle,
     notice: Option<String>,
 }
@@ -144,6 +154,7 @@ impl Thread {
             graph: false,
             expanded: None,
             show_diagnostics: false,
+            show_starter_schema: false,
             controls_scroll: gpui::ScrollHandle::new(),
             notice: None,
         }
@@ -152,6 +163,30 @@ impl Thread {
     fn ready_text<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
         let input = self.field.read(cx);
         Question::ready_text(input.text(), input.composing())
+    }
+
+    /// Append even when some of the draft is selected. Use the composer's
+    /// normal edit path for undo, caret reveal and input notifications.
+    fn insert_starter(&self, question: &str, window: &mut Window, cx: &mut Context<Shell>) {
+        window.focus(&self.field.focus_handle(cx), cx);
+        self.field.update(cx, |input, cx| {
+            if input.composing() {
+                return;
+            }
+            let text = input.text();
+            let end = text.encode_utf16().count();
+            let separator = if text.is_empty() || text.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            input.replace_text_in_range(
+                Some(end..end),
+                &format!("{separator}{question}"),
+                window,
+                cx,
+            );
+        });
     }
 
     fn stop(&mut self) {
@@ -258,6 +293,13 @@ impl Shell {
         self.ask.threads.insert(id, Thread::new(id, cx));
         self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
         cx.notify();
+    }
+
+    fn toggle_starter_schema(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if let Some(thread) = self.ask.threads.get_mut(&id) {
+            thread.show_starter_schema = !thread.show_starter_schema;
+            cx.notify();
+        }
     }
 
     pub(in crate::shell) fn stop_ask(&mut self, cx: &mut Context<Self>) {

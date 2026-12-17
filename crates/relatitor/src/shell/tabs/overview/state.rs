@@ -9,7 +9,7 @@
 //!    so it shows as running and Stop cancels it. Counts are full scans; the
 //!    timeout is always on (ADR-0048). Then the findings scan,
 //!    [`scan_findings`], on a second runner, and the schema's patterns,
-//!    [`load_schema_patterns`], for the schema graph (issue #19), on a third.
+//!    [`load_observed_patterns`], for the schema graph (issue #19), on a third.
 //!
 //! The result goes into the workspace as a [`CatalogState`], where other tabs
 //! read it. The Overview keeps only what is its own: the runners, the size and
@@ -21,11 +21,11 @@ use std::time::SystemTime;
 use gpui::{AppContext as _, Context, Entity, Subscription, px};
 use relatitor_core::catalog::{
     Catalog, CatalogState, FINDINGS_BUDGET, Finding, FindingsReport, SchemaPattern,
-    load_schema_patterns, scan_findings, size_on_disk,
+    load_observed_patterns, scan_findings, size_on_disk,
 };
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::session::{RunOptions, Session, SessionError};
-use relatitor_core::shell::DatabaseId;
+use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use crate::query_runner::{QueryRunner, RunEvent, RunState};
 use crate::shell::Shell;
@@ -51,6 +51,19 @@ impl OverviewTabs {
 
     pub fn get_mut(&mut self, id: DatabaseId) -> Option<&mut OverviewTab> {
         self.by_database.get_mut(&id)
+    }
+
+    /// Only share metadata read for this snapshot. Ask never starts a load.
+    pub fn cached_schema<'a>(
+        &'a self,
+        db: &'a OpenDatabase,
+    ) -> Option<(&'a Catalog, &'a [SchemaPattern])> {
+        let tab = self.get(db.id())?;
+        let CatalogState::Loaded(catalog) = db.catalog() else {
+            return None;
+        };
+        (tab.loaded_for == Some(db.session()?.snapshot_time()))
+            .then_some((catalog, tab.patterns.as_deref().unwrap_or_default()))
     }
 
     fn insert(&mut self, id: DatabaseId, tab: OverviewTab) {
@@ -310,7 +323,7 @@ fn start_schema(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     };
     let options = RunOptions::background();
     let refused = tab.schema.update(cx, |runner, cx| {
-        runner.start(cx, || load_schema_patterns(session, options))
+        runner.start(cx, || load_observed_patterns(session, options))
     });
     if refused.is_err() {
         log::warn!("overview: the schema's patterns were already being read");

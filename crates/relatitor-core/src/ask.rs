@@ -7,8 +7,10 @@
 
 mod category;
 mod draft;
+mod starters;
 mod turn;
 pub use draft::{Draft, Rejection};
+pub use starters::{Starter, schema_starters};
 pub use turn::{
     Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Preview, Progress, Question,
     Request, Trace, Turn,

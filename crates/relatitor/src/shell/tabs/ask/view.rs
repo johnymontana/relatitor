@@ -3,12 +3,12 @@
 use gpui::{
     AnyElement, Bounds, Context, Focusable, Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use relatitor_core::ask::{Draft, Outcome, Progress, Trace};
+use relatitor_core::ask::{Draft, Outcome, Progress, Starter, Trace, schema_starters};
 use relatitor_core::provider::AskReadiness;
 use relatitor_core::settings::AiDataSwitches;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
-use super::{Shell, Thread, choice, sharing};
+use super::{Shell, Thread, ToggleStarterSchema, choice, sharing};
 use crate::icons::{Icon, icon};
 use crate::shell::{provider_settings, registry::registry};
 use crate::theme::ActiveTheme;
@@ -355,6 +355,20 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
             !panel || shell.route.scope() != relatitor_core::shell::Scope::Settings,
             |v| v.child(provider_settings::sharing(shell, cx)),
         );
+    if !panel
+        && thread.questions.is_empty()
+        && thread.review.is_none()
+        && let Some((catalog, patterns)) = shell.overview.cached_schema(db)
+    {
+        let starters = schema_starters(catalog, patterns);
+        if !starters.is_empty() {
+            controls = controls
+                .on_action(cx.listener(move |s, _: &ToggleStarterSchema, _, cx| {
+                    s.toggle_starter_schema(id, cx);
+                }))
+                .child(starter_questions(id, thread, starters, cx));
+        }
+    }
     if let Some(question) = thread.questions.last() {
         controls = controls.child(HEADING.text(question.clone()));
     }
@@ -469,6 +483,64 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         );
     }
     body.into_any_element()
+}
+
+fn starter_questions(
+    id: DatabaseId,
+    thread: &Thread,
+    starters: Vec<Starter>,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
+    let muted = cx.theme().muted;
+    let show = thread.show_starter_schema;
+    let toggle = if show {
+        "Hide relevant schema"
+    } else {
+        "Show relevant schema"
+    };
+    let mut section = column()
+        .flex_none()
+        .mt(px(8.))
+        .child(
+            row().child(HEADING.text("Starter questions")).child(
+                Button::new("ask-starter-schema", toggle)
+                    .on_click(cx.listener(move |s, _, _, cx| s.toggle_starter_schema(id, cx))),
+            ),
+        )
+        .child(
+            SMALL
+                .apply(div())
+                .text_color(muted)
+                .child("Choose a question from the local schema to add it to your draft."),
+        );
+    for (i, Starter { question, schema }) in starters.into_iter().enumerate() {
+        let button = Button::new(("ask-starter", i), question.clone())
+            .disabled(thread.field.read(cx).composing())
+            .on_click(cx.listener(move |s, _, window, cx| {
+                if s.workspace().active_id() == Some(id)
+                    && let Some(t) = s.ask.threads.get(&id)
+                {
+                    t.insert_starter(&question, window, cx);
+                }
+            }));
+        section = section.child(
+            row()
+                .flex_none()
+                .debug_selector(move || format!("ask-starter-{i}"))
+                .child(button)
+                .when(show, |r| {
+                    r.child(
+                        SMALL
+                            .apply(div().id(("ask-starter-evidence", i)))
+                            .text_color(muted)
+                            .role(gpui::Role::Label)
+                            .aria_label(schema.clone())
+                            .child(schema),
+                    )
+                }),
+        );
+    }
+    section
 }
 
 fn draft_text(draft: &Draft) -> String {
