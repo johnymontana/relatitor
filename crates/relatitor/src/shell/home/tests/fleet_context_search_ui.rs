@@ -235,10 +235,93 @@ fn identifier_search_uses_keys_in_one_context_without_sending_text(cx: &mut Test
 }
 
 #[gpui::test]
+fn evidence_routes_compare_one_decision_and_cite_the_selected_origin(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    let mapped = "Mapped source · Statement #0 · S-1 —EXTRACTED_FROM→ Message #1 · M-8 —CITES→ Decision #2 · D-17";
+    let direct = "Direct hit · Decision #2 · D-17";
+    let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut demo = example(theme, &mut app);
+        demo.ui.simulate_accessibility_activation();
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        let recorded = demo.record();
+        demo.click("fleet-search-text");
+        demo.ui.simulate_input("2.4");
+        press("enter", demo.ui);
+        demo.wait();
+        demo.scroll(1);
+        demo.click("fleet-select-0-0-path-0-1");
+        demo.scroll(2);
+        demo.click("fleet-select-0-1");
+        demo.click("fleet-search-compare");
+        let comparison = tree(demo.ui);
+        assert!(comparison.contains("1 record · 2 occurrences"));
+        assert!(comparison.contains("same node in this snapshot"));
+        assert!(!comparison.contains("Shared reference"));
+        assert!(comparison.contains(mapped) && comparison.contains(direct));
+        assert!(demo.ui.debug_bounds("fleet-comparison-1").is_none());
+        for selector in ["fleet-origin-0", "fleet-origin-1"] {
+            let bounds = demo.ui.debug_bounds(selector).unwrap();
+            assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+        }
+
+        demo.click("fleet-origin-details-0");
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_some());
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_none());
+        press("tab tab tab tab space", demo.ui);
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_some());
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_some());
+        press("tab tab enter", demo.ui);
+        assert_eq!(
+            demo.read(Investigation::citation_route).as_deref(),
+            Some(direct)
+        );
+        // A citation disables both same-store task buttons.
+        press("shift-tab shift-tab shift-tab enter", demo.ui);
+        assert_eq!(
+            demo.read(Investigation::citation_route).as_deref(),
+            Some(mapped)
+        );
+        press("shift-tab shift-tab space", demo.ui);
+        press("tab tab tab space", demo.ui);
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_none());
+        assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_none());
+
+        demo.click("fleet-results-back");
+        demo.scroll(4);
+        demo.click("fleet-select-1-0");
+        demo.click("fleet-search-compare");
+        let comparison = tree(demo.ui);
+        assert!(comparison.contains("2 records · 3 occurrences"));
+        assert!(!comparison.contains("Shared reference"));
+        let task = demo.ui.debug_bounds("fleet-task-2").unwrap();
+        assert!(task.bottom() <= px(800.), "{task:?}");
+        demo.click("fleet-task-2");
+        demo.read(|tab| assert!(tab.task_record().is_some(), "{task:?}"));
+        demo.click("fleet-clarify");
+        demo.wait();
+        demo.read(|tab| {
+            assert!(
+                matches!(tab.page, Page::Clarification(_)),
+                "{:?}",
+                tab.notice
+            )
+        });
+        assert!(tree(demo.ui).contains(&format!("Citation route · {mapped} · Local only")));
+        assert!(recorded.take_requests().is_empty());
+    }
+}
+
+#[gpui::test]
 fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
         let mut demo = example(theme, &mut app);
+        demo.ui.simulate_accessibility_activation();
         demo.click("fleet-check-0");
         demo.click("fleet-check-4");
         demo.search();
@@ -308,6 +391,10 @@ fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
         demo.click("fleet-search-compare");
         demo.ui.simulate_resize(size(px(1280.), px(1280.)));
         demo.ui.run_until_parked();
+        let comparison = demo.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(comparison.contains("3 records · 3 occurrences"));
+        assert!(comparison.contains("Shared reference · Separate records name D-17."));
+        assert!(!comparison.contains("same node in this snapshot"));
         demo.click("fleet-cite-0");
         demo.click("fleet-task-2");
         demo.read(|tab| {

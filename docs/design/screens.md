@@ -204,7 +204,9 @@ For a missing identifier such as `T-42`, open **Text not covered** in the Coding
 
 **Review search by meaning…** checks readiness locally and lists the databases, exact text, OpenAI model IDs and request count. Only **Send to OpenAI and search** submits the typed text once per distinct ready model. Records, vectors and matches stay local. Search and evidence stay out of Query history and logs.
 
-**Show in graph** checks the original file and record against the read-only snapshot before selecting the node in Explore. A missing, changed or ambiguous source leaves the results available with an explanation. **Back to search** returns to the same position, text and selection. **Select** individual hits and connected records, then **Compare** their wording, date, project, release and references. Two mentions of D-17 remain separate. **Select for citation** and **Select as task** mark the evidence and destination in memory. Neither opens a writer.
+**Show in graph** checks the original file and record against the read-only snapshot before selecting the node in Explore. A missing, changed or ambiguous source leaves the results available with an explanation. **Back to search** returns to the same position, text and selection. **Select** individual hits and connected records, then **Compare** their wording, date, project, release and references.
+
+Compare counts records and occurrences separately (#666). Select the Docs decision D-17 through S-1 and M-8 and again as a direct hit in the same snapshot. One record shows both routes. Use **Show details** on either occurrence to inspect the original match. **Shared reference** marks distinct records that name the same reference. **Select for citation** keeps the chosen route visible in the local clarification review. The route stays on this device. **Select as task** marks the destination in memory. Neither selection opens a writer.
 
 ### Add a linked clarification
 

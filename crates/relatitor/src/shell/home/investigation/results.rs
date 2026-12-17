@@ -3,6 +3,7 @@
 use super::view::{back, control};
 use super::*;
 use relatitor_core::{
+    fleet::references::compare_records,
     inspect::similar::DEFAULT_NEIGHBOURS,
     result::Value,
     search::{self, SearchSource},
@@ -49,6 +50,30 @@ impl Pick {
         }
     }
 
+    // An intermediate step has its own route. Do not call it a source or
+    // include links beyond the record the user actually selected.
+    fn route(self, tab: &Investigation) -> String {
+        let trace = &self.hit(tab).trace;
+        let (kind, links) = match self.position {
+            Position::Match => ("Direct hit", &[][..]),
+            Position::Path(p, step) => {
+                let path = &trace.paths[p];
+                let kind = if step + 1 == path.steps.len() {
+                    outcome_text(path.outcome)
+                } else {
+                    "Mapped step"
+                };
+                (kind, &path.steps[..=step])
+            }
+            Position::Neighbour(i) => ("Nearby record", &trace.neighbours[i..=i]),
+        };
+        let mut route = format!("{kind} · {}", title(&trace.hit));
+        for link in links {
+            route.push_str(&format!(" {} {}", edge(link), title(&link.record)));
+        }
+        route
+    }
+
     pub(super) fn reference(self, tab: &Investigation) -> Result<RecordRef, Issue> {
         let hit = self.hit(tab);
         match self.position {
@@ -64,6 +89,18 @@ fn title(record: &Record) -> String {
     let id = record.node.id;
     let reference = record.reference.as_deref().unwrap_or("No reference");
     format!("{label} #{id} · {reference}")
+}
+
+fn comparison_status(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(gpui::Role::Status)
+        .aria_label(text.clone())
+        .child(text)
 }
 
 pub(super) fn wording_property(record: &Record) -> Option<&str> {
@@ -179,18 +216,31 @@ fn reason(r: &Reason) -> String {
     }
 }
 
-fn link_text(link: &Link) -> String {
+fn outcome_text(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Source => "Mapped source",
+        Outcome::MissingText => "Missing source text",
+        Outcome::MissingLink => "Missing source link",
+        Outcome::UnknownRoles => "Source unverified · Generic connections only",
+        Outcome::Cycle => "Cycle · Source unverified",
+    }
+}
+
+fn edge(link: &Link) -> String {
     let kind = &link.relationship.rel_type;
-    let edge = if link.forward {
+    if link.forward {
         format!("—{kind}→")
     } else {
         format!("←{kind}—")
-    };
+    }
+}
+
+fn link_text(link: &Link) -> String {
     let text = wording_property(&link.record)
         .and_then(|key| link.record.text(key))
         .map(|t| search::snippet(t, "", search::SNIPPET_WIDTH))
         .unwrap_or_default();
-    format!("{edge} {} · {text}", title(&link.record))
+    format!("{} {} · {text}", edge(link), title(&link.record))
 }
 
 impl Investigation {
@@ -273,6 +323,7 @@ impl Investigation {
                     };
                     if let Some(at) = tab.selected.iter().position(|i| *i == pick) {
                         tab.selected.remove(at);
+                        tab.expanded_origins.retain(|p| *p != pick);
                         if tab.citation == Some(pick) {
                             tab.citation = None;
                         }
@@ -331,17 +382,10 @@ impl Investigation {
             block = block.child(issue.clone());
         }
         for (p, path) in trace.paths.iter().enumerate() {
-            let outcome = match path.outcome {
-                Outcome::Source => "Mapped source",
-                Outcome::MissingText => "Missing source text",
-                Outcome::MissingLink => "Missing source link",
-                Outcome::UnknownRoles => "Source unverified · Generic connections only",
-                Outcome::Cycle => "Cycle · Source unverified",
-            };
             block = block.child(
                 div()
                     .debug_selector(move || format!("fleet-path-{db}-{h}-{p}"))
-                    .child(outcome),
+                    .child(outcome_text(path.outcome)),
             );
             for (step, link) in path.steps.iter().enumerate() {
                 let pick = Pick {
@@ -394,13 +438,29 @@ impl Investigation {
         self.task?.reference(self).ok()
     }
 
+    pub(super) fn citation_route(&self) -> Option<String> {
+        self.citation.map(|pick| pick.route(self))
+    }
+
     pub(super) fn comparison(&self, shell: &Entity<Shell>, cx: &App) -> Div {
+        let groups = compare_records(self.selected.iter().map(|pick| {
+            let node = pick.reference(self).ok().and_then(|r| r.snapshot_node());
+            (node, pick.record(self).reference.as_deref())
+        }));
+        let count = groups.len();
+        let total = self.selected.len();
+        let summary = format!(
+            "{count} record{} · {total} occurrence{}",
+            if count == 1 { "" } else { "s" },
+            if total == 1 { "" } else { "s" }
+        );
         let mut records = column();
-        for (i, pick) in self.selected.iter().copied().enumerate() {
+        for (i, group) in groups.into_iter().enumerate() {
+            let pick = self.selected[group.occurrences[0]];
             let hit = pick.hit(self);
             let record = pick.record(self);
-            let missing = pick.reference(self).is_err();
             let mut item = column()
+                .gap_1()
                 .p_3()
                 .bg(cx.theme().raised)
                 .debug_selector(move || format!("fleet-comparison-{i}"))
@@ -418,52 +478,24 @@ impl Investigation {
                     item = item.child(format!("{name} · {text}"));
                 }
             }
-            if matches!(pick.position, Position::Match) {
-                for path in &hit.trace.paths {
-                    if path.outcome == Outcome::Source
-                        && let Some(link) = path.steps.last()
-                    {
-                        item = item.child(format!("Source · {}", title(&link.record)));
-                    }
-                }
-            }
-            let cited = self.citation == Some(pick);
-            let task = self.task == Some(pick);
-            let buttons = row()
-                .child(control(
-                    shell,
-                    format!("fleet-compare-inspect-{i}"),
-                    "Show in graph",
-                    self.unavailable.contains_key(&pick.db) || self.busy(),
-                    move |s, cx| s.inspect_evidence(pick, cx),
-                ))
-                .child(control(
-                    shell,
-                    format!("fleet-cite-{i}"),
-                    if cited {
-                        "Clear citation"
-                    } else {
-                        "Select for citation"
-                    },
-                    missing || self.task.is_some_and(|task| task.db == pick.db),
-                    move |s, _| {
-                        if let Some(tab) = s.fleet.investigation_mut() {
-                            tab.citation = (!cited).then_some(pick);
-                        }
-                    },
-                ))
-                .child(control(
-                    shell,
-                    format!("fleet-task-{i}"),
-                    if task { "Clear task" } else { "Select as task" },
-                    missing || self.citation.is_some_and(|source| source.db == pick.db),
-                    move |s, _| {
-                        if let Some(tab) = s.fleet.investigation_mut() {
-                            tab.task = (!task).then_some(pick);
-                        }
-                    },
+            if group.occurrences.len() > 1 {
+                item = item.child(comparison_status(
+                    ("fleet-same-node", i),
+                    "These occurrences reach the same node in this snapshot.",
                 ));
-            records = records.child(item.child(buttons));
+            }
+            if group.shared_reference
+                && let Some(reference) = &record.reference
+            {
+                item = item.child(comparison_status(
+                    ("fleet-shared-reference", i),
+                    format!("Shared reference · Separate records name {reference}."),
+                ));
+            }
+            for index in group.occurrences {
+                item = item.child(self.occurrence(index, group.bound, shell, cx));
+            }
+            records = records.child(item);
         }
         let mut bar = row()
             .child(back(shell))
@@ -481,8 +513,109 @@ impl Investigation {
             self.busy() || self.stale || self.citation.is_none() || self.task.is_none(),
             Shell::start_clarification,
         ));
-        column().flex_1().min_h_0().child(bar)
-            .child("Matching references may name the same source. Each record belongs to its own database.")
-            .child(div().id("fleet-compare-records").flex_1().min_h_0().overflow_y_scroll().child(records))
+        let summary = comparison_status("fleet-record-count", summary);
+        column().flex_1().min_h_0().child(bar).child(summary).child(
+            div()
+                .id("fleet-compare-records")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(records),
+        )
+    }
+
+    fn occurrence(&self, i: usize, bound: bool, shell: &Entity<Shell>, cx: &App) -> Div {
+        let pick = self.selected[i];
+        let hit = pick.hit(self);
+        let route = pick.route(self);
+        let mut origin = column()
+            .debug_selector(move || format!("fleet-origin-{i}"))
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().line)
+            .pt_1()
+            .child(
+                div()
+                    .id(("fleet-route", i))
+                    .role(gpui::Role::Heading)
+                    .aria_label(route.clone())
+                    .child(route),
+            );
+        if matches!(pick.position, Position::Match) {
+            for path in &hit.trace.paths {
+                if path.outcome == Outcome::Source
+                    && let Some(link) = path.steps.last()
+                {
+                    origin = origin.child(format!("Source · {}", title(&link.record)));
+                }
+            }
+        }
+        let expanded = self.expanded_origins.contains(&pick);
+        let cited = self.citation == Some(pick);
+        let task = self.task == Some(pick);
+        let buttons = row()
+            .child(control(
+                shell,
+                format!("fleet-origin-details-{i}"),
+                if expanded {
+                    "Hide details"
+                } else {
+                    "Show details"
+                },
+                false,
+                move |s, _| {
+                    if let Some(tab) = s.fleet.investigation_mut() {
+                        if expanded {
+                            tab.expanded_origins.retain(|p| *p != pick);
+                        } else {
+                            tab.expanded_origins.push(pick);
+                        }
+                    }
+                },
+            ))
+            .child(control(
+                shell,
+                format!("fleet-compare-inspect-{i}"),
+                "Show in graph",
+                self.unavailable.contains_key(&pick.db) || self.busy(),
+                move |s, cx| s.inspect_evidence(pick, cx),
+            ))
+            .child(control(
+                shell,
+                format!("fleet-cite-{i}"),
+                if cited {
+                    "Clear citation"
+                } else {
+                    "Select for citation"
+                },
+                !bound || self.task.is_some_and(|task| task.db == pick.db),
+                move |s, _| {
+                    if let Some(tab) = s.fleet.investigation_mut() {
+                        tab.citation = (!cited).then_some(pick);
+                    }
+                },
+            ))
+            .child(control(
+                shell,
+                format!("fleet-task-{i}"),
+                if task { "Clear task" } else { "Select as task" },
+                !bound || self.citation.is_some_and(|source| source.db == pick.db),
+                move |s, _| {
+                    if let Some(tab) = s.fleet.investigation_mut() {
+                        tab.task = (!task).then_some(pick);
+                    }
+                },
+            ));
+        origin.child(buttons).when(expanded, |d| {
+            let details = column()
+                .debug_selector(move || format!("fleet-origin-passage-{i}"))
+                .child(hit.passage.clone())
+                .children(hit.reasons.iter().map(|r| SMALL.text(reason(r))));
+            d.child(if let Position::Path(path, step) = pick.position {
+                details.children(hit.trace.paths[path].steps[..=step].iter().map(link_text))
+            } else {
+                details
+            })
+        })
     }
 }
