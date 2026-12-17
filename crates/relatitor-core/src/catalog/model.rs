@@ -164,6 +164,7 @@ pub enum ConstraintKind {
 }
 
 impl ConstraintKind {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn requires_properties(&self) -> bool {
         matches!(self, Self::Existence | Self::NodeKey)
     }
