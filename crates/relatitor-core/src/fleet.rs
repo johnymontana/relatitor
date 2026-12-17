@@ -8,6 +8,7 @@ pub mod compare;
 pub mod content;
 pub mod context;
 pub mod context_search;
+pub mod demo_workspace;
 mod discover;
 pub mod evidence;
 pub mod maintenance;

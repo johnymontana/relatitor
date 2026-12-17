@@ -32,6 +32,8 @@ pub(crate) mod ontology;
 pub(crate) mod recording;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod seed;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use embedded::{RelateEngine, store_metadata};

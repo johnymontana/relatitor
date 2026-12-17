@@ -67,6 +67,7 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
+            Tool::Demo(panel) => panel.render(&fleet.demo_focus, cx),
             Tool::Review(review) => review.render(cx),
             Tool::Investigation(search) => search.render(cx),
             Tool::Maintenance(tab) => tab.render(cx),
@@ -94,6 +95,8 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .bg(theme.deep)
                     .child(if fleet.list.count() > 0 {
                         table::render(shell, cx).into_any_element()
+                    } else if shell.can_try_demo() {
+                        shell.demo_offer(cx)
                     } else {
                         let message = if fleet.loading || fleet.scanning {
                             "Reading checkpoint metadata…"

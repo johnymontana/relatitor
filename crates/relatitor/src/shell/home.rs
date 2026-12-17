@@ -5,6 +5,7 @@ pub(super) mod across;
 mod compare;
 pub(super) mod content;
 pub(super) mod context;
+pub(super) mod demo_workspace;
 pub(super) mod investigation;
 pub(super) mod maintenance;
 mod setup;
@@ -67,6 +68,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     let this = context::on_actions(content::on_actions(this, cx), cx);
     let this = investigation::on_actions(this, cx);
+    let this = demo_workspace::on_actions(this, cx);
     maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
@@ -103,6 +105,7 @@ enum Destination {
 }
 
 enum Tool {
+    Demo(demo_workspace::Panel),
     Investigation(Box<investigation::Investigation>),
     Review(context::Review),
     Maintenance(Box<maintenance::Panel>),
@@ -111,6 +114,7 @@ enum Tool {
 }
 
 pub struct Fleet {
+    demo_focus: gpui::FocusHandle,
     table: Table,
     list: VirtualListState,
     filter: Entity<TextInput>,
@@ -167,6 +171,7 @@ impl Fleet {
             }
         });
         Self {
+            demo_focus: cx.focus_handle(),
             table: Table::default(),
             list: VirtualListState::fixed(0, px(40.)),
             filter,
