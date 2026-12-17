@@ -10,6 +10,36 @@ fn selected(count: usize) -> Targets {
 }
 
 #[test]
+fn bulk_selection_previews_the_staged_ids_in_order() {
+    let one = Targets::from_selection(&SelectedElements::one(Selected::Node("20".into()))).unwrap();
+    assert_eq!(one.sample(None), "node #20");
+    let mut stage = Stage::new();
+    assert_eq!(
+        one.stage(&mut stage, &BulkEdit::Delete { detach: true }, false),
+        Err(BulkError::Confirm(1))
+    );
+    one.stage(
+        &mut stage,
+        &BulkEdit::RemoveProperty { key: "age".into() },
+        false,
+    )
+    .unwrap();
+    assert_eq!(stage.len(), 1);
+    assert_eq!(
+        stage.at(0),
+        Some(&Change::RemoveProperty {
+            target: Target::Node(ElementId::Stored(20)),
+            key: "age".into(),
+        })
+    );
+    assert_eq!(selected(30).sample(None), "node #0, node #1, node #2, …");
+    assert_eq!(
+        Targets::from_selection(&SelectedElements::none()),
+        Err(BulkError::NoElements)
+    );
+}
+
+#[test]
 fn fifty_selected_nodes_stage_one_removable_and_reversible_group_only_after_confirmation() {
     let targets = selected(50);
     let mut stage = Stage::new();
@@ -64,6 +94,7 @@ fn mixed_selection_supports_properties_and_deletes_and_never_partially_applies_l
     ]);
     let targets = Targets::from_selection(&selected).unwrap();
     assert_eq!(targets.count(), 2);
+    assert_eq!(targets.sample(None), "node #1, relationship #1");
     let mut stage = Stage::new();
     assert_eq!(
         targets.stage(&mut stage, &BulkEdit::AddLabel { label: "L".into() }, true),

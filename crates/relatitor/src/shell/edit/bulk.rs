@@ -37,7 +37,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryErr
 }
 
 fn selection(db: &OpenDatabase) -> bool {
-    db.selected_elements().is_many()
+    !db.selected_elements().is_empty()
         && db
             .selected_elements()
             .items()
@@ -52,17 +52,16 @@ fn filter(db: &OpenDatabase) -> Option<&Filter> {
     db.explore().frame.filter()
 }
 
-enum Source {
-    Selection(SelectedElements),
-    Filter(Box<Filter>),
+/// Both inputs belong to the preview. Neither may silently change while it is open.
+struct Source {
+    selection: SelectedElements,
+    filter: Option<Filter>,
+    all: bool,
 }
 
 impl Source {
     fn current(&self, db: &OpenDatabase) -> bool {
-        match self {
-            Self::Selection(held) => held == db.selected_elements(),
-            Self::Filter(held) => filter(db) == Some(held.as_ref()),
-        }
+        &self.selection == db.selected_elements() && self.filter.as_ref() == filter(db)
     }
 }
 
@@ -185,8 +184,13 @@ impl Shell {
         }
         let mut targets = None;
         let mut reading = None;
-        let source = if all {
-            let Some(filter) = filter(db).cloned() else {
+        let source = Source {
+            selection: db.selected_elements().clone(),
+            filter: filter(db).cloned(),
+            all,
+        };
+        if all {
+            let Some(filter) = &source.filter else {
                 self.edit_warning("Choose a label and filter in Explore first.", cx);
                 return;
             };
@@ -199,10 +203,16 @@ impl Shell {
                 RunOptions::for_profile(&self.default_guardrails()),
             );
             let cancel = pending.cancel_token();
+            let request = cancel.clone();
             let wait = cx.background_spawn(async move { pending.wait() });
             let task = cx.spawn(async move |this, cx| {
                 let result = wait.await;
                 this.update(cx, |shell, cx| {
+                    // Dropping or replacing the panel cancels its request, even
+                    // when the session has already returned the old ids.
+                    if request.is_cancelled() {
+                        return;
+                    }
                     shell.update_bulk(id, cx, |panel| {
                         panel.reading = None;
                         match result {
@@ -218,22 +228,18 @@ impl Shell {
                 cancel,
                 _task: task,
             });
-            Source::Filter(Box::new(filter))
-        } else {
-            if !selection(db) {
-                self.edit_warning(
-                    "Select several nodes or relationships to edit them together.",
-                    cx,
-                );
-                return;
+        } else if selection(db) {
+            match Targets::from_selection(&source.selection) {
+                Ok(held) => targets = Some(held),
+                Err(e) => {
+                    self.edit_warning(e.to_string(), cx);
+                    return;
+                }
             }
-            let Ok(held) = Targets::from_selection(db.selected_elements()) else {
-                self.edit_warning(BulkError::InvalidSelection.to_string(), cx);
-                return;
-            };
-            targets = Some(held);
-            Source::Selection(db.selected_elements().clone())
-        };
+        } else if source.filter.is_none() {
+            self.edit_warning("Select a node or relationship to edit.", cx);
+            return;
+        }
         let panel = Panel {
             source,
             targets,
@@ -349,14 +355,13 @@ pub(in crate::shell) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Optio
     if shell.edits.busy(db.id()) {
         return None;
     }
-    let selected = selection(db);
-    if !selected && filter(db).is_none() {
+    if !selection(db) && filter(db).is_none() {
         return None;
     }
     Some(tagged(
         "bulk-open",
         Button::new("bulk-open", "Bulk edit…")
-            .on_click(cx.listener(move |shell, _, _, cx| shell.open_bulk(!selected, cx))),
+            .on_click(cx.listener(|shell, _, _, cx| shell.open_bulk(false, cx))),
     ))
 }
 
@@ -419,39 +424,64 @@ pub(in crate::shell) fn panel(
             ),
         );
     }
-    let all = matches!(panel.source, Source::Filter(_));
-    let mut head = row().child(if all {
-        "All Explore matches"
-    } else {
-        "Selected elements"
-    });
-    if let Some(targets) = &panel.targets {
-        let nodes = targets.node_count();
-        head = head.child(format!(
-            "{nodes} nodes · {} relationships",
-            targets.count() - nodes
-        ));
-    }
-    if (all && selection(db)) || (!all && filter(db).is_some()) {
-        head = head.child(tagged(
-            "bulk-source",
-            Button::new(
-                "bulk-source",
-                if all {
-                    "Use selection"
-                } else {
-                    "Use all matches"
-                },
-            )
-            .on_click(cx.listener(move |s, _, _, cx| s.open_bulk(!all, cx))),
-        ));
-    }
-    body = body.child(head.child(close("Cancel", cx)));
     if !panel.source.current(db) {
         return Some(
-            body.child("The selection or filter changed. Reopen Bulk edit to use the new targets."),
+            body.child(
+                row()
+                    .child(
+                        "The selection or filter changed. Reopen Bulk edit to use the new targets.",
+                    )
+                    .child(close("Cancel", cx)),
+            ),
         );
     }
+    let all = panel.source.all;
+    let selected = if !all {
+        panel.targets.as_ref().map_or(0, Targets::count)
+    } else if selection(db) {
+        panel.source.selection.len()
+    } else {
+        0
+    };
+    let mut scope = SegmentedControl::new("bulk-scope")
+        .wrap()
+        .option(Segment::new(format!("Selected ({selected})")).disabled(selected == 0))
+        .selected(usize::from(all));
+    if panel.source.filter.is_some() {
+        let count = if all {
+            panel.targets.as_ref().map(|targets| targets.count() as u64)
+        } else {
+            shell.explore_match_count(id, cx)
+        };
+        let label = count.map_or_else(
+            || "All filtered".to_owned(),
+            |n| format!("All filtered ({n})"),
+        );
+        scope = scope.option(Segment::new(label));
+    }
+    let mut head = row().child(scope.on_select(cx.listener(move |s, ix: &usize, _, cx| {
+        let filtered = *ix == 1;
+        if filtered != all {
+            s.open_bulk(filtered, cx);
+        }
+    })));
+    if let Some(targets) = &panel.targets {
+        let nodes = targets.node_count();
+        if nodes > 0 && nodes < targets.count() {
+            head = head.child(format!(
+                "Nodes {nodes} · Relationships {}",
+                targets.count() - nodes
+            ));
+        }
+        head = head.child(
+            div()
+                .debug_selector(|| "bulk-sample".into())
+                .child(targets.sample(db.graph(db.tab()))),
+        );
+    } else if !all {
+        head = head.child("Select an element or choose All filtered.");
+    }
+    body = body.child(head.child(close("Cancel", cx)));
     if panel.reading.is_some() {
         return Some(body.child("Reading all matching node ids…"));
     }
@@ -460,6 +490,10 @@ pub(in crate::shell) fn panel(
     }
     let Some(targets) = &panel.targets else {
         return Some(body);
+    };
+    let changes = match targets.count() {
+        1 => "1 change".to_owned(),
+        count => format!("{count} changes"),
     };
     if let Some(edit) = &panel.confirm {
         if let Some(impact) = &panel.impact {
@@ -473,7 +507,7 @@ pub(in crate::shell) fn panel(
         return Some(
             body.child(
                 row()
-                    .child(format!("{summary} · Stage {} changes?", targets.count()))
+                    .child(format!("{summary} · Stage {changes}?"))
                     .child(tagged(
                         "bulk-confirm",
                         Button::new("bulk-confirm", "Confirm and stage")
@@ -547,7 +581,7 @@ pub(in crate::shell) fn panel(
         )
         .child(tagged(
             "bulk-stage",
-            Button::new("bulk-stage", format!("Stage {} changes", targets.count()))
+            Button::new("bulk-stage", format!("Stage {changes}"))
                 .kind(ButtonKind::Primary)
                 .on_click(cx.listener(move |s, _, _, cx| s.stage_bulk(id, false, cx))),
         ));
