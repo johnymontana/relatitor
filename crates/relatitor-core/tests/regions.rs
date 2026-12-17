@@ -195,12 +195,18 @@ fn primary_and_alternate_area_names_resolve_to_the_expected_labels() {
     assert!(hits["1"].alternate && !hits["5"].alternate);
     assert_eq!(hits["1"].label, hits["5"].label);
     assert_ne!(hits["1"].label, at);
+    assert!(hits["1"].conflict.is_none());
     assert_eq!(
         hits["2"].level,
         Level::Country,
         "country before a same-named state"
     );
+    assert_eq!(hits["2"].conflict.as_ref().unwrap().stored, at);
     assert_eq!(hits["3"].level, Level::State);
+    assert_eq!(
+        hits["3"].conflict.as_ref().unwrap().country.as_deref(),
+        Some("United States of America")
+    );
     assert_eq!(hits["6"].name, "Germany");
 }
 
