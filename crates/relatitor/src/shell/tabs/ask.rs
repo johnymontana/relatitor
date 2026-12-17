@@ -161,9 +161,12 @@ impl Thread {
             if shell.route.workspace().active_id() == Some(id) {
                 let correcting = shell.ask.correcting(id);
                 if let Some(thread) = shell.ask.threads.get_mut(&id) {
-                    thread.stop();
                     if correcting {
+                        thread.stop();
                         thread.answer = None;
+                    } else {
+                        // A sent question owns its text. Edits now belong to the next draft.
+                        thread.review = None;
                     }
                 }
                 cx.notify();
