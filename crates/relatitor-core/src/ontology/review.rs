@@ -68,7 +68,7 @@ pub fn history(
 }
 
 fn summary(current: Option<&GraphModel>, draft: &GraphModel) -> String {
-    let details = changes(current, draft);
+    let (details, _) = changes(current, draft);
     let Some(first) = details.first() else {
         return "Same model as current".into();
     };
@@ -90,12 +90,22 @@ fn summary(current: Option<&GraphModel>, draft: &GraphModel) -> String {
     label
 }
 
+/// Indices into [Review::changes] by semantic change, independent of YAML
+/// line differences. Each group retains the type and property order.
+#[derive(Default)]
+pub struct ChangeGroups {
+    pub added: Vec<usize>,
+    pub changed: Vec<usize>,
+    pub removed: Vec<usize>,
+}
+
 /// The exact pair of documents shown for confirmation. Rebuilding the diff
 /// from the editor at confirmation could write changes the person never saw.
 pub struct Review {
     original: Option<String>,
     draft: Document,
     changes: Vec<String>,
+    groups: ChangeGroups,
     diff: String,
 }
 
@@ -104,7 +114,7 @@ impl Review {
     /// parse the chosen history entry as the draft. No writer is acquired.
     pub fn new(original: Option<&str>, draft: Document) -> Result<Self, Vec<Problem>> {
         let stored = original.map(Document::parse).transpose()?;
-        let changes = changes(stored.as_ref().map(Document::model), draft.model());
+        let (changes, groups) = changes(stored.as_ref().map(Document::model), draft.model());
         // A large, wholly rewritten document may be shown as a coarser
         // replacement once the algorithm's time budget runs out.
         let diff = similar::TextDiff::configure()
@@ -116,6 +126,7 @@ impl Review {
             original: original.map(str::to_owned),
             draft,
             changes,
+            groups,
             diff,
         })
     }
@@ -125,6 +136,10 @@ impl Review {
     /// normalization, so it needs no write and creates no history entry.
     pub fn changes(&self) -> &[String] {
         &self.changes
+    }
+
+    pub fn groups(&self) -> &ChangeGroups {
+        &self.groups
     }
 
     pub fn text_diff(&self) -> &str {
@@ -267,10 +282,11 @@ fn parts(model: &GraphModel) -> BTreeMap<Key, Definition> {
     parts
 }
 
-fn changes(before: Option<&GraphModel>, after: &GraphModel) -> Vec<String> {
+fn changes(before: Option<&GraphModel>, after: &GraphModel) -> (Vec<String>, ChangeGroups) {
     let before = before.map(parts).unwrap_or_default();
     let after = parts(after);
     let mut changes = Vec::new();
+    let mut groups = ChangeGroups::default();
     for key @ (kind, id, name) in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
         let old = before.get(key);
         let new = after.get(key);
@@ -283,18 +299,23 @@ fn changes(before: Option<&GraphModel>, after: &GraphModel) -> Vec<String> {
             label.push_str(name);
         }
         use Definition::Property;
+        let (group, verb) = match (old, new) {
+            (None, _) => (&mut groups.added, "Added"),
+            (_, None) => (&mut groups.removed, "Removed"),
+            _ => (&mut groups.changed, "Changed"),
+        };
+        group.push(changes.len());
         changes.push(match (old, new) {
-            (None, Some(Property(prop))) => format!("Added {label} · {}", prop.r#type),
-            (Some(Property(prop)), None) => format!("Removed {label} · {}", prop.r#type),
-            (Some(Property(from)), Some(Property(to))) if from.r#type != to.r#type => {
-                format!("Changed {label} · {} → {}", from.r#type, to.r#type)
+            (None, Some(Property(prop))) | (Some(Property(prop)), None) => {
+                format!("{verb} {label} · {}", prop.r#type)
             }
-            (None, _) => format!("Added {label}"),
-            (_, None) => format!("Removed {label}"),
-            _ => format!("Changed {label}"),
+            (Some(Property(from)), Some(Property(to))) if from.r#type != to.r#type => {
+                format!("{verb} {label} · {} → {}", from.r#type, to.r#type)
+            }
+            _ => format!("{verb} {label}"),
         });
     }
-    changes
+    (changes, groups)
 }
 
 #[cfg(test)]
@@ -453,6 +474,20 @@ mod tests {
         );
         assert!(review.text_diff().contains("+    description: A place."));
         assert_eq!(review.original(), Some(SOURCE));
+        assert_eq!(review.groups().added, [3]);
+        assert_eq!(review.groups().changed, [0, 2]);
+        assert_eq!(review.groups().removed, [1, 4]);
+    }
+
+    #[test]
+    fn ontology_targets_count_a_first_document_as_additions_only() {
+        let review = Review::new(None, Document::parse(SOURCE).unwrap()).unwrap();
+        assert_eq!(
+            review.groups().added,
+            (0..review.changes().len()).collect::<Vec<_>>()
+        );
+        assert!(review.groups().removed.is_empty());
+        assert!(review.groups().changed.is_empty());
     }
 
     #[test]
@@ -460,6 +495,9 @@ mod tests {
         let draft = Document::parse(format!("{SOURCE}# only a comment\n")).unwrap();
         let review = Review::new(Some(SOURCE), draft).unwrap();
         assert!(review.changes().is_empty());
+        assert!(review.groups().added.is_empty());
+        assert!(review.groups().changed.is_empty());
+        assert!(review.groups().removed.is_empty());
         assert!(review.text_diff().contains("+# only a comment"));
         let temp = tempfile::tempdir().unwrap();
         let settings = SettingsStore::at(temp.path());

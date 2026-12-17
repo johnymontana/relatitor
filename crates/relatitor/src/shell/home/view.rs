@@ -475,7 +475,7 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             div().debug_selector(|| "fleet-actions".into()).child(
                 Button::new("fleet-actions", "Actions…")
                     .disabled(n == 0)
-                    .on_click(cx.listener(|s, _, _, cx| s.maintain(None, cx))),
+                    .on_click(cx.listener(|s, _, window, cx| s.maintain(None, window, cx))),
             ),
         )
         .child(div().w(px(120.)).child(fleet.tag.clone()))
