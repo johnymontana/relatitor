@@ -870,11 +870,7 @@ fn bulk_selection_defaults_to_the_palette_hit_and_requires_an_explicit_filter(
 
         // Tab from Selected to All filtered. Switching scope must be explicit.
         click("bulk-scope-0", cx);
-        cx.simulate_keystrokes("tab enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        cx.run_until_parked();
+        crate::shell::tests::press("tab enter", cx);
         wait_for_inputs(cx);
         click("bulk-action-4", cx);
         click("bulk-stage", cx);
