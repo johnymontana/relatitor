@@ -1,6 +1,8 @@
 //! Read-only, user-initiated content comparisons. The schema comparison
 //! supplies defaults. Changing a pair only rearranges in-memory results.
 
+#[cfg(test)]
+mod tests;
 mod view;
 
 use super::{Shell, Tool};
@@ -12,13 +14,14 @@ use relatitor_core::fleet::{
     Row, compare,
     content::{self, Detail, Group, Mapping, Mode, Report},
 };
-use relatitor_core::session::CancelToken;
+use relatitor_core::session::{CancelToken, SessionError};
 use std::sync::Arc;
 
 actions!(
     fleet,
     [
         CompareContents,
+        RetryComparison,
         RunComparison,
         StopComparison,
         ComparisonQueries
@@ -32,6 +35,12 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
         "Choose fields to compare",
         Fleet,
         MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<RetryComparison>(
+        "fleet.retry_comparison",
+        "Retry the first unavailable comparison schema",
+        Fleet,
+        MapsTo::Relate("db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH"),
     ))?;
     r.register(ActionEntry::new::<RunComparison>(
         "fleet.run_comparison",
@@ -55,6 +64,7 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &CompareContents, _, cx| show(s, cx)))
+        .on_action(cx.listener(|s, _: &RetryComparison, _, cx| retry(s, None, cx)))
         .on_action(cx.listener(|s, _: &RunComparison, _, cx| run(s, cx)))
         .on_action(cx.listener(|s, _: &StopComparison, _, cx| stop(s, cx)))
         .on_action(cx.listener(|s, _: &ComparisonQueries, _, cx| queries(s, cx)))
@@ -67,8 +77,8 @@ struct Fields {
 }
 
 impl Fields {
-    fn new(column: &compare::Column, cx: &mut Context<Shell>) -> Self {
-        let labels = column.catalog().map_or(&[][..], |c| c.labels.as_slice());
+    fn new(column: &compare::Column, cx: &mut Context<Shell>) -> Result<Self, SessionError> {
+        let labels = &column.readable_catalog()?.labels;
         let label = labels
             .iter()
             .find(|l| l.properties.iter().any(|p| p.name == "name"))
@@ -84,7 +94,7 @@ impl Fields {
             })
             .map_or("name", |p| p.name.as_str());
         let label = label.map_or("", |l| l.name.as_str());
-        Self {
+        Ok(Self {
             label: cx.new(|cx| TextInput::new(cx).placeholder("Label").text_value(label)),
             name: cx.new(|cx| {
                 TextInput::new(cx)
@@ -92,7 +102,7 @@ impl Fields {
                     .text_value(name)
             }),
             property: cx.new(|cx| TextInput::new(cx).placeholder("Property")),
-        }
+        })
     }
 
     fn read(&self, cx: &App) -> Mapping {
@@ -142,7 +152,7 @@ impl Rows {
 }
 
 pub(super) struct ContentTab {
-    fields: Vec<Fields>,
+    fields: Vec<Result<Fields, SessionError>>,
     mode: Mode,
     report: Option<Arc<Report>>,
     rows: Rows,
@@ -202,6 +212,27 @@ pub(super) fn show(s: &mut Shell, cx: &mut Context<Shell>) {
     }
 }
 
+fn retry(s: &mut Shell, index: Option<usize>, cx: &mut Context<Shell>) {
+    let Some(Tool::Compare(parent)) = &mut s.fleet.tool else {
+        return;
+    };
+    let Some(tab) = parent.content.as_deref_mut() else {
+        return;
+    };
+    let Some(i) = index.or_else(|| tab.fields.iter().position(Result::is_err)) else {
+        return;
+    };
+    if parent.comparison.busy() || tab.cancel.is_some() || tab.fields[i].is_ok() {
+        return;
+    }
+    tab.setup(tab.mode, cx);
+    if let Err(e) = parent.retry(i, s.fleet.sources.settings_path.as_deref(), cx)
+        && let Some(tab) = parent.content.as_mut()
+    {
+        tab.error = Some(e);
+    }
+}
+
 fn stop(s: &mut Shell, cx: &mut Context<Shell>) {
     if let Some(tab) = current_mut(s)
         && let Some(cancel) = tab.cancel.take()
@@ -232,18 +263,37 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
     let Some(tab) = parent.content.as_deref_mut() else {
         return;
     };
-    if tab.cancel.is_some() || tab.report.is_some() {
+    if parent.comparison.busy()
+        || tab.cancel.is_some()
+        || tab.report.is_some()
+        || !tab.can_compare()
+    {
         return;
     }
     let mut targets = parent.targets.clone();
     let latest = &s.fleet.table.snapshot().rows;
-    for target in &mut targets {
-        if let Some(row) = latest.iter().find(|r| r.path == target.path) {
+    for (target, fields) in targets.iter_mut().zip(&tab.fields) {
+        if fields.is_err() {
+            continue;
+        }
+        // Only a successful explicit retry can supply a mapping for an
+        // originally locked row. Its worker checks the actual lease again.
+        if target.status == super::Status::WriterActive {
+            target.status = super::Status::Unknown;
+        } else if let Some(row) = latest.iter().find(|r| r.path == target.path) {
             target.status = row.status.clone();
         }
     }
     let settings = s.fleet.sources.settings_path.clone();
-    let mappings = tab.fields.iter().map(|f| f.read(cx)).collect();
+    let mappings = tab
+        .fields
+        .iter()
+        .map(|f| {
+            f.as_ref()
+                .map(|fields| fields.read(cx))
+                .map_err(Clone::clone)
+        })
+        .collect();
     let mode = tab.mode;
     let cancel = CancelToken::new();
     tab.cancel = Some(cancel.clone());
@@ -270,6 +320,15 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
                 tab.cancel = None;
                 match result {
                     Ok((report, rows)) => {
+                        // A writer can arrive after the form was reviewed.
+                        // A failed statement still has an editable mapping.
+                        for (fields, column) in tab.fields.iter_mut().zip(&report.columns) {
+                            if column.queries.is_empty()
+                                && let Err(error) = &column.facts
+                            {
+                                *fields = Err(error.clone());
+                            }
+                        }
                         tab.report = Some(report);
                         tab.rows = rows;
                         tab.filter(None);
@@ -284,6 +343,14 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl ContentTab {
+    fn can_compare(&self) -> bool {
+        self.fields.iter().flatten().count() >= 2
+    }
+
+    pub(super) fn retried(&mut self, i: usize, column: &compare::Column, cx: &mut Context<Shell>) {
+        self.fields[i] = Fields::new(column, cx);
+    }
+
     fn setup(&mut self, mode: Mode, cx: &mut Context<Shell>) {
         if self.cancel.is_some() {
             return;

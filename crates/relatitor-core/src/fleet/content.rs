@@ -20,6 +20,7 @@ use crate::result::{Value, table::cell_text};
 use crate::session::{CancelToken, Params, RunOptions, SessionError};
 
 pub const NORMALIZATION: &str = "Names are lowercased. Leading and trailing whitespace is removed and internal whitespace becomes one space. Blank or non-text names are excluded.";
+pub const RECOVERY: &str = "Compare needs two readable databases. Leave Edit mode or close the writer, then choose Retry. You can also select another database in Fleet.";
 const PAGE: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,24 +127,33 @@ pub struct Report {
     pub matrix: Vec<Vec<Option<Score>>>,
 }
 
-/// Block on a background executor only. Failed reads produce their own
-/// unavailable columns. Never compare a partial or failed page as complete.
+/// Block on a background executor only. An unavailable schema reserves a
+/// column with its original reason, never a read, even if a writer exits.
+/// Never compare a partial or failed page as complete.
 pub fn compare(
     targets: &[Row],
-    mappings: Vec<Mapping>,
+    mappings: Vec<Result<Mapping, SessionError>>,
     mode: Mode,
     settings: Option<&Path>,
     cancel: &CancelToken,
 ) -> Result<Report, String> {
     if !RANGE.contains(&targets.len()) || targets.len() != mappings.len() {
-        return Err("Choose two to eight databases and one mapping per database.".into());
+        return Err("Choose two to eight databases and review their fields.".into());
     }
-    if mappings.iter().any(|m| {
+    let selected: Vec<_> = targets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mappings[*i].is_ok())
+        .collect();
+    if selected.len() < 2 {
+        return Err(RECOVERY.into());
+    }
+    if mappings.iter().flatten().any(|m| {
         m.label.trim().is_empty()
             || m.name.trim().is_empty()
             || (mode.needs_property() && m.property.trim().is_empty())
     }) {
-        return Err("Fill in the label and property names for each database.".into());
+        return Err("Fill in the label and property names for each readable database.".into());
     }
     if cancel.is_cancelled() {
         return Err("Stopped.".into());
@@ -153,10 +163,25 @@ pub fn compare(
         .map(|_| Arc::new(Mutex::new(Vec::new())))
         .collect();
     let traces = logs.clone();
-    let readers = Reads::start_indexed(targets, settings, move |i, session| {
+    let mut columns: Vec<_> = targets
+        .iter()
+        .zip(&mappings)
+        .map(|(row, mapping)| Column {
+            path: row.path.clone(),
+            name: row.name(),
+            queries: vec![],
+            facts: Err(mapping
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or(SessionError::Closed)),
+        })
+        .collect();
+    let readers = Reads::start_indexed(selected, settings, move |i, session| {
         let mapping = mappings[i].clone();
         let trace = traces[i].clone();
         session.submit(move |engine, cancel| {
+            let mapping = mapping?;
             let mut facts = Facts::default();
             let mut run = |edges: bool| {
                 let mut offset = 0;
@@ -192,15 +217,6 @@ pub fn compare(
         })
     })
     .map_err(|e| format!("Could not start content reads. {e}"))?;
-    let mut columns: Vec<_> = targets
-        .iter()
-        .map(|row| Column {
-            path: row.path.clone(),
-            name: row.name(),
-            queries: vec![],
-            facts: Err(SessionError::Closed),
-        })
-        .collect();
     while let Some(event) = readers.wait(cancel).map_err(|e| e.to_string())? {
         if let Event::Done(i, facts) = event {
             columns[i].facts = facts;

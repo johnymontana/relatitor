@@ -2,7 +2,8 @@
 
 use super::super::compare::identity;
 use super::{
-    ContentTab, Group, Mode, Report, Row, Shell, Tool, current, current_mut, queries, run, stop,
+    ContentTab, Group, Mode, Report, Row, SessionError, Shell, Tool, current, current_mut, queries,
+    retry, run, stop,
 };
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
@@ -18,6 +19,7 @@ impl ContentTab {
     pub(in crate::shell::home) fn render(
         &self,
         targets: &[Row],
+        retrying: bool,
         cx: &mut Context<Shell>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -46,7 +48,7 @@ impl ContentTab {
                     .debug_selector(move || format!("content-mode-{i}"))
                     .child(
                         Pill::new(("content-mode", i), mode.title())
-                            .disabled(busy)
+                            .disabled(busy || retrying)
                             .tone(if active {
                                 PillTone::Accent
                             } else {
@@ -90,11 +92,12 @@ impl ContentTab {
                         .on_click(cx.listener(|s, _, _, cx| stop(s, cx))),
                 )
             })
-            .when(!busy && self.report.is_none(), |d| {
+            .when(!busy && !retrying && self.report.is_none(), |d| {
                 d.child(
                     div().debug_selector(|| "content-run".into()).child(
                         Button::new("content-run", "Compare")
                             .kind(ButtonKind::Primary)
+                            .disabled(!self.can_compare())
                             .on_click(cx.listener(|s, _, _, cx| run(s, cx))),
                     ),
                 )
@@ -105,6 +108,8 @@ impl ContentTab {
             } else {
                 self.results(report, cx)
             }
+        } else if retrying {
+            SMALL.text("Checking the schema again…").into_any_element()
         } else if busy {
             SMALL
                 .text("Reading the selected fields in read-only snapshots…")
@@ -141,7 +146,7 @@ impl ContentTab {
     }
 
     fn inputs(&self, targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let extra = self.mode.needs_property();
         let title = |label: &'static str| {
             SMALL
@@ -151,21 +156,31 @@ impl ContentTab {
                 .child(label)
         };
         div().id("content-inputs").flex_1().min_h_0().overflow_y_scroll()
+            .when(!self.can_compare(), |d| d.child(recovery(cx)))
             .child(div().flex().gap(px(10.)).pb(px(8.))
                 .child(title("Database")).child(title("Label")).child(title("Name property"))
                 .when(extra, |d| d.child(title(if self.mode == Mode::Vectors {"Vector property"} else {"Property"}))))
             .children(self.fields.iter().zip(targets).enumerate().map(|(i, (fields, target))| {
-                div().flex().items_center().gap(px(10.)).py(px(6.))
+                let row = div().flex().items_center().gap(px(10.)).py(px(6.))
                     .child(div().id(("content-source", i)).flex_1().min_w_0()
+                        .debug_selector(move || format!("content-source-{i}"))
                         .tooltip(Tooltip::text(target.path.display().to_string(), None))
                         .child(div().truncate().text_ellipsis_middle().child(identity(i, &target.name())))
-                        .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())))
-                    .child(div().flex_1().min_w_0().child(fields.label.clone()))
-                    .child(div().flex_1().min_w_0().child(fields.name.clone()))
-                    .when(extra, |d| d.child(div().flex_1().min_w_0().child(fields.property.clone())))
+                        .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())));
+                match fields {
+                    Ok(fields) => row
+                        .child(div().debug_selector(move || format!("content-label-{i}")).flex_1().min_w_0().child(fields.label.clone()))
+                        .child(div().flex_1().min_w_0().child(fields.name.clone()))
+                        .when(extra, |d| d.child(div().flex_1().min_w_0().child(fields.property.clone()))),
+                    Err(error) => row
+                        .child(SMALL.apply(div()).debug_selector(move || format!("content-unavailable-{i}")).flex_1().min_w_0()
+                            .text_color(theme.warn).child(unavailable(error)))
+                        .child(div().flex_1().flex().child(retry_button(i, cx)))
+                        .when(extra, |d| d.child(div().flex_1())),
+                }
             }))
             .child(SMALL.apply(div()).mt(px(10.)).text_color(theme.muted)
-                .child("Each database opens in its own read-only snapshot. Check the field names before comparing."))
+                .child("Review the field names before choosing Compare. Each readable database opens in its own read-only snapshot."))
             .into_any_element()
     }
 
@@ -181,14 +196,7 @@ impl ContentTab {
             .gap(px(8.))
             .child(self.matrix(report, cx));
         if available < 2 {
-            return result
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.warn)
-                        .child("Comparison requires at least two readable databases."),
-                )
-                .into_any_element();
+            return result.child(recovery(cx)).into_any_element();
         }
         let group = [
             None,
@@ -373,12 +381,16 @@ impl ContentTab {
                         SMALL
                             .apply(div())
                             .mt(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
                             .text_color(if c.facts.is_err() {
                                 theme.warn
                             } else {
                                 theme.muted
                             })
-                            .child(summary),
+                            .child(summary)
+                            .when(self.fields[i].is_err(), |d| d.child(retry_button(i, cx))),
                     )
             }))
             .into_any_element()
@@ -415,10 +427,40 @@ impl RenderOnce for MatrixLabel {
     }
 }
 
+fn recovery(cx: &Context<Shell>) -> impl IntoElement {
+    SMALL
+        .apply(div())
+        .debug_selector(|| "content-recovery".into())
+        .text_color(cx.theme().warn)
+        .pb(px(8.))
+        .child(content::RECOVERY)
+}
+
+fn retry_button(i: usize, cx: &mut Context<Shell>) -> impl IntoElement {
+    div()
+        .debug_selector(move || format!("content-retry-{i}"))
+        .flex_none()
+        .child(
+            Button::new(
+                ("content-retry", i),
+                format!("Retry {}", char::from(b'A' + i as u8)),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| retry(s, Some(i), cx))),
+        )
+}
+
+fn unavailable(error: &SessionError) -> String {
+    match error {
+        SessionError::Locked { .. } => "Unavailable · Locked by an active writer".into(),
+        SessionError::Cancelled => "Unavailable · Stopped".into(),
+        _ => format!("Unavailable · {error}"),
+    }
+}
+
 fn profile(column: &content::Column, mode: Mode) -> String {
     let p = match &column.facts {
         Ok(facts) => &facts.profile,
-        Err(error) => return format!("Unavailable · {error}"),
+        Err(error) => return unavailable(error),
     };
     let mut summary = format!(
         "{} nodes · {} unnamed · {} duplicate names",
@@ -464,7 +506,7 @@ fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
                 .mb(px(12.))
                 .child(HEADING.text(format!(
                     "{} · {} statements",
-                    column.name,
+                    identity(i, &column.name),
                     column.queries.len()
                 )))
                 .child(
@@ -473,6 +515,14 @@ fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
                         .text_color(theme.muted)
                         .child(column.path.display().to_string()),
                 )
+                .when_some(column.facts.as_ref().err(), |d, error| {
+                    d.child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.warn)
+                            .child(unavailable(error)),
+                    )
+                })
                 .children(column.queries.iter().map(|q| {
                     let params = q
                         .params
