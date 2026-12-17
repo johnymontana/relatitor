@@ -61,6 +61,7 @@ pub struct Totals {
     pub stopped: usize,
 }
 
+#[derive(Clone)]
 pub struct Target {
     pub path: PathBuf,
     pub progress: Progress,
@@ -110,17 +111,28 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Entry {
     Group(usize),
     Row { target: usize, row: usize },
 }
 
+#[derive(Clone)]
 pub struct Stack {
     targets: Vec<Target>,
     columns: Vec<String>,
     status: Option<usize>,
     len: usize,
+}
+
+pub(super) fn unique_title(name: &str, used: &mut BTreeSet<String>) -> String {
+    let mut title = name.to_owned();
+    let mut next = 2;
+    while !used.insert(title.clone()) {
+        title = format!("{name} ({next})");
+        next += 1;
+    }
+    title
 }
 
 impl Stack {
@@ -206,13 +218,7 @@ impl Stack {
                 let occurrence = occurrences.entry(&column.name).or_insert(0);
                 *occurrence += 1;
                 let index = union.entry((&column.name, *occurrence)).or_insert_with(|| {
-                    let mut title = column.name.clone();
-                    let mut next = 2;
-                    while !used.insert(title.clone()) {
-                        title = format!("{} ({next})", column.name);
-                        next += 1;
-                    }
-                    self.columns.push(title);
+                    self.columns.push(unique_title(&column.name, &mut used));
                     self.columns.len() - 1
                 });
                 target.columns.insert(*index, source);
@@ -481,6 +487,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn across_export_keeps_real_nulls_and_metadata_separate_even_with_collisions() {
+        let mut rows = [
+            row("/private/a.rl"),
+            row("/private/b.rl"),
+            row("/private/c.rl"),
+        ];
+        for row in &mut rows {
+            row.context.correction = Some("Docs".into());
+        }
+        let mut stack = Stack::new(&rows);
+        let mut data = result(&["database", "status", "path"], &[1, 2, 3]);
+        data.rows[0][0] = Value::String("say \"yes\", please".into());
+        data.rows[0][1] = Value::String("Locked".into());
+        data.rows.push(vec![Value::Null; 3]);
+        data.kept_rows = 2;
+        data.total_rows = 4;
+        data.truncated = true;
+        stack.finish(0, Ok(data));
+        stack.finish(
+            1,
+            Err(SessionError::Locked {
+                path: rows[1].path.clone(),
+            }),
+        );
+        stack.finish(
+            2,
+            Err(SessionError::Io {
+                message: "cannot open /private/c.rl or /other/secret".into(),
+            }),
+        );
+        stack.align();
+
+        let csv = stack.export_csv(false);
+        assert_eq!(
+            csv,
+            concat!(
+                "database,status,database (2),status (2),path\n",
+                "A · Docs,Partial · First 2 of 4 rows,,,\n",
+                "B · Docs,Partial · Locked,,,\n",
+                "C · Docs,Partial · Failed,,,\n",
+                "A · Docs,Data,\"say \"\"yes\"\", please\",Locked,3\n",
+                "A · Docs,Data,,,\n"
+            )
+        );
+        let with_paths = stack.export_csv(true);
+        assert!(with_paths.starts_with("database,status,path (2),database (2),status (2),path\n"));
+        assert!(with_paths.contains("B · Docs,Partial · Locked,/private/b.rl"));
+        assert!(!with_paths.contains("secret"));
+        let selected = BTreeSet::from([stack.entry(2, true).unwrap()]);
+        let tsv = stack.copy_tsv(&selected, false);
+        assert!(tsv.ends_with("A · Docs\tData\t\t\t\n"));
+        assert!(!tsv.contains("please") && !tsv.contains('/'));
+        assert!(stack.copy_tsv(&selected, true).contains("/private/a.rl"));
+
+        let json = stack.export_json(false);
+        assert!(!json.contains('/'));
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["coverage"][1]["status"], "Locked");
+        assert_eq!(report["coverage"][2]["status"], "Failed");
+        assert!(report["coverage"][0].get("path").is_none());
+        let data = report["rows"].as_array().unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0]["database"], "A · Docs");
+        assert_eq!(data[0]["values"]["status (2)"]["value"], "Locked");
+        assert_eq!(data[0]["values"]["path"]["value"], 3);
+        assert_eq!(data[1]["values"]["database (2)"]["type"], "NULL");
+        let with_paths = stack.export_json(true);
+        assert!(with_paths.contains("/private/c.rl") && !with_paths.contains("secret"));
+    }
+
+    #[test]
+    fn across_export_retains_empty_sources_and_sparse_columns_in_target_order() {
+        let mut stack = Stack::new(&[row("a.rl"), row("b.rl"), row("c.rl")]);
+        stack.finish(2, Ok(result(&["b"], &[3])));
+        let mut empty = result(&["a"], &[]);
+        empty.rows.clear();
+        empty.kept_rows = 0;
+        empty.total_rows = 0;
+        stack.finish(1, Ok(empty));
+        stack.finish(0, Ok(result(&["a"], &[1])));
+        stack.align();
+        assert!(!stack.partial());
+        assert_eq!(
+            stack.copy_tsv(&BTreeSet::new(), false),
+            concat!(
+                "database\tstatus\ta\tb\n",
+                "A · a\tComplete · 1 row\t\t\n",
+                "B · b\tComplete · 0 rows\t\t\n",
+                "C · c\tComplete · 1 row\t\t\n",
+                "A · a\tData\t1\t\n",
+                "C · c\tData\t\t3\n"
+            )
+        );
     }
 
     #[test]

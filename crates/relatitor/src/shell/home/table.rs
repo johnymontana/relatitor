@@ -80,10 +80,9 @@ pub fn status(row: &Row, i: usize) -> Pill {
         .tone(tone)
 }
 
-fn checkmark(i: usize, state: Toggled, cx: &App) -> gpui::Div {
+pub(super) fn checkmark(state: Toggled, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     div()
-        .debug_selector(move || format!("fleet-check-{i}"))
         .size(px(16.))
         .rounded(px(4.))
         .border_1()
@@ -270,7 +269,7 @@ fn cell_body(
             .aria_label(name)
             .aria_toggled(state)
             .when(active, |d| d.aria_active_descendant())
-            .child(checkmark(i, state, cx))
+            .child(checkmark(state, cx).debug_selector(move || format!("fleet-check-{i}")))
     } else {
         let button = cell
             .role(Role::Button)

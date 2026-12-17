@@ -69,6 +69,7 @@ use crate::ui::virtual_list::VirtualListState;
 use crate::ui::virtual_table::{Column, VirtualTable};
 
 pub use export::ExportFormat;
+pub(in crate::shell) use export::save;
 
 actions!(
     result_table,
@@ -475,7 +476,7 @@ impl ResultTable {
 }
 
 /// `1 row`, `3 rows`.
-pub(in crate::shell::tabs) fn rows_words(n: usize) -> String {
+pub(in crate::shell) fn rows_words(n: usize) -> String {
     format!(
         "{} {}",
         group_thousands(n),
