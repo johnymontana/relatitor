@@ -6,10 +6,11 @@
 use std::{path::Path, sync::Arc, thread::ThreadId};
 
 use crate::{
-    engine::RelateEngine,
+    engine::{Engine, RelateEngine},
     fleet::{Kind, Stamp},
     operate::clone::{
-        ClonePlan, CloneReport, StoreCounts, TargetForm, check_target, default_target, run_clone,
+        ClonePlan, CloneReport, StoreCounts, TargetForm, check_target, default_target,
+        run_clone_with_stamp,
     },
     session::{Session, StoreForm},
 };
@@ -77,22 +78,29 @@ impl RecoveryPlan {
     /// Blocking. A cancelled caller must ignore the result, since the
     /// embedded engine cannot interrupt the clone.
     pub fn create(self) -> Result<RecoveryCopy, String> {
+        self.create_with(&RelateEngine)
+    }
+
+    pub(super) fn create_with(self, engine: &dyn Engine) -> Result<RecoveryCopy, String> {
         let source = self.source()?;
-        let report = run_clone(&RelateEngine, &self.plan).map_err(|e| e.to_string())?;
+        let (report, target) =
+            run_clone_with_stamp(engine, &self.plan, |path| Stamp::read(path, Kind::Bundle))
+                .map_err(|e| e.to_string())?;
         let counts = verified_counts(report)?;
         if self.source()? != source {
             return Err(CHANGED.into());
         }
-        let target = Stamp::read(self.destination(), Kind::Bundle);
         if target.file_id.is_none() {
             return Err(UNAVAILABLE.into());
         }
-        Ok(RecoveryCopy {
+        let copy = RecoveryCopy {
             review: self,
             source,
             target,
             counts,
-        })
+        };
+        copy.check_backup()?;
+        Ok(copy)
     }
 }
 

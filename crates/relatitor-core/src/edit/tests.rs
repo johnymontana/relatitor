@@ -718,3 +718,52 @@ fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
         vec![vec![Value::Integer(2)]]
     );
 }
+
+#[test]
+fn recovery_copy_rejects_replacement_while_counting_the_source() {
+    use crate::engine::EngineSession;
+    use crate::session::{OpenConfig, SessionError, SnapshotFormat, Store};
+    use std::{fs, path::Path};
+
+    struct ReplaceDuringCount<'a>(&'a Path);
+
+    impl Engine for ReplaceDuringCount<'_> {
+        fn version(&self) -> &str {
+            RelateEngine.version()
+        }
+
+        fn clone_store(
+            &self,
+            source: &Location,
+            target: &Path,
+            format: Option<SnapshotFormat>,
+        ) -> Result<(), SessionError> {
+            RelateEngine.clone_store(source, target, format)
+        }
+
+        fn describe(&self, location: &Location) -> Result<Store, SessionError> {
+            // The worker has already counted and closed the copy when it
+            // opens the source. Both counts will still match.
+            if location.as_path() != Some(self.0) {
+                fs::rename(self.0, self.0.with_extension("original")).unwrap();
+                fs::write(self.0, b"replacement").unwrap();
+            }
+            RelateEngine.describe(location)
+        }
+
+        fn open(
+            &self,
+            store: &Store,
+            config: OpenConfig,
+        ) -> Result<Box<dyn EngineSession>, SessionError> {
+            RelateEngine.open(store, config)
+        }
+    }
+
+    let (_dir, editor) = open_at("source");
+    let plan = recovery::RecoveryPlan::review(&editor, 1).unwrap();
+    let target = plan.destination().to_owned();
+    let result = plan.create_with(&ReplaceDuringCount(&target));
+    assert_eq!(fs::read(target).unwrap(), b"replacement");
+    assert!(matches!(result, Err(reason) if reason == "The backup changed or is unavailable."));
+}
