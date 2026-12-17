@@ -75,6 +75,11 @@ actions!(
 /// when it changed.
 pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
     prepare_state(shell, cx);
+    if let Some(id) = shell.workspace().active_id()
+        && !shell.property_target_current(id)
+    {
+        shell.close_property_target(id);
+    }
     similar::prepare(shell, cx);
 }
 
@@ -175,6 +180,9 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         return panel;
     }
     let db = shell.route.workspace().active();
+    if let Some(panel) = db.and_then(|db| fields::property_panel(shell, db, cx)) {
+        return panel;
+    }
     let elements = db.map(|db| db.selected_elements().clone());
     let body = match (db, elements) {
         (Some(db), Some(elements)) if elements.is_many() => many::render(shell, db, &elements, cx),

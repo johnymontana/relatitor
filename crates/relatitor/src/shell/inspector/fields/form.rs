@@ -33,6 +33,7 @@ pub(in crate::shell::inspector) struct Form {
     longitude: Entity<TextInput>,
     picker: Entity<DatePicker>,
     calendar: bool,
+    boolean: gpui::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,10 +69,7 @@ impl Shell {
         let (kind, text, lon) = match &field {
             Field::Property(name) => {
                 let Some(value) = changes
-                    .properties
-                    .get(name.as_str())
-                    .copied()
-                    .unwrap_or_else(|| element.properties.get(name))
+                    .property(element.properties, name)
                     .filter(|v| editable(v))
                 else {
                     return;
@@ -96,7 +94,16 @@ impl Shell {
                 input,
                 window,
                 move |shell, _, event, window, cx| match event {
-                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Changed => {
+                        if let Some(panel) = shell
+                            .inspector
+                            .get_mut(id)
+                            .and_then(|state| state.property_target.as_mut())
+                        {
+                            panel.error = None;
+                        }
+                        cx.notify();
+                    }
                     InputEvent::Submitted => shell.stage_field(id, window, cx),
                 },
             ));
@@ -114,16 +121,6 @@ impl Shell {
                 }
             }),
         );
-        let input = if matches!(field, Field::Property(_)) {
-            &value
-        } else {
-            &key
-        };
-        if kind == Kind::Boolean {
-            window.focus(&self.focus_handle, cx);
-        } else {
-            window.focus(&input.focus_handle(cx), cx);
-        }
         let form = Form {
             field,
             target: element.target,
@@ -133,8 +130,14 @@ impl Shell {
             longitude,
             picker,
             calendar: false,
+            boolean: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        if matches!(form.field, Field::Property(_)) {
+            form.focus_value(window, cx);
+        } else {
+            window.focus(&form.key.focus_handle(cx), cx);
+        }
         if let Some(state) = self.inspector.get_mut(id) {
             state.form = Some(form);
         }
@@ -156,6 +159,20 @@ impl Shell {
         };
         let changes = Changes::for_target(stage, element.target);
         if let Ok((change, _)) = form.proposal(&element, &changes, cx) {
+            if let Some(panel) = &state.property_target {
+                if !self.property_target_current(id)
+                    || self.canvas_checking(id)
+                    || element.target != panel.target
+                {
+                    return;
+                }
+                let mut candidate = self.edits.stage(id).unwrap().clone();
+                candidate.push(change);
+                window.focus(&panel.focus, cx);
+                self.check_canvas_candidate(id, candidate, None, true, window, cx);
+                cx.notify();
+                return;
+            }
             stage.push(change);
             window.focus(&self.focus_handle, cx);
             if let Some(state) = self.inspector.get_mut(id) {
@@ -172,27 +189,28 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == Kind::Boolean {
-            // The value input is replaced by the Boolean control.
-            window.focus(&self.focus_handle, cx);
-        }
         let Some(form) = self.field_form(id) else {
             return;
         };
         form.kind = kind;
         form.calendar = false;
-        if kind == Kind::Boolean {
-            if kind.parse(form.value.read(cx).text(), "").is_err() {
-                form.value.update(cx, |v, cx| v.set_text("false", cx));
-            }
-        } else {
-            window.focus(&form.value.focus_handle(cx), cx);
+        if kind == Kind::Boolean && kind.parse(form.value.read(cx).text(), "").is_err() {
+            form.value.update(cx, |v, cx| v.set_text("false", cx));
         }
+        form.focus_value(window, cx);
         cx.notify();
     }
 }
 
 impl Form {
+    pub(super) fn focus_value(&self, window: &mut Window, cx: &mut Context<Shell>) {
+        if self.kind == Kind::Boolean {
+            window.focus(&self.boolean, cx);
+        } else {
+            window.focus(&self.value.focus_handle(cx), cx);
+        }
+    }
+
     fn proposal(
         &self,
         element: &Element,
@@ -262,7 +280,19 @@ impl Form {
         let theme = cx.theme().clone();
         let mut body = div().flex().flex_col().gap_2().px_3().py_2();
         body = match &self.field {
-            Field::Property(key) => body.child(BODY.apply(div()).child(format!("Edit {key}"))),
+            Field::Property(key) => body
+                .child(BODY.apply(div()).child(format!("Edit {key}")))
+                .when_some(changes.property(element.properties, key), |body, value| {
+                    body.child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.muted)
+                            .child(format!("Current · {}", super::graph::current_text(value))),
+                    )
+                }),
+            Field::NewProperty => body
+                .child(BODY.apply(div()).child("Add property"))
+                .child(self.key.clone()),
             _ => body.child(self.key.clone()),
         };
         if !matches!(self.field, Field::NewLabel) {
@@ -291,11 +321,7 @@ impl Form {
                 .child(
                     Button::new("inspector-cancel", "Cancel").on_click(cx.listener(
                         move |shell, _, window, cx| {
-                            window.focus(&shell.focus_handle, cx);
-                            if let Some(state) = shell.inspector.get_mut(id) {
-                                state.form = None;
-                            }
-                            cx.notify();
+                            shell.cancel_field(id, window, cx);
                         },
                     )),
                 )
@@ -331,18 +357,20 @@ impl Form {
                 Ok(Value::Boolean(true))
             );
             return body.child(
-                SegmentedControl::new("inspector-boolean")
-                    .option(Segment::new("False"))
-                    .option(Segment::new("True"))
-                    .selected(usize::from(yes))
-                    .on_select(cx.listener(move |shell, at: &usize, _, cx| {
-                        if let Some(form) = shell.field_form(id) {
-                            form.value.update(cx, |value, cx| {
-                                value.set_text(if *at == 1 { "true" } else { "false" }, cx)
-                            });
-                            cx.notify();
-                        }
-                    })),
+                div().id("boolean-value").track_focus(&self.boolean).child(
+                    SegmentedControl::new("inspector-boolean")
+                        .option(Segment::new("False"))
+                        .option(Segment::new("True"))
+                        .selected(usize::from(yes))
+                        .on_select(cx.listener(move |shell, at: &usize, _, cx| {
+                            if let Some(form) = shell.field_form(id) {
+                                form.value.update(cx, |value, cx| {
+                                    value.set_text(if *at == 1 { "true" } else { "false" }, cx)
+                                });
+                                cx.notify();
+                            }
+                        })),
+                ),
             );
         }
         let title = match self.kind {

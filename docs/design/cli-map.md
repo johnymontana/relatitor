@@ -189,7 +189,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `graph.create` | Stage a node in the Query graph (#70). | none |
 | `graph.draw` | Draw a relationship and review or reverse its direction before staging (#70, #691). | none |
 | `graph.connect` | Choose two visible nodes by caption or #ID, then review or reverse the relationship before staging (#691). | none |
-| `graph.edit` | Stage a graph property edit (#70). | none |
+| `graph.edit` | Highlight the clicked element and open the inspector’s typed editor to change or add a property for review (#70, #712). | none |
 | `graph.delete` | Stage deletion of selected graph elements (#70). | none |
 | `graph.inspect` | Show the selected graph element in the Inspector (#69). | none |
 | `graph.fit` | Fit the whole graph into view (Query result and schema graph) | none |

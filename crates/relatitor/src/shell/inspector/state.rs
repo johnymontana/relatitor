@@ -248,6 +248,7 @@ pub struct InspectorState {
     /// Property rows of the node or relationship shown, made once per read (#242, #407).
     pub(super) cells: PropertyCells,
     pub(super) form: Option<super::fields::Form>,
+    pub(super) property_target: Option<super::fields::GraphProperty>,
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
@@ -491,6 +492,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             open_values: HashSet::new(),
             cells,
             form: None,
+            property_target: None,
             node: node.clone(),
             relationship: relationship.clone(),
             more,

@@ -240,6 +240,9 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let full_counts = (model.nodes().len(), model.relationships().len());
     let model = visible(&model, exploration);
     let search = view.search.clone();
+    // A new result retires the editor even if the same ids remain visible.
+    shell.close_property_target(id);
+    shell.close_query_popup(id, cx);
     // The selection keeps only what the graph as drawn still shows (issue
     // #320); for the same elements that is all of it.
     // Empty also means a replacement statement has only been loaded.
@@ -812,33 +815,4 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         Database,
         AppOnly,
     ))
-}
-
-impl GraphView {
-    /// Include expanded nodes when applying the same vector restrictions as the inspector.
-    pub(in crate::shell) fn canvas_property(
-        &self,
-        target: &relatitor_core::graph::bridge::Target,
-        key: &str,
-    ) -> Option<&relatitor_core::result::Value> {
-        use relatitor_core::graph::bridge::Target;
-        [Some(self.exploration.added()), self.base.as_ref()]
-            .into_iter()
-            .flatten()
-            .find_map(|graph| match target {
-                Target::Node { id } => {
-                    let id = id.parse::<i64>().ok()?;
-                    graph.nodes.iter().find(|n| n.id == id)?.properties.get(key)
-                }
-                Target::Relationship { id } => {
-                    let id = id.parse::<i64>().ok()?;
-                    graph
-                        .relationships
-                        .iter()
-                        .find(|n| n.id == id)?
-                        .properties
-                        .get(key)
-                }
-            })
-    }
 }

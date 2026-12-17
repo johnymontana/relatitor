@@ -182,6 +182,14 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
+    /// The value to display or edit, including earlier changes to this target.
+    pub fn property(&self, stored: &'a crate::result::Map, key: &str) -> Option<&'a Value> {
+        self.properties
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| stored.get(key))
+    }
+
     pub fn for_target(stage: &'a Stage, target: Target) -> Self {
         let mut fields = Self::default();
         for change in stage.changes() {
@@ -311,6 +319,36 @@ mod tests {
         );
         assert!(Kind::Date.parse("2026-02-29", "").is_err());
         assert!(warning(&point, &Value::Date(date)).is_some());
+    }
+
+    #[test]
+    fn property_target_uses_the_last_staged_value_including_removals() {
+        let mut stage = Stage::new();
+        let target = Target::Node(ElementId::Stored(2));
+        let stored = crate::result::Map::from([("active".into(), Value::Boolean(false))]);
+        stage.push(Change::SetProperty {
+            target,
+            key: "active".into(),
+            value: Value::Boolean(true),
+        });
+        stage.push(Change::RemoveProperty {
+            target,
+            key: "active".into(),
+        });
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            None
+        );
+        assert!(stage.undo());
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            Some(&Value::Boolean(true))
+        );
+        assert!(stage.undo());
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            Some(&Value::Boolean(false))
+        );
     }
 
     #[test]
