@@ -126,7 +126,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.image_settings` | Review the active database’s opt-in to load HTTPS previews. A thumbnail click opens the larger view (#99). | none |
 | `app.clear_image_cache` | Clear cached images for every database in this settings folder (#99). | none |
 | `app.limit_defaults` | Save opening limits and Query defaults for new local sessions in Settings (#88). | none |
-| `app.model_settings` | Set up the model provider, API key and model. Test lists models directly from the provider. Choose sharing settings per database. | none |
+| `app.model_settings` | Set up the model provider, API key and model. In Ask, Add API key and Choose model focus the missing field. Back to Ask returns to the draft. Retry repeats the local keychain check (#699). Test lists models directly from the provider. Choose sharing settings per database. | none |
 | `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
 | `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
 | `app.theme_dark` | Use the dark theme | none |

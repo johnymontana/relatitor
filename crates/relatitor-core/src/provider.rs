@@ -5,7 +5,40 @@ use std::time::Duration;
 use reqwest::{Client, Method, RequestBuilder, header::HeaderValue};
 use serde::Deserialize;
 
-use crate::settings::{ModelProvider, SecretValue};
+use crate::settings::{ModelChoice, ModelProvider, SecretValue};
+
+/// Local Ask setup, independent of whether the provider will accept a request.
+/// The worker reports key presence only. A failed lookup is not a missing key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskReadiness {
+    Checking,
+    Unavailable,
+    MissingKey,
+    MissingModel,
+    Ready,
+}
+
+/// A different provider's saved model cannot be previewed or sent.
+pub fn selected_model(provider: ModelProvider, choice: Option<ModelChoice>) -> Option<ModelChoice> {
+    choice.filter(|c| c.provider == provider && valid_model_id(&c.model))
+}
+
+pub fn ask_readiness(
+    model: Option<&ModelChoice>,
+    saved: Option<bool>,
+    checking: bool,
+) -> AskReadiness {
+    use AskReadiness::*;
+    if checking {
+        return Checking;
+    }
+    match saved {
+        None => Unavailable,
+        Some(false) => MissingKey,
+        Some(true) if model.is_none() => MissingModel,
+        Some(true) => Ready,
+    }
+}
 
 pub(crate) fn client(timeout: Duration) -> Result<Client, reqwest::Error> {
     Client::builder()
@@ -133,6 +166,35 @@ pub fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_readiness_requires_a_saved_key_and_a_model_for_the_same_provider() {
+        use AskReadiness::*;
+        let selected = ModelChoice {
+            provider: ModelProvider::OpenAi,
+            model: "recorded".into(),
+        };
+        assert_eq!(ask_readiness(Some(&selected), Some(true), true), Checking);
+        assert_eq!(ask_readiness(Some(&selected), None, false), Unavailable);
+        assert_eq!(ask_readiness(None, Some(false), false), MissingKey);
+        assert_eq!(
+            ask_readiness(Some(&selected), Some(false), false),
+            MissingKey
+        );
+        assert_eq!(ask_readiness(None, Some(true), false), MissingModel);
+        let model = selected_model(ModelProvider::OpenAi, Some(selected.clone()));
+        assert_eq!(ask_readiness(model.as_ref(), Some(true), false), Ready);
+        let other = selected_model(ModelProvider::Anthropic, Some(selected.clone()));
+        assert_eq!(
+            ask_readiness(other.as_ref(), Some(true), false),
+            MissingModel
+        );
+        let invalid = ModelChoice {
+            model: "sk-private".into(),
+            ..selected
+        };
+        assert!(selected_model(ModelProvider::OpenAi, Some(invalid)).is_none());
+    }
 
     #[test]
     fn authentication_is_confined_to_provider_headers() {

@@ -4,12 +4,12 @@ use gpui::{
     AnyElement, Bounds, Context, Focusable, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use relatitor_core::ask::{Draft, Outcome, Progress, Trace};
-use relatitor_core::settings::{AiDataSwitches, ModelProvider};
+use relatitor_core::provider::AskReadiness;
+use relatitor_core::settings::AiDataSwitches;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
 use super::{Shell, Thread, choice, sharing};
 use crate::icons::{Icon, icon};
-use crate::services::AppSecrets;
 use crate::shell::{provider_settings, registry::registry};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
@@ -213,16 +213,20 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         return div().child("Waiting for the database…").into_any_element();
     };
     let model = choice(shell);
-    let name = model
-        .as_ref()
-        .map(|c| {
-            let provider = match c.provider {
-                ModelProvider::Anthropic => "Anthropic",
-                ModelProvider::OpenAi => "OpenAI",
-            };
-            format!("{provider} · {}", c.model)
-        })
-        .unwrap_or_else(|| "Choose a model and add an API key.".into());
+    let readiness = shell.provider.readiness(id, model.as_ref());
+    let provider = shell.provider.name();
+    let name = match readiness {
+        AskReadiness::Checking => format!("{provider} · Checking for a saved key…"),
+        AskReadiness::Unavailable => {
+            format!("{provider} · Keychain unavailable. Unlock it and retry.")
+        }
+        AskReadiness::MissingKey => format!("{provider} · No API key saved."),
+        AskReadiness::MissingModel => format!("{provider} · No model selected."),
+        AskReadiness::Ready => format!(
+            "{provider} · {}",
+            model.as_ref().expect("ready model").model
+        ),
+    };
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
@@ -232,7 +236,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
             .review
             .as_ref()
             .is_some_and(|review| !review.preview.ready())
-        || cx.try_global::<AppSecrets>().is_none();
+        || readiness != AskReadiness::Ready;
     let mut controls = column()
         .id("ask-controls")
         .track_scroll(&thread.controls_scroll)
@@ -250,8 +254,15 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         .child(
             row()
                 .when(!panel, |r| r.child(HEADING.text("Ask")))
-                .child(SMALL.apply(div()).text_color(muted).child(name.clone()))
-                .child(provider_settings::setup_button(cx))
+                .child(
+                    SMALL
+                        .apply(div().id("ask-provider-status"))
+                        .role(gpui::Role::Status)
+                        .aria_label(name.clone())
+                        .text_color(muted)
+                        .child(name),
+                )
+                .child(provider_settings::setup_button(id, readiness, cx))
                 .child(
                     Button::new("ask-new", "New question")
                         .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
@@ -271,14 +282,17 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     ),
                 ),
         )
-        .when_some(thread.review.as_ref(), |v, review| {
-            v.child(super::preview::panel(
-                id,
-                &format!("{} · {name}", db.database().name),
-                review,
-                cx,
-            ))
-        })
+        .when_some(
+            thread.review.as_ref().zip(model.as_ref()),
+            |v, (review, model)| {
+                v.child(super::preview::panel(
+                    id,
+                    &format!("{} · {provider} · {}", db.database().name, model.model),
+                    review,
+                    cx,
+                ))
+            },
+        )
         .child(
             div()
                 .flex_none()
