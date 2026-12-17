@@ -17,7 +17,7 @@ use relatitor_core::{
     explore::{
         ProfileKey,
         filter::{CompiledFilter, Filter},
-        reader::{self, Chunk, Document, Library, MatchBy},
+        reader::{self, Chunk, Document, Extraction, Library, MatchBy},
     },
     session::RunOptions,
     settings::{DocumentMapping, Lens},
@@ -114,9 +114,13 @@ struct Editor {
     fields: [Field<TextInput>; 5],
     error: Option<String>,
 }
+struct Matched {
+    title: String,
+    extraction: Extraction,
+}
 struct Comparison {
     database: String,
-    result: Option<Result<String, String>>,
+    result: Option<Result<Matched, String>>,
     job: Option<Job>,
 }
 struct CorrectionForm {
@@ -144,6 +148,7 @@ pub(super) struct Reader {
     at: usize,
     comparing: Option<MatchBy>,
     results: Vec<Comparison>,
+    show_unmatched: bool,
     edit: Option<CorrectionForm>,
     merging: Option<Job>,
     notice: Option<String>,
@@ -166,6 +171,7 @@ impl Reader {
     fn stop_comparison(&mut self) {
         self.results.clear();
         self.comparing = None;
+        self.show_unmatched = false;
     }
 
     fn clear_correction(&mut self) {
@@ -433,33 +439,23 @@ impl Shell {
                 );
                 let anchor = anchor.clone();
                 row.job = Some(Job::start(pending, cx, move |s, outcome, _| {
-                    let Some(r) = s
-                        .reader_mut(id)
-                        .filter(|v| {
-                            v.comparing == Some(by)
-                                && v.page().is_some_and(|(_, c)| c.id == chunk_id)
-                        })
-                        .and_then(|v| v.results.get_mut(index))
-                    else {
+                    let Some(v) = s.reader_mut(id).filter(|v| v.comparing == Some(by)) else {
                         return;
                     };
-                    r.job = None;
-                    r.result = Some(outcome.map_err(|e| e.to_string()).and_then(|lib| {
+                    let Some((_, current)) = v.page().filter(|(_, c)| c.id == chunk_id) else {
+                        return;
+                    };
+                    let result = outcome.map_err(|e| e.to_string()).and_then(|lib| {
                         let (matched, found) = anchor.locate(&lib, by).map_err(str::to_owned)?;
-                        let names = found
-                            .entities
-                            .iter()
-                            .map(|e| e.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        Ok(format!(
-                            "{} · Chunk {} · {} entities · {} relationships\n{names}",
-                            matched.title,
-                            found.position,
-                            found.entities.len(),
-                            found.relationships.len()
-                        ))
-                    }));
+                        Ok(Matched {
+                            title: matched.title.clone(),
+                            extraction: found.extraction(Some(current)),
+                        })
+                    });
+                    if let Some(r) = v.results.get_mut(index) {
+                        r.job = None;
+                        r.result = Some(result);
+                    }
                 }));
             } else {
                 row.result = Some(Err("Database unavailable".into()));

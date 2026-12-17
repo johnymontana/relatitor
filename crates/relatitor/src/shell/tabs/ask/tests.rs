@@ -982,16 +982,12 @@ fn ask_preview_drops_stale_reads_after_question_thread_session_model_or_target_c
 
 #[gpui::test]
 fn ask_readiness_keyboard_returns_to_the_draft_in_tab_and_rail(cx: &mut TestAppContext) {
-    use crate::shell::tests::press;
+    use crate::shell::tests::{focused_label, press};
     use gpui::Focusable;
     use relatitor_core::settings::SettingsStore;
     use relatitor_core::shell::Scope;
 
     let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    let focused = |cx: &mut VisualTestContext| {
-        let json: serde_json::Value = serde_json::from_str(&tree(cx)).unwrap();
-        json["nodes"][json["gpui_focus"].as_str().unwrap()]["aria"]["label"].clone()
-    };
     for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
         let Some((_temp, path)) = basic_copy() else {
             return;
@@ -1031,7 +1027,7 @@ fn ask_readiness_keyboard_returns_to_the_draft_in_tab_and_rail(cx: &mut TestAppC
             assert!(!view.contains("sk-recorded"));
             press(keys("cmd-enter", "ctrl-enter"), cx);
             press("shift-tab shift-tab enter", cx);
-            assert_eq!(focused(cx), "Enter a model ID");
+            assert_eq!(focused_label(cx), "Enter a model ID");
             let bounds = cx.debug_bounds("provider-model").unwrap();
             assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
             assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
@@ -1074,7 +1070,7 @@ fn ask_readiness_keyboard_returns_to_the_draft_in_tab_and_rail(cx: &mut TestAppC
             "Another draft"
         );
         press("shift-tab shift-tab shift-tab enter", cx);
-        assert_eq!(focused(cx), "Enter API key");
+        assert_eq!(focused_label(cx), "Enter API key");
         let bounds = cx.debug_bounds("provider-key").unwrap();
         assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
         cx.simulate_input("sk-hidden-draft");

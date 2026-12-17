@@ -93,8 +93,11 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("reader-run-0", cx));
     shell.read_with(cx, |s, _| {
         let v = s.reader(id).unwrap();
-        let text = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
-        assert!(text.contains("mill") && text.contains("river"));
+        let matched = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(
+            matched.extraction.located,
+            ["mill (Place)", "river (Waterway)"]
+        );
     });
     // #580: changing modes and navigating must never display a previous
     // chunk's extraction. Test rapid turns before the older read finishes.
@@ -122,8 +125,8 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| {
             let v = s.reader(id).unwrap();
             assert_eq!(v.comparing, Some(MatchBy::Text));
-            let text = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
-            assert!(text.contains(&format!("Chunk {position} ·")), "{text}");
+            let matched = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(matched.extraction.position, position);
         });
     }
     shell.update(cx, |s, cx| {
@@ -348,4 +351,102 @@ fn mapping_is_reachable_when_detection_did_not_offer_the_lens(cx: &mut TestAppCo
 fn chunk_total_uses_singular_and_groups_thousands() {
     assert_eq!(view::chunk_total(1), "1 chunk");
     assert_eq!(view::chunk_total(1200), "1,200 chunks");
+}
+
+#[gpui::test]
+fn reader_comparison(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+    use gpui::{VisualTestContext, px, size};
+
+    let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_one, path, _)) = copy_of("document.rl") else {
+            return;
+        };
+        let Some((_two, other, _)) = copy_of("document.rl") else {
+            return;
+        };
+        let Some((_unrelated, basic, _)) = copy_of("basic.rl") else {
+            return;
+        };
+        let Some((_extra, typed, _)) = copy_of("typed.rl") else {
+            return;
+        };
+        // Chunk 1 stays identical. Chunk 2 has both endpoints of the added relationship.
+        {
+            let db = relate::Database::open(other.to_str().unwrap()).unwrap();
+            db.connect().unwrap().query("MATCH (a:Entity {name:'mill'}), (b:Entity {name:'river'}) CREATE (a)-[:NEAR]->(b)").unwrap();
+            db.checkpoint().unwrap();
+        }
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.simulate_accessibility_activation();
+        for store in [&basic, &typed, &other] {
+            open_explore(&shell, store, cx);
+        }
+        let id = open_explore(&shell, &path, cx);
+        let ready = |s: &Shell, _: &gpui::App| s.reader(id).is_some_and(Reader::settled);
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Reader, cx)));
+        settle(&shell, cx, "Reader", ready);
+        click("reader-next", cx);
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "By position");
+        press("enter", cx);
+        settle(&shell, cx, "position", ready);
+        let counts = "Chunk 1 · 1 entity · 0 located · 1 unlocated · 0 mentions · 0 relationships";
+        assert_eq!(tree(cx).matches(counts).count(), 2);
+        press("shift-tab enter", cx);
+        settle(&shell, cx, "next position", ready);
+        assert!(tree(cx).contains("By position, active"));
+        assert!(tree(cx).contains("Chunk 2 · 2 entities · 2 located"));
+        press("shift-tab enter", cx);
+        settle(&shell, cx, "previous position", ready);
+        press("tab tab tab enter", cx);
+        settle(&shell, cx, "text", ready);
+        assert_eq!(focused_label(cx), "By text, active");
+        assert_eq!(tree(cx).matches(counts).count(), 2);
+        assert!(!tree(cx).contains("No matching chunk"));
+        let run = cx.debug_bounds("reader-run-2").unwrap();
+        let stores = cx.debug_bounds("reader-unmatched-stores").unwrap();
+        assert!(run.bottom() <= stores.top() && stores.bottom() < px(780.));
+        press("tab tab", cx);
+        assert_eq!(
+            focused_label(cx),
+            "Current · document.rl · Unlocated · river (Waterway)"
+        );
+        press("tab", cx);
+        assert_eq!(
+            focused_label(cx),
+            "document.rl · Unlocated · river (Waterway)"
+        );
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Show 2 unmatched stores");
+        press("space", cx);
+        assert_eq!(tree(cx).matches("No matching chunk").count(), 2);
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "basic.rl · No matching chunk");
+        press("shift-tab enter", cx);
+        for _ in 0..6 {
+            press("shift-tab", cx);
+        }
+        assert_eq!(focused_label(cx), "Next");
+        press("enter", cx);
+        settle(&shell, cx, "next text", ready);
+        assert!(tree(cx).contains("By text, active"));
+        assert!(tree(cx).contains("2 mentions · 1 relationship"));
+        for _ in 0..8 {
+            press("tab", cx);
+        }
+        assert!(cx.debug_bounds("reader-run-2").unwrap().bottom() < px(780.));
+        assert_eq!(
+            focused_label(cx),
+            "document.rl · Relationship · mill (Place) — NEAR → river (Waterway)"
+        );
+        press("tab", cx);
+        assert_eq!(
+            focused_label(cx),
+            "document.rl · Added · mill (Place) — NEAR → river (Waterway)"
+        );
+    }
 }

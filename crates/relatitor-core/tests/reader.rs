@@ -52,9 +52,16 @@ fn ordered_chunks_unmatched_entities_and_staged_corrections() {
     let (matches, absent) = reader::highlights(second);
     assert!(matches.is_empty());
     assert_eq!(second.name(absent[0]), Some("river"));
+    let summary = second.extraction(None);
+    assert_eq!(summary.mentions, 0);
+    assert!(summary.located.is_empty());
+    assert_eq!(summary.unlocated, ["river (Waterway)"]);
     let c = &source.chunks[2];
     for by in [MatchBy::Position, MatchBy::Text] {
-        assert_eq!(source.anchor(c).locate(&read(), by).unwrap().1.id, c.id);
+        let copy = read();
+        let (_, found) = source.anchor(second).locate(&copy, by).unwrap();
+        assert_eq!(found.extraction(Some(second)), summary);
+        assert_eq!(source.anchor(c).locate(&copy, by).unwrap().1.id, c.id);
     }
     let filter = relatitor_core::explore::filter::Filter {
         equals: Some(relatitor_core::explore::filter::PropertyEquals {

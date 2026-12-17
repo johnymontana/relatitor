@@ -331,6 +331,8 @@ For graphs built from documents. ADR-0030.
 
 **Built in M6 (#94).** Reader mapping is available on Explore even if automatic detection did not find a chain. Set the document and chunk labels, both chain and membership types, and an optional entity link type. The Reader follows next-chunk links in order. Its left list gives an entity count per chunk and a cosine score on Relate’s zero-to-one scale where compatible vectors exist. The inspector shows entities, including those absent from the text, and relationships between them. Choose **By position** or **By text** to compare extraction results across other open stores. The comparison follows the selected chunk as you move through the document (#579, #580).
 
+Each run counts an entity once, even when its name occurs several times. **Located** and **Unlocated** refer to the name in that run’s chunk. Mentions count highlighted spans. **Added** and **Removed** compare the run’s entities and directed relationships with the current extraction. Tab through the details. Open the unmatched stores group to see which stores lack a match or have more than one (#717).
+
 In Edit mode, select an entity to stage a new name, remove its links to this chunk or merge it into another entity from this source. A merge keeps the chosen entity’s existing values, adds missing properties and labels, moves the other node’s relationships and deletes that node. Review all changes before committing.
 
 ## Vector pictures
