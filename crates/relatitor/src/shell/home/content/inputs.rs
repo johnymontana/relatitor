@@ -1,5 +1,6 @@
 //! Editable field choices from this row's loaded schema. Only Compare reads a snapshot.
 
+use super::super::compare::identity;
 use super::{ContentTab, Field, Fields, Mode, Shell, current_mut};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
@@ -38,8 +39,7 @@ impl ContentTab {
             Ok(()) if undo => format!("Using unobserved keys · {}", mapping.unobserved.join(", ")),
             Ok(()) => return row,
         };
-        let letter = char::from(b'A' + i as u8);
-        let message = format!("{letter} · {message}");
+        let message = identity(i, &message);
         let notice = SMALL
             .apply(div().id(("content-warning", i)))
             .debug_selector(move || format!("content-warning-{i}"))
@@ -57,16 +57,13 @@ impl ContentTab {
             )
             .when(!mapping.unobserved.is_empty(), |row| {
                 let label = if undo { "Undo override" } else { "Use anyway" };
+                let field = format!("{}.{}", mapping.label, mapping.unobserved.join(", "));
                 row.child(
                     div()
                         .debug_selector(move || format!("content-override-{i}"))
                         .child(
                             Button::new(("content-override", i), label)
-                                .aria_label(format!(
-                                    "{label} · {letter} · {}.{}",
-                                    mapping.label,
-                                    mapping.unobserved.join(", ")
-                                ))
+                                .aria_label(format!("{label} · {}", identity(i, &field)))
                                 .on_click(cx.listener(move |shell, _, _, cx| {
                                     if let Some(tab) = current_mut(shell)
                                         && let Ok(fields) = &mut tab.fields[i]
@@ -91,17 +88,14 @@ impl ContentTab {
             Field::Property => ("property", &fields.property, "Properties"),
         };
         let open = self.choices == Some((i, role));
-        let choices = Button::icon_only(
-            (key, i),
-            Icon::ChevronDown,
-            format!("{title} · {}", char::from(b'A' + i as u8)),
-        )
-        .on_click(cx.listener(move |s, _, _, cx| {
-            if let Some(tab) = current_mut(s) {
-                tab.choices = (!open).then_some((i, role));
-                cx.notify();
-            }
-        }));
+        let choices = Button::icon_only((key, i), Icon::ChevronDown, identity(i, title)).on_click(
+            cx.listener(move |s, _, _, cx| {
+                if let Some(tab) = current_mut(s) {
+                    tab.choices = (!open).then_some((i, role));
+                    cx.notify();
+                }
+            }),
+        );
         let owner = cx.entity().downgrade();
         let popover = Popover::new(format!("content-choices-{key}-{i}"), open)
             .trigger(choices)
