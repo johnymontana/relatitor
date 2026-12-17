@@ -183,7 +183,7 @@ fn copy_all_gives_json_whose_rows_are_the_tables(cx: &mut TestAppContext) {
     assert_eq!(copied["columns"][0]["name"], "name");
     assert_eq!(copied["columns"][1]["name"], "id");
 
-    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    let message = shell.read_with(cx, |s, _| s.status_bar().message(s.route()).cloned());
     let message = message.expect("a status bar message");
     assert!(
         message.text.starts_with("Copied the result's JSON"),

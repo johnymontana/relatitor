@@ -179,7 +179,7 @@ impl Shell {
             return;
         }
         if self.edits.stage(id).is_none() {
-            self.edit_warning("Enter edit mode to make a bulk edit.", cx);
+            self.edit_warning(id, "Enter edit mode to make a bulk edit.", cx);
             return;
         }
         let mut targets = None;
@@ -191,7 +191,7 @@ impl Shell {
         };
         if all {
             let Some(filter) = &source.filter else {
-                self.edit_warning("Choose a label and filter in Explore first.", cx);
+                self.edit_warning(id, "Choose a label and filter in Explore first.", cx);
                 return;
             };
             let Some(session) = db.session() else {
@@ -232,12 +232,12 @@ impl Shell {
             match Targets::from_selection(&source.selection) {
                 Ok(held) => targets = Some(held),
                 Err(e) => {
-                    self.edit_warning(e.to_string(), cx);
+                    self.edit_warning(id, e.to_string(), cx);
                     return;
                 }
             }
         } else if source.filter.is_none() {
-            self.edit_warning("Select a node or relationship to edit.", cx);
+            self.edit_warning(id, "Select a node or relationship to edit.", cx);
             return;
         }
         let panel = Panel {

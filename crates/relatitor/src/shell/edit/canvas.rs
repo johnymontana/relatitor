@@ -206,7 +206,7 @@ impl Shell {
             return;
         };
         if self.edits.stage(id).is_none() || self.edits.busy(id) {
-            self.edit_warning("Enter edit mode before making a canvas change.", cx);
+            self.edit_warning(id, "Enter edit mode before making a canvas change.", cx);
             return;
         }
         if matches!(action, "graph.create" | "graph.draw") {
@@ -230,7 +230,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.canvas_live(id) {
-            self.edit_warning("Choose the Query graph in edit mode.", cx);
+            self.edit_warning(id, "Choose the Query graph in edit mode.", cx);
             return;
         }
         let Some(graph) = self.route.workspace().get(id).and_then(|d| d.graph(QUERY)) else {
@@ -252,7 +252,7 @@ impl Shell {
             }
             "graph.edit" => {
                 let Some(t) = target.or_else(|| selected(graph)) else {
-                    self.edit_warning("Select one node or relationship to edit.", cx);
+                    self.edit_warning(id, "Select one node or relationship to edit.", cx);
                     return;
                 };
                 Gesture::Edit(t)
@@ -376,7 +376,11 @@ impl Shell {
             return;
         };
         if lease.canvas.checking.is_some() {
-            self.edit_warning("Wait for the previous graph change to finish checking.", cx);
+            self.edit_warning(
+                id,
+                "Wait for the previous graph change to finish checking.",
+                cx,
+            );
             return;
         }
         let form = Form {
@@ -456,7 +460,7 @@ impl Shell {
             return;
         };
         if form.revision != lease.stage.revision() || lease.review.busy {
-            self.edit_warning("The stage changed. Open the editor again.", cx);
+            self.edit_warning(id, "The stage changed. Open the editor again.", cx);
             return;
         }
         let Some(db) = self.route.workspace().get(id) else {
@@ -483,7 +487,7 @@ impl Shell {
         let candidate = match proposal {
             Ok(stage) => stage,
             Err(message) => {
-                self.edit_warning(&message, cx);
+                self.edit_warning(id, &message, cx);
                 if !matches!(form.gesture, Gesture::Delete(_)) {
                     let popup = form.popup(values, Some(&message));
                     self.edits.canvas_mut(id).unwrap().form = Some(form);
@@ -498,6 +502,9 @@ impl Shell {
         let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
         let marker = Rc::new(());
         self.edits.canvas_mut(id).unwrap().checking = Some(marker.clone());
+        let op = self
+            .begin_notice(id, cx)
+            .expect("validating an open database");
         let job = cx.background_spawn(async move { pending.wait() });
         self.edit_activity(cx);
         cx.spawn(async move |this, cx| {
@@ -527,7 +534,7 @@ impl Shell {
                     Err(e) => Some(e.to_string()),
                 };
                 if let Some(why) = refusal {
-                    s.edit_warning(why, cx);
+                    s.set_notice(op, Some(crate::shell::StatusMessage::warning(why)), cx);
                     return;
                 }
                 if let Some(p) = form.position

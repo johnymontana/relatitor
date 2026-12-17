@@ -8,6 +8,7 @@
 //! See `docs/design/screens.md`, "Shell".
 
 mod layout;
+mod notices;
 mod opening;
 pub mod palette;
 mod quit;
@@ -22,6 +23,7 @@ pub use layout::{
     Rect, SIDEBAR, STATUS_BAR_HEIGHT, ShellLayout, WindowPlacement, default_size, fit_panels,
     initial_placement,
 };
+pub use notices::{NoticeId, SessionNotices};
 pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};
 pub use quit::{QuitCheck, check_quit};
 pub use route::{

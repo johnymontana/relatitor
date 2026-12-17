@@ -125,7 +125,7 @@ impl Demo<'_> {
                 "Missing {selector}, scope {:?}, notice {:?}, status {:?}",
                 s.route.scope(),
                 s.fleet.investigation().and_then(|t| t.notice.as_ref()),
-                s.status.message().map(|m| &m.text)
+                s.status.message(s.route()).map(|m| &m.text)
             )
         });
     }
@@ -304,7 +304,13 @@ fn writer_refusal_then_changed_task(cx: &mut TestAppContext) {
         d.click("clarification-stage");
         d.wait("fleet-graph-back");
         d.shell.read_with(d.ui, |s, _| {
-            assert!(s.status.message().unwrap().text.contains("writer lease"));
+            assert!(
+                s.status
+                    .message(s.route())
+                    .unwrap()
+                    .text
+                    .contains("writer lease")
+            );
             assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
         });
         writer

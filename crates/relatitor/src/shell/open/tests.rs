@@ -163,7 +163,9 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 fn message(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| {
-        s.status_bar().message().map(|m| m.text.to_string())
+        s.status_bar()
+            .message(s.route())
+            .map(|m| m.text.to_string())
     })
 }
 
@@ -1259,6 +1261,147 @@ fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
         shell.update(cx, |s, cx| s.close_database(id, cx));
         wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
     }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Choose a named action through the same search field and bindings as the user.
+fn palette_action(title: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+
+    press(command!("k"), cx);
+    assert!(drawn("command-palette", cx));
+    cx.simulate_input(title);
+    press("enter", cx);
+    assert!(!drawn("command-palette", cx));
+}
+
+#[gpui::test]
+fn session_notices_follow_the_vault_through_fleet_and_keyboard_switches(cx: &mut TestAppContext) {
+    let Some(typed) = fixture("typed.rl") else {
+        return;
+    };
+    let dir = scratch("session-notices");
+    let vault = dir.join("notes");
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::write(vault.join("Note.md"), "# Note").unwrap();
+    let file = dir.join("typed.rl");
+    copy_store(&typed, &file);
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let notes = shell.update(cx, |s, cx| s.open_recent(&vault, cx));
+        wait_until(&shell, cx, "vault opened", |s| settled(s, &[notes]));
+        palette_action("Enter or leave edit mode", cx);
+        wait_until(&shell, cx, "reader restored", |s| settled(s, &[notes]));
+        let warning = message(&shell, cx).expect("vault edit warning");
+        assert!(warning.contains("unbootstrapped"));
+        let bar = cx.debug_bounds("status-bar").unwrap();
+        assert_eq!(bar.size.width, px(1280.));
+        assert_eq!(bar.bottom(), px(800.));
+        assert!(bar.contains(&cx.debug_bounds("status-message").unwrap().center()));
+
+        palette_action("Show fleet home", cx);
+        assert!(drawn("home", cx));
+        assert!(!drawn("status-message", cx), "Fleet has no vault warning");
+        let typed = shell.update(cx, |s, cx| s.open_recent(&file, cx));
+        assert_eq!(
+            message(&shell, cx),
+            None,
+            "already gone before opening finishes"
+        );
+        wait_until(&shell, cx, "typed opened", |s| settled(s, &[typed]));
+        assert_eq!(state(&shell, typed, cx), Some(OpenState::Open));
+        assert!(!drawn("status-message", cx));
+        palette_action("Show the previous open database", cx);
+        assert_eq!(message(&shell, cx).as_ref(), Some(&warning));
+        // Leave before the writer refusal can reach GPUI.
+        shell.update(cx, |s, cx| {
+            s.toggle_edit(cx);
+            s.activate_database(typed, cx);
+        });
+        wait_until(&shell, cx, "late refusal", |s| settled(s, &[notes]));
+        assert_eq!(message(&shell, cx), None);
+        palette_action("Show the previous open database", cx);
+        assert_eq!(message(&shell, cx), Some(warning));
+        palette_action("Show the next open database", cx);
+        assert_eq!(message(&shell, cx), None);
+        assert!(!drawn("status-message", cx));
+
+        shell.update(cx, |s, cx| {
+            s.open_paths(vec![dir.join("photo.png")], cx);
+        });
+        let global = message(&shell, cx).expect("rejected path");
+        assert!(global.contains("photo.png"));
+        palette_action("Enter or leave edit mode", cx);
+        wait_until(&shell, cx, "typed editing", editing);
+        assert_eq!(message(&shell, cx).as_ref(), Some(&global));
+        palette_action("Show fleet home", cx);
+        assert_eq!(message(&shell, cx), Some(global));
+        shell.update(cx, |s, cx| {
+            s.close_database(typed, cx);
+            s.close_database(notes, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn session_notices_route_delayed_replies_by_id_and_operation(cx: &mut TestAppContext) {
+    let Some(source) = fixture("basic.rl") else {
+        return;
+    };
+    let dir = scratch("same-name");
+    let paths = ["one", "two"].map(|name| {
+        let parent = dir.join(name);
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("memory.rl");
+        copy_store(&source, &path);
+        path
+    });
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let ids = shell.update(cx, |s, cx| s.open_paths(paths.to_vec(), cx));
+    wait_until(&shell, cx, "both opened", |s| settled(s, &ids));
+    let (a, b) = (ids[0], ids[1]);
+
+    // Complete A's operation after switching to B, without racing a worker.
+    let pending = shell.update(cx, |s, cx| {
+        s.activate_database(a, cx);
+        let pending = s.begin_notice(a, cx).unwrap();
+        s.activate_database(b, cx);
+        s.edit_warning(b, "Second", cx);
+        s.set_notice(pending, Some(StatusMessage::warning("First")), cx);
+        pending
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Second"));
+    click("database-menu-trigger", cx);
+    click("database-menu-row-0", cx);
+    assert_eq!(message(&shell, cx).as_deref(), Some("First"));
+    let retry = shell.update(cx, |s, cx| {
+        let retry = s.begin_notice(a, cx).unwrap();
+        s.set_notice(retry, Some(StatusMessage::warning("Retry")), cx);
+        s.set_notice(pending, None, cx);
+        retry
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Retry"));
+    shell.update(cx, |s, cx| s.close_database(a, cx));
+    wait_until(&shell, cx, "first closed", |s| {
+        s.workspace().get(a).is_none()
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Second"));
+    let reopened = shell.update(cx, |s, cx| s.open_recent(&paths[0], cx));
+    wait_until(&shell, cx, "reopened", |s| settled(s, &[reopened]));
+    assert_eq!(state(&shell, reopened, cx), Some(OpenState::Open));
+    assert_ne!(a, reopened);
+    shell.update(cx, |s, cx| {
+        s.set_notice(retry, Some(StatusMessage::warning("Closed")), cx);
+    });
+    assert_eq!(message(&shell, cx), None);
+    shell.update(cx, |s, cx| {
+        s.close_database(reopened, cx);
+        s.close_database(b, cx);
+    });
+    wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
     std::fs::remove_dir_all(dir).ok();
 }
 

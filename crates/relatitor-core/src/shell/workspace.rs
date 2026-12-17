@@ -905,6 +905,48 @@ mod tests {
     }
 
     #[test]
+    fn session_notices_ignore_stale_replies_and_keep_the_global_message() {
+        use crate::shell::{Route, SessionNotices};
+
+        let mut route = Route::new();
+        let mut notices = SessionNotices::default();
+        notices.set_global(Some("global"));
+        let a = opened(route.workspace_mut(), "/a/memory.rl");
+        let first = notices.begin(a, route.workspace()).unwrap();
+        let b = opened(route.workspace_mut(), "/b/memory.rl");
+        let second = notices.begin(b, route.workspace()).unwrap();
+        notices.set(second, Some("second"));
+        notices.set(first, Some("late first"));
+        assert_eq!(notices.message(&route), Some(&"second"));
+        route.show_fleet();
+        assert_eq!(notices.message(&route), Some(&"global"));
+        route.show_settings();
+        assert_eq!(notices.message(&route), Some(&"global"));
+        route.show_database();
+        route.workspace_mut().activate(a);
+        assert_eq!(notices.message(&route), Some(&"late first"));
+
+        let retry = notices.begin(a, route.workspace()).unwrap();
+        notices.set(retry, Some("retry"));
+        notices.set(first, None);
+        notices.set(first, Some("stale"));
+        assert_eq!(notices.message(&route), Some(&"retry"));
+        notices.set(retry, None);
+        notices.set(retry, Some("after clear"));
+        assert_eq!(notices.message(&route), Some(&"global"));
+
+        notices.drop_for(b);
+        drop(route.workspace_mut().begin_close(b));
+        assert!(notices.begin(b, route.workspace()).is_none());
+        let reopened = opened(route.workspace_mut(), "/b/memory.rl");
+        route.workspace_mut().finish_close(b);
+        assert_ne!(reopened, b);
+        notices.set(second, Some("closed"));
+        assert!(notices.begin(b, route.workspace()).is_none());
+        assert_eq!(notices.message(&route), Some(&"global"));
+    }
+
+    #[test]
     fn ids_are_not_reused() {
         let mut workspace = Workspace::new();
         let a = opened(&mut workspace, "/a");

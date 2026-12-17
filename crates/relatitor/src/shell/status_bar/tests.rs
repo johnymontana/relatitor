@@ -53,7 +53,7 @@ fn a_new_bar_holds_only_the_engine_version() {
     assert_eq!(bar.items()[0].id, ENGINE_ITEM);
     assert_eq!(bar.items()[0].label, SharedString::from(engine_label()));
     assert_eq!(bar.items()[0].action, None);
-    assert_eq!(bar.message(), None);
+    assert_eq!(bar.message(&Route::new()), None);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn a_message_shows_on_the_left(cx: &mut TestAppContext) {
         let (shell, cx) = open(choice, &mut app);
         assert!(cx.debug_bounds("status-message").is_none());
         update(&shell, cx, |bar| {
-            bar.set_message(Some(StatusMessage {
+            bar.set_global_message(Some(StatusMessage {
                 text: "Settings are not saved this session".into(),
                 icon: Icon::Warning,
                 tone: PillTone::Warning,
@@ -202,7 +202,7 @@ fn a_message_shows_on_the_left(cx: &mut TestAppContext) {
         let message = cx.debug_bounds("status-message").expect("the message");
         assert!(bar.contains(&message.center()), "{choice:?}");
         assert!(message.center().x < bar.center().x, "{choice:?}");
-        update(&shell, cx, |bar| bar.set_message(None));
+        update(&shell, cx, |bar| bar.set_global_message(None));
         assert!(cx.debug_bounds("status-message").is_none(), "{choice:?}");
     }
 }
@@ -253,25 +253,30 @@ fn temp_folder(name: &str) -> PathBuf {
 
 #[test]
 fn a_settings_notice_is_shown_ahead_of_the_message() {
+    let route = Route::new();
     let mut bar = StatusBar::new();
-    assert_eq!(bar.shown_message(), None, "nothing set, nothing shown");
-    bar.set_message(Some(set_message()));
-    assert_eq!(bar.shown_message(), Some(set_message()));
+    assert_eq!(
+        bar.shown_message(&route),
+        None,
+        "nothing set, nothing shown"
+    );
+    bar.set_global_message(Some(set_message()));
+    assert_eq!(bar.shown_message(&route), Some(set_message()));
     for notice in every_notice() {
         bar.set_settings_notice(Some(notice.clone()));
         assert_eq!(bar.settings_notice(), Some(&notice));
-        let shown = bar.shown_message().expect("the notice");
+        let shown = bar.shown_message(&route).expect("the notice");
         assert_eq!(shown.text, SharedString::from(notice.message()));
         assert_eq!(shown.icon, Icon::Warning, "{notice:?}");
         assert_eq!(shown.tone, PillTone::Warning, "{notice:?}");
-        // The message set with set_message is kept, behind the notice.
-        assert_eq!(bar.message(), Some(&set_message()));
+        // The global message is kept behind the settings notice.
+        assert_eq!(bar.message(&route), Some(&set_message()));
     }
     bar.set_settings_notice(None);
     assert_eq!(bar.settings_notice(), None);
-    assert_eq!(bar.shown_message(), Some(set_message()));
-    bar.set_message(None);
-    assert_eq!(bar.shown_message(), None);
+    assert_eq!(bar.shown_message(&route), Some(set_message()));
+    bar.set_global_message(None);
+    assert_eq!(bar.shown_message(&route), None);
 }
 
 #[gpui::test]
@@ -319,7 +324,7 @@ fn a_notice_from_the_shells_store_shows_at_start(cx: &mut TestAppContext) {
         let Some(notice @ SettingsNotice::MovedAside { .. }) = notice else {
             panic!("{choice:?}: {notice:?}");
         };
-        let shown = shell.read_with(cx, |s, _| s.status_bar().shown_message());
+        let shown = shell.read_with(cx, |s, _| s.status_bar().shown_message(s.route()));
         assert_eq!(
             shown.map(|m| m.text),
             Some(SharedString::from(notice.message()))

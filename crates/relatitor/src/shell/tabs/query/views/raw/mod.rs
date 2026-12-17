@@ -241,7 +241,7 @@ pub(super) fn copy_all(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell
         tone: PillTone::Neutral,
     };
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    shell.update_status_bar(cx, |bar| bar.set_message(Some(message)));
+    shell.update_status_bar(cx, |bar| bar.set_global_message(Some(message)));
 }
 
 /// A size in bytes, in words: `812 bytes`, `14 KB`, `5.2 MB`.
