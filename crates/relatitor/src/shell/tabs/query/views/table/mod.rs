@@ -447,7 +447,7 @@ impl ResultTable {
     fn tell(&self, message: StatusMessage, cx: &mut App) {
         self.shell
             .update(cx, |shell, cx| {
-                shell.update_status_bar(cx, |bar| bar.set_message(Some(message)))
+                shell.update_status_bar(cx, |bar| bar.set_global_message(Some(message)))
             })
             .ok();
     }

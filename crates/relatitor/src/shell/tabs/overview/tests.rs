@@ -400,7 +400,7 @@ fn the_findings_fixture_shows_its_findings(cx: &mut TestAppContext) {
     assert!(!shown.params_open, "no parameters, so the panel stays shut");
     assert!(shown.idle && shown.empty, "nothing ran");
     assert!(
-        shell.read_with(cx, |s, _| s.status_bar().message().is_none()),
+        shell.read_with(cx, |s, _| s.status_bar().message(s.route()).is_none()),
         "the statement is in the editor, not on the status bar"
     );
 }

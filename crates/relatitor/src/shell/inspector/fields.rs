@@ -94,7 +94,7 @@ impl Shell {
             return;
         };
         if self.edits.stage(id).is_none() {
-            self.edit_warning("Enter edit mode to change inspector fields.", cx);
+            self.edit_warning(id, "Enter edit mode to change inspector fields.", cx);
             return;
         }
         if self.route.ask_open() {

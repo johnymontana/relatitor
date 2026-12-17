@@ -483,6 +483,7 @@ impl Shell {
             return;
         }
         self.snapshot_starts.remove(&id);
+        self.status.drop_for(id);
         self.edits.drop_for(id);
         self.query.drop_for(id);
         self.ask.drop_for(id);
@@ -940,7 +941,7 @@ impl Render for Shell {
             }),
         )
         .children(graph_popup)
-        .child(self.status.render(cx));
+        .child(self.status.render(&self.route, cx));
 
         // The dialog is a sibling, outside the workspace's action handlers.
         div()

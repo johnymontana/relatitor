@@ -18,11 +18,9 @@ use relatitor_core::shell::{DatabaseId, Mode, OpenState, Scope};
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use super::{Shell, StatusMessage};
-use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
-use crate::ui::pill::PillTone;
 
 actions!(database, [ToggleEdit, NextEditProblem]);
 
@@ -92,26 +90,26 @@ impl EditModes {
 }
 
 impl Shell {
-    pub(super) fn edit_warning(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.update_status_bar(cx, |bar| {
-            bar.set_message(Some(StatusMessage {
-                text: message.into().into(),
-                icon: Icon::Warning,
-                tone: PillTone::Warning,
-            }));
-        });
+    pub(super) fn edit_warning(
+        &mut self,
+        id: DatabaseId,
+        message: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_message(id, StatusMessage::warning(message), cx);
     }
 
     /// Called by Leave, Release and Close. An idle invitation never bypasses
     /// the same check as leaving from the header.
     pub(super) fn can_leave_edit(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
         if self.edits.busy(id) {
-            self.edit_warning("Wait for the current edit to finish.", cx);
+            self.edit_warning(id, "Wait for the current edit to finish.", cx);
             return false;
         }
         if self.edits.stage(id).is_some_and(|stage| !stage.is_empty()) {
             self.activate_database(id, cx);
             self.edit_warning(
+                id,
                 "Commit or discard the staged changes before leaving edit mode.",
                 cx,
             );
@@ -138,6 +136,7 @@ impl Shell {
         let id = db.id();
         if db.mode() == Mode::Remote {
             self.edit_warning(
+                id,
                 "Editing requires a local writer lease. This remote connection is read-only.",
                 cx,
             );
@@ -148,11 +147,15 @@ impl Shell {
             return;
         }
         if self.serve.served_read_write(id) {
-            self.edit_warning("Stop read-write serving in Operate before editing.", cx);
+            self.edit_warning(id, "Stop read-write serving in Operate before editing.", cx);
             return;
         }
         if self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
-            self.edit_warning("Wait for Query to finish before changing edit mode.", cx);
+            self.edit_warning(
+                id,
+                "Wait for Query to finish before changing edit mode.",
+                cx,
+            );
             return;
         }
         if !entering && !self.can_leave_edit(id, cx) {
@@ -161,6 +164,9 @@ impl Shell {
         let Some(old) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
+        let op = self
+            .begin_notice(id, cx)
+            .expect("changing an open database");
         self.edits.drop_for(id);
         self.clear_reader_correction(id);
         cx.notify();
@@ -194,9 +200,9 @@ impl Shell {
                                 "Another process holds the writer lease. The database remains read-only.".to_owned(),
                             other => format!("Cannot edit this database. It remains read-only. {other}"),
                         };
-                        shell.edit_warning(message, cx);
+                        shell.set_notice(op, Some(StatusMessage::warning(message)), cx);
                     } else {
-                        shell.update_status_bar(cx, |bar| bar.set_message(None));
+                        shell.set_notice(op, None, cx);
                     }
                 }
                 cx.notify();

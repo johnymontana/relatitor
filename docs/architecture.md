@@ -37,6 +37,8 @@ The [tour](tour.md) shows the running app. Use [What exists](#what-exists) to fi
 
 ### Shell
 
+The status bar resolves messages against the current route on every frame (#716). Core `shell::SessionNotices` keeps one operation per `DatabaseId` and a separate global message. Edit and mode changes capture a `NoticeId` before dispatch. A late reply can update only its own operation, and closing the database drops it. The newest applicable operation wins. A settings warning always takes priority.
+
 Opening a local snapshot records a start time by database ID. The pending tab shows elapsed time and offers Cancel. Closing it removes the pending workspace entry. A late read can finish in the background, but cannot repopulate that tab (#578). The database name yields space to the mode indicator in narrow headers (#565).
 
 Buttons, switches, tabs and editors expose accessibility information through GPUI. On macOS, `window.rs` forwards focus queries from the GPUI window to its AccessKit content view when the window lacks its own implementation (#577). Keyboard shortcuts are grouped by action within each key context in `shell/shortcuts.rs` (#567).

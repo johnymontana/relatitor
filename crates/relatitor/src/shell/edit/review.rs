@@ -222,7 +222,7 @@ impl Shell {
         if let Some(stage) = self.edits.stage(id) {
             self.review_action(id, stage.revision(), op, cx);
         } else {
-            self.edit_warning("Enter edit mode to review staged changes.", cx);
+            self.edit_warning(id, "Enter edit mode to review staged changes.", cx);
         }
     }
 
@@ -312,6 +312,7 @@ impl Shell {
             || lease.review.busy
         {
             self.edit_warning(
+                id,
                 "Finish the current stage before reviewing this proposal.",
                 cx,
             );
@@ -385,7 +386,7 @@ impl Shell {
             return;
         }
         if self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
-            self.edit_warning("Wait for Query to finish before committing.", cx);
+            self.edit_warning(id, "Wait for Query to finish before committing.", cx);
             return;
         }
         let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
@@ -401,6 +402,9 @@ impl Shell {
             .commit_reviewed(session, checkpoint, options, approval);
         lease.review.busy = true;
         lease.review.error = None;
+        let op = self
+            .begin_notice(id, cx)
+            .expect("committing an open database");
         let job = cx.background_spawn(async move { commit.wait() });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -421,15 +425,15 @@ impl Shell {
                         s.keep_editing(id, cx);
                         s.refresh_committed(id, cx);
                         s.check_receipt_source(id, cx);
-                        if s.route.workspace().active_id() == Some(id) {
-                            s.update_status_bar(cx, |bar| {
-                                bar.set_message(Some(StatusMessage {
-                                    text: format!("Committed {} changes.", changes.len()).into(),
-                                    icon: Icon::Check,
-                                    tone: PillTone::Confirmed,
-                                }))
-                            });
-                        }
+                        s.set_notice(
+                            op,
+                            Some(StatusMessage {
+                                text: format!("Committed {} changes.", changes.len()).into(),
+                                icon: Icon::Check,
+                                tone: PillTone::Confirmed,
+                            }),
+                            cx,
+                        );
                     }
                     Err(error) => {
                         lease.review.busy = false;

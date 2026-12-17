@@ -578,7 +578,7 @@ fn read_write_asks_first_then_follows_live(cx: &mut TestAppContext) {
     );
     assert!(shell.read_with(cx, |s, _| {
         s.status_bar()
-            .message()
+            .message(s.route())
             .unwrap()
             .text
             .contains("Stop read-write serving")

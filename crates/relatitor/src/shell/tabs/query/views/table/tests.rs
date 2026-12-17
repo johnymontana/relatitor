@@ -245,7 +245,7 @@ fn copying_a_cell_and_rows_puts_tsv_on_the_clipboard(cx: &mut TestAppContext) {
     cx.dispatch_action(CopySelection);
     cx.run_until_parked();
     assert_eq!(clipboard(cx).as_deref(), Some("Ada\tL"));
-    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    let message = shell.read_with(cx, |s, _| s.status_bar().message(s.route()).cloned());
     assert_eq!(
         message.map(|m| m.text.to_string()).as_deref(),
         Some("Copied 1 cell")

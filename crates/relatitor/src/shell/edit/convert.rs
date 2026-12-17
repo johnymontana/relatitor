@@ -75,6 +75,7 @@ impl Shell {
             .and_then(Source::time);
         let Some(source) = source else {
             self.edit_warning(
+                id,
                 "Choose an inferred date or year on the Time lens first.",
                 cx,
             );
@@ -91,6 +92,7 @@ impl Shell {
     ) {
         if self.edits.stage_mut(id).is_none() {
             self.edit_warning(
+                id,
                 "Choose Edit in the database header before converting dates.",
                 cx,
             );
@@ -192,14 +194,15 @@ impl Shell {
                     Ok(_) => {
                         let count = preview.count();
                         window.focus(&self.focus_handle, cx);
-                        self.update_status_bar(cx, |bar| {
-                            bar.set_message(Some(StatusMessage {
+                        self.session_message(
+                            id,
+                            StatusMessage {
                                 text: format!("{count} date changes staged for review.").into(),
                                 icon: Icon::Calendar,
                                 tone: PillTone::Confirmed,
-                            }))
-                        });
-                        cx.notify();
+                            },
+                            cx,
+                        );
                         return;
                     }
                     Err(error) => {

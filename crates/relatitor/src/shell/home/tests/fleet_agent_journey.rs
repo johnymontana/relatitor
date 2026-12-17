@@ -384,7 +384,7 @@ fn replaced_target_refuses_the_reviewed_edit(cx: &mut TestAppContext) {
             assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
             assert!(
                 s.status
-                    .message()
+                    .message(s.route())
                     .unwrap()
                     .text
                     .contains("could not be verified")
