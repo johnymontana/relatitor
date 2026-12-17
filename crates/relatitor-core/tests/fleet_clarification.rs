@@ -155,6 +155,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     let stores = store::agent_context(&temp.path().join("stores")).unwrap();
     let dest = open(&stores.coding);
     let review = preview(&draft(&open(&stores.docs), &dest), &dest);
+    let original = one(&dest, TASK);
     let editor = dest.enter_edit().unwrap();
     let mut stage = review.stage(&editor).wait().unwrap().unwrap();
     let opts = RunOptions::background();
@@ -199,10 +200,17 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
         failure.to_string().contains("target element was not found"),
         "{failure}"
     );
+    assert_eq!(one(&editor, NOTES), Value::Integer(1));
+    assert_eq!(one(&editor, TASK), original);
     stage.clear();
     assert!(!stage.undo());
     assert!(stage.is_empty());
     assert_eq!(one(&editor, NOTES), Value::Integer(1));
+    assert_eq!(
+        one(&editor, "MATCH ()-[r:ABOUT]->() RETURN count(r)"),
+        Value::Integer(1)
+    );
+    assert_eq!(one(&editor, TASK), original);
 }
 
 #[test]

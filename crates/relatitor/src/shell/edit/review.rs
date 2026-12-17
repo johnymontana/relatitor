@@ -174,6 +174,7 @@ struct Summary {
     large: bool,
     list_focus: FocusHandle,
     open_focus: FocusHandle,
+    undo_focus: FocusHandle,
     previous: Option<FocusHandle>,
     checkpoint: bool,
     impact: Option<Impact>,
@@ -301,6 +302,11 @@ pub(super) fn prepare(
         large: false,
         list_focus: cx.focus_handle(),
         open_focus: cx.focus_handle(),
+        // Removing the pair replaces this revision and unmounts its button.
+        undo_focus: review
+            .summary
+            .as_ref()
+            .map_or_else(|| cx.focus_handle(), |s| s.undo_focus.clone()),
         previous: None,
         checkpoint: stage.checkpoint_by_default(),
         impact: Impact::start(
@@ -442,7 +448,9 @@ impl Shell {
                 lease.stage.remove(i);
             }
             Op::RemoveGroup(group) => {
-                lease.stage.remove_group(group);
+                if lease.stage.remove_group(group) && lease.stage.is_empty() {
+                    window.focus(&summary.undo_focus, cx);
+                }
             }
             Op::Checkpoint(on) => summary.checkpoint = on,
             Op::Discard => {

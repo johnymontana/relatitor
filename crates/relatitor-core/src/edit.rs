@@ -208,6 +208,11 @@ impl Stage {
         self.entries.get(index)?.group_id()
     }
 
+    /// When present, Review must offer removal only for the whole group.
+    pub fn indivisible_group(&self, index: usize) -> Option<GroupId> {
+        self.entries.get(index)?.indivisible_group()
+    }
+
     pub fn checkpoint_by_default(&self) -> bool {
         self.changes().any(Change::deletes)
     }
@@ -300,7 +305,7 @@ impl Stage {
         if index >= self.len() {
             return false;
         }
-        if let Some(group) = self.entries[index].indivisible_group() {
+        if let Some(group) = self.indivisible_group(index) {
             return self.remove_group(group);
         }
         self.replace(index, 1, Vec::new());
