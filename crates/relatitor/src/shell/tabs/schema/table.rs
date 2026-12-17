@@ -10,7 +10,7 @@ use relatitor_core::catalog::{
 };
 use relatitor_core::result::Tz;
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::DatabaseId;
+use relatitor_core::shell::{DatabaseId, schema_widths};
 
 use super::state::{self, SchemaTab};
 use crate::icons::{Icon, icon};
@@ -22,34 +22,18 @@ use crate::ui::progress::InlineProgress;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 
-/// The columns, in order, with their widths. The last, Profile, takes the
-/// room the others leave ([`column_widths`]); its width here is its least,
-/// [`PROFILE_MIN_WIDTH`] (issues #311, #230).
-pub const COLUMNS: [(&str, f32); 6] = [
-    ("Label or type", 125.),
-    ("Property", 130.),
-    ("Types", 110.),
-    ("Mandatory", 100.),
-    ("Marks", 150.),
-    ("Profile", PROFILE_MIN_WIDTH),
+/// In the order of [`schema_widths`].
+pub const COLUMNS: [&str; 6] = [
+    "Label or type",
+    "Property",
+    "Types",
+    "Mandatory",
+    "Marks",
+    "Profile",
 ];
 
-/// The narrowest the Profile column gets. Below the room for the fixed
-/// columns and this, the table scrolls sideways.
-pub const PROFILE_MIN_WIDTH: f32 = 180.;
 /// A two-line preview fits beside the row's actions from this width.
 const PROFILE_PREVIEW_WIDTH: f32 = 300.;
-
-/// The width of each column in a table `available` wide: the first five as
-/// [`COLUMNS`] gives them, and Profile the rest, never less than
-/// [`PROFILE_MIN_WIDTH`]. When the room holds every column at its least the
-/// widths add up to `available`, so nothing scrolls sideways.
-pub fn column_widths(available: f32) -> [f32; 6] {
-    let mut widths = COLUMNS.map(|(_, width)| width);
-    let fixed: f32 = widths[..5].iter().sum();
-    widths[5] = (available - fixed).max(PROFILE_MIN_WIDTH);
-    widths
-}
 
 /// The icon of a mark. Every mark is drawn with its words too.
 pub fn mark_icon(mark: Mark) -> Icon {
@@ -101,12 +85,12 @@ pub fn mandatory_text(mandatory: Option<bool>) -> &'static str {
     }
 }
 
-fn text(content: impl Into<SharedString>) -> gpui::Div {
+fn wrapped(content: impl Into<SharedString>) -> gpui::Div {
     div()
+        .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
+        .py(px(2.))
+        .whitespace_normal()
         .child(content.into())
 }
 
@@ -186,8 +170,7 @@ struct Snapshot {
     stopping: bool,
 }
 
-/// The Schema table, `available` wide: the Profile column takes what the
-/// other columns leave of it ([`column_widths`]).
+/// The Schema table, laid out between the rail and the inspector.
 pub fn table(
     id: DatabaseId,
     tab: &SchemaTab,
@@ -208,17 +191,17 @@ pub fn table(
     // Zoned date-times in a profile read on the device's clock (issue #294).
     let zone = crate::device_zone::zone(cx);
     let details = tab.details;
-    let preview = column_widths(available)[5] >= PROFILE_PREVIEW_WIDTH;
+    let widths = schema_widths(available);
+    let preview = widths[5] >= PROFILE_PREVIEW_WIDTH;
     let columns: Vec<Column> = COLUMNS
-        .iter()
-        .zip(column_widths(available))
-        .map(|((title, _), width)| Column::new(*title, px(width)))
+        .into_iter()
+        .zip(widths)
+        .map(|(title, width)| Column::new(title, px(width)))
         .collect();
-    let entity = cx.entity().downgrade();
-    div()
-        .debug_selector(|| "schema-table".into())
-        .size_full()
-        .child(VirtualTable::new(
+    let table = {
+        let entity = cx.entity().downgrade();
+        let snapshot = snapshot.clone();
+        VirtualTable::new(
             "schema-table",
             &tab.list,
             columns,
@@ -232,16 +215,20 @@ pub fn table(
                 };
                 let theme = cx.theme().clone();
                 match col {
-                    0 => text(row.owner.display())
+                    0 => wrapped(row.owner.display())
                         .debug_selector(move || format!("schema-row-{at}"))
                         .into_any_element(),
-                    1 => MONO.apply(text(row.property.clone())).into_any_element(),
+                    1 => MONO
+                        .apply(wrapped(row.property.clone()))
+                        .debug_selector(move || format!("schema-property-{at}"))
+                        .into_any_element(),
                     2 => SMALL
-                        .apply(text(row.types.join(", ")))
+                        .apply(wrapped(row.types.join(", ")))
+                        .debug_selector(move || format!("schema-types-{at}"))
                         .text_color(theme.muted)
                         .into_any_element(),
                     3 => SMALL
-                        .apply(text(mandatory_text(row.mandatory)))
+                        .apply(wrapped(mandatory_text(row.mandatory)))
                         .into_any_element(),
                     4 => {
                         let profile = s.profiles.get(&at).and_then(|p| p.as_ref().ok());
@@ -267,7 +254,16 @@ pub fn table(
                                 .flex()
                                 .items_center()
                                 .gap(px(12.))
-                                .child(InlineProgress::new(("schema-progress", at), label))
+                                .child(if preview {
+                                    InlineProgress::new(("schema-progress", at), label)
+                                        .into_any_element()
+                                } else {
+                                    SMALL
+                                        .apply(div())
+                                        .text_color(theme.muted)
+                                        .child(label)
+                                        .into_any_element()
+                                })
                                 .child(
                                     div()
                                         .debug_selector(move || format!("schema-stop-{at}"))
@@ -386,7 +382,7 @@ pub fn table(
                             }
                             Some(Err(err)) => Some(
                                 SMALL
-                                    .apply(text(profile_failure(err)))
+                                    .apply(div().min_w_0().truncate().child(profile_failure(err)))
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
@@ -414,6 +410,27 @@ pub fn table(
                     }
                 }
             },
-        ))
+        )
+    };
+    let table = table.accessible_rows("Schema properties", move |ix, body, _, _| {
+        let at = snapshot.visible[ix];
+        let row = &snapshot.rows.rows[at];
+        body.id(("schema-property-row", at))
+            .role(gpui::Role::Row)
+            .aria_row_index(ix)
+            .aria_label(format!(
+                "{}.{}, {}, mandatory {}",
+                row.owner.display(),
+                row.property,
+                row.types.join(", "),
+                mandatory_text(row.mandatory)
+            ))
+            .min_h(px(state::ROW_HEIGHT))
+            .into_any_element()
+    });
+    div()
+        .debug_selector(|| "schema-table".into())
+        .size_full()
+        .child(table)
         .into_any_element()
 }

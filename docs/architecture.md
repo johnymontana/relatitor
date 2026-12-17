@@ -81,7 +81,7 @@ For each open database, `OpenDatabase::result()` gives the latest attempt, inclu
 
 ### Overview and Schema
 
-The Overview tab keeps its preferred schema height per open database. The grip in `overview/resize.rs` changes the layout without changing the graph viewport. Reload preserves the height. The default is 280 px, with a 180 px minimum and a maximum based on the current viewport (#541). Findings are grouped before paging, four per page. Skipped checks expand separately (#571). Schema shows the full property profile above its virtual table, so a long result does not change row height (#548, #549).
+The Overview tab keeps its preferred schema height per open database. The grip in `overview/resize.rs` changes the layout without changing the graph viewport. Reload preserves the height. The default is 280 px, with a 180 px minimum and a maximum based on the current viewport (#541). Findings are grouped before paging, four per page. Skipped checks expand separately (#571). Schema shows the full property profile above its virtual table, so a long result does not change row height (#548, #549). The core’s `shell::schema_widths` splits spare space among Property, Types and Profile. The table measures visible rows to wrap long names and type lists, preserving the engine’s nullability qualifiers separately from Mandatory and the constraint mark (#697).
 
 | Part | Where | State |
 |---|---|---|
