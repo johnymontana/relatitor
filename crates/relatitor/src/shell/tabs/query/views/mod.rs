@@ -60,11 +60,17 @@ impl ResultView {
 }
 
 /// The view a new result opens on: the plan for an Explain, the graph when
-/// the rows hold nodes, and otherwise the table.
+/// the rows hold nodes (unless Vectors requested a ranked table), and
+/// otherwise the table.
 pub fn default_view(result: &QueryResult) -> ResultView {
     match &result.output {
         _ if result.request.kind == RunKind::Explain => ResultView::Plan,
         QueryOutput::Plan(_) => ResultView::Plan,
+        QueryOutput::Rows(_)
+            if relatitor_core::explore::scatter::ranked_source(&result.request).is_some() =>
+        {
+            ResultView::Table
+        }
         QueryOutput::Rows(rows) if ResultSummary::of(rows).nodes > 0 => ResultView::Graph,
         QueryOutput::Rows(_) => ResultView::Table,
     }

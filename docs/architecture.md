@@ -136,7 +136,9 @@ The Vectors search panel displays the destination before submission. The model c
 
 ### Vector projection and scatter (issues #91, #92)
 
-`relatitor-core/src/explore/scatter.rs` joins the cached projection to filtered node ids and their colour values. `LensChoice::Vectors` shows this read in Show Cypher. The native canvas in `shell/tabs/explore/vectors/` uses a common transform for drawing, picking and lasso. A point click uses the same `inspect::similar` request as Find similar, on the indexed property. Changing the vector property, group or filter retires outstanding lens reads. Only the chosen ids and limit are passed to Query from a selection.
+`relatitor-core/src/explore/scatter.rs` joins the cached projection to filtered node ids and their colour values. `LensChoice::Vectors` shows this read in Show Cypher. The native canvas in `shell/tabs/explore/vectors/` uses a common transform for drawing, picking and lasso. A point click uses the same `inspect::similar` request as Find similar, on the indexed property. Changing the vector property, group or filter retires outstanding lens reads.
+
+Graph and unranked selections pass only ids and a limit to Query. For **Select neighbours** followed by **Show as table**, `scatter::ranked_neighbours` captures the full-index order, scores and source (#695). The bounded read matches nodes by id and orders by the captured rank. Only the table display rounds scores. Neither the search text nor the query vector enters the parameters.
 
 `relatitor-core/src/explore/projection.rs` reads a label and property in batches of 512 up to the initial maximum node ID. A live store can change between reads. Each open database caches finished plots by property and profile key, rejects late results and clears them on a new profile. Zero, invalid and dimension-mismatched values are counted separately. A deterministic reservoir caps eligible points at 20,000. The matrix is limited to 512 MiB.
 

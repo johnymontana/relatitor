@@ -11,7 +11,7 @@ use crate::shell::{
     Shell,
     registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
 };
-use gpui::{Context, actions, prelude::*};
+use gpui::{Context, FocusHandle, Window, actions, prelude::*};
 use relatitor_core::{
     catalog::CatalogState,
     explore::{
@@ -22,7 +22,8 @@ use relatitor_core::{
     },
     inspect::similar::{self, SimilarHit, SimilarRequest, VectorIndexChoice},
     query::RunKind,
-    session::RunOptions,
+    result::Value,
+    session::{Params, RunOptions},
     settings::Lens,
     shell::{DatabaseId, DatabaseTab, Selected, SelectedElements},
 };
@@ -85,7 +86,7 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
             "vectors.table",
             "Show vector selection as a table",
             ActionScope::Database,
-            MapsTo::Relate("id(n) IN $ids"),
+            MapsTo::Relate("id(n) IN $ids · UNWIND $selection.hits"),
         ),
     ] {
         r.register(action)?;
@@ -96,12 +97,14 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &SearchByMeaning, window, cx| s.toggle_meaning(window, cx)))
         .on_action(cx.listener(|s, _: &SubmitMeaning, _, cx| s.submit_meaning(cx)))
-        .on_action(cx.listener(|s, _: &FitScatter, _, cx| s.vector_action(Command::Fit, cx)))
-        .on_action(cx.listener(|s, _: &Lasso, _, cx| s.vector_action(Command::Lasso, cx)))
-        .on_action(cx.listener(|s, _: &ShowGraph, _, cx| s.vector_action(Command::Graph, cx)))
-        .on_action(cx.listener(|s, _: &ShowTable, _, cx| s.vector_action(Command::Table, cx)))
+        .on_action(cx.listener(|s, _: &FitScatter, w, cx| s.vector_action(Command::Fit, w, cx)))
+        .on_action(cx.listener(|s, _: &Lasso, w, cx| s.vector_action(Command::Lasso, w, cx)))
+        .on_action(cx.listener(|s, _: &ShowGraph, w, cx| s.vector_action(Command::Graph, w, cx)))
+        .on_action(cx.listener(|s, _: &ShowTable, w, cx| s.vector_action(Command::Table, w, cx)))
         .on_action(
-            cx.listener(|s, _: &SelectNeighbours, _, cx| s.vector_action(Command::Neighbours, cx)),
+            cx.listener(|s, _: &SelectNeighbours, w, cx| {
+                s.vector_action(Command::Neighbours, w, cx)
+            }),
         )
 }
 
@@ -140,6 +143,55 @@ struct Neighbours {
 }
 
 #[derive(Default)]
+struct Selection {
+    ids: Vec<i64>,
+    /// Only Select neighbours carries a ranked table through to Query.
+    ranked: Option<Ranked>,
+}
+
+struct Ranked {
+    params: Params,
+    graph_focus: FocusHandle,
+}
+
+impl Neighbours {
+    fn selection(
+        &self,
+        shell: &Shell,
+        id: DatabaseId,
+        graph_focus: FocusHandle,
+    ) -> Option<Selection> {
+        use crate::shell::inspector;
+        let params = &self.request.as_ref()?.params;
+        let Value::String(index) = params.get("index")? else {
+            return None;
+        };
+        if self.hits.is_empty() {
+            return None;
+        }
+        let source = match params.get("id") {
+            Some(Value::Integer(node)) => inspector::selected_vector_node(shell, id)
+                .filter(|n| n.id == *node)
+                .map(inspector::caption)
+                .map_or_else(
+                    || format!("Node #{node}"),
+                    |name| format!("{name} (#{node})"),
+                ),
+            _ if self.semantic => "Search by meaning".to_owned(),
+            _ => return None,
+        };
+        let source = format!("{source} · {index} · rebounded cosine");
+        Some(Selection {
+            ids: self.hits.iter().map(|h| h.node.id).collect(),
+            ranked: Some(Ranked {
+                params: scatter::ranked_neighbours(&self.hits, source),
+                graph_focus,
+            }),
+        })
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Vectors {
     picker: Option<Picker>,
     property: Option<Property>,
@@ -150,7 +202,7 @@ pub(super) struct Vectors {
     plot: Option<Arc<Plot>>,
     error: Option<String>,
     surface: canvas::Surface,
-    selection: Vec<i64>,
+    selection: Selection,
     mirrored: SelectedElements,
     neighbours: Neighbours,
     meaning: Option<meaning::Panel>,
@@ -265,7 +317,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
                 if let Some(panel) = &mut view.meaning {
                     panel.stop_embedding();
                 }
-                view.selection = ids;
+                view.selection = Selection { ids, ranked: None };
                 view.mirrored = selected;
                 view.neighbours = Neighbours::default();
                 cx.notify();
@@ -372,17 +424,9 @@ impl Shell {
         find: bool,
         cx: &mut Context<Self>,
     ) {
-        let index = self.vector_view(id).and_then(|v| v.index(self, id));
-        let Some(db) = self.route.workspace_mut().get_mut(id) else {
-            return;
-        };
-        db.select_many(SelectedElements::from_items(
-            ids.iter().map(|id| Selected::Node(id.to_string())),
-        ));
-        let mirrored = db.selected_elements().clone();
         let request = if find
             && let [node] = ids.as_slice()
-            && let Some(choice) = index
+            && let Some(choice) = self.vector_view(id).and_then(|v| v.index(self, id))
         {
             Some(similar::similar_request(
                 *node,
@@ -392,18 +436,32 @@ impl Shell {
         } else {
             None
         };
+        self.set_vector_selection(id, Selection { ids, ranked: None });
+        if let Some(request) = request {
+            self.search_vectors(id, request, false, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_vector_selection(&mut self, id: DatabaseId, selection: Selection) {
+        let Some(db) = self.route.workspace_mut().get_mut(id) else {
+            return;
+        };
+        db.select_many(SelectedElements::from_items(
+            selection
+                .ids
+                .iter()
+                .map(|id| Selected::Node(id.to_string())),
+        ));
+        let mirrored = db.selected_elements().clone();
         if let Some(v) = self.vector_view_mut(id) {
             if let Some(panel) = &mut v.meaning {
                 panel.stop_embedding();
             }
             v.mirrored = mirrored;
-            v.selection = ids;
+            v.selection = selection;
             v.neighbours = Neighbours::default();
         }
-        if let Some(request) = request {
-            self.search_vectors(id, request, false, cx);
-        }
-        cx.notify();
     }
 
     fn search_vectors(
@@ -446,7 +504,7 @@ impl Shell {
             .map(|db| db.id())
     }
 
-    fn vector_action(&mut self, cmd: Command, cx: &mut Context<Self>) {
+    fn vector_action(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_vectors() else {
             return;
         };
@@ -458,30 +516,31 @@ impl Shell {
             Command::Lasso => v.surface.lasso = true,
             Command::Select => v.surface.lasso = false,
             Command::Neighbours => {
-                let hits = v
-                    .neighbours
-                    .hits
-                    .iter()
-                    .map(|h| h.node.id)
-                    .collect::<Vec<_>>();
-                if !hits.is_empty() {
-                    self.select_vectors(id, hits, false, cx);
+                // The inspector button disappears. Move focus to the first
+                // selection action so Tab reaches Show as table.
+                let focus = cx.focus_handle();
+                if let Some(selection) = self
+                    .vector_view(id)
+                    .and_then(|v| v.neighbours.selection(self, id, focus.clone()))
+                {
+                    self.set_vector_selection(id, selection);
+                    window.focus(&focus, cx);
                 }
             }
             Command::Graph | Command::Table | Command::NeighboursGraph => {
-                let mut ids = v.selection.clone();
+                let mut ids = v.selection.ids.clone();
                 if matches!(cmd, Command::NeighboursGraph) {
                     ids.extend(v.neighbours.hits.iter().map(|h| h.node.id));
                 }
+                let (statement, params) = match (cmd, &v.selection.ranked) {
+                    (Command::Table, Some(ranked)) => (scatter::SHOW_RANKED, ranked.params.clone()),
+                    (Command::Table, None) => (scatter::SHOW_TABLE, scatter::selected_nodes(&ids)),
+                    _ => (scatter::SHOW_NODES, scatter::selected_nodes(&ids)),
+                };
                 if ids.is_empty() || self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
                     return;
                 }
-                let statement = if matches!(cmd, Command::Graph | Command::NeighboursGraph) {
-                    scatter::SHOW_NODES
-                } else {
-                    scatter::SHOW_TABLE
-                };
-                self.open_in_query(id, statement.into(), scatter::selected_nodes(&ids), cx);
+                self.open_in_query(id, statement.into(), params, cx);
                 self.run_query(id, RunKind::Run, cx);
             }
         }

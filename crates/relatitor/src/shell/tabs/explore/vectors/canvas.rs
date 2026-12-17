@@ -141,7 +141,7 @@ pub(super) fn render(
     let theme = cx.theme().clone();
     let view = v.surface.view;
     let bounds_cell = v.surface.bounds.clone();
-    let selection: HashSet<_> = v.selection.iter().copied().collect();
+    let selection: HashSet<_> = v.selection.ids.iter().copied().collect();
     let hits: HashSet<_> = v.neighbours.hits.iter().map(|h| h.node.id).collect();
     let lasso = v.surface.lasso;
     let drag = if lasso {

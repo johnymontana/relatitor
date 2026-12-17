@@ -14,7 +14,9 @@ use crate::{
         LABEL_SLOTS,
         style::{GroupChip, colour_groups},
     },
-    result::{Value, group_thousands, table::cell_text},
+    inspect::similar::{MAX_NEIGHBOURS, SimilarHit},
+    query::QueryRequest,
+    result::{Map, Value, group_thousands, table::cell_text},
     session::{Params, Pending, RunOptions, Session, SessionError},
 };
 
@@ -145,7 +147,50 @@ pub const SHOW_TABLE: &str = "MATCH (n) WHERE id(n) IN $ids RETURN id(n) AS id, 
 
 pub const SHOW_NODES: &str = "MATCH (n) WHERE id(n) IN $ids RETURN n LIMIT $limit";
 
-/// Graph and Table receive the same selected ids, including off-screen hits.
+pub const SHOW_RANKED: &str = "UNWIND $selection.hits AS hit MATCH (node) WHERE id(node) = hit.id \
+RETURN hit.rank AS rank, hit.score AS score, node ORDER BY rank LIMIT $limit";
+
+/// Preserve the index's order (including ties) and exact scores. Only the
+/// node ids need a fresh read. Never forward a search vector or prompt.
+pub fn ranked_neighbours(hits: &[SimilarHit], source: String) -> Params {
+    let hits: Vec<_> = hits
+        .iter()
+        .take(MAX_NEIGHBOURS)
+        .enumerate()
+        .map(|(i, hit)| {
+            Value::Map(Map::from([
+                ("id".into(), Value::Integer(hit.node.id)),
+                ("rank".into(), Value::Integer(i as i64 + 1)),
+                ("score".into(), Value::Float(hit.score)),
+            ]))
+        })
+        .collect();
+    Params::from([
+        ("limit".into(), Value::Integer(hits.len() as i64)),
+        (
+            "selection".into(),
+            Value::Map(Map::from([
+                ("hits".into(), Value::List(hits)),
+                ("source".into(), Value::String(source)),
+            ])),
+        ),
+    ])
+}
+
+/// Read the provenance from the request that produced the rows, even if
+/// the user has since changed the editor or the selection in Explore.
+pub fn ranked_source(request: &QueryRequest) -> Option<&str> {
+    if request.statement == SHOW_RANKED
+        && let Some(Value::Map(selection)) = request.params.get("selection")
+        && let Some(Value::String(source)) = selection.get("source")
+    {
+        Some(source)
+    } else {
+        None
+    }
+}
+
+/// Graph and unranked Table selections only need the node ids.
 pub fn selected_nodes(ids: &[i64]) -> Params {
     Params::from([
         (
@@ -372,6 +417,77 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranked_neighbours_cap_hits_and_only_identify_the_ranked_read() {
+        use crate::{query::RunKind, result::Node};
+        let hit = SimilarHit {
+            node: Node {
+                id: 1,
+                labels: vec![],
+                properties: Map::new(),
+            },
+            score: 0.5,
+        };
+        let mut request = QueryRequest {
+            statement: SHOW_RANKED.into(),
+            params: ranked_neighbours(&vec![hit; MAX_NEIGHBOURS + 1], "Search by meaning".into()),
+            kind: RunKind::Run,
+            options: RunOptions::default(),
+        };
+        assert_eq!(
+            request.params["limit"],
+            Value::Integer(MAX_NEIGHBOURS as i64)
+        );
+        assert_eq!(ranked_source(&request), Some("Search by meaning"));
+        request.statement = SHOW_TABLE.into();
+        assert_eq!(ranked_source(&request), None);
+    }
+
+    #[test]
+    fn ranked_neighbours_keep_ties_and_full_scores_in_safe_mode() {
+        use crate::{engine::RelateEngine, result::Node, session::Location};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.rl");
+        let writer = Session::create_writer(&RelateEngine, &path, false).unwrap();
+        writer
+            .run_in_transaction(
+                vec![("CREATE (:Item), (:Item), (:Item)".into(), Params::new())],
+                RunOptions::unguarded(),
+            )
+            .wait()
+            .unwrap();
+        drop(writer);
+        let session = Session::open_snapshot(&RelateEngine, &Location::path(&path)).unwrap();
+        assert!(session.safe_mode());
+        let hits =
+            [(2, 0.765_012_345_678_912_3), (0, 0.5), (1, 0.5)].map(|(id, score)| SimilarHit {
+                node: Node {
+                    id,
+                    labels: vec!["Item".into()],
+                    properties: Map::new(),
+                },
+                score,
+            });
+        let params = ranked_neighbours(&hits, "Item 18".into());
+        assert_eq!(params["limit"], Value::Integer(3));
+        let result = session
+            .run(SHOW_RANKED, params, RunOptions::default())
+            .wait()
+            .unwrap();
+        assert_eq!(result.rows.len(), hits.len());
+        for (i, hit) in hits.iter().enumerate() {
+            assert_eq!(
+                result.rows[i],
+                [
+                    Value::Integer(i as i64 + 1),
+                    Value::Float(hit.score),
+                    Value::Node(hit.node.clone())
+                ]
+            );
+        }
+    }
+
     #[test]
     fn vector_counts_group_thousands_and_only_repeat_changed_totals() {
         assert_eq!(

@@ -316,6 +316,8 @@ A label's embeddings projected to two dimensions. ADR-0027, ADR-0028.
 
 **Built in M6 (#91, #92).** Pan by dragging. Zoom at the pointer with a scroll or pinch. Fit restores the whole plot. When zoomed, the visible count updates with the viewport. The projection summary distinguishes the sample from the eligible population. Default colouring favours properties with useful groups (#575, #576). Groups use the first five label colours plus Other. Click a group to select its points, or use Lasso and drag around an area. The selection opens in Query as a graph or a table. The shared date control and filter narrow the projected sample. Show Cypher gives the group and filter read. The right panel shows the separate index search and its scores, including results outside the current plot.
 
+Choose **Select neighbours** then **Show as table** to open the hits in Query in the same order (#695). The table names the source, index and metric. It shows the rank, score to three decimals and node. CSV and JSON keep the full score. A lasso or colour group has no rank or score.
+
 **Search by meaning (#93)** identifies the embedding model from the ontology or the stored nodes. If neither names one, choose the original model once for this database. The sharing notice appears before the text field. Search sends just that text to OpenAI using the key in Settings. The right panel lists matching nodes by score and rings mark the results on the plot. For an unsupported model, select a node to use Find similar.
 
 ## L. Source reader
