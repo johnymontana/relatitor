@@ -915,6 +915,91 @@ fn open_in_query_loads_the_first_profile_statement_without_running(cx: &mut Test
 }
 
 #[gpui::test]
+fn query_wrap_reviews_the_whole_person_profile_before_run(cx: &mut TestAppContext) {
+    use crate::shell::{keys, tests::press};
+    use gpui::Focusable;
+    use relatitor_core::{catalog::profile_statements, shell::ResultSlot};
+    let Some((_dir, path)) = copy_of("ontology.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_on(&shell, &path, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        let at = profiled(&shell, id, "Person", "age", cx);
+        let (statement, params) = shell.read_with(cx, |s, _| {
+            profile_statements(&s.schema.get(id).unwrap().rows()[at]).remove(0)
+        });
+        click(sel(format!("schema-open-query-{at}")), cx);
+        assert!(drawn("sidebar", cx) && drawn("right-panel", cx));
+        assert!(drawn("query-params-panel", cx) && drawn("query-wrap", cx));
+        let editor = shell.read_with(cx, |s, cx| {
+            let tab = s.query.get(id).unwrap();
+            assert_eq!(tab.params.rows().len(), 2);
+            assert_eq!(s.workspace().get(id).unwrap().result(), &ResultSlot::Empty);
+            assert!(!tab.is_busy(cx));
+            assert_eq!(tab.editor.read(cx).cursor(), 0);
+            assert_eq!(tab.editor.read(cx).text(), statement);
+            tab.editor.clone()
+        });
+        let bounds = |cx: &mut VisualTestContext| cx.debug_bounds("query-editor").unwrap();
+        let compact = bounds(cx);
+        let expand = keys("cmd-shift-e", "ctrl-shift-e");
+        let wrap = keys("cmd-shift-l", "ctrl-shift-l");
+        press(expand, cx);
+        assert!(bounds(cx).size.height > compact.size.height);
+        press(expand, cx);
+        assert_eq!(bounds(cx).size.height, compact.size.height);
+        assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+        press("end", cx);
+        let caret = editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor(), statement.len());
+            assert_eq!(e.scroll_x(), px(0.));
+            e.cursor_bounds().unwrap()
+        });
+        assert!(
+            compact.contains(&caret.bottom_right()),
+            "{compact:?} {caret:?}"
+        );
+        press(wrap, cx);
+        assert!(bounds(cx).size.height < compact.size.height);
+        assert!(editor.read_with(cx, |e, _| e.scroll_x()) > px(0.));
+        press(wrap, cx);
+        press(keys("cmd-a cmd-c", "ctrl-a ctrl-c"), cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(copied, statement);
+        press(expand, cx);
+        press(keys("cmd-enter", "ctrl-enter"), cx);
+        settle(&shell, cx, "the profile result", |s, cx| {
+            !s.query.get(id).unwrap().is_busy(cx)
+        });
+        shell.read_with(cx, |s, _| {
+            let ResultSlot::Ready(result) = s.workspace().get(id).unwrap().result() else {
+                panic!("no profile result")
+            };
+            assert_eq!(result.request.statement, statement);
+            assert_eq!(result.request.params, params);
+            assert_eq!(result.output.rows().unwrap().rows.len(), 1);
+        });
+        redraw(&shell, cx);
+        let result = cx.debug_bounds("cell-0-0").expect("profile result");
+        let query = cx.debug_bounds("query-tab").unwrap();
+        assert!(result.bottom() < query.bottom(), "{result:?} {query:?}");
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(crate::shell::Side::Right, 220., cx);
+            s.route.toggle_ask();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        let ask = cx.debug_bounds("ask-body").expect("narrow Ask rail");
+        assert!(ask.size.width <= px(220.) && bounds(cx).right() <= ask.left());
+        assert!(drawn("cell-0-0", cx));
+    }
+}
+
+#[gpui::test]
 fn the_open_in_query_button_shows_only_after_a_profile(cx: &mut TestAppContext) {
     let Some((_dir, typed)) = copy_of("typed") else {
         return;

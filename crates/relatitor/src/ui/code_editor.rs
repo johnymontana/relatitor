@@ -22,8 +22,9 @@
 //! so it acts only while an editor has the focus. It emits [`EditorEvent::Run`]
 //! and runs nothing itself.
 //!
-//! A long line scrolls sideways: the line-number gutter stays where it is, and
-//! only the text moves. Moving the caret keeps it in view, a mainly sideways
+//! Query wraps long lines by default using GPUI’s font metrics. The source
+//! stays unchanged. With wrapping off, a long line scrolls sideways under
+//! a fixed gutter. Moving the caret keeps it in view, a mainly sideways
 //! wheel or trackpad scroll moves the text, and up and down stay with the
 //! editor's vertical scroll (issue #170).
 //!
@@ -52,7 +53,7 @@ use gpui::{
     Pixels, Point, ScrollEvent, ScrollHandle, ShapedLine, Subscription, UTF16Selection, Window,
     actions, div, point, prelude::*, px, size,
 };
-use relatitor_core::cypher::{ErrorPosition, Token, tokenize};
+use relatitor_core::cypher::{DisplayRows, ErrorPosition, Token, tokenize};
 
 pub use actions::{register_actions, registered_key_bindings};
 pub use complete::{
@@ -236,7 +237,8 @@ struct Layout {
     /// The width the text needs: the longest line, with room for the caret.
     content_width: Pixels,
     line_height: Pixels,
-    /// Each line as shaped, and the text it was shaped from.
+    /// Each visual row and its original source range.
+    rows: DisplayRows,
     lines: Vec<ShapedLine>,
 }
 
@@ -299,6 +301,8 @@ pub struct CodeEditor {
     /// lines are shaped.
     pending_reveal: bool,
     max_lines: Option<usize>,
+    wrap: bool,
+    expanded: bool,
     is_selecting: bool,
     /// Escape was the last key: the next Tab moves the focus on.
     tab_leaves: bool,
@@ -332,6 +336,8 @@ impl CodeEditor {
             scroll_x: px(0.),
             pending_reveal: false,
             max_lines: None,
+            wrap: false,
+            expanded: false,
             is_selecting: false,
             tab_leaves: false,
             completion: complete::CompletionState::default(),
@@ -393,6 +399,32 @@ impl CodeEditor {
     pub fn max_lines(mut self, lines: usize) -> Self {
         self.max_lines = Some(lines.max(1));
         self
+    }
+
+    /// Start with long lines wrapped to the available width.
+    pub fn soft_wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
+    pub fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap = !self.wrap;
+        self.scroll_to_cursor();
+        cx.notify();
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        self.scroll_to_cursor();
+        cx.notify();
     }
 
     /// The text. Line breaks are `\n`.
@@ -465,9 +497,9 @@ impl CodeEditor {
     pub fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
         let cursor = self.buffer.cursor();
-        let line = self.buffer.line_of(cursor);
+        let line = layout.rows.row_of(cursor);
         let shaped = layout.lines.get(line)?;
-        let x = shaped.x_for_index(cursor - self.buffer.line_range(line).start);
+        let x = shaped.x_for_index(cursor - layout.rows.ranges()[line].start);
         Some(Bounds::new(
             point(layout.text_origin_x() + x, line_top(layout, line)),
             size(px(1.5), layout.line_height),
@@ -573,6 +605,7 @@ impl CodeEditor {
     /// ([`Self::completion_after_typing`]).
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.completion.close();
+        self.layout = None;
         self.retokenize();
         self.syntax_errors.clear();
         if self.find.open {
@@ -617,12 +650,63 @@ impl CodeEditor {
         self.movement(window, cx, EditorBuffer::right);
     }
 
+    /// Prefer the next row's first column at a soft break. When moving
+    /// vertically onto a short wrapped row, stop before that break so the
+    /// caret cannot jump straight over the row.
+    fn vertical(
+        &mut self,
+        direction: isize,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wrap
+            && let Some(layout) = &self.layout
+            && layout.lines.len() > self.buffer.line_count()
+        {
+            let cursor = self.buffer.cursor();
+            let row = layout.rows.row_of(cursor);
+            let ranges = layout.rows.ranges();
+            let x = layout.lines[row].x_for_index(cursor - ranges[row].start);
+            let target = match row.checked_add_signed(direction) {
+                Some(next) if next < ranges.len() => {
+                    let range = &ranges[next];
+                    let at = range.start + layout.lines[next].closest_index_for_x(x);
+                    if at == range.end && ranges.get(next + 1).is_some_and(|r| r.start == at) {
+                        self.buffer.previous_boundary(at)
+                    } else {
+                        at
+                    }
+                }
+                _ if direction < 0 => 0,
+                _ => self.buffer.len(),
+            };
+            if select {
+                self.buffer.select_to(target);
+            } else {
+                self.buffer.move_to(target);
+            }
+            self.moved(window, cx);
+        } else {
+            self.movement(
+                window,
+                cx,
+                match (direction < 0, select) {
+                    (true, false) => EditorBuffer::up,
+                    (false, false) => EditorBuffer::down,
+                    (true, true) => EditorBuffer::select_up,
+                    (false, true) => EditorBuffer::select_down,
+                },
+            );
+        }
+    }
+
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::up);
+        self.vertical(-1, false, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::down);
+        self.vertical(1, false, window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -634,11 +718,11 @@ impl CodeEditor {
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::select_up);
+        self.vertical(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::select_down);
+        self.vertical(1, true, window, cx);
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
@@ -920,8 +1004,8 @@ impl CodeEditor {
         let Some(layout) = self.layout.as_ref() else {
             return self.buffer.cursor();
         };
-        let line = line_at(layout, position.y, self.buffer.line_count());
-        let range = self.buffer.line_range(line);
+        let line = line_at(layout, position.y, layout.lines.len());
+        let range = &layout.rows.ranges()[line];
         // Over the gutter counts as the first column in view.
         let x = position.x.max(layout.text_left) - layout.text_origin_x();
         if x <= px(0.) {
@@ -955,6 +1039,10 @@ impl CodeEditor {
     /// asks the next paint to bring the caret into view sideways.
     fn scroll_to_cursor(&mut self) {
         self.pending_reveal = true;
+        // The wrapped row is known only after measurement at the new width.
+        if self.wrap {
+            return;
+        }
         let viewport = self.scroll.bounds();
         if viewport.size.height <= px(0.) {
             return;
@@ -1089,8 +1177,8 @@ impl EntityInputHandler for CodeEditor {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
         let range = self.buffer.range_from_utf16(&range_utf16);
-        let line = self.buffer.line_of(range.start);
-        let line_range = self.buffer.line_range(line);
+        let line = layout.rows.row_of(range.start);
+        let line_range = &layout.rows.ranges()[line];
         let shaped = layout.lines.get(line)?;
         let start = shaped.x_for_index(range.start - line_range.start);
         let end = shaped.x_for_index(range.end.min(line_range.end) - line_range.start);
@@ -1146,7 +1234,13 @@ impl Render for CodeEditor {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .when_some(self.max_lines, |this, lines| {
-                this.max_h(px(lines as f32 * line_height + 2. * PADDING_Y))
+                if self.expanded {
+                    // Leave the lower part of the Query tab for Params and results.
+                    this.h((window.viewport_size().height * 0.21)
+                        .max(px(lines as f32 * line_height + 2. * PADDING_Y)))
+                } else {
+                    this.max_h(px(lines as f32 * line_height + 2. * PADDING_Y))
+                }
             })
             .overflow_y_scroll()
             // A sideways delta is the editor's own (`on_scroll`); without this,

@@ -1058,8 +1058,8 @@ fn a_long_statement_opened_in_query_shows_its_start(cx: &mut TestAppContext) {
     assert_eq!(cursor, 0, "the cursor is at the start");
     let (left, right, line_width) = area.expect("the editor is drawn");
     assert!(
-        left + line_width > right,
-        "the statement is wider than the editor: {line_width:?} in {left:?}..{right:?}"
+        left + line_width <= right,
+        "the first visual row fits the editor: {line_width:?} in {left:?}..{right:?}"
     );
     assert_eq!(scroll_x, px(0.), "'MATCH' is at the left edge");
 }

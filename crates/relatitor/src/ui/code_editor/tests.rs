@@ -1307,3 +1307,113 @@ fn loading_at_the_start_undoes_in_one_step(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(&command("z"));
     assert_eq!(text(&host, cx), "RETURN 1");
 }
+
+#[gpui::test]
+fn query_wrap_keeps_unicode_selection_hit_testing_and_underlines(cx: &mut TestAppContext) {
+    let text = format!("MATCH (p:`{}`) RETURNN p", "café🙂".repeat(30));
+    let (host, cx) = open(&text, cx);
+    let editor = editor(&host, cx);
+    cx.simulate_resize(size(px(340.), px(800.)));
+    let error = text.find("RETURNN").unwrap();
+    editor.update(cx, |e, cx| {
+        e.toggle_wrap(cx);
+        e.set_syntax_error(
+            Some(SyntaxError {
+                position: ErrorPosition::at_offset(&text, error),
+                message: "parse error".into(),
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let second = editor.read_with(cx, |e, _| {
+        let layout = e.layout.as_ref().unwrap();
+        assert!(layout.lines.len() > 3);
+        assert!(
+            layout
+                .lines
+                .iter()
+                .all(|line| line.width + layout.text_left <= layout.bounds.right())
+        );
+        let range = error_range(&text, &e.tokens, e.syntax_error().unwrap().position.offset);
+        let mut underlined = String::new();
+        for row in layout.rows.ranges() {
+            let mut at = row.start;
+            for run in line_runs(
+                &text,
+                &e.tokens,
+                row.clone(),
+                None,
+                std::slice::from_ref(&range),
+                &font(MONO_FAMILY),
+                &Theme::dark(),
+            ) {
+                if run.underline.is_some_and(|u| u.wavy) {
+                    underlined.push_str(&text[at..at + run.len]);
+                }
+                at += run.len;
+            }
+        }
+        assert_eq!(underlined, "RETURNN");
+        layout.rows.ranges()[1].start
+    });
+    cx.simulate_keystrokes("home shift-down");
+    assert_eq!(editor.read_with(cx, |e, _| e.selection()), 0..second);
+    cx.simulate_keystrokes(&command("c"));
+    assert_eq!(clipboard(cx).unwrap(), text[..second]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), 0);
+    let start = text[..error].encode_utf16().count();
+    let target = cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            let rect = e
+                .bounds_for_range(start..start, Bounds::default(), window, cx)
+                .unwrap();
+            assert_eq!(
+                e.character_index_for_point(rect.center(), window, cx),
+                Some(start)
+            );
+            rect.center()
+        })
+    });
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.cursor()), error);
+}
+
+#[gpui::test]
+fn query_wrap_reveals_the_caret_after_reflow_and_scrolls_back_on_load(cx: &mut TestAppContext) {
+    let statement = format!("RETURN '{}'", "long name ".repeat(60));
+    let (host, cx) = open(&statement, cx);
+    let editor = editor(&host, cx);
+    cx.simulate_resize(size(px(400.), px(800.)));
+    editor.update(cx, |e, cx| {
+        e.max_lines = Some(4);
+        e.toggle_wrap(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    editor.read_with(cx, |e, _| {
+        assert!(e.scroll.offset().y < px(0.));
+        let caret = e.cursor_bounds().unwrap();
+        let view = e.scroll.bounds();
+        assert!(
+            view.contains(&caret.origin)
+                && caret.bottom() <= view.bottom()
+                && caret.right() <= view.right(),
+            "{caret:?} {view:?}"
+        );
+    });
+    editor.update(cx, |e, cx| e.set_text_at_start(&statement, cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.scroll.offset().y, px(0.));
+        assert_eq!(e.cursor(), 0);
+        assert!(
+            e.scroll
+                .bounds()
+                .contains(&e.cursor_bounds().unwrap().origin)
+        );
+    });
+}

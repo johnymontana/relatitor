@@ -19,7 +19,7 @@ use crate::ui::text_input::{InputEvent, TextInput};
 pub const DEFAULT_STATEMENT: &str = "MATCH (n) RETURN n LIMIT 25";
 
 /// How many lines the editor shows before it scrolls.
-pub const EDITOR_LINES: usize = 8;
+pub const EDITOR_LINES: usize = 4;
 
 /// Which toolbar pill has its popover open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,11 +78,10 @@ impl QueryTab {
     pub fn new(db: &OpenDatabase, guardrails: QueryGuardrails, cx: &mut Context<Shell>) -> Self {
         let id = db.id();
         let editor = cx.new(|cx| {
-            let mut editor = CodeEditor::new(cx)
+            CodeEditor::new(cx)
                 .with_text(DEFAULT_STATEMENT)
-                .max_lines(EDITOR_LINES);
-            super::editor::configure(&mut editor, db, cx);
-            editor
+                .max_lines(EDITOR_LINES)
+                .soft_wrap()
         });
         let runner = cx.new(|_| QueryRunner::new());
         let reopen = cx.new(|_| QueryRunner::new());

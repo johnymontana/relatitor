@@ -19,12 +19,12 @@
 use std::ops::Range;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, ElementId, ElementInputHandler, Entity, Font,
-    GlobalElementId, Hsla, LayoutId, PaintQuad, Pixels, Rgba, ShapedLine, SharedString, Style,
-    TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, prelude::*, px, relative,
-    size,
+    App, AvailableSpace, BorderStyle, Bounds, ContentMask, ElementId, ElementInputHandler, Entity,
+    Font, GlobalElementId, Hsla, IndentAdjustment, LayoutId, LineFragment, PaintQuad, Pixels, Rgba,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, outline,
+    point, prelude::*, px, relative, size,
 };
-use relatitor_core::cypher::{Token, TokenKind, matching_bracket};
+use relatitor_core::cypher::{DisplayRows, Token, TokenKind, matching_bracket};
 
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
@@ -153,9 +153,38 @@ pub struct EditorElement {
     pub focused: bool,
 }
 
+/// Use GPUI's font metrics, Unicode break opportunities and grapheme
+/// boundaries for both layout and paint. Long identifiers can break inside
+/// the token. Only the source line's first row gets a number.
+fn display_rows(
+    editor: &CodeEditor,
+    width: Pixels,
+    font: Font,
+    font_size: Pixels,
+    cx: &App,
+) -> DisplayRows {
+    let mut rows = DisplayRows::default();
+    let mut wrapper = editor
+        .wrap
+        .then(|| cx.text_system().line_wrapper(font, font_size));
+    for line in 0..editor.buffer.line_count() {
+        let range = editor.buffer.line_range(line);
+        if let Some(wrapper) = &mut wrapper {
+            let fragments = [LineFragment::text(editor.buffer.line_text(line))];
+            let breaks =
+                wrapper.wrap_line(&fragments, width.max(px(1.)), IndentAdjustment::NoIndent);
+            rows.push_line(range, breaks.map(|b| b.ix));
+        } else {
+            rows.push_line(range, []);
+        }
+    }
+    rows
+}
+
 pub struct Prepaint {
+    rows: DisplayRows,
     lines: Vec<ShapedLine>,
-    numbers: Vec<(Pixels, ShapedLine)>,
+    numbers: Vec<(usize, Pixels, ShapedLine)>,
     text_left: Pixels,
     scroll_x: Pixels,
     content_width: Pixels,
@@ -168,7 +197,7 @@ pub struct Prepaint {
 }
 
 impl Element for EditorElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Pixels;
     type PrepaintState = Prepaint;
 
     fn id(&self) -> Option<ElementId> {
@@ -186,11 +215,51 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let lines = self.editor.read(cx).buffer.line_count();
+        let editor = self.editor.read(cx);
+        let lines = editor.buffer.line_count();
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let height = window.line_height();
+        let digits = lines.to_string().len().max(2);
+        let widest = window
+            .text_system()
+            .shape_line(
+                "0".repeat(digits).into(),
+                font_size,
+                &[text_style.to_run(digits)],
+                None,
+            )
+            .width;
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (window.line_height() * lines as f32 + px(2. * PADDING_Y)).into();
-        (window.request_layout(style, [], cx), ())
+        if !editor.wrap {
+            style.size.height = (height * lines as f32 + px(2. * PADDING_Y)).into();
+            return (window.request_layout(style, [], cx), widest);
+        }
+        let editor = self.editor.clone();
+        let layout = window.request_measured_layout(style, move |known, available, _, cx| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let count = width.map_or(lines, |w| {
+                display_rows(
+                    editor.read(cx),
+                    w - widest - px(GUTTER_LEFT + GUTTER_GAP * 2.),
+                    font.clone(),
+                    font_size,
+                    cx,
+                )
+                .ranges()
+                .len()
+            });
+            size(
+                width.unwrap_or_default(),
+                height * count as f32 + px(2. * PADDING_Y),
+            )
+        });
+        (layout, widest)
     }
 
     fn prepaint(
@@ -198,7 +267,7 @@ impl Element for EditorElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        widest: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -227,7 +296,7 @@ impl Element for EditorElement {
             underline: None,
             strikethrough: None,
         };
-        let widest = shape(window, "0".repeat(digits), &[number_run(digits)]).width;
+        let widest = *widest;
         let gutter_right = bounds.left() + px(GUTTER_LEFT) + widest;
         let text_left = gutter_right + px(GUTTER_GAP);
         let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
@@ -238,10 +307,22 @@ impl Element for EditorElement {
             .map(|error| error_range(text, &editor.tokens, error.position.offset))
             .collect();
         let marked = buffer.marked();
-        let mut lines = Vec::with_capacity(line_count);
+        let visible_width = bounds.right() - text_left;
+        let rows = display_rows(
+            editor,
+            visible_width - px(GUTTER_GAP),
+            font.clone(),
+            font_size,
+            cx,
+        );
+        let mut lines = Vec::with_capacity(rows.ranges().len());
         let mut numbers = Vec::with_capacity(line_count);
-        for line in 0..line_count {
-            let range = buffer.line_range(line);
+        for (row, range) in rows.ranges().iter().enumerate() {
+            if range.start == 0 || text.as_bytes()[range.start - 1] == b'\n' {
+                let label = (numbers.len() + 1).to_string();
+                let shaped = shape(window, label.clone(), &[number_run(label.len())]);
+                numbers.push((row, gutter_right - shaped.width, shaped));
+            }
             let runs = line_runs(
                 text,
                 &editor.tokens,
@@ -251,18 +332,15 @@ impl Element for EditorElement {
                 &font,
                 &theme,
             );
-            lines.push(shape(window, text[range].to_owned(), &runs));
-            let label = (line + 1).to_string();
-            let shaped = shape(window, label.clone(), &[number_run(label.len())]);
-            numbers.push((gutter_right - shaped.width, shaped));
+            lines.push(shape(window, text[range.clone()].to_owned(), &runs));
         }
 
         let char_width = widest / digits as f32;
         let selection = buffer.selection();
         let cursor = buffer.cursor();
-        let cursor_line = buffer.line_of(cursor);
-        let cursor_x =
-            lines[cursor_line].x_for_index(cursor - buffer.line_range(cursor_line).start);
+        let cursor_line = rows.row_of(cursor);
+        let cursor_start = rows.ranges()[cursor_line].start;
+        let cursor_x = lines[cursor_line].x_for_index(cursor - cursor_start);
 
         // The sideways scroll: shows the caret if it moved, and stays in range
         // for the text as it is now.
@@ -271,7 +349,11 @@ impl Element for EditorElement {
             .iter()
             .fold(px(0.), |widest, line| widest.max(line.width))
             + margin;
-        let visible_width = bounds.right() - text_left;
+        let content_width = if editor.wrap {
+            visible_width
+        } else {
+            content_width
+        };
         let mut scroll_x = editor.scroll_x;
         let reveal = editor.pending_reveal;
         if reveal {
@@ -280,22 +362,41 @@ impl Element for EditorElement {
         scroll_x = scroll_x
             .min(max_scroll_x(content_width, visible_width))
             .max(px(0.));
+        // An arrow in the fixed gutter points to text hidden on either edge.
+        if !editor.wrap {
+            for (row, line) in lines.iter().enumerate() {
+                let arrow = match (scroll_x > px(0.), line.width > scroll_x + visible_width) {
+                    (true, true) => "↔",
+                    (true, false) if !line.text.is_empty() => "←",
+                    (false, true) => "→",
+                    _ => continue,
+                };
+                let glyph = shape(window, arrow.to_owned(), &[number_run(arrow.len())]);
+                numbers.push((
+                    row,
+                    gutter_right + (px(GUTTER_GAP) - glyph.width) / 2.,
+                    glyph,
+                ));
+            }
+        }
         // Where the text starts once scrolled; every x in the text area is from here.
         let origin_x = text_left - scroll_x;
 
         // Rectangles over `range`, one per line it is on; a line break inside
         // the range shows as a little width past the line's end.
         let spans = |range: &Range<usize>| -> Vec<Bounds<Pixels>> {
-            let first = buffer.line_of(range.start);
-            let last = buffer.line_of(range.end);
+            let first = rows.row_of(range.start);
+            let last = rows.row_of(range.end);
             (first..=last)
                 .map(|line| {
-                    let line_range = buffer.line_range(line);
+                    let line_range = &rows.ranges()[line];
                     let start = range.start.max(line_range.start) - line_range.start;
                     let end = range.end.min(line_range.end) - line_range.start;
                     let shaped = &lines[line];
                     let mut right = shaped.x_for_index(end);
-                    if range.end > line_range.end {
+                    if range.end > line_range.end
+                        && text.as_bytes().get(line_range.end) == Some(&b'\n')
+                    {
                         right += char_width / 2.;
                     }
                     Bounds::from_corners(
@@ -358,10 +459,7 @@ impl Element for EditorElement {
                 .completion_popup(&theme, self.editor.clone())
                 .map(|(list, word_start)| {
                     let word_start = word_start.min(cursor);
-                    let x = lines[cursor_line].x_for_index(
-                        word_start.max(buffer.line_range(cursor_line).start)
-                            - buffer.line_range(cursor_line).start,
-                    );
+                    let x = lines[cursor_line].x_for_index(word_start.saturating_sub(cursor_start));
                     let word = Bounds::new(
                         point(origin_x + x, top(cursor_line)),
                         size(px(1.), line_height),
@@ -372,6 +470,24 @@ impl Element for EditorElement {
             None
         };
 
+        if editor.wrap
+            && (reveal
+                || editor
+                    .layout
+                    .as_ref()
+                    .is_none_or(|l| l.bounds.size.width != bounds.size.width))
+        {
+            let viewport = editor.scroll.bounds();
+            let y = top(cursor_line);
+            let delta = (viewport.top() - y).max(px(0.))
+                + (viewport.bottom() - y - line_height).min(px(0.));
+            if delta != px(0.) && viewport.size.height > px(0.) {
+                editor
+                    .scroll
+                    .set_offset(editor.scroll.offset() + point(px(0.), delta));
+                window.request_animation_frame();
+            }
+        }
         if reveal || scroll_x != editor.scroll_x {
             self.editor.update(cx, |editor, _| {
                 editor.scroll_x = scroll_x;
@@ -383,6 +499,7 @@ impl Element for EditorElement {
         }
 
         Prepaint {
+            rows,
             lines,
             numbers,
             text_left,
@@ -400,7 +517,7 @@ impl Element for EditorElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        _widest: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -416,9 +533,9 @@ impl Element for EditorElement {
         }
         let line_height = prepaint.line_height;
         let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
-        for (line, (x, number)) in prepaint.numbers.iter().enumerate() {
+        for (line, x, number) in &prepaint.numbers {
             if let Err(err) = number.paint(
-                point(*x, top(line)),
+                point(*x, top(*line)),
                 line_height,
                 TextAlign::Left,
                 None,
@@ -461,6 +578,7 @@ impl Element for EditorElement {
             scroll_x: prepaint.scroll_x,
             content_width: prepaint.content_width,
             line_height,
+            rows: std::mem::take(&mut prepaint.rows),
             lines: std::mem::take(&mut prepaint.lines),
         };
         self.editor

@@ -1,11 +1,10 @@
 //! The Query tab's entries in the action registry.
-//! Run (`query.run`) is the editor's ([`crate::ui::code_editor`]). None has a
-//! shortcut yet; the shortcut map is issue #36. Each is handled on the Query
-//! tab's root element, so it acts on the Query tab showing.
+//! The shell handles Run and editor view changes from anywhere in Query.
+//! The other actions are handled inside the tab.
 
 use gpui::actions;
 
-use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, keys};
 
 actions!(
     query,
@@ -19,6 +18,8 @@ actions!(
         StopStatement,
         /// Show or hide the statement that produced the retained result.
         ToggleResultStatement,
+        ToggleEditorWrap,
+        ToggleEditorSize,
     ]
 );
 
@@ -42,6 +43,32 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         ActionScope::Database,
         MapsTo::Relate("relate query"),
     ))?;
+    r.register(
+        ActionEntry::new::<ToggleEditorWrap>(
+            "query.toggle_wrap",
+            "Toggle soft wrap in the Cypher editor",
+            ActionScope::Sidebar,
+            MapsTo::AppOnly,
+        )
+        .shortcut(
+            keys("cmd-shift-l", "ctrl-shift-l"),
+            None,
+            keys("⇧⌘L", "Ctrl+Shift+L"),
+        ),
+    )?;
+    r.register(
+        ActionEntry::new::<ToggleEditorSize>(
+            "query.toggle_editor",
+            "Expand or collapse the Cypher editor",
+            ActionScope::Sidebar,
+            MapsTo::AppOnly,
+        )
+        .shortcut(
+            keys("cmd-shift-e", "ctrl-shift-e"),
+            None,
+            keys("⇧⌘E", "Ctrl+Shift+E"),
+        ),
+    )?;
     r.register(ActionEntry::new::<ToggleResultStatement>(
         "query.toggle_result_statement",
         "Show or hide the last successful statement",

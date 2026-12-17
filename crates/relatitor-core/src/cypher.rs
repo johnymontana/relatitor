@@ -13,6 +13,7 @@ mod brackets;
 mod complete;
 mod position;
 mod quote;
+mod rows;
 mod tokenize;
 
 pub use brackets::matching_bracket;
@@ -23,6 +24,7 @@ pub use complete::{
 };
 pub use position::{ErrorPosition, error_position};
 pub use quote::quote_name;
+pub use rows::DisplayRows;
 pub use tokenize::{KEYWORDS, Token, TokenKind, tokenize};
 
 #[cfg(test)]
