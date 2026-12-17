@@ -218,7 +218,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `vectors.select_neighbours` | Select the neighbour results on the Vectors lens (#92) | none |
 | `explore.lens_vectors` | Show the Vectors lens, when the data has a vector property (issue #42) | none |
 | `explore.lens_reader` | Show the Reader lens, when the data has a document shape (issue #42) | none |
-| `explore.map_matches` | Review places drawn as Natural Earth outlines and keep a chosen place as a dot in this database (#97). | none |
+| `explore.map_matches` | Review Natural Earth name matches, keep a place as a dot or preview a conflicting outline on this map. Filters use stored coordinates (#97, #693). | none |
 | `explore.map_clear_area` | Remove the search area of the Explore filter, as the Map lens's Clear area and the area chip's × do (issue #50) | none |
 
 ### Operate

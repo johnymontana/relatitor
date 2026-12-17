@@ -1,5 +1,5 @@
-//! Matched place names (#97). Only opt-outs go to settings. A change to
-//! a switch repaints the existing results without running another query.
+//! Matched place names (#97, #693). Only opt-outs go to settings. Conflicting
+//! outlines require explicit preview in this map, without another query.
 use super::{MapLens, lines::LinesLoaded};
 use crate::{
     shell::Shell,
@@ -8,12 +8,17 @@ use crate::{
     ui::{
         button::Button,
         map::{basemap::Highlight, overlay::OverlayColour},
+        pill::{Pill, PillTone},
         switch::Switch,
     },
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::{
-    basemap::{names::AreaMatches, projection::LonLat, regions::Level},
+    basemap::{
+        names::{AreaMatch, AreaMatches},
+        projection::LonLat,
+        regions::Level,
+    },
     shell::DatabaseId,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -24,22 +29,31 @@ const PAGE: usize = 8;
 pub(super) struct Matches {
     pub hits: AreaMatches,
     pub off: BTreeSet<String>,
+    // A different point or candidate for the same node needs its own review.
+    previews: HashMap<String, (Level, usize, LonLat)>,
     pub page: Option<usize>,
 }
 
 impl Matches {
-    pub fn label(&self, id: &str) -> Option<LonLat> {
-        if self.off.contains(id) {
-            return None;
+    fn enabled(&self, id: &str, hit: &AreaMatch) -> bool {
+        if let Some(conflict) = &hit.conflict {
+            return self.previews.get(id) == Some(&(hit.level, hit.feature, conflict.stored));
         }
-        self.hits.get(id).map(|hit| hit.label)
+        !self.off.contains(id)
+    }
+
+    pub fn label(&self, id: &str) -> Option<LonLat> {
+        let hit = self.hits.get(id)?;
+        self.enabled(id, hit).then_some(hit.label)
     }
 
     pub fn panel(&self, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
         let mut countries = 0;
         let mut states = 0;
+        let mut conflicts = 0;
         for (node, hit) in &self.hits {
-            if self.off.contains(node) {
+            conflicts += usize::from(hit.conflict.is_some());
+            if !self.enabled(node, hit) {
                 continue;
             }
             match hit.level {
@@ -54,6 +68,12 @@ impl Matches {
             "{} matched · Countries {countries} · States {states}",
             countries + states
         );
+        let review = match (expanded, conflicts) {
+            (true, _) => "Hide matches".to_owned(),
+            (false, 0) => "Review matches".to_owned(),
+            (false, 1) => "Review matches · 1 conflict".to_owned(),
+            (false, n) => format!("Review matches · {n} conflicts"),
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -70,27 +90,81 @@ impl Matches {
                 div()
                     .debug_selector(|| "explore-area-matches".into())
                     .child(
-                        Button::new(
-                            "explore-area-matches",
-                            if expanded {
-                                "Hide matches"
-                            } else {
-                                "Review matches"
+                        Button::new("explore-area-matches", review).on_click(cx.listener(
+                            move |shell, _, _, cx| {
+                                shell.match_page(id, (!expanded).then_some(0), cx)
                             },
-                        )
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.match_page(id, (!expanded).then_some(0), cx)
-                        })),
+                        )),
                     ),
             );
         if expanded {
-            let rules = "Exact names first, then Natural Earth alternatives. Countries take priority over states and provinces, then cities stay dots. Ties use the nearest label. Switch off to keep a dot in this database.";
+            let rules = "Exact names come first, then alternatives. Countries take priority over states. The nearest label breaks ties. Only regions containing the stored point appear automatically. Preview changes this map only. Filters always use stored points.";
             body = body.child(SMALL.apply(div()).text_color(theme.muted).child(rules));
             if self.hits.is_empty() {
                 body = body.child(SMALL.apply(div()).child("No place names matched."));
             }
-            for (i, (node, hit)) in self.hits.iter().enumerate().skip(page * PAGE).take(PAGE) {
-                let enabled = !self.off.contains(node);
+            // Keep conflicts at the top, including while previewing them.
+            let rows = self
+                .hits
+                .iter()
+                .filter(|(_, hit)| hit.conflict.is_some())
+                .chain(self.hits.iter().filter(|(_, hit)| hit.conflict.is_none()));
+            for (i, (node, hit)) in rows.enumerate().skip(page * PAGE).take(PAGE) {
+                let enabled = self.enabled(node, hit);
+                if let Some(conflict) = &hit.conflict {
+                    let region = match &conflict.country {
+                        Some(country) => format!("{}, {country}", hit.name),
+                        None => hit.name.to_owned(),
+                    };
+                    let description = format!("{} · #{node} → {region}", hit.caption);
+                    let stored = conflict.stored;
+                    let candidate = (hit.level, hit.feature, stored);
+                    let node = node.clone();
+                    let toggle = Switch::new(("explore-area-preview", i), enabled)
+                        .label("Preview region on this map")
+                        .on_change(cx.listener(move |s, enabled: &bool, _, cx| {
+                            let Some(lens) = s.map_lens_mut(id) else {
+                                return;
+                            };
+                            if *enabled {
+                                lens.matches.previews.insert(node.clone(), candidate);
+                            } else {
+                                lens.matches.previews.remove(&node);
+                            }
+                            lens.drawn = None;
+                            lens.fitted = None;
+                            lens.hovered = None;
+                            lens.lines.hovered = None;
+                            cx.notify();
+                        }));
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .items_start()
+                            .child(
+                                Pill::new(("area-conflict", i), "Point outside region")
+                                    .tone(PillTone::Warning),
+                            )
+                            .child(
+                                SMALL
+                                    .apply(div())
+                                    .debug_selector(|| description.clone())
+                                    .child(description),
+                            )
+                            .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
+                                "Stored · lat {:.4}, lon {:.4}",
+                                stored.lat, stored.lon
+                            )))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("explore-area-switch-{i}"))
+                                    .child(toggle),
+                            ),
+                    );
+                    continue;
+                }
                 let level = match hit.level {
                     Level::Country => "Country",
                     Level::State => "State or province",
@@ -193,7 +267,7 @@ pub(super) fn update(lens: &mut MapLens, selected: Option<&str>, slot: u32) -> V
     let mut areas = Vec::<Highlight>::new();
     let mut used = HashMap::new();
     for (node, hit) in &lens.matches.hits {
-        if lens.matches.off.contains(node) {
+        if !lens.matches.enabled(node, hit) {
             continue;
         }
         let selected = selected == Some(node.as_str());

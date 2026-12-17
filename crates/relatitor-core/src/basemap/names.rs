@@ -14,6 +14,14 @@ use super::{
 pub type AreaMatches = BTreeMap<String, AreaMatch>;
 pub type IndexFor = fn(Level) -> Option<Arc<Index>>;
 
+/// The stored point is outside the named outline. Keep the candidate for
+/// review, including its country when the candidate is a state or province.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub stored: LonLat,
+    pub country: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaMatch {
     /// Place caption, unchanged. The outline may have a different name.
@@ -23,6 +31,7 @@ pub struct AreaMatch {
     pub level: Level,
     pub label: LonLat,
     pub feature: usize,
+    pub conflict: Option<Conflict>,
     /// The main part of the outline for fitting a view. The label lies here.
     pub corners: [LonLat; 2],
     drawing: Arc<Shape>,
@@ -88,6 +97,7 @@ fn names() -> &'static Names {
 }
 
 struct Resolved {
+    source: Arc<Index>,
     corners: [LonLat; 2],
     label: LonLat,
     drawing: Arc<Shape>,
@@ -130,6 +140,7 @@ pub fn match_places<'a>(
                     corners: [LonLat::new(west, south), LonLat::new(east, north)],
                     label: LonLat::new(x, y),
                     drawing: Arc::new(shape(&feature.parts, true, 0., WORLD)?),
+                    source,
                 })
             });
             let Some(outline) = hit else {
@@ -138,6 +149,20 @@ pub fn match_places<'a>(
             let distance = distance_m(at, outline.label);
             let rank = (e.rank(), distance);
             if best.as_ref().is_none_or(|(prev, _)| rank < *prev) {
+                let conflict = (outline.source.containing(at) != Some(e.feature)).then(|| {
+                    let country = if e.level == Level::State {
+                        index(Level::Country).and_then(|countries| {
+                            let id = countries.containing(outline.label)?;
+                            Some(countries.name(id).to_owned())
+                        })
+                    } else {
+                        None
+                    };
+                    Conflict {
+                        stored: at,
+                        country,
+                    }
+                });
                 best = Some((
                     rank,
                     AreaMatch {
@@ -147,6 +172,7 @@ pub fn match_places<'a>(
                         level: e.level,
                         label: outline.label,
                         feature: e.feature,
+                        conflict,
                         corners: outline.corners,
                         drawing: outline.drawing.clone(),
                     },
@@ -158,4 +184,47 @@ pub fn match_places<'a>(
         }
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::basemap::{Feature, Kind, Layer, Tier, outline::DrawTier};
+
+    #[test]
+    fn map_positions_only_anchor_inside_or_on_the_outline() {
+        // Give the first entry in the alias table a controlled coastline.
+        fn coast(level: Level) -> Option<Arc<Index>> {
+            let layer = Layer {
+                name: "countries".into(),
+                kind: Kind::Polygon,
+                features: vec![Feature {
+                    name: Some("Indonesia".into()),
+                    parts: vec![vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]],
+                    bbox: [0., 0., 1., 1.],
+                    min_zoom: 0.,
+                }],
+            };
+            let tier = DrawTier {
+                tier: Tier {
+                    layers: vec![layer],
+                },
+                ..Default::default()
+            };
+            Index::new(Arc::new(tier), level).map(Arc::new)
+        }
+        let outside = LonLat::new(-0.001, 0.5);
+        assert!(coast(Level::Country).unwrap().assign(outside).unwrap().near);
+        let hits = match_places(
+            [
+                ("inside", "Indonesia", LonLat::new(0.001, 0.5)),
+                ("edge", "Indonesia", LonLat::new(0., 0.5)),
+                ("outside", "Indonesia", outside),
+            ],
+            coast,
+        );
+        assert!(hits["inside"].conflict.is_none());
+        assert!(hits["edge"].conflict.is_none());
+        assert_eq!(hits["outside"].conflict.as_ref().unwrap().stored, outside);
+    }
 }

@@ -431,6 +431,18 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     }
     lens.drawn = Some(now);
     let highlights = matches::update(lens, selected.as_deref(), slot);
+    // Keep stored points reachable and fit only outlines that are drawn.
+    // A new set of places or an explicit preview refits. Filtering does not.
+    let points = lens.places().iter().map(|place| place.at);
+    let corners = highlights.iter().flat_map(|h| h.area.corners);
+    let fit = GeoBox::around(points.chain(corners));
+    let camera = match lens.load.ready() {
+        Some(read) if lens.fitted.as_ref() != Some(&read.source) => {
+            lens.fitted = Some(read.source.clone());
+            fit
+        }
+        _ => None,
+    };
     let shading = lens.points().and_then(|p| p.shading.clone());
     let layers = if lens.places().is_empty() {
         Vec::new()
@@ -455,6 +467,10 @@ fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         layers
     };
     lens.view.update(cx, |map, cx| {
+        map.set_fit_box(fit);
+        if let Some(fit) = camera {
+            map.fit(fit, cx);
+        }
         map.set_layers(layers, shading, highlights, cx)
     });
 }
