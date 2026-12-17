@@ -1,6 +1,7 @@
 //! Search selected Fleet contexts. A preview never starts a reader.
 //! Results belong to the frozen run and outlive setup and graph navigation.
 pub(in crate::shell) mod clarification;
+pub(in crate::shell) mod fields;
 #[cfg(test)]
 #[path = "tests/fleet_context_search_ui.rs"]
 mod fleet_context_search_ui;
@@ -93,6 +94,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(
             cx.listener(|s, _: &SearchLocal, _, cx| s.check_search(SearchRequest::Local, cx)),
         )
+        .on_action(cx.listener(|s, _: &fields::SearchFields, _, cx| s.search_selected_fields(cx)))
         .on_action(
             cx.listener(|s, _: &ReviewMeaning, _, cx| s.check_search(SearchRequest::Review, cx)),
         )
@@ -130,6 +132,7 @@ pub(super) struct Investigation {
     _input: Subscription,
     overrides: HashMap<StoreIdentity, Option<Mapping>>,
     page: Page,
+    fields: Option<fields::Picker>,
     run: Option<Run>,
     text: String,
     list: VirtualListState,
@@ -186,10 +189,15 @@ impl Fleet {
             let input = cx.subscribe(&query, |s, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed)
                     && let Some(tab) = s.fleet.investigation_mut()
-                    && tab.pending_send.is_some()
                 {
-                    tab.cancel_check();
-                    tab.notice = Some(REVIEW_AGAIN.into());
+                    tab.fields = None;
+                    if tab.run.as_ref().is_some_and(Run::searching_fields) {
+                        tab.stop();
+                    }
+                    if tab.pending_send.is_some() {
+                        tab.cancel_check();
+                        tab.notice = Some(REVIEW_AGAIN.into());
+                    }
                     cx.notify();
                 }
                 if matches!(event, InputEvent::Submitted) {
@@ -207,6 +215,7 @@ impl Fleet {
                 _input: input,
                 overrides: HashMap::new(),
                 page: Page::Results,
+                fields: None,
                 run: None,
                 text: String::new(),
                 entries: vec![],
@@ -245,6 +254,9 @@ impl Fleet {
             let lost = !self.table.selected().contains(&old.path)
                 || !current.is_some_and(|row| row.same_store(old));
             if lost {
+                if tab.fields.as_ref().is_some_and(|picker| picker.db == i) {
+                    tab.fields = None;
+                }
                 // A returned path requires fresh selection, even if the
                 // original file came back before the worker finished.
                 tab.unavailable.insert(
@@ -315,6 +327,7 @@ impl Investigation {
     }
 
     pub(super) fn leave(&mut self) {
+        self.fields = None;
         if self.busy() {
             self.stop();
         }
@@ -338,6 +351,10 @@ impl Investigation {
         self.text = text;
         self.run = Some(run);
         self.sync();
+        self.poll_results(None, cx);
+    }
+
+    fn poll_results(&mut self, focus: Option<usize>, cx: &mut Context<Shell>) {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -354,6 +371,12 @@ impl Investigation {
                         && run.poll()
                     {
                         tab.sync();
+                        if let Some(db) = focus
+                            && let Some(at) =
+                                tab.entries.iter().position(|entry| *entry == (db, None))
+                        {
+                            tab.list.scroll_to(at);
+                        }
                         cx.notify();
                     }
                     tab.busy()
@@ -418,6 +441,7 @@ impl Shell {
         if tab.busy() {
             tab.stop();
         }
+        tab.fields = None;
         tab.notice = None;
         // Review the same checked files with the watcher's latest history.
         // Keep the original rows and completed results frozen.

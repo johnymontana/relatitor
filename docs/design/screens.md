@@ -196,6 +196,8 @@ Check one database, several rows or a filtered group in Fleet. **Search contexts
 
 Each store shows completed fields and indexes, match counts, caps, omitted fields and unavailable methods. Busy, failed and stopped reads stay visible. Zero matches can still mean partial coverage. Passages carry the context and path. Text hits name the field. Semantic leads give the rank within their own index. Directed paths show the actual relationships, any missing link or text and the source established by the confirmed mapping. Nearby records can be explored without assigning them a source role.
 
+For a missing identifier such as `T-42`, open **Text not covered** in the Coding context. Filter for `Task.id`, select it and choose **Search selected fields**. Each request searches up to eight fields locally and shows up to 25 matches per field. It keeps earlier matches and only applies to this context and search (#670).
+
 **Evidence mapping** reviews the stored ontology against observed fields and links. Confirm or correct the roles for that database, reuse saved roles or browse generically. Search again to apply the choice. **Set up search by meaning** explains missing indexes, models and keys and can recheck locally. Closing either panel preserves the results.
 
 **Review search by meaning…** checks readiness locally and lists the databases, exact text, OpenAI model IDs and request count. Only **Send to OpenAI and search** submits the typed text once per distinct ready model. Records, vectors and matches stay local. Search and evidence stay out of Query history and logs.

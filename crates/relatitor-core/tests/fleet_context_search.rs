@@ -430,3 +430,116 @@ fn explicit_fields_use_literal_text_and_only_count_strings() {
     assert_eq!(literal.databases()[0].state, State::Empty);
     assert_eq!(report(&literal, 0).text[0].matches, Ok(0));
 }
+
+#[test]
+fn identifier_search_preserves_hits_and_only_extends_the_chosen_context() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("watched");
+    agent_context(&dir).unwrap();
+    let targets = select(&dir);
+    let client = Arc::new(RecordedClient::new([RecordedReply::Embedding(embedding())]));
+    let mut run = wait(
+        Proposal::new(targets.clone(), "T-42", plan(&targets))
+            .unwrap()
+            .submit(None, client.clone(), CancelToken::new())
+            .unwrap(),
+    );
+    assert_eq!(client.take_requests().len(), 1);
+    let previous = report(&run, 0).hits[0].origin.clone();
+    let id = Field::new("Task", "id");
+    assert!(report(&run, 1).omitted.contains(&id));
+    let old_count = report(&run, 1).text.len();
+    assert!(
+        run.search_fields(1, vec![Field::new("Task", "title")], None)
+            .is_err()
+    );
+    assert!(run.search_fields(1, vec![id.clone(); 2], None).is_err());
+    run.search_fields(1, vec![id.clone()], None).unwrap();
+    let run = wait(run);
+    let result = report(&run, 1);
+    assert_eq!(result.text.len(), old_count + 1);
+    assert!(!result.omitted.contains(&id));
+    assert!(result.partial);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].passage, "T-42");
+    assert!(matches!(&result.hits[0].reasons[..], [Reason::Text { field, .. }] if *field == id));
+    assert_eq!(previous, report(&run, 0).hits[0].origin);
+    assert!(client.take_requests().is_empty());
+}
+
+#[test]
+fn identifier_search_distinguishes_zero_busy_stop_and_changed_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("tasks.rl");
+    write(&path, "CREATE (:Task {title:'unrelated', id:'T-42'})");
+    let targets = select(temp.path());
+    let fields = vec![Field::new("Task", "id")];
+    let mut run = wait(Run::start(targets.clone(), None, "missing' OR true //").unwrap());
+    run.search_fields(0, fields.clone(), None).unwrap();
+    let run = wait(run);
+    assert_eq!(run.databases()[0].state, State::Empty);
+    assert!(!report(&run, 0).partial);
+    assert!(report(&run, 0).omitted.is_empty());
+
+    let mut run = wait(Run::start(targets, None, "T-42").unwrap());
+    run.search_fields(0, fields.clone(), None).unwrap();
+    run.stop();
+    assert_eq!(run.databases()[0].state, State::Stopped);
+    assert_eq!(report(&run, 0).omitted, fields);
+    let writer = relate::Database::open(path.to_str().unwrap()).unwrap();
+    run.search_fields(0, fields.clone(), None).unwrap();
+    let mut run = wait(run);
+    assert_eq!(run.databases()[0].state, State::Busy);
+    let delayed = select(temp.path()).remove(0).row;
+    drop(writer);
+    run.search_fields(0, fields.clone(), None).unwrap();
+    run.observe_writer(0, &delayed);
+    assert!(run.searching_fields());
+    run.withdraw(0, false);
+    assert!(!run.poll());
+    assert!(matches!(run.databases()[0].state, State::Failed(_)));
+    assert!(report(&run, 0).hits.is_empty());
+    std::fs::rename(&path, temp.path().join("old.rl")).unwrap();
+    write(&path, "CREATE (:Task {title:'replacement', id:'T-42'})");
+    run.search_fields(0, fields.clone(), None).unwrap();
+    let run = wait(run);
+    assert!(matches!(run.databases()[0].state, State::Failed(_)));
+    assert_eq!(report(&run, 0).omitted, fields);
+    assert!(report(&run, 0).hits.is_empty());
+}
+
+#[test]
+fn identifier_search_keeps_prior_positions_reasons_and_caps() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("tasks.rl");
+    write(
+        &path,
+        "CREATE (:Task {title:'T-42', id:'T-42'}), (:Task {title:'T-42', id:'other'});
+        UNWIND range(1, 30) AS i CREATE (:Other {id:'T-42'})",
+    );
+    let mut run = wait(Run::start(select(temp.path()), None, "T-42").unwrap());
+    let before = report(&run, 0)
+        .hits
+        .iter()
+        .map(|h| h.trace.hit.node.clone())
+        .collect::<Vec<_>>();
+    run.search_fields(
+        0,
+        vec![Field::new("Task", "id"), Field::new("Other", "id")],
+        None,
+    )
+    .unwrap();
+    let run = wait(run);
+    let result = report(&run, 0);
+    assert!(result.omitted.is_empty());
+    assert!(result.partial);
+    assert!(result.text.last().unwrap().capped);
+    assert_eq!(result.hits.len(), before.len() + FALLBACK_HITS);
+    for (i, node) in before.iter().enumerate() {
+        assert_eq!(&result.hits[i].trace.hit.node, node);
+    }
+    assert_eq!(
+        result.hits.iter().filter(|h| h.reasons.len() == 2).count(),
+        1
+    );
+}

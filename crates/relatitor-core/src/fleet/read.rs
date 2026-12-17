@@ -94,7 +94,7 @@ impl<T: Send + 'static> Reads<T> {
         Self::start_rows(rows.iter().enumerate(), settings, verify, run)
     }
 
-    fn start_rows<'a>(
+    pub(super) fn start_rows<'a>(
         rows: impl IntoIterator<Item = (usize, &'a Row)>,
         settings: Option<&Path>,
         verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
