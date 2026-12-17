@@ -563,6 +563,18 @@ impl SettingsStore {
         &self,
         id: &StoreIdentity,
     ) -> Result<Vec<OntologyVersion>, SettingsError> {
+        Ok(self
+            .ontology_revisions(id)?
+            .into_iter()
+            .map(|(_, version)| version)
+            .collect())
+    }
+
+    /// Include stable keys when the caller needs to preserve a selection.
+    pub(crate) fn ontology_revisions(
+        &self,
+        id: &StoreIdentity,
+    ) -> Result<Vec<(String, OntologyVersion)>, SettingsError> {
         self.ensure_loaded();
         self.flush()?;
         let shared = &self.inner.shared;

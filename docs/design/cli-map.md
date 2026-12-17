@@ -96,7 +96,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_ask` | Show the Ask tab. Expand to tab in the rail also closes the panel and focuses the draft (#700). | ⌘3 |
 | `shell.show_explore` | Show the Explore tab | ⌘4 |
 | `shell.show_ontology` | Show the Ontology tab | ⌘5 |
-| `ontology.history` | View previous local ontology versions. Compare a version with the stored document before confirming a restore. | — |
+| `ontology.history` | View or refresh local ontology history. Preview a version, then compare its model and YAML with the stored document before confirming a restore. | — |
 | `ontology.validate` | Validate the draft in the Ontology tab | ⌘Enter with the YAML editor focused |
 | `shell.show_schema` | Show the Schema tab | ⌘6 |
 | `shell.show_operate` | Show the Operate tab | ⌘7 |

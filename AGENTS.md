@@ -97,7 +97,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 **Ontology**
 
 - The Ontology tab shows the stored document as a graph of types and as YAML (#63). Edits in either update the other. Selecting a type reveals its YAML definition in a valid draft (#561). Validate underlines problems and lists them beside the last valid graph. The draft stays in memory until the database closes.
-- Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Restoring one follows the same review and confirmation (#64).
+- Save shows changes to types, properties and YAML before confirmation. History keeps the latest 20 previous documents per database on this device. Each row shows the local date and time, name, version and changes from the stored model. Compare with current shows the full review before Confirm restore (#64, #702).
 - Drift compares a validated draft with the current data. The Overview summary uses the stored ontology. Open in Query loads evidence and parameters without running it (#83).
 - When no ontology is stored, Start from the schema builds a local draft. Draft from data names the model and what it will receive before sending. Both use the local schema for property types and relationship endpoints. The provider supplies descriptions. Drift distinguishes inferences in a fresh draft from discrepancies in a stored document (#574). Both produce unsaved drafts and use the same Validate and Save steps (#65, #537).
 
