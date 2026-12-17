@@ -32,6 +32,15 @@ pub struct Question {
     pub options: RunOptions,
 }
 
+impl Question {
+    /// The button and shortcut must agree on whether the draft can be sent.
+    /// Keep line breaks and indentation inside a question or pasted query.
+    pub fn ready_text(text: &str, composing: bool) -> Option<&str> {
+        let text = text.trim();
+        (!composing && !text.is_empty()).then_some(text)
+    }
+}
+
 /// Previous questions and the latest answer for one open session. Start
 /// clean with `Conversation::default()`. Replacing the session also starts
 /// clean, including when two in-memory stores have the same location.

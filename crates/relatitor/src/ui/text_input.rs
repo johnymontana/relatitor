@@ -1,4 +1,4 @@
-//! A one-line text input, built on GPUI's platform input handler so that input
+//! A text input, built on GPUI's platform input handler so that input
 //! methods, dead keys and the character palette work.
 //!
 //! ```ignore
@@ -15,10 +15,11 @@
 //! The input is an entity: it owns its text, selection and focus handle. It is a
 //! tab stop. Its keys (arrows, Backspace, Delete, Home, End, Enter, Escape and the
 //! clipboard shortcuts) are bound in the `TextInput` key context only (ADR-0010).
-//! Enter emits [`InputEvent::Submitted`]. A clearable input (the search field)
-//! empties on Escape.
+//! Enter emits [`InputEvent::Submitted`] or inserts a newline in multiline mode.
+//! A clearable input (the search field) empties on Escape.
 
 mod buffer;
+mod multiline;
 
 use std::ops::Range;
 
@@ -49,6 +50,10 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
         SelectAll,
         Home,
         End,
@@ -93,6 +98,14 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Clear, context),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
     ];
+    let multiline = Some("TextInput && multiline");
+    bindings.extend([
+        KeyBinding::new("up", Up, multiline),
+        KeyBinding::new("down", Down, multiline),
+        KeyBinding::new("shift-up", SelectUp, multiline),
+        KeyBinding::new("shift-down", SelectDown, multiline),
+        KeyBinding::new("shift-enter", Submit, multiline),
+    ]);
     bindings.extend(editing_keys(CONTEXT));
     bindings
 }
@@ -113,9 +126,9 @@ pub(crate) fn editing_keys(context: &'static str) -> Vec<KeyBinding> {
 /// What a text input tells its owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
-    /// The text changed.
+    /// The text changed or a multiline input finished composing it.
     Changed,
-    /// Enter was pressed.
+    /// Enter was pressed in a single-line input.
     Submitted,
 }
 
@@ -145,7 +158,7 @@ pub fn field_look(state: Interaction, theme: &Theme) -> Look {
     }
 }
 
-/// A one-line text input. See the module documentation.
+/// A text input. See the module documentation.
 pub struct TextInput {
     focus_handle: FocusHandle,
     buffer: TextBuffer,
@@ -161,6 +174,7 @@ pub struct TextInput {
     mono: bool,
     disabled: bool,
     preview: Option<Interaction>,
+    wrapped: Option<multiline::Wrapped>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -188,10 +202,22 @@ impl TextInput {
             mono: false,
             disabled: false,
             preview: None,
+            wrapped: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    /// Grow to six visual lines, then scroll vertically. Enter inserts a newline.
+    pub fn multiline(mut self) -> Self {
+        self.buffer.multiline = true;
+        self.wrapped = Some(multiline::Wrapped::default());
+        self
+    }
+
+    pub fn composing(&self) -> bool {
+        self.buffer.marked().is_some()
     }
 
     /// Text shown in the muted colour while the input is empty.
@@ -218,7 +244,7 @@ impl TextInput {
 
     /// Starting text.
     pub fn text_value(mut self, text: &str) -> Self {
-        self.buffer = TextBuffer::new(text);
+        self.buffer = TextBuffer::with_lines(text, self.buffer.multiline);
         self.history = UndoStack::default();
         self
     }
@@ -286,8 +312,9 @@ impl TextInput {
     /// emitted. It takes no `Window`, so it does not tell the platform's input
     /// method that the text changed.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.buffer = TextBuffer::new(text);
+        self.buffer = TextBuffer::with_lines(text, self.buffer.multiline);
         self.history = UndoStack::default();
+        self.invalidate_wrap();
         cx.notify();
     }
 
@@ -297,11 +324,15 @@ impl TextInput {
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus_handle);
+        self.invalidate_wrap();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(wrapped) = &mut self.wrapped {
+            wrapped.reveal = true;
+        }
         self.history.seal();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -393,8 +424,14 @@ impl TextInput {
         self.edit(true, TextBuffer::delete, window, cx);
     }
 
-    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(InputEvent::Submitted);
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.multiline {
+            if !self.composing() {
+                self.edit(false, |b| Some(b.replace(None, "\n")), window, cx);
+            }
+        } else {
+            cx.emit(InputEvent::Submitted);
+        }
     }
 
     fn clear(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,6 +519,9 @@ impl TextInput {
         if self.buffer.is_empty() {
             return 0;
         }
+        if let Some(wrapped) = &self.wrapped {
+            return wrapped.index(position).unwrap_or(self.buffer.cursor());
+        }
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
@@ -547,6 +587,10 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.multiline && self.composing() {
+            // Some input methods finish a composition without a replacement.
+            cx.emit(InputEvent::Changed);
+        }
         self.buffer.unmark();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -602,6 +646,9 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(wrapped) = &self.wrapped {
+            return wrapped.bounds(self.buffer.range_from_utf16(&range_utf16));
+        }
         let layout = self.last_layout.as_ref()?;
         let matches = if self.masked {
             layout.text.len() == self.buffer.text().len()
@@ -642,6 +689,9 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if let Some(wrapped) = &self.wrapped {
+            return Some(self.buffer.offset_to_utf16(wrapped.index(point)?));
+        }
         let local = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
         let matches = if self.masked {
@@ -675,6 +725,8 @@ impl Render for TextInput {
             .apply(div().id(ElementId::Name("text-input".into())))
             .role(if self.masked {
                 gpui::Role::PasswordInput
+            } else if self.buffer.multiline {
+                gpui::Role::MultilineTextInput
             } else {
                 gpui::Role::TextInput
             })
@@ -690,7 +742,13 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(HEIGHT))
+            .map(|el| {
+                if self.buffer.multiline {
+                    el.py(px(4.)).flex_none()
+                } else {
+                    el.h(px(HEIGHT))
+                }
+            })
             .px(px(8.))
             .min_w(px(120.))
             .border_1()
@@ -706,7 +764,11 @@ impl Render for TextInput {
             let accent = theme.accent;
             let ring = focus_ring(&theme);
             field
-                .key_context(CONTEXT)
+                .key_context(if self.buffer.multiline {
+                    "TextInput multiline"
+                } else {
+                    CONTEXT
+                })
                 .track_focus(&self.focus_handle)
                 .hover(move |s| s.border_color(hover.border))
                 .focus(move |s| s.border_color(accent))
@@ -717,6 +779,16 @@ impl Render for TextInput {
                 .on_action(cx.listener(Self::right))
                 .on_action(cx.listener(Self::select_left))
                 .on_action(cx.listener(Self::select_right))
+                .when(self.buffer.multiline, |el| {
+                    el.on_action(cx.listener(|s, _: &Up, w, cx| s.vertical(-1., false, w, cx)))
+                        .on_action(cx.listener(|s, _: &Down, w, cx| s.vertical(1., false, w, cx)))
+                        .on_action(
+                            cx.listener(|s, _: &SelectUp, w, cx| s.vertical(-1., true, w, cx)),
+                        )
+                        .on_action(
+                            cx.listener(|s, _: &SelectDown, w, cx| s.vertical(1., true, w, cx)),
+                        )
+                })
                 .on_action(cx.listener(Self::select_all))
                 .on_action(cx.listener(Self::undo))
                 .on_action(cx.listener(Self::redo))
@@ -744,16 +816,22 @@ impl Render for TextInput {
                         .child(icon(each).size(px(14.))),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(TextElement {
-                        input: cx.entity(),
-                        show_caret: focused || state == Interaction::Focused,
-                    }),
-            )
+            .map(|el| {
+                if let Some(wrapped) = &self.wrapped {
+                    el.child(wrapped.render(self, style.line_height_px(), focused, cx))
+                } else {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(TextElement {
+                                input: cx.entity(),
+                                show_caret: focused || state == Interaction::Focused,
+                            }),
+                    )
+                }
+            })
             .when(show_hint, |this| {
                 let hint = self.hint.clone().unwrap_or_default();
                 this.child(
@@ -1088,7 +1166,10 @@ mod tests {
     fn every_key_is_bound_in_the_input_context() {
         for binding in key_bindings() {
             let predicate = binding.predicate().expect("a context");
-            assert_eq!(predicate.to_string(), CONTEXT);
+            assert!(matches!(
+                predicate.to_string().as_str(),
+                CONTEXT | "TextInput && multiline"
+            ));
         }
     }
 }

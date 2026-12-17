@@ -1,4 +1,4 @@
-//! The text and selection of a one-line input, with no GPUI in it, so that the
+//! The text and selection of a text input, with no GPUI in it, so that the
 //! editing rules can be tested on their own.
 //!
 //! Offsets are byte offsets into the UTF-8 text and always fall on a grapheme
@@ -10,10 +10,11 @@ use std::ops::Range;
 use super::Change;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// One line of text, a selection and the range an input method is composing.
+/// Text, a selection and the range an input method is composing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextBuffer {
     text: String,
+    pub(super) multiline: bool,
     /// The selection, start before end. Empty when it is just the cursor.
     selected: Range<usize>,
     /// Whether the cursor is at the start of the selection.
@@ -25,10 +26,15 @@ pub struct TextBuffer {
 impl TextBuffer {
     /// A buffer holding `text`, with the cursor at its end.
     pub fn new(text: &str) -> Self {
-        let text = single_line(text);
+        Self::with_lines(text, false)
+    }
+
+    pub(super) fn with_lines(text: &str, multiline: bool) -> Self {
+        let text = normalize(text, multiline);
         let end = text.len();
         Self {
             text,
+            multiline,
             selected: end..end,
             reversed: false,
             marked: None,
@@ -156,9 +162,9 @@ impl TextBuffer {
     }
 
     /// Replaces `range` (bytes), or else the composing text, or else the selection,
-    /// with `new_text`, and puts the cursor after it. Line breaks become spaces.
+    /// with `new_text`, and puts the cursor after it. Only multiline inputs keep breaks.
     pub fn replace(&mut self, range: Option<Range<usize>>, new_text: &str) -> Change {
-        let new_text = single_line(new_text);
+        let new_text = normalize(new_text, self.multiline);
         let range = range
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
@@ -223,12 +229,7 @@ impl TextBuffer {
 
     /// Empties the buffer.
     pub fn clear(&mut self) -> Change {
-        let old = std::mem::take(self);
-        Change {
-            start: 0,
-            removed: old.text,
-            inserted: String::new(),
-        }
+        self.replace(Some(0..self.text.len()), "")
     }
 
     /// The grapheme boundary before `offset`, or 0.
@@ -303,9 +304,13 @@ impl TextBuffer {
     }
 }
 
-/// The input is one line: line breaks become spaces.
-fn single_line(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+/// Treat CRLF as one line break on all platforms.
+fn normalize(text: &str, multiline: bool) -> String {
+    if multiline {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +387,21 @@ mod tests {
         buffer.replace(None, "b\r\nc\nd");
         assert_eq!(buffer.text(), "ab c d");
         assert_eq!(TextBuffer::new("x\ny").text(), "x y");
+    }
+
+    #[test]
+    fn ask_composer_keeps_line_breaks_and_utf16_selection_across_edits() {
+        let mut buffer = TextBuffer::with_lines("🙂\r\nA", true);
+        buffer.select_left();
+        buffer.replace(None, "MATCH (p)\r\nRETURN p\r");
+        assert_eq!(buffer.text(), "🙂\nMATCH (p)\nRETURN p\n");
+        buffer.replace_and_mark(None, "ni", None);
+        assert_eq!(buffer.range_to_utf16(&buffer.marked().unwrap()), 22..24);
+        buffer.replace(None, "你");
+        assert!(buffer.text().ends_with("\n你"));
+        buffer.clear();
+        buffer.replace(None, "a\nb");
+        assert_eq!(buffer.text(), "a\nb");
     }
 
     #[test]

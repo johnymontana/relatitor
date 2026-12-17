@@ -1,6 +1,8 @@
 //! The full view and narrow panel use the same question, answer and controls.
 //! Only the tab can host the database's single graph surface (ADR-0047).
-use gpui::{AnyElement, Bounds, Context, Window, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{
+    AnyElement, Bounds, Context, Focusable, Window, canvas, div, fill, point, prelude::*, px, size,
+};
 use relatitor_core::ask::{Draft, Outcome, Progress, Trace};
 use relatitor_core::settings::{AiDataSwitches, ModelProvider};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
@@ -8,7 +10,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 use super::{Shell, Thread, choice, sharing};
 use crate::icons::{Icon, icon};
 use crate::services::AppSecrets;
-use crate::shell::provider_settings;
+use crate::shell::{provider_settings, registry::registry};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind, button_look};
@@ -224,7 +226,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
-    let disabled = thread.field.read(cx).text().trim().is_empty()
+    let disabled = thread.ready_text(cx).is_none()
         || switches.is_none()
         || model.is_none()
         || cx.try_global::<AppSecrets>().is_none();
@@ -253,8 +255,16 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                 ),
         )
         .child(
+            div()
+                .flex_none()
+                .min_w_0()
+                .debug_selector(|| "ask-composer".into())
+                .key_context("AskComposer")
+                .child(thread.field.clone()),
+        )
+        .child(
             row()
-                .child(div().min_w(px(110.)).flex_1().child(thread.field.clone()))
+                .flex_none()
                 .map(|r| {
                     if running {
                         r.child(
@@ -262,20 +272,41 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                                 .on_click(cx.listener(|s, _, _, cx| s.stop_ask(cx))),
                         )
                     } else {
+                        let label = if thread.questions.is_empty() {
+                            "Ask"
+                        } else {
+                            "Follow up"
+                        };
                         r.child(
-                            Button::new(
-                                "ask-send",
-                                if thread.questions.is_empty() {
-                                    "Ask"
-                                } else {
-                                    "Follow up"
-                                },
-                            )
-                            .kind(ButtonKind::Primary)
-                            .disabled(disabled)
-                            .on_click(cx.listener(|s, _, _, cx| s.send_question(cx))),
+                            Button::new("ask-send", label)
+                                .kind(ButtonKind::Primary)
+                                .disabled(disabled)
+                                .on_click(cx.listener(|s, _, _, cx| s.send_question(cx))),
+                        )
+                        .when_some(
+                            registry().shortcut_label("ask.send"),
+                            |r, shortcut| {
+                                r.child(
+                                    SMALL
+                                        .apply(div())
+                                        .text_color(muted)
+                                        .debug_selector(|| "ask-shortcut".into())
+                                        .child(shortcut),
+                                )
+                            },
                         )
                     }
+                })
+                .when(panel, |r| {
+                    r.child(
+                        Button::new("ask-expand", "Expand to tab").on_click(cx.listener(
+                            move |s, _, window, cx| {
+                                s.route.toggle_ask();
+                                s.select_tab(DatabaseTab::Ask, cx);
+                                window.focus(&s.ask.threads[&id].field.focus_handle(cx), cx);
+                            },
+                        )),
+                    )
                 }),
         )
         .when_some(switches, |v, s| {

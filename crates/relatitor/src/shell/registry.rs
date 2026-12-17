@@ -393,8 +393,10 @@ pub const PROVIDERS: &[Provider] = &[
     super::provider_settings::register_actions,
     super::images::register_actions,
     super::limits::register_actions,
-    super::tabs::ask::register_actions,
     crate::ui::code_editor::register_actions,
+    // At the same depth GPUI tries the last binding first. The composer
+    // must consume Cmd/Ctrl-Enter ahead of the global Run shortcut.
+    super::tabs::ask::register_actions,
     super::tabs::query::views::table::register_actions,
     super::tabs::register_query_actions,
     super::tabs::query::views::graph::register_actions,
