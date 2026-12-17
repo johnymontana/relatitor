@@ -51,6 +51,9 @@ pub struct QueryTab {
     pub(in crate::shell) applied_style: Option<crate::shell::style::AppliedStyle>,
     /// The statement sent last, as it was sent.
     pub last_request: Option<QueryRequest>,
+    /// Original time and row count, independent of later history or Clear.
+    pub(super) result_stamp: String,
+    pub(super) show_result_statement: bool,
     /// The last result's counts, worked out once when it arrived.
     pub summary: Option<ResultSummary>,
     pub history: super::history::HistoryState,
@@ -148,6 +151,8 @@ impl QueryTab {
             views: ResultViews::default(),
             applied_style: None,
             last_request: None,
+            result_stamp: String::new(),
+            show_result_statement: false,
             summary: None,
             history: super::history::HistoryState::new(db, cx),
             sidebar: super::sidebar::SidebarState::new(db, cx),

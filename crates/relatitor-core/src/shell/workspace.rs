@@ -61,8 +61,7 @@ impl OpenState {
     }
 }
 
-/// The last result of a database's query workspace. The Query tab (issue #23)
-/// fills it when a statement ends; the result views and the history read it.
+/// The outcome of one completed attempt in a database's query workspace.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ResultSlot {
     /// Nothing has run yet.
@@ -88,6 +87,9 @@ pub struct OpenDatabase {
     /// What the inspector shows: one element, several, or none (issue #31).
     selection: SelectedElements,
     result: ResultSlot,
+    /// While the latest attempt is a failure, keep the preceding successful
+    /// result for the views. Never keep two sets of rows.
+    retained: ResultSlot,
     /// The graph of the Overview tab: the schema graph (issue #133 fills it).
     overview_graph: GraphModel,
     /// The graph of the Query tab: the last result (issue #131 fills it).
@@ -118,6 +120,7 @@ impl OpenDatabase {
             tab: DatabaseTab::Overview,
             selection: SelectedElements::none(),
             result: ResultSlot::Empty,
+            retained: ResultSlot::Empty,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
             ask_graph: GraphModel::new(),
@@ -187,18 +190,42 @@ impl OpenDatabase {
         self.selection = selection;
     }
 
-    /// The last result of the query workspace.
+    /// The latest attempt, including its request and diagnostic on failure.
     pub fn result(&self) -> &ResultSlot {
         &self.result
     }
 
+    /// The result the views and inspector read, even after a failed rerun.
+    pub fn displayed_result(&self) -> &ResultSlot {
+        match self.retained {
+            ResultSlot::Ready(_) => &self.retained,
+            _ => &self.result,
+        }
+    }
+
     pub fn set_result(&mut self, result: ResultSlot) {
+        if matches!(result, ResultSlot::Failed(_)) {
+            if matches!(self.result, ResultSlot::Ready(_)) {
+                self.retained = std::mem::take(&mut self.result);
+            }
+        } else {
+            self.retained = ResultSlot::Empty;
+        }
         self.result = result;
+    }
+
+    /// Loading another statement retires the diagnostic, leaving any
+    /// displayed rows and their original request in place.
+    pub fn clear_query_failure(&mut self) {
+        if matches!(self.result, ResultSlot::Failed(_)) {
+            self.result = std::mem::take(&mut self.retained);
+        }
     }
 
     /// Takes the last result out, leaving the slot empty: a pinned result
     /// (issue #29) moves out of the main view without a copy.
     pub fn take_result(&mut self) -> ResultSlot {
+        self.retained = ResultSlot::Empty;
         std::mem::take(&mut self.result)
     }
 

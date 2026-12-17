@@ -356,6 +356,69 @@ fn result(rows: Vec<Vec<Value>>, total: u64) -> ResultSet {
 }
 
 #[test]
+fn last_result_compares_typed_inputs_including_invalid_edits() {
+    let request = QueryRequest {
+        statement: "RETURN $x".into(),
+        params: Params::from([("x".into(), Value::Integer(3))]),
+        kind: RunKind::Run,
+        options: QueryGuardrails::default().run_options(),
+    };
+    let matches = |kind, text| {
+        request.matches_editor("RETURN $x", &[row("$x", kind, text)], &request.options)
+    };
+    assert!(matches(ParamKind::Integer, " 3 "));
+    assert!(!matches(ParamKind::String, "3"));
+    assert!(!matches(ParamKind::Integer, "4"));
+    assert!(!matches(ParamKind::Integer, "invalid"));
+    assert!(!matches(ParamKind::Integer, ""));
+}
+
+#[test]
+fn last_result_retains_one_success_across_failures_until_replaced() {
+    use crate::session::SessionError;
+    use crate::shell::{DatabaseRef, ResultSlot, Workspace};
+
+    let mut workspace = Workspace::new();
+    let id = workspace.begin_open(DatabaseRef::from_path("/data/a"));
+    let db = workspace.get_mut(id).unwrap();
+    let request = QueryRequest {
+        statement: "RETURN 1".into(),
+        params: Params::new(),
+        kind: RunKind::Run,
+        options: QueryGuardrails::default().run_options(),
+    };
+    let ready = ResultSlot::Ready(Box::new(QueryResult {
+        request: request.clone(),
+        output: QueryOutput::Rows(result(vec![vec![Value::Integer(1)]], 1)),
+        took: Duration::from_millis(12),
+        snapshot_at: std::time::SystemTime::now(),
+    }));
+    let failed = |text: &str| {
+        ResultSlot::Failed(Box::new(QueryFailure {
+            request: QueryRequest {
+                statement: text.into(),
+                ..request.clone()
+            },
+            error: SessionError::Cancelled,
+            took: Duration::ZERO,
+        }))
+    };
+    db.set_result(ready.clone());
+    for statement in ["RETURN 2", "RETURN 3"] {
+        db.set_result(failed(statement));
+        assert_eq!(db.result(), &failed(statement));
+        assert_eq!(db.displayed_result(), &ready);
+    }
+    db.clear_query_failure();
+    assert_eq!(db.result(), &ready);
+    db.set_result(failed("RETURN 4"));
+    db.set_result(ResultSlot::Empty);
+    assert_eq!(db.displayed_result(), &ResultSlot::Empty);
+    db.set_result(failed("RETURN 5"));
+    assert_eq!(db.displayed_result(), db.result());
+}
+
+#[test]
 fn the_summary_counts_distinct_nodes_and_relationships() {
     let set = result(
         vec![

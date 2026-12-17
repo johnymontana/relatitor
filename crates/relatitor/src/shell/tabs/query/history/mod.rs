@@ -221,6 +221,9 @@ pub fn record(
     let Some(tab) = shell.query.get_mut(id) else {
         return;
     };
+    if outcome.is_ok() {
+        tab.result_stamp = format!("{} · {}", clock_text(entry.at), entry_words(&entry));
+    }
     tab.history.entries.insert(0, entry);
     tab.history.entries.truncate(MAX_HISTORY_PER_DATABASE);
     tab.history.shown_pin = None;

@@ -7,6 +7,7 @@
 //! `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips the test
 //! with a message.
 
+mod last_result;
 mod params;
 
 use std::path::{Path, PathBuf};
