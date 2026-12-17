@@ -1,4 +1,4 @@
-//! The Query tab's entries in the action registry: Explain, Profile and Stop.
+//! The Query tab's entries in the action registry.
 //! Run (`query.run`) is the editor's ([`crate::ui::code_editor`]). None has a
 //! shortcut yet; the shortcut map is issue #36. Each is handled on the Query
 //! tab's root element, so it acts on the Query tab showing.
@@ -17,6 +17,8 @@ actions!(
         ProfileStatement,
         /// Stop the running statement through the engine's cancel token.
         StopStatement,
+        /// Show or hide the statement that produced the retained result.
+        ToggleResultStatement,
     ]
 );
 
@@ -39,5 +41,11 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         "Stop the running statement",
         ActionScope::Database,
         MapsTo::Relate("relate query"),
+    ))?;
+    r.register(ActionEntry::new::<ToggleResultStatement>(
+        "query.toggle_result_statement",
+        "Show or hide the last successful statement",
+        ActionScope::Database,
+        MapsTo::AppOnly,
     ))
 }

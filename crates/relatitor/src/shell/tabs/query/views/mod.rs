@@ -3,7 +3,7 @@
 //! own issue (#24 graph, #25 table, #27 plan, #28 raw), and nobody edits this
 //! one to add a view's content.
 //!
-//! When a statement ends, [`on_result`] calls each view's `on_result`, in the
+//! When the result changes, [`on_result`] calls each view's `on_result`, in the
 //! order Graph, Table, Plan, Raw. A view reads the result from the core
 //! workspace (`db.result()`), keeps what it needs in its own field of
 //! [`ResultViews`], and makes its entities there, not while drawing. Then
@@ -80,7 +80,7 @@ pub struct ResultViews {
     pub raw: raw::RawView,
 }
 
-/// Tells every view that database `id` has a new result (or failure) in
+/// Tells every view that database `id` has a new result (or an empty slot) in
 /// `db.result()`.
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     graph::on_result(shell, id, cx);

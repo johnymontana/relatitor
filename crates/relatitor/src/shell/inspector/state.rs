@@ -430,7 +430,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
         return;
     };
     let many = db.selected_elements().len();
-    let from_result = match db.result() {
+    let from_result = match db.displayed_result() {
         ResultSlot::Ready(result) => Some(result.as_ref()),
         _ => None,
     };

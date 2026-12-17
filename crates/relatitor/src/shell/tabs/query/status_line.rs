@@ -5,19 +5,19 @@
 
 use std::time::{Duration, SystemTime};
 
-use gpui::{ClipboardItem, Context, IntoElement, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Context, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{
     QueryOutput, ResultSummary, plan_line, status_line as summary_line, took_text, truncation_note,
 };
 use relatitor_core::session::{Rejection, SessionError};
-use relatitor_core::shell::{DatabaseId, ResultSlot};
+use relatitor_core::shell::{DatabaseId, OpenDatabase, ResultSlot};
 
 use super::state::QueryTab;
 use crate::icons::{Icon, icon};
 use crate::query_runner::RunState;
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
-use crate::typography::SMALL;
+use crate::typography::{MONO, SMALL};
 use crate::ui::button::Button;
 
 /// What the status line says.
@@ -118,6 +118,104 @@ pub fn empty_text(pinned: bool) -> &'static str {
     } else {
         "Nothing has run yet."
     }
+}
+
+/// Explain why the visible result may not describe the editor. A diagnostic
+/// belongs to the last attempt, even once editing has removed the underline.
+pub(super) fn last_result(
+    db: &OpenDatabase,
+    tab: &QueryTab,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let ResultSlot::Ready(result) = db.displayed_result() else {
+        return None;
+    };
+    if tab.history.shown().is_some() {
+        return None;
+    }
+    let editor = tab.editor.read(cx).text();
+    let rows = tab.params.to_rows(cx);
+    let options = tab.guardrails.run_options();
+    let reason = if tab.runner.read(cx).is_busy() {
+        "Running another statement"
+    } else if let ResultSlot::Failed(failure) = db.result() {
+        if !failure.request.matches_editor(editor, &rows, &options) {
+            "Editor changed since last attempt"
+        } else {
+            match failure.error {
+                SessionError::Cancelled => "Current run stopped",
+                SessionError::TimedOut { .. } => "Current run timed out",
+                _ => "Current run failed",
+            }
+        }
+    } else if result.request.matches_editor(editor, &rows, &options) {
+        return None;
+    } else if result.request.statement != editor {
+        "Editor changed"
+    } else if result.request.options != options {
+        "Guardrails changed"
+    } else {
+        "Parameters changed"
+    };
+    let id = db.id();
+    let theme = cx.theme().clone();
+    let open = tab.show_result_statement;
+    let toggle = Button::new(
+        "last-result-cypher",
+        if open { "Hide Cypher" } else { "Show Cypher" },
+    )
+    .icon(if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    })
+    .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_result_statement(id, cx)));
+    Some(
+        SMALL
+            .apply(div())
+            .debug_selector(|| "last-result".into())
+            .flex_none()
+            .px(px(12.))
+            .py(px(4.))
+            .bg(theme.raised)
+            .border_b_1()
+            .border_color(theme.line)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(theme.warn)
+                            .child(icon(Icon::History).size(px(12.)))
+                            .child("Last successful result"),
+                    )
+                    .child(tab.result_stamp.clone())
+                    .child(
+                        div()
+                            .debug_selector(move || format!("last-result-{reason}"))
+                            .text_color(theme.muted)
+                            .child(reason),
+                    )
+                    .child(toggle),
+            )
+            .when(open, |this| {
+                this.child(
+                    MONO.apply(div())
+                        .id("last-result-statement")
+                        .debug_selector(|| "last-result-statement".into())
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .child(result.request.statement.clone()),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 /// The status line of database `id`'s Query tab.

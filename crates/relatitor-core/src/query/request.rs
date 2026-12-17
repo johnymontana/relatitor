@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use super::{ParamRow, params_from_rows};
 use crate::result::{Notification, Plan, ResultSet};
 use crate::session::{Explained, Params, RunOptions, SessionError};
 
@@ -40,6 +41,16 @@ pub struct QueryRequest {
     pub kind: RunKind,
     /// The guardrails it runs under. The timeout is always set (ADR-0048).
     pub options: RunOptions,
+}
+
+impl QueryRequest {
+    /// Compare the editable inputs with the request as sent. A draft that
+    /// cannot yet be parsed cannot describe the displayed result.
+    pub fn matches_editor(&self, statement: &str, rows: &[ParamRow], options: &RunOptions) -> bool {
+        self.statement == statement
+            && self.options == *options
+            && params_from_rows(rows).is_ok_and(|params| params == self.params)
+    }
 }
 
 /// What a statement gave back.

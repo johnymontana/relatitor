@@ -55,7 +55,7 @@ use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
 
 pub use actions::register_actions;
-use actions::{ExplainStatement, ProfileStatement, StopStatement};
+use actions::{ExplainStatement, ProfileStatement, StopStatement, ToggleResultStatement};
 #[allow(unused_imports)] // The next wave's views and tests name these.
 pub use messages::QueryNotice;
 pub use state::{QueryTab, ToolbarPopover};
@@ -175,11 +175,9 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .child(div().flex_1())
         .child(history::pin_button(shell, id, cx));
     let pin_row = history::pin_row(tab, id, cx);
-    let slot = shell
-        .route()
-        .workspace()
-        .get(id)
-        .map_or(&ResultSlot::Empty, |db| db.result());
+    let db = shell.route().workspace().get(id);
+    let slot = db.map_or(&ResultSlot::Empty, |db| db.displayed_result());
+    let strip = db.and_then(|db| status_line::last_result(db, tab, cx));
     let result = match (pinned, slot) {
         (Some(pin), _) => history::pin_view(shell, id, pin, cx),
         (None, ResultSlot::Ready(result)) => views::render(tab.view, shell, id, result, window, cx),
@@ -255,6 +253,12 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .child(result_tabs)
                 .when_some(pin_row, |this, row| this.child(div().pt(px(4.)).child(row))),
         )
+        .when_some(strip, |this, strip| {
+            this.on_action(cx.listener(move |shell, _: &ToggleResultStatement, _, cx| {
+                shell.toggle_result_statement(id, cx)
+            }))
+            .child(strip)
+        })
         .child(div().flex_1().min_h_0().child(result))
         .child(status_line::render(shell, id, tab, cx))
         .into_any_element()
@@ -351,16 +355,18 @@ impl Shell {
             tab.params.sync_names(&names, cx);
             tab.params.set_open(!rows.is_empty() || !names.is_empty());
             tab.notice = None;
-            // A failure describes the discarded statement. Retire its footer
-            // and result together with the notice, keeping the history entry.
+            // Retire the discarded statement's diagnostic, keeping any
+            // displayed rows and their original request.
             // A running request still needs its inputs in on_query_done.
             if !tab.runner.read(cx).is_busy()
                 && let Some(db) = self.route.workspace_mut().get_mut(id)
                 && matches!(db.result(), ResultSlot::Failed(_))
             {
-                db.set_result(ResultSlot::Empty);
-                tab.last_request = None;
-                views::on_result(self, id, cx);
+                db.clear_query_failure();
+                tab.last_request = match db.result() {
+                    ResultSlot::Ready(result) => Some(result.request.clone()),
+                    _ => None,
+                };
             }
         }
         if self.route.workspace_mut().activate(id) {
@@ -579,8 +585,9 @@ impl Shell {
         if let Some(tab) = self.query.get_mut(id) {
             if let Some(view) = view {
                 tab.view = view;
+                tab.summary = summary;
+                tab.show_result_statement = false;
             }
-            tab.summary = summary;
             tab.notice = notice;
             tab.started = None;
         }
@@ -594,7 +601,11 @@ impl Shell {
         if let Some(db) = self.route.workspace_mut().get_mut(id) {
             db.set_result(slot);
         }
-        views::on_result(self, id, cx);
+        // A failed attempt changes the diagnostic, not the displayed rows,
+        // table state or graph selection.
+        if view.is_some() {
+            views::on_result(self, id, cx);
+        }
         cx.notify();
     }
 
@@ -628,6 +639,12 @@ impl Shell {
         self.update_query_tab(id, cx, |tab, cx| {
             let names = parameter_names(tab.editor.read(cx).text());
             tab.params.sync_names(&names, cx);
+        });
+    }
+
+    fn toggle_result_statement(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.show_result_statement = !tab.show_result_statement;
         });
     }
 
