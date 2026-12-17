@@ -184,6 +184,14 @@ pub struct OntologyName {
     pub version: Option<String>,
 }
 
+impl OntologyName {
+    pub fn version_label(&self) -> String {
+        self.version
+            .as_ref()
+            .map_or_else(|| "No version".into(), |version| format!("v{version}"))
+    }
+}
+
 impl From<&Document> for OntologyName {
     fn from(document: &Document) -> Self {
         let model = document.model();
@@ -316,6 +324,15 @@ impl Context {
             _ if self.state == State::Busy => self.invalidate(),
             _ => {}
         }
+    }
+
+    /// A previous check can supply dated details, never current membership.
+    pub fn has_stale_hint(&self) -> bool {
+        self.checked_at.is_some()
+            && !matches!(
+                self.state,
+                State::Named | State::NoOntology | State::Unnamed
+            )
     }
 
     pub fn group_name(&self) -> Option<&str> {
@@ -528,6 +545,36 @@ fn source_letters_continue_after_z() {
     for (index, letters) in [(0, "A"), (25, "Z"), (26, "AA"), (701, "ZZ"), (702, "AAA")] {
         assert_eq!(source_label(index, "Docs"), format!("{letters} · Docs"));
     }
+}
+
+#[test]
+fn ontology_versions_distinguish_missing_documents_versions_and_stale_checks() {
+    let mut context = Context::default();
+    assert!(!context.has_stale_hint());
+    let at = SystemTime::UNIX_EPOCH;
+    context.confirmed(None, at);
+    assert_eq!(context.group_label(), "No ontology");
+    assert!(!context.has_stale_hint());
+    let mut doc = OntologyName {
+        name: Some(" Agent Memory ".into()),
+        id: None,
+        version: None,
+    };
+    assert_eq!(doc.version_label(), "No version");
+    for version in ["1.2.0", "1.3.0"] {
+        doc.version = Some(version.into());
+        context.confirmed(Some(doc.clone()), at);
+        assert_eq!(doc.version_label(), format!("v{version}"));
+        assert_eq!(context.group_name(), Some("Agent Memory"));
+        assert!(!context.has_stale_hint());
+    }
+    context.invalidate();
+    assert!(context.has_stale_hint());
+    assert_eq!(context.group_name(), None);
+    context.status(&Status::WriterActive);
+    assert!(context.has_stale_hint());
+    context.status(&Status::Unknown);
+    assert!(context.has_stale_hint());
 }
 
 #[test]

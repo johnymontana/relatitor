@@ -236,13 +236,17 @@ fn across_sources_keep_names_and_keyboard_paths_when_the_next_selection_changes(
 }
 
 #[gpui::test]
-fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
+fn fleet_context_list_ontology_versions_and_selection(cx: &mut TestAppContext) {
+    use super::fleet_accessibility::{active, tab_to_grid, tree};
+    use crate::shell::tests::press;
+
     log::set_logger(&Opens).unwrap();
     let original = log::max_level();
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
         let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
         let (shell, ui) = window(choice, Some(settings.clone()), &mut app);
+        ui.simulate_accessibility_activation();
         check_all(&shell, ui, &paths);
         let checked = shell.read_with(ui, |s, _| {
             let table = &s.fleet.table;
@@ -267,12 +271,36 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
                     ("No ontology".into(), 1)
                 ]
             );
-            assert!(context::details(&rows[0]).contains("v1.2.0 · ID docs-memory · Checked"));
-            assert!(context::details(&rows[1]).contains("v1.3.0 · ID coding-memory · Checked"));
             rows[0].context.checked_at.unwrap()
         });
 
-        click(ui, "fleet-cell-2-1", false);
+        // Both versions fit before selecting either row, even with Preview open.
+        for (selector, cell) in [
+            ("fleet-version-1-v1.2.0", "fleet-cell-1-2"),
+            ("fleet-version-2-v1.3.0", "fleet-cell-2-2"),
+        ] {
+            let version = ui.debug_bounds(selector).unwrap();
+            let cell = ui.debug_bounds(cell).unwrap();
+            assert!(version.size.width > px(0.) && version.right() <= cell.right());
+            assert!(version.top() >= cell.top() && version.bottom() <= cell.bottom());
+            assert!(cell.right() <= px(1280.) && cell.bottom() <= px(800.));
+        }
+        tab_to_grid(ui);
+        press("home", ui);
+        for (path, detail) in paths.iter().zip([
+            "v1.2.0 · ID docs-memory · Checked",
+            "v1.3.0 · ID coding-memory · Checked",
+        ]) {
+            press("down", ui);
+            let accessibility = tree(ui);
+            let description = active(&accessibility)["description"].as_str().unwrap();
+            assert!(description.contains(detail), "{description}");
+            assert!(ui.debug_bounds("fleet-ontology-details").is_some());
+            shell.read_with(ui, |s, _| {
+                assert_eq!(&s.fleet.table.preview().unwrap().path, path);
+                assert!(s.fleet.table.selected().is_empty());
+            });
+        }
         click(ui, "fleet-name", false);
         let corrected = format!("Coding agent · {}", "Exporter".repeat(16));
         ui.simulate_input(&corrected);
@@ -289,7 +317,8 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
         click(ui, "fleet-filter", false);
         ui.simulate_input("Coding agent");
         ui.run_until_parked();
-        click(ui, "fleet-check-0", false);
+        tab_to_grid(ui);
+        press("home space", ui);
         click(ui, "fleet-query", false);
         expect_targets(&shell, ui, &paths[1..2]);
         click(ui, "fleet-review-back", false);
@@ -297,15 +326,23 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
         // Preferences live in settings. A new shell gets the exact check
         // times without another read, including after leaving Fleet.
         settings.flush().unwrap();
-        let mut reopened = cx.clone();
-        let (shell, ui) = window(choice, Some(settings.clone()), &mut reopened);
-        wait_for_list(&shell, ui);
         log::set_max_level(log::LevelFilter::Trace);
         OPENS.set(0);
         drop(Session::open_snapshot(&RelateEngine, &Location::path(&paths[0])).unwrap());
         assert_eq!(OPENS.get(), 1);
+        // A new window reads tags and preferences from settings.rl.
+        // Measure those reads alone to catch any extra store opens.
         OPENS.set(0);
+        Sources::load(&settings).unwrap();
+        settings.fleet_preferences().unwrap();
+        let settings_opens = OPENS.replace(0);
+        let mut reopened = cx.clone();
+        let (shell, ui) = window(choice, Some(settings.clone()), &mut reopened);
+        wait_for_list(&shell, ui);
+        assert_eq!(OPENS.replace(0), settings_opens);
         click(ui, "fleet-group-by-1", false);
+        assert!(ui.debug_bounds("fleet-version-1-v1.2.0").is_some());
+        assert!(ui.debug_bounds("fleet-version-2-v1.3.0").is_some());
         shell.update(ui, |s, cx| {
             s.route.show_settings();
             cx.notify();
@@ -347,7 +384,7 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppContext) {
+fn fleet_context_list_ontology_versions_after_stale_and_failed_checks(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
@@ -382,6 +419,10 @@ fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppCon
             assert!(rows[..3].iter().all(|r| r.context.group_name().is_none()));
         });
         ui.run_until_parked();
+        // None of the three former members can advertise a current version.
+        assert!(ui.debug_bounds("fleet-version-1-v1.2.0").is_none());
+        assert!(ui.debug_bounds("fleet-version-3-v1.3.0").is_none());
+        assert!(ui.debug_bounds("fleet-version-5-v1.2.0").is_none());
         click(ui, "fleet-compare", false);
         expect_targets(&shell, ui, &paths[..2]);
         shell.update(ui, |s, cx| {

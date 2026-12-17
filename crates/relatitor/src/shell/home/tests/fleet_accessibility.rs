@@ -28,7 +28,7 @@ fn snapshot(count: usize) -> Snapshot {
     }
 }
 
-fn tree(cx: &mut VisualTestContext) -> Value {
+pub(super) fn tree(cx: &mut VisualTestContext) -> Value {
     cx.update(|window, _| serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap())
 }
 
@@ -41,7 +41,7 @@ fn by_name<'a>(tree: &'a Value, label: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing {label}"))
 }
 
-fn active(tree: &Value) -> &Value {
+pub(super) fn active(tree: &Value) -> &Value {
     let nodes = &tree["nodes"];
     assert_eq!(
         nodes[tree["gpui_focus"].as_str().unwrap()]["aria"]["role"],
@@ -50,7 +50,7 @@ fn active(tree: &Value) -> &Value {
     &nodes[tree["active_descendant_focus"].as_str().unwrap()]["aria"]
 }
 
-fn tab_to_grid(cx: &mut VisualTestContext) {
+pub(super) fn tab_to_grid(cx: &mut VisualTestContext) {
     for _ in 0..20 {
         press("tab", cx);
         if cx.debug_bounds("fleet-cursor").is_some() {
