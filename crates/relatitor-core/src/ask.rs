@@ -10,7 +10,8 @@ mod draft;
 mod turn;
 pub use draft::{Draft, Rejection};
 pub use turn::{
-    Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Progress, Question, Trace, Turn,
+    Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Preview, Progress, Question,
+    Request, Trace, Turn,
 };
 
 use std::collections::BTreeMap;
@@ -45,9 +46,18 @@ pub enum ContextSource {
 pub struct AskContext {
     text: String,
     source: ContextSource,
+    indexes: usize,
     samples: usize,
     rows: usize,
     truncated: bool,
+}
+
+/// Borrowed JSON lines grouped for local review, in the original encoding.
+pub struct ContextSections<'a> {
+    pub graph: Vec<&'a str>,
+    pub indexes: Vec<&'a str>,
+    pub samples: Vec<&'a str>,
+    pub rows: Vec<&'a str>,
 }
 
 impl fmt::Debug for AskContext {
@@ -72,6 +82,22 @@ impl AskContext {
         self.source
     }
 
+    /// Use the counts of records actually written, even for partial contexts.
+    pub fn sections(&self) -> ContextSections<'_> {
+        let mut graph: Vec<_> = self.text.lines().collect();
+        let rows = graph.split_off(graph.len() - self.rows);
+        let samples = graph.split_off(graph.len() - self.samples);
+        // The ontology precedes indexes. Inferred schema follows them.
+        let start = usize::from(self.source == ContextSource::Ontology && !graph.is_empty());
+        let indexes = graph.drain(start..start + self.indexes).collect();
+        ContextSections {
+            graph,
+            indexes,
+            samples,
+            rows,
+        }
+    }
+
     /// The number of property samples included.
     pub fn samples(&self) -> usize {
         self.samples
@@ -91,6 +117,7 @@ impl AskContext {
         Self {
             text: String::new(),
             source,
+            indexes: 0,
             samples: 0,
             rows: 0,
             truncated: false,
@@ -232,6 +259,7 @@ fn metadata(
         ) {
             return Ok((output, properties, patterns));
         }
+        output.indexes += 1;
     }
     if source == ContextSource::Schema || sample_values {
         properties = catalog::read_properties(&mut run)?;

@@ -88,6 +88,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
+- Review context in the Ask tab or rail shows the next request locally. Expand the question, permitted thread, schema or ontology, indexes and opted-in values. Closing keeps the draft. Only Ask or Follow up sends the request (#701).
 - The Ask tab and rail panel share a conversation per open database (#61). The panel selects the target database. The question wraps and grows to six lines, then scrolls. Enter adds a line and ⌘Enter (Ctrl+Enter elsewhere) sends. Expand to tab keeps the selection and sharing switches (#700). Ask shows what leaves the device and checks up to four drafts with the engine (#59, #60). A named category such as “Mystery books” favors an exact category filter. A conflicting direct title search can trigger repair before planning (#538). Both views count displayed rows and separate earlier attempts, rejection details and repair instructions from the checked Cypher. The tab also shows a graph (#542, #543, #558, #560, #572, #573). Open in Query loads the final statement and parameters. Review in edit mode converts a supported write proposal into staged changes. Only Commit applies them (#72).
 
 **Ontology**

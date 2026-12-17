@@ -240,3 +240,38 @@ fn drafts_are_one_statement_with_separate_json_values() {
         assert!(draft::parse(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn ask_preview_sections_keep_exact_records_and_only_count_what_fit() {
+    let mut context = AskContext::new(ContextSource::Schema);
+    let budget = 256;
+    assert!(context.push(json!({"index": "names"}), budget));
+    context.indexes = 1;
+    assert!(context.push(json!({"label": "sample\nrow"}), budget));
+    assert!(context.push(json!({"sample": {"index": "nested"}}), budget));
+    context.samples = 1;
+    for n in [1, 2] {
+        assert!(context.push(json!({"row": [n]}), budget));
+        context.rows += 1;
+    }
+    assert!(!context.push(json!({"row": ["x".repeat(budget)]}), budget));
+    assert!(context.truncated());
+    let parts = context.sections();
+    assert_eq!(parts.graph, [r#"{"label":"sample\nrow"}"#]);
+    assert_eq!(parts.indexes, [r#"{"index":"names"}"#]);
+    assert_eq!(parts.samples, [r#"{"sample":{"index":"nested"}}"#]);
+    assert_eq!(parts.rows, [r#"{"row":[1]}"#, r#"{"row":[2]}"#]);
+    assert_eq!(
+        [parts.indexes, parts.graph, parts.samples, parts.rows]
+            .concat()
+            .join("\n"),
+        context.as_str()
+    );
+    for budget in [0, 48, 512] {
+        let mut ontology = AskContext::new(ContextSource::Ontology);
+        ontology.ontology("name: Example\nversion: 1\nnodes: []\n", budget);
+        let parts = ontology.sections();
+        assert_eq!(parts.graph.join("\n"), ontology.as_str());
+        assert!(parts.indexes.is_empty());
+    }
+}

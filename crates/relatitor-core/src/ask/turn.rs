@@ -7,7 +7,7 @@
 use std::fmt;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, ThreadId};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     AskContext, DEFAULT_CONTEXT_BYTES, context,
@@ -163,11 +163,10 @@ pub enum Progress {
 }
 
 enum Stage {
-    Context(Pending<AskContext>),
+    Context(ContextRead),
     Generate(mpsc::Receiver<Result<Attempt, ModelError>>),
     Explain(Pending<Explained>),
     Run(Pending<ResultSet>),
-    Failed(AskError),
     Done,
 }
 
@@ -195,9 +194,13 @@ impl Conversation {
         &self,
         session: &Session,
         client: Arc<dyn ModelClient>,
-        mut question: Question,
+        question: Question,
     ) -> Turn {
-        let now = Instant::now();
+        self.preview(session, question).start(client)
+    }
+
+    /// Prepare exactly one request locally. No model client or key is needed.
+    pub fn preview(&self, session: &Session, mut question: Question) -> Preview {
         let id = Some(session.worker_id());
         let conversation = if self.session == id {
             self.clone()
@@ -216,16 +219,12 @@ impl Conversation {
         );
         options.namespace = Namespace::Data;
         options.safe_mode = None;
-        let trace = Trace {
-            options: *options,
-            ..Trace::default()
-        };
-        let stage = if !session.kind().is_read_only() {
-            Stage::Failed(AskError::ReadOnlyRequired)
+        let read = if !session.kind().is_read_only() {
+            ContextRead::Done(Err(AskError::ReadOnlyRequired))
         } else if question.text.trim().is_empty() {
-            Stage::Failed(AskError::EmptyQuestion)
+            ContextRead::Done(Err(AskError::EmptyQuestion))
         } else {
-            Stage::Context(context(
+            ContextRead::Pending(context(
                 session,
                 *options,
                 question.switches,
@@ -233,15 +232,134 @@ impl Conversation {
                 DEFAULT_CONTEXT_BYTES,
             ))
         };
-        Turn {
+        Preview {
             conversation,
-            client,
             question,
-            stage,
+            read,
+            snapshot: session.snapshot_time(),
+        }
+    }
+}
+
+enum ContextRead {
+    Pending(Pending<AskContext>),
+    Done(Result<AskContext, AskError>),
+}
+
+impl ContextRead {
+    fn poll(&mut self) -> bool {
+        if let Self::Pending(job) = self {
+            let Some(result) = job.try_take() else {
+                return false;
+            };
+            *self = Self::Done(result.map_err(AskError::Session));
+        }
+        true
+    }
+}
+
+impl Drop for ContextRead {
+    fn drop(&mut self) {
+        if let Self::Pending(job) = self {
+            job.cancel();
+        }
+    }
+}
+
+/// Local, single-use preparation for a turn. Dropping it cancels a pending read.
+pub struct Preview {
+    conversation: Conversation,
+    question: Question,
+    read: ContextRead,
+    snapshot: SystemTime,
+}
+
+impl Preview {
+    pub fn belongs_to(&self, session: &Session) -> bool {
+        self.conversation.belongs_to(session) && self.snapshot == session.snapshot_time()
+    }
+
+    pub fn question(&self) -> &Question {
+        &self.question
+    }
+
+    /// Poll without waiting or starting a generation. True once the read ends.
+    pub fn poll(&mut self) -> bool {
+        self.read.poll()
+    }
+
+    /// Whether the actual request can be inspected and sent.
+    pub fn ready(&self) -> bool {
+        matches!(self.read, ContextRead::Done(Ok(_)))
+    }
+
+    pub fn request(&self) -> Option<Result<Request<'_>, &AskError>> {
+        let ContextRead::Done(result) = &self.read else {
+            return None;
+        };
+        Some(
+            result
+                .as_ref()
+                .map(|context| self.conversation.request(&self.question, context)),
+        )
+    }
+
+    /// Use the reviewed bytes even when a live database subsequently changes.
+    pub fn start(self, client: Arc<dyn ModelClient>) -> Turn {
+        let now = Instant::now();
+        Turn {
+            conversation: self.conversation,
+            client,
+            trace: Trace {
+                options: self.question.options,
+                ..Trace::default()
+            },
+            question: self.question,
+            stage: Stage::Context(self.read),
             cancel: CancelToken::new(),
             started: now,
             stage_started: now,
-            trace,
+        }
+    }
+}
+
+/// The permitted portions of the initial message. Repairs append only their
+/// own rejected draft and diagnostic to this same prompt.
+pub struct Request<'a> {
+    pub question: &'a str,
+    pub thread: String,
+    pub exchanges: usize,
+    pub context: &'a AskContext,
+    model: &'a str,
+}
+
+impl Conversation {
+    fn request<'a>(&self, question: &'a Question, context: &'a AskContext) -> Request<'a> {
+        Request {
+            question: &question.text,
+            model: &question.model,
+            // Earlier prompts, generated values, answers and repairs can quote
+            // data permitted then but off now. Only eligible exchanges survive.
+            thread: serde_json::to_string(&self.history).expect("questions serialize"),
+            exchanges: self.history.len(),
+            context,
+        }
+    }
+}
+
+impl Request<'_> {
+    pub fn prompt(&self) -> Prompt {
+        let message = format!(
+            "Previous questions: {}\nDatabase context (JSON lines):\n{}\nQuestion: {}",
+            self.thread,
+            self.context.as_str(),
+            self.question
+        );
+        Prompt {
+            model: self.model.to_owned(),
+            system: draft::INSTRUCTIONS.into(),
+            messages: vec![Message::User(message)],
+            max_tokens: 2048,
         }
     }
 }
@@ -253,14 +371,14 @@ impl Turn {
             Stage::Generate(_) => Progress::Generating(self.trace.attempts.len() + 1),
             Stage::Explain(_) => Progress::Explaining(self.trace.attempts.len()),
             Stage::Run(_) => Progress::Running,
-            Stage::Done | Stage::Failed(_) => Progress::Finished,
+            Stage::Done => Progress::Finished,
         }
     }
 
     pub fn cancel(&self) {
         self.cancel.cancel();
         match &self.stage {
-            Stage::Context(job) => job.cancel(),
+            Stage::Context(ContextRead::Pending(job)) => job.cancel(),
             Stage::Explain(job) => job.cancel(),
             Stage::Run(job) => job.cancel(),
             _ => {}
@@ -317,12 +435,13 @@ impl Turn {
 
     fn advance(&mut self, session: &Session) -> Result<Option<Outcome>, AskError> {
         match &mut self.stage {
-            Stage::Context(job) => {
-                let Some(result) = job.try_take() else {
+            Stage::Context(read) => {
+                read.poll();
+                let ContextRead::Done(result) = read else {
                     return Ok(None);
                 };
                 self.trace.context_time = self.stage_started.elapsed();
-                self.trace.context = Some(result.map_err(AskError::Session)?);
+                self.trace.context = Some(result.clone()?);
                 self.generate(None)?;
             }
             Stage::Generate(channel) => {
@@ -396,7 +515,6 @@ impl Turn {
                     result.map_err(AskError::Session)?,
                 ))));
             }
-            Stage::Failed(err) => return Err(err.clone()),
             Stage::Done => unreachable!(),
         }
         Ok(None)
@@ -406,29 +524,19 @@ impl Turn {
         if self.trace.attempts.len() == MAX_ATTEMPTS {
             return Err(AskError::AttemptsExhausted);
         }
-        // History carries questions and eligible Cypher. Earlier prompts,
-        // generated values, answers and repairs can quote data permitted
-        // then but is off now. Only the current context may supply graph data.
-        let previous =
-            serde_json::to_string(&self.conversation.history).expect("questions serialize");
-        let context = self.trace.context.as_ref().unwrap().as_str().to_owned();
-        let question = self.question.text.clone();
-        let mut messages = vec![Message::User(format!(
-            "Previous questions: {previous}\nDatabase context (JSON lines):\n{context}\nQuestion: {question}"
-        ))];
+        let request = self
+            .conversation
+            .request(&self.question, self.trace.context.as_ref().unwrap());
+        let mut prompt = request.prompt();
+        let question = request.question.to_owned();
+        let context = request.context.as_str().to_owned();
         if let Some(reason) = correction {
             let last = self.trace.attempts.last().unwrap();
-            messages.push(Message::Assistant(last.reply.clone()));
-            messages.push(Message::User(format!(
+            prompt.messages.push(Message::Assistant(last.reply.clone()));
+            prompt.messages.push(Message::User(format!(
                 "Correct this draft. Diagnostic: {reason}"
             )));
         }
-        let prompt = Prompt {
-            model: self.question.model.clone(),
-            system: draft::INSTRUCTIONS.into(),
-            messages,
-            max_tokens: 2048,
-        };
         let client = Arc::clone(&self.client);
         let cancel = self.cancel.clone();
         let (sender, receiver) = mpsc::channel();
