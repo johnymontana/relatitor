@@ -13,7 +13,7 @@ use crate::vault;
 pub const MAX_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Directory,
     Bundle,
     Vault,
@@ -182,7 +182,7 @@ pub(super) fn handle_id(handle: &same_file::Handle) -> (u64, u64) {
 /// Cheap change triggers for the checkpoint cache. Checkpoint metadata is
 /// replaced atomically. A growing WAL can change the size between checkpoints.
 #[derive(PartialEq, Eq, Hash)]
-pub(super) struct Stamp {
+pub(crate) struct Stamp {
     pub file_id: Option<(u64, u64)>,
     kind: Kind,
     files: Vec<(PathBuf, u64, Option<SystemTime>)>,

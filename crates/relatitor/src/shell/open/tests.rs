@@ -9,6 +9,7 @@
 
 mod commit_receipt;
 mod guard_quit;
+mod recovery_copy;
 mod reveal_problem;
 mod vault_capability;
 

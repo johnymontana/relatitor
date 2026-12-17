@@ -78,8 +78,21 @@ impl Stage {
         &self,
         session: &Session,
         checkpoint: bool,
+        options: RunOptions,
+        acknowledged: Option<super::Validation>,
+    ) -> Commit {
+        self.commit_with_recovery(session, checkpoint, options, acknowledged, None)
+    }
+
+    /// Recheck a requested copy on the writer immediately before the
+    /// optional checkpoint and transaction. A failed check keeps the stage.
+    pub fn commit_with_recovery(
+        &self,
+        session: &Session,
+        checkpoint: bool,
         mut options: RunOptions,
         acknowledged: Option<super::Validation>,
+        recovery: Option<std::sync::Arc<super::recovery::RecoveryCopy>>,
     ) -> Commit {
         let draft = self.changes().cloned().collect();
         let revision = self.revision();
@@ -115,6 +128,9 @@ impl Stage {
                     index: Some(problem.index),
                     error: invalid(&problem.description()),
                 }));
+            }
+            if let Some(copy) = recovery {
+                copy.check_before_commit(revision).map_err(invalid)?;
             }
             Ok(apply(engine, changes, checkpoint, &options, cancel))
         }))

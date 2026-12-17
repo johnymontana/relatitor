@@ -8,6 +8,7 @@ mod commit;
 mod compile;
 mod generated;
 pub mod preview;
+pub mod recovery;
 mod review;
 pub use review::{CommittedTarget, Counts};
 mod validation;

@@ -651,3 +651,70 @@ fn commit_receipt_hides_inspect_for_a_target_deleted_later_in_the_same_commit() 
     );
     assert!(targets[0].inspect.is_none());
 }
+
+#[test]
+fn recovery_copy_refuses_bundle_and_occupied_destination() {
+    use recovery::RecoveryPlan;
+    let (_dir, bundle) = open();
+    assert!(RecoveryPlan::review(&bundle, 1).is_err());
+    let (_dir, editor) = open_at("source");
+    let review = RecoveryPlan::review(&editor, 1).unwrap();
+    let path = review.destination().to_owned();
+    std::fs::write(&path, b"keep").unwrap();
+    assert!(review.create().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    assert_ne!(
+        RecoveryPlan::review(&editor, 1).unwrap().destination(),
+        path
+    );
+}
+
+#[test]
+fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
+    use recovery::RecoveryPlan;
+    let (_dir, session) = open_at("source");
+    let opts = RunOptions::default();
+    let create = |editor: &Session| {
+        let mut stage = Stage::new();
+        node(&mut stage);
+        stage.commit(editor, false, opts).wait().unwrap()[0].id
+    };
+    let mut stage = Stage::new();
+    stage.push(Change::DeleteNode {
+        id: ElementId::Stored(create(&session)),
+        detach: true,
+    });
+    let backup = |stage: &Stage, editor: &Session| {
+        Arc::new(
+            RecoveryPlan::review(editor, stage.revision())
+                .unwrap()
+                .create()
+                .unwrap(),
+        )
+    };
+    let blocked = |stage: &Stage, editor: &Session, copy| {
+        assert!(
+            stage
+                .commit_with_recovery(editor, true, opts, None, Some(copy))
+                .wait()
+                .is_err()
+        );
+    };
+    let copy = backup(&stage, &session);
+    stage.undo();
+    stage.redo();
+    blocked(&stage, &session, copy);
+    let copy = backup(&stage, &session);
+    create(&session); // same writer and review, different WAL
+    blocked(&stage, &session, copy);
+    let copy = backup(&stage, &session);
+    std::fs::write(copy.path(), b"replaced").unwrap();
+    blocked(&stage, &session, copy);
+    let copy = backup(&stage, &session);
+    let editor = session.leave_edit().unwrap().enter_edit().unwrap();
+    blocked(&stage, &editor, copy);
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        vec![vec![Value::Integer(2)]]
+    );
+}

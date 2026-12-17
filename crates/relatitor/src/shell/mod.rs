@@ -946,6 +946,7 @@ impl Render for Shell {
         .map(|this| home::on_actions(this, cx))
         .map(|this| edit::review::on_actions(this, cx))
         .map(|this| edit::review::committed::on_actions(this, self, cx))
+        .map(|this| edit::review::recovery::on_actions(this, self, cx))
         .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
             s.canvas_action("graph.create", w, cx)
         }))
