@@ -13,7 +13,7 @@ use relatitor_core::{
 pub(super) struct Evidence {
     citation: Citation,
     source: RecordRef,
-    task: i64,
+    pub(super) task: i64,
 }
 
 impl Evidence {

@@ -198,6 +198,67 @@ impl Demo<'_> {
 }
 
 #[gpui::test]
+fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.map(WORDING);
+        d.preview();
+        d.click("clarification-stage");
+        d.wait("review-commit");
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        d.click("tab-Ontology");
+        d.wait("ontology-document");
+        d.click("review-close");
+        press("enter", d.ui);
+        d.ui.run_until_parked();
+
+        let list = d.ui.debug_bounds("review-list").unwrap();
+        let footer = d.ui.debug_bounds("review-commit").unwrap();
+        assert!(d.ui.debug_bounds("review-clarification").unwrap().bottom() <= list.top());
+        assert!(footer.top() >= list.bottom() && footer.bottom() < px(800.));
+        assert!(d.ui.debug_bounds("ontology-document").unwrap().top() >= footer.bottom());
+        for selector in ["review-description-0", "review-description-1"] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(bounds.top() >= list.top() && bounds.bottom() <= list.bottom());
+            assert!(bounds.left() >= list.left() && bounds.right() <= list.right());
+        }
+        assert!(d.ui.debug_bounds("review-statement-0").is_none());
+        for (keys, statement) in [
+            ("enter", "review-statement-0"),
+            ("down enter", "review-statement-1"),
+        ] {
+            press(keys, d.ui);
+            let block = d.ui.debug_bounds(statement).unwrap();
+            assert!(
+                block.top() >= list.top() && block.bottom() <= list.bottom(),
+                "{block:?} in {list:?}"
+            );
+            assert_eq!(d.ui.debug_bounds("review-commit").unwrap(), footer);
+        }
+        d.shell.read_with(d.ui, |s, _| {
+            let stage = s.edits.stage(s.workspace().active_id().unwrap()).unwrap();
+            let note = stage.at(0).unwrap();
+            let link = stage.at(1).unwrap();
+            assert!(note.description().contains("Note"));
+            assert!(link.description().contains("ABOUT"));
+            assert!(link.description().contains("new #1"));
+            assert!(note.review_text().contains("STRING"));
+            assert!(
+                link.review_text()
+                    .contains("Bind $start to the id returned for new #1")
+            );
+        });
+        assert_eq!(d.count(), Value::Integer(1));
+        d.click("review-discard");
+        d.click("review-discard-confirm");
+    }
+}
+
+#[gpui::test]
 fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();

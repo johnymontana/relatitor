@@ -133,6 +133,9 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
 | `edit.review` | Review staged statements and typed parameters. Show in Review locates the change that leaves a required field missing (#72, #684) | none |
+| `edit.expand_review` | Expand or restore Review at the current change (#677) | none |
+| `edit.review_statement` | Toggle Cypher and typed arguments for the selected change (#677) | Enter on the Review list |
+| `edit.hide_review` | Hide Review and restore focus (#677) | Esc in Review |
 | `edit.undo` | Undo one edit or group | none |
 | `edit.redo` | Restore the last undone edit or group | none |
 | `edit.copy_script` | Copy the reviewed statements with typed parameter blocks | none |

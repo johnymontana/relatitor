@@ -1,15 +1,15 @@
 //! A measured list keeps both long parameter blocks and large groups readable.
-use super::{Op, Shell};
+use super::{DatabaseId, Op, Shell, Summary};
 use crate::{
     theme::ActiveTheme,
     typography::{MONO, SMALL},
     ui::{
         button::{Button, ButtonKind},
         switch::Switch,
-        virtual_list::VirtualList,
+        virtual_list::{self, VirtualList, VirtualListState},
     },
 };
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{App, Bounds, Context, Div, Window, canvas, div, fill, point, prelude::*, px, size};
 
 pub(super) fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
@@ -28,12 +28,17 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     let theme = cx.theme().clone();
     let button = |name: &'static str, label: &'static str, op: Op, disabled: bool| {
         let mut button = Button::new(name, label).disabled(disabled || review.busy);
+        if matches!(op, Op::Open) {
+            button = button.track_focus(&summary.open_focus);
+        }
         if matches!(op, Op::Commit) {
             button = button.kind(ButtonKind::Primary);
         }
-        div().debug_selector(move || name.into()).child(
-            button.on_click(cx.listener(move |s, _, _, cx| s.review_action(id, revision, op, cx))),
-        )
+        div()
+            .debug_selector(move || name.into())
+            .child(button.on_click(
+                cx.listener(move |s, _, window, cx| s.review_action(id, revision, op, window, cx)),
+            ))
     };
     let counts = summary.counts;
     let mut head = row().child(format!(
@@ -45,6 +50,14 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     ));
     if review.open {
         head = head.child(button("review-close", "Hide", Op::Close, false));
+        if !stage.is_empty() {
+            let label = if summary.large {
+                "Restore size"
+            } else {
+                "Expand review"
+            };
+            head = head.child(button("review-resize", label, Op::Resize, false));
+        }
     } else {
         head = head.child(button("review-open", "Review…", Op::Open, false));
     }
@@ -66,6 +79,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if !review.open {
         return Some(body);
     }
+    body = body.key_context("StagedReview");
     if let Some(impact) = &summary.impact {
         body = body.child(impact.row(true, cx));
     }
@@ -79,12 +93,13 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         } else {
             "Committing reviewed changes…"
         });
-    } else if review
-        .clarification
-        .as_ref()
-        .is_some_and(|(group, _)| stage.group(0) == Some(*group))
+    } else if let Some((group, evidence)) = &review.clarification
+        && stage.group(0) == Some(*group)
     {
-        body=body.child("Fleet clarification · Current task and notes checked. Commit or discard the note and link together.");
+        body = body.child(div().debug_selector(|| "review-clarification".into()).child(format!(
+            "Fleet clarification · Task #{} and notes checked. Change 2 links the note from change 1 to this task. Commit or discard both.",
+            evidence.task
+        )));
     } else if review.ask && !stage.is_empty() {
         body = body.child(
             "From Ask · Review the resolved targets and statements below before committing.",
@@ -101,8 +116,78 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if stage.is_empty() {
         return Some(body);
     }
+    body = body
+        .child(
+            row()
+                .child(
+                    div()
+                        .debug_selector(|| "review-position".into())
+                        .child(stage.review_position(summary.cursor).unwrap()),
+                )
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .child("↑ ↓ move · Page Up / Down scroll · Enter toggles Cypher"),
+                ),
+        )
+        .child(changes(id, summary, cx));
+    if review.discarding {
+        return Some(
+            body.child(
+                row()
+                    .child("Discard all changes and their undo history?")
+                    .child(button("review-keep", "Keep editing", Op::Keep, false))
+                    .child(button(
+                        "review-discard-confirm",
+                        "Discard all",
+                        Op::ConfirmDiscard,
+                        false,
+                    )),
+            ),
+        );
+    }
+    let controls = row()
+        .child(
+            div().debug_selector(|| "review-checkpoint".into()).child(
+                Switch::new("review-checkpoint", summary.checkpoint)
+                    .label("Checkpoint before committing")
+                    .disabled(review.busy)
+                    .on_change(cx.listener(move |s, on: &bool, window, cx| {
+                        s.review_action(id, revision, Op::Checkpoint(*on), window, cx)
+                    })),
+            ),
+        )
+        .child(button("review-copy", "Copy as script", Op::Copy, false))
+        .child(button("review-discard", "Discard…", Op::Discard, false))
+        .child(button(
+            "review-commit",
+            "Commit",
+            Op::Commit,
+            !shell.edits.can_commit(id),
+        ));
+    Some(body.child(controls))
+}
+
+// Keep focus on the list while a row enters or leaves the virtual viewport.
+fn navigate<A: gpui::Action>(
+    id: DatabaseId,
+    revision: u64,
+    op: Op,
+    cx: &Context<Shell>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |s, _, window, cx| {
+        s.review_action(id, revision, op, window, cx);
+        cx.stop_propagation();
+    })
+}
+
+fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
     let owner = cx.entity().downgrade();
-    let list = VirtualList::new("review-changes", &summary.rows, move |index, _, cx| {
+    let revision = summary.revision;
+    let cursor = summary.cursor;
+    let rows = VirtualListState::from_measured(&summary.rows);
+    let expanded = summary.expanded;
+    let list = VirtualList::new("review-changes", &rows, move |index, _, cx| {
         let Some(shell) = owner.upgrade() else {
             return div().into_any_element();
         };
@@ -116,39 +201,57 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
-        let remove = |op: Op, label: &'static str, selector: &'static str| {
+        let control = |op: Op, label: &'static str, selector: &'static str| {
             let owner = owner.clone();
             div()
                 .debug_selector(move || format!("{selector}-{index}"))
                 .child(
                     Button::new((selector, index), label)
+                        .aria_label(format!(
+                            "{label} · Change {} · {}",
+                            index + 1,
+                            change.description()
+                        ))
                         .disabled(lease.review.busy)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             owner
-                                .update(cx, |s, cx| s.review_action(id, revision, op, cx))
+                                .update(cx, |s, cx| s.review_action(id, revision, op, window, cx))
                                 .ok();
                         }),
                 )
         };
+        let expanded = expanded == Some(index);
         let mut item = div()
+            .when(index == cursor, |d| {
+                d.bg(theme.raised)
+                    .debug_selector(move || format!("review-current-{index}"))
+            })
             .flex()
             .flex_col()
             .gap_1()
-            .py_2()
+            .py(px(4.))
+            .px_2()
             .border_b_1()
             .border_color(theme.line);
         if let Some((group, count)) = lease.stage.group_heading(index) {
             item = item.child(
                 row()
                     .child(format!("Group · {count} changes"))
-                    .child(remove(
+                    .child(control(
                         Op::RemoveGroup(group),
                         "Remove group",
                         "review-group",
                     )),
             );
         }
-        let mut description = row().child(format!("{}. {}", index + 1, change.description()));
+        let label = if expanded { "Collapse" } else { "Show Cypher" };
+        let mut description = row()
+            .child(control(Op::Details(index), label, "review-details"))
+            .child(
+                div()
+                    .debug_selector(move || format!("review-description-{index}"))
+                    .child(format!("{}. {}", index + 1, change.description())),
+            );
         if let Some(problem) = shell.read(cx).edits.selected_problem(id)
             && problem.index == index
             && let Some(key) = &problem.missing_property
@@ -173,44 +276,109 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
                     .child(format!("Failed · {}", error.error)),
             );
         }
-        item.child(description.child(remove(Op::Remove(index), "Remove", "review-remove")))
-            .child(MONO.apply(div()).w_full().child(change.review_text()))
+        item.child(description.child(control(Op::Remove(index), "Remove", "review-remove")))
+            .when(expanded, |d| {
+                d.child(
+                    MONO.apply(div())
+                        .debug_selector(move || format!("review-statement-{index}"))
+                        .w_full()
+                        .whitespace_normal()
+                        .child(change.review_text()),
+                )
+            })
             .into_any_element()
-    });
-    body = body.child(div().h(px(190.)).min_h_0().child(list));
-    if review.discarding {
-        return Some(
-            body.child(
-                row()
-                    .child("Discard all changes and their undo history?")
-                    .child(button("review-keep", "Keep editing", Op::Keep, false))
-                    .child(button(
-                        "review-discard-confirm",
-                        "Discard all",
-                        Op::ConfirmDiscard,
-                        false,
-                    )),
-            ),
-        );
-    }
-    let controls = row()
+    })
+    .track_focus(&summary.list_focus);
+
+    let scroll = summary.rows.clone();
+    let thumb = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            // GPUI only knows the pixel heights of measured rows. Include
+            // unvisited rows by tracking the visible fraction of each item.
+            let top = scroll.logical_scroll_top();
+            let Some(first) = scroll.bounds_for_item(top.item_ix) else {
+                return;
+            };
+            let start = top.item_ix as f32 + top.offset_in_item / first.size.height;
+            let mut end = start;
+            for i in top.item_ix..scroll.item_count() {
+                let Some(item) = scroll.bounds_for_item(i) else {
+                    break;
+                };
+                end = i as f32 + ((bounds.bottom() - item.top()) / item.size.height).min(1.);
+                if item.bottom() >= bounds.bottom() {
+                    break;
+                }
+            }
+            let count = scroll.item_count() as f32;
+            let visible = end - start;
+            if visible >= count {
+                return;
+            }
+            let height = bounds.size.height;
+            let length = (height * (visible / count)).max(px(14.)).min(height);
+            let fraction = (start / (count - visible)).clamp(0., 1.);
+            let origin = point(bounds.left(), bounds.top() + (height - length) * fraction);
+            window.paint_quad(fill(bounds, cx.theme().line));
+            window.paint_quad(fill(
+                Bounds::new(origin, size(bounds.size.width, length)),
+                cx.theme().muted,
+            ));
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(|| "review-list".into())
+        .h(px(if summary.large {
+            super::LARGE_HEIGHT
+        } else {
+            190.
+        }))
+        .min_h_0()
+        .flex()
+        .gap_2()
+        .capture_action(navigate::<virtual_list::ScrollUp>(
+            id,
+            revision,
+            Op::Select(cursor.saturating_sub(1)),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::ScrollDown>(
+            id,
+            revision,
+            Op::Select(cursor + 1),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::ScrollToTop>(
+            id,
+            revision,
+            Op::Select(0),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::ScrollToBottom>(
+            id,
+            revision,
+            Op::Select(rows.count() - 1),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::PageUp>(
+            id,
+            revision,
+            Op::Page(-1.),
+            cx,
+        ))
+        .capture_action(navigate::<virtual_list::PageDown>(
+            id,
+            revision,
+            Op::Page(1.),
+            cx,
+        ))
+        .child(div().flex_1().min_w_0().child(list))
         .child(
-            div().debug_selector(|| "review-checkpoint".into()).child(
-                Switch::new("review-checkpoint", summary.checkpoint)
-                    .label("Checkpoint before committing")
-                    .disabled(review.busy)
-                    .on_change(cx.listener(move |s, on: &bool, _, cx| {
-                        s.review_action(id, revision, Op::Checkpoint(*on), cx)
-                    })),
-            ),
+            div()
+                .debug_selector(|| "review-scroll".into())
+                .w(px(5.))
+                .child(thumb),
         )
-        .child(button("review-copy", "Copy as script", Op::Copy, false))
-        .child(button("review-discard", "Discard…", Op::Discard, false))
-        .child(button(
-            "review-commit",
-            "Commit",
-            Op::Commit,
-            !shell.edits.can_commit(id),
-        ));
-    Some(body.child(controls))
 }
