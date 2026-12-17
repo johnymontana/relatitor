@@ -4,6 +4,7 @@
 #[cfg(test)]
 #[path = "tests/comparison_coverage.rs"]
 mod comparison_coverage;
+mod inputs;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -15,7 +16,7 @@ use crate::ui::virtual_list::VirtualListState;
 use gpui::{App, Context, Entity, Task, actions, prelude::*, px};
 use relatitor_core::fleet::{
     Row, compare,
-    content::{self, Detail, Group, Mapping, Mode, Report},
+    content::{self, Detail, Field, FieldSchema, Group, Mapping, Mode, Report},
 };
 use relatitor_core::session::{CancelToken, SessionError};
 use std::sync::Arc;
@@ -74,9 +75,11 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
 }
 
 struct Fields {
+    schema: FieldSchema,
     label: Entity<TextInput>,
     name: Entity<TextInput>,
     property: Entity<TextInput>,
+    approved: Option<Mapping>,
 }
 
 impl Fields {
@@ -89,15 +92,19 @@ impl Fields {
         let properties = label.map_or(&[][..], |l| l.properties.as_slice());
         let name = properties
             .iter()
-            .find(|p| p.name == "name")
+            .find(|p| p.name == "name" && Field::Name.accepts(Mode::Names, p))
             .or_else(|| {
                 properties
                     .iter()
-                    .find(|p| p.types.iter().any(|t| t.starts_with("STRING")))
+                    .find(|p| Field::Name.accepts(Mode::Names, p))
             })
             .map_or("name", |p| p.name.as_str());
         let label = label.map_or("", |l| l.name.as_str());
-        Ok(Self {
+        let fields = Self {
+            schema: labels
+                .iter()
+                .map(|l| (l.name.clone(), l.properties.clone()))
+                .collect(),
             label: cx.new(|cx| TextInput::new(cx).placeholder("Label").text_value(label)),
             name: cx.new(|cx| {
                 TextInput::new(cx)
@@ -105,15 +112,30 @@ impl Fields {
                     .text_value(name)
             }),
             property: cx.new(|cx| TextInput::new(cx).placeholder("Property")),
-        })
+            approved: None,
+        };
+        // Re-evaluate the row and the Compare button as each editor changes.
+        for input in [&fields.label, &fields.name, &fields.property] {
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+        }
+        Ok(fields)
     }
 
     fn read(&self, cx: &App) -> Mapping {
-        Mapping {
+        let mut mapping = Mapping {
             label: self.label.read(cx).text().into(),
             name: self.name.read(cx).text().into(),
             property: self.property.read(cx).text().into(),
+            unobserved: vec![],
+        };
+        if let Some(approved) = &self.approved
+            && mapping.label == approved.label
+            && mapping.name == approved.name
+            && mapping.property == approved.property
+        {
+            mapping.unobserved.clone_from(&approved.unobserved);
         }
+        mapping
     }
 }
 
@@ -156,6 +178,7 @@ impl Rows {
 
 pub(super) struct ContentTab {
     fields: Vec<Result<Fields, SessionError>>,
+    choices: Option<(usize, Field)>,
     mode: Mode,
     report: Option<Arc<Report>>,
     rows: Rows,
@@ -202,6 +225,7 @@ pub(super) fn show(s: &mut Shell, cx: &mut Context<Shell>) {
                 .map(|c| Fields::new(c, cx))
                 .collect(),
             mode: Mode::Names,
+            choices: None,
             report: None,
             rows: Rows::default(),
             filter: None,
@@ -269,7 +293,7 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
     if parent.comparison.busy()
         || tab.cancel.is_some()
         || tab.report.is_some()
-        || !tab.can_compare()
+        || !tab.can_compare(cx)
     {
         return;
     }
@@ -298,6 +322,7 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
         })
         .collect();
     let mode = tab.mode;
+    tab.choices = None;
     let cancel = CancelToken::new();
     tab.cancel = Some(cancel.clone());
     tab.error = None;
@@ -314,7 +339,7 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
             _ => (0, 1),
         };
         let rows = Rows::new(&report, pair);
-        Ok::<_, String>((Arc::new(report), rows))
+        Ok::<_, String>((report, rows))
     });
     tab.task = Some(cx.spawn(async move |this, cx| {
         let result = work.await;
@@ -322,17 +347,19 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
             if let Some(tab) = current_mut(s) {
                 tab.cancel = None;
                 match result {
-                    Ok((report, rows)) => {
-                        // A writer can arrive after the form was reviewed.
-                        // A failed statement still has an editable mapping.
-                        for (fields, column) in tab.fields.iter_mut().zip(&report.columns) {
-                            if column.queries.is_empty()
-                                && let Err(error) = &column.facts
+                    Ok((mut report, rows)) => {
+                        // Keep the edited fields on schema drift. A store with
+                        // no readable schema needs Retry before another run.
+                        for (fields, column) in tab.fields.iter_mut().zip(&mut report.columns) {
+                            if let (Ok(fields), Some(schema)) = (&mut *fields, column.schema.take())
                             {
+                                fields.schema = schema;
+                                fields.approved = None;
+                            } else if let Err(error) = &column.facts {
                                 *fields = Err(error.clone());
                             }
                         }
-                        tab.report = Some(report);
+                        tab.report = Some(Arc::new(report));
                         tab.rows = rows;
                         tab.filter(None);
                     }
@@ -346,8 +373,17 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl ContentTab {
-    fn can_compare(&self) -> bool {
+    fn enough_readers(&self) -> bool {
         self.fields.iter().flatten().count() >= 2
+    }
+
+    fn can_compare(&self, cx: &App) -> bool {
+        self.enough_readers()
+            && self
+                .fields
+                .iter()
+                .flatten()
+                .all(|fields| fields.read(cx).check(self.mode, &fields.schema).is_ok())
     }
 
     pub(super) fn retried(&mut self, i: usize, column: &compare::Column, cx: &mut Context<Shell>) {
@@ -358,6 +394,12 @@ impl ContentTab {
         if self.cancel.is_some() {
             return;
         }
+        if mode != self.mode {
+            for fields in self.fields.iter_mut().flatten() {
+                fields.approved = None;
+            }
+        }
+        self.choices = None;
         self.mode = mode;
         self.error = None;
         self.task = None;

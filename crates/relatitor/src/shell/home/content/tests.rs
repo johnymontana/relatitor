@@ -54,9 +54,9 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
             let tab = current(s).unwrap();
             assert_eq!(tab.rows.pair, (0, 2));
             let columns = &tab.report.as_ref().unwrap().columns;
-            assert_eq!(columns[0].queries.len(), 1);
+            assert_eq!(columns[0].queries.len(), 2);
             assert!(columns[1].queries.is_empty());
-            assert_eq!(columns[2].queries.len(), 1);
+            assert_eq!(columns[2].queries.len(), 2);
             assert_eq!(columns[1].name, "exporter.rl");
         });
         // A retry while the writer is still active cannot offer an editor.
@@ -76,9 +76,9 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
             assert_eq!(report.matrix[0][2].unwrap().shared, 1);
         });
         click(cx, "content-fields", false);
-        // B has no text editor, so Tab from A's name reaches Retry B.
+        // Tab past A's suggestions to Retry B. B has no text editor.
         cx.update(|window, cx| window.focus(&names[0].focus_handle(cx), cx));
-        press("tab enter", cx);
+        press("tab tab enter", cx);
         wait_for_schemas(&shell, cx);
         assert!(cx.debug_bounds("content-label-1").is_some());
         shell.read_with(cx, |s, cx| {
@@ -99,7 +99,7 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
         assert!(cx.debug_bounds("content-recovery").is_some());
         shell.read_with(cx, |s, _| {
             let report = current(s).unwrap().report.as_ref().unwrap();
-            assert_eq!(report.columns[1].queries.len(), 1);
+            assert_eq!(report.columns[1].queries.len(), 2);
             for i in [0, 2] {
                 assert!(report.columns[i].queries.is_empty());
             }

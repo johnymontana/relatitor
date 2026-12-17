@@ -56,6 +56,7 @@ fn run(rows: &[Row], mode: Mode) -> Report {
                 } else {
                     age.into()
                 },
+                unobserved: vec![],
             })
         })
         .collect();
@@ -66,9 +67,13 @@ fn run(rows: &[Row], mode: Mode) -> Report {
         }
         assert_eq!(
             col.queries.len(),
-            if mode == Mode::Relationships { 2 } else { 1 }
+            if mode == Mode::Relationships { 3 } else { 2 }
         );
-        for query in &col.queries {
+        assert_eq!(
+            col.queries[0].statement,
+            "CALL db.schema.nodeTypeProperties()"
+        );
+        for query in &col.queries[1..] {
             assert!(query.statement.contains("[$name]"));
             assert!(query.params.contains_key("name"));
             assert!(query.params.contains_key("limit"));
@@ -170,6 +175,7 @@ fn zero_direction_has_identity_and_no_cross_store_vector_score() {
         label: "Person".into(),
         name: "name".into(),
         property: "vec".into(),
+        unobserved: vec![],
     };
     let report = content::compare(
         &rows,
@@ -199,6 +205,7 @@ fn readable_stores_keep_positions_and_only_recheck_reviewed_mappings() {
         label: "Person".into(),
         name: "name".into(),
         property: String::new(),
+        unobserved: vec![],
     });
     // The schema review saw a writer at B. It has gone by the time
     // the workers start. A stale table must not promote B to a reader.
@@ -216,13 +223,13 @@ fn readable_stores_keep_positions_and_only_recheck_reviewed_mappings() {
     );
     for (i, column) in report.columns.iter().enumerate() {
         assert_eq!(column.path, rows[i].path);
-        assert_eq!(column.queries.len(), usize::from(i != 1));
+        assert_eq!(column.queries.len(), if i == 1 { 0 } else { 2 });
     }
     // C acquires a writer after review. Its lease must be checked even
     // though the snapshot supplied to compare still lists it as idle.
     let _writer = Database::open(rows[2].path.to_str().unwrap()).unwrap();
     let report = run(reviewed).unwrap();
-    assert_eq!(report.columns[0].queries.len(), 1);
+    assert_eq!(report.columns[0].queries.len(), 2);
     for column in &report.columns[1..] {
         assert!(matches!(column.facts, Err(SessionError::Locked { .. })));
         assert!(column.queries.is_empty());
@@ -252,6 +259,7 @@ fn paging_and_unavailable_columns() {
         label: "Person".into(),
         name: "name".into(),
         property: String::new(),
+        unobserved: vec![],
     };
     let report = content::compare(
         &rows,
@@ -261,7 +269,7 @@ fn paging_and_unavailable_columns() {
         &CancelToken::new(),
     )
     .unwrap();
-    assert_eq!(report.columns[0].queries.len(), 2);
+    assert_eq!(report.columns[0].queries.len(), 3);
     assert_eq!(report.matrix[0][0].unwrap().shared, 620);
     assert!(report.columns[1].queries.is_empty());
     assert!(report.matrix[1][0].is_none());
