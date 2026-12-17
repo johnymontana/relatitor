@@ -327,10 +327,10 @@ fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
         );
     }
     assert_eq!(settle_runner(&shell, id, cx), RunState::Cancelled);
-    let ResultSlot::Failed(failure) = slot(&shell, id, cx) else {
-        panic!("a stopped statement is a failure");
-    };
-    assert_eq!(failure.error, SessionError::Cancelled);
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        assert_eq!(db.query_failure().unwrap().error, SessionError::Cancelled);
+    });
     assert_eq!(notice_text(&shell, id, cx), "Stopped.");
     redraw(&shell, cx);
     assert!(drawn("query-run", cx));
@@ -550,7 +550,9 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
     set_statement(&shell, id, invalid, cx);
     run(&shell, id, RunKind::Run, cx);
     settle_runner(&shell, id, cx);
-    assert!(matches!(slot(&shell, id, cx), ResultSlot::Failed(_)));
+    assert!(shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().query_failure().is_some()
+    }));
     assert!(shell.read_with(cx, |s, cx| {
         s.query
             .get(id)
@@ -578,6 +580,7 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
         assert_eq!(tab.editor.read(cx).text(), checked);
         assert!(tab.editor.read(cx).syntax_error().is_none());
         assert!(tab.notice.is_none());
+        assert!(s.workspace().get(id).unwrap().query_failure().is_none());
         assert!(tab.last_request.is_none(), "no stale pin status");
         assert!(!tab.runner.read(cx).is_busy());
         assert_eq!(tab.history.entries.len(), 1);
@@ -772,6 +775,7 @@ fn the_status_line_after_a_pin_does_not_say_nothing_ran() {
         None,
         &ResultSlot::Empty,
         None,
+        None,
         Some(now),
         now,
     );
@@ -799,6 +803,7 @@ fn the_status_line_says_what_came_back() {
         Some(Duration::from_millis(1500)),
         &ResultSlot::Empty,
         None,
+        None,
         Some(now),
         now,
     );
@@ -811,6 +816,7 @@ fn the_status_line_says_what_came_back() {
         },
         Some(Duration::from_millis(40)),
         &ResultSlot::Empty,
+        None,
         None,
         Some(now),
         now,
@@ -829,7 +835,15 @@ fn the_status_line_says_what_came_back() {
     let finished = RunState::Finished {
         took: Duration::from_millis(41),
     };
-    let text = status_text(&finished, None, &ready, Some(&summary), Some(loaded), now);
+    let text = status_text(
+        &finished,
+        None,
+        &ready,
+        None,
+        Some(&summary),
+        Some(loaded),
+        now,
+    );
     assert_eq!(text.text, "1,000 rows · 0 nodes · 0 relationships · 41 ms");
     assert_eq!(
         text.note.as_deref(),
@@ -837,18 +851,34 @@ fn the_status_line_says_what_came_back() {
     );
     assert_eq!(text.snapshot, None, "the snapshot open now");
 
-    let refreshed = status_text(&finished, None, &ready, Some(&summary), Some(now), now);
+    let refreshed = status_text(
+        &finished,
+        None,
+        &ready,
+        None,
+        Some(&summary),
+        Some(now),
+        now,
+    );
     assert_eq!(
         refreshed.snapshot.as_deref(),
         Some("from an earlier snapshot, loaded 5 min 0 s ago")
     );
 
-    let failed = ResultSlot::Failed(Box::new(QueryFailure {
+    let failed = QueryFailure {
         request: request(RunKind::Explain),
         error: SessionError::Cancelled,
         took: Duration::from_millis(12),
-    }));
-    let text = status_text(&RunState::Cancelled, None, &failed, None, Some(now), now);
+    };
+    let text = status_text(
+        &RunState::Cancelled,
+        None,
+        &ready,
+        Some(&failed),
+        None,
+        Some(now),
+        now,
+    );
     assert_eq!(text.text, "Explain did not complete · 12 ms");
     for text in [running.text, stopping.text, refreshed.text] {
         let lower = text.to_lowercase();

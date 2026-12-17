@@ -12,7 +12,7 @@
 //!
 //! Pins. One result at a time shows in the main view. Pin moves the current
 //! rows into a [`Pin`] of their own: a whole `ResultSet` behind an `Arc`, its
-//! statement, when it was pinned and the snapshot it is of. Pinned tabs sit
+//! request, when it was pinned and the snapshot it is of. Pinned tabs sit
 //! in a row of their own under the result tabs (`pins.rs`, issue #310); a new statement does not touch them, and
 //! closing one drops its result. At most [`MAX_PINS`](relatitor_core::query::history::MAX_PINS) at once: one more closes
 //! the oldest and says so (issue #280). A pin reads as a table only.

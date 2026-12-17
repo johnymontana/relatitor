@@ -130,16 +130,17 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
 /// draws the graph surface when the Query graph has nodes, as the debug start
 /// word `sample` makes it, and otherwise the empty state.
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
-    let Some((id, tab)) = shell
+    let Some((db, tab)) = shell
         .route()
         .workspace()
         .active()
-        .and_then(|db| Some((db.id(), shell.query.get(db.id())?)))
+        .and_then(|db| Some((db, shell.query.get(db.id())?)))
     else {
         return super::graph_or(shell, DatabaseTab::Query, || {
             super::not_built(DatabaseTab::Query)
         });
     };
+    let id = db.id();
     let theme = cx.theme().clone();
     let shell_entity = cx.entity().downgrade();
     // A pinned result showing takes the main view; no result tab is selected.
@@ -174,38 +175,40 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .gap(px(8.))
         .child(tab_bar)
         .child(div().flex_1())
-        .child(history::pin_button(shell, id, cx));
+        .child(history::pin_button(db, tab, cx));
     let pin_row = history::pin_row(tab, id, cx);
-    let db = shell.route().workspace().get(id);
-    let slot = db.map_or(&ResultSlot::Empty, |db| db.displayed_result());
-    let strip = db.and_then(|db| status_line::last_result(db, tab, cx));
-    let result = match (pinned, slot) {
-        (Some(pin), _) => history::pin_view(shell, id, pin, cx),
-        (None, ResultSlot::Ready(result)) => views::render(tab.view, shell, id, result, window, cx),
-        (None, ResultSlot::Failed(failure)) => super::graph_or(shell, DatabaseTab::Query, || {
-            crate::shell::pages::placeholder(
-                EmptyState::new(
-                    Icon::Warning,
-                    format!("{} did not complete", failure.request.kind.title()),
+    let strip = status_line::last_result(db, tab, cx);
+    let result = match (pinned, db.result(), db.query_failure()) {
+        (Some(pin), _, _) => history::pin_view(shell, id, pin, cx),
+        (None, ResultSlot::Ready(result), _) => {
+            views::render(tab.view, shell, id, result, window, cx)
+        }
+        (None, ResultSlot::Empty, Some(failure)) => {
+            super::graph_or(shell, DatabaseTab::Query, || {
+                crate::shell::pages::placeholder(
+                    EmptyState::new(
+                        Icon::Warning,
+                        format!("{} did not complete", failure.request.kind.title()),
+                    )
+                    .message(if tab.notice.is_some() {
+                        "The notice above the result says why."
+                    } else {
+                        "Check the statement in the editor and run it again."
+                    }),
                 )
-                .message(if tab.notice.is_some() {
-                    "The notice above the result says why."
-                } else {
-                    "Check the statement in the editor and run it again."
-                }),
-            )
-        }),
-        (None, ResultSlot::Empty) if tab.runner.read(cx).is_busy() => {
+            })
+        }
+        (None, ResultSlot::Empty, None) if tab.runner.read(cx).is_busy() => {
             super::graph_or(shell, DatabaseTab::Query, || {
                 crate::shell::pages::placeholder(
                     EmptyState::new(Icon::Clock, RUNNING_TITLE).message(running_hint()),
                 )
             })
         }
-        (None, ResultSlot::Empty) if shell.edits.stage(id).is_some() => {
+        (None, ResultSlot::Empty, None) if shell.edits.stage(id).is_some() => {
             views::graph::render(shell, id, window, cx)
         }
-        (None, ResultSlot::Empty) => super::graph_or(shell, DatabaseTab::Query, || {
+        (None, ResultSlot::Empty, None) => super::graph_or(shell, DatabaseTab::Query, || {
             crate::shell::pages::placeholder(
                 EmptyState::new(Icon::Code, "Run a statement to see its result")
                     .message(run_hint()),
@@ -261,7 +264,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             .child(strip)
         })
         .child(div().flex_1().min_h_0().child(result))
-        .child(status_line::render(shell, id, tab, cx))
+        .child(status_line::render(db, tab, cx))
         .into_any_element()
 }
 
@@ -361,7 +364,7 @@ impl Shell {
             // A running request still needs its inputs in on_query_done.
             if !tab.runner.read(cx).is_busy()
                 && let Some(db) = self.route.workspace_mut().get_mut(id)
-                && matches!(db.result(), ResultSlot::Failed(_))
+                && db.query_failure().is_some()
             {
                 db.clear_query_failure();
                 tab.last_request = match db.result() {
@@ -597,12 +600,11 @@ impl Shell {
         editor.update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
 
         history::record(self, id, outcome.as_ref(), cx);
-        let slot = match outcome {
-            Ok(result) => ResultSlot::Ready(Box::new(result)),
-            Err(failure) => ResultSlot::Failed(Box::new(failure)),
-        };
         if let Some(db) = self.route.workspace_mut().get_mut(id) {
-            db.set_result(slot);
+            match outcome {
+                Ok(result) => db.set_result(ResultSlot::Ready(Box::new(result))),
+                Err(failure) => db.set_query_failure(failure),
+            }
         }
         // A failed attempt changes the diagnostic, not the displayed rows,
         // table state or graph selection.

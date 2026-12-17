@@ -99,7 +99,7 @@ fn raw_view(shell: &mut Shell, id: DatabaseId) -> Option<&mut RawView> {
 }
 
 /// Database `id` has a new result in `db.result()`: index its JSON on a
-/// background thread. A failure or no result clears the view.
+/// background thread. An empty slot clears the view.
 pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let output = match shell.route().workspace().get(id).map(|db| db.result()) {
         Some(ResultSlot::Ready(result)) => Some(result.output.clone()),

@@ -1275,11 +1275,8 @@ fn opened_in_query_then_run(
     });
     assert!(nothing_ran, "Open in Query runs nothing");
     shell.update(cx, |s, cx| s.run_query(id, RunKind::Run, cx));
-    settle(shell, cx, "the statement runs", move |s, _| {
-        matches!(
-            s.workspace().get(id).map(|db| db.result()),
-            Some(ResultSlot::Ready(_) | ResultSlot::Failed(_))
-        )
+    settle(shell, cx, "the statement runs", move |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
     });
     let slot = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
     let ResultSlot::Ready(result) = slot else {

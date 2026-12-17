@@ -217,7 +217,6 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         // Pin moves the rows out of the main view. Retire its graph and
         // exploration too, just as for a replacement result with no nodes.
         ResultSlot::Empty => result::Graph::default(),
-        ResultSlot::Failed(_) => return,
     };
     let Some(tab) = shell.query.get(id) else {
         return;

@@ -316,14 +316,20 @@ fn safe_mode_refusing_the_check_says_it_cannot_check(cx: &mut TestAppContext) {
     click("library-run-anyway", Modifiers::none(), cx);
     settle(&shell, cx, "the run ended", |s, cx| {
         !s.query.get(typed_id).unwrap().is_busy(cx)
-            && !matches!(
-                s.workspace().get(typed_id).unwrap().result(),
-                ResultSlot::Empty
-            )
+            && s.workspace()
+                .get(typed_id)
+                .unwrap()
+                .query_failure()
+                .is_some()
     });
-    let ResultSlot::Failed(failure) = result(&shell, typed_id, cx) else {
-        panic!("safe mode refuses the run");
-    };
+    let failure = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(typed_id)
+            .unwrap()
+            .query_failure()
+            .unwrap()
+            .clone()
+    });
     assert_eq!(failure.request.kind, RunKind::Run);
     assert!(matches!(
         failure.error,

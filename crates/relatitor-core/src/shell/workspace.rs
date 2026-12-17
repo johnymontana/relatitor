@@ -61,18 +61,15 @@ impl OpenState {
     }
 }
 
-/// The outcome of one completed attempt in a database's query workspace.
+/// The result displayed in a database's query workspace.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ResultSlot {
-    /// Nothing has run yet.
+    /// No success to display, including after Pin.
     #[default]
     Empty,
     /// The statement completed: its request, its rows or plan, how long it
-    /// took and the snapshot it ran on. Boxed: a result is large beside the
-    /// other variants.
+    /// took and the snapshot it ran on.
     Ready(Box<QueryResult>),
-    /// The statement did not complete: its request and why.
-    Failed(Box<QueryFailure>),
 }
 
 /// One database the window has open. See the module documentation.
@@ -87,9 +84,8 @@ pub struct OpenDatabase {
     /// What the inspector shows: one element, several, or none (issue #31).
     selection: SelectedElements,
     result: ResultSlot,
-    /// While the latest attempt is a failure, keep the preceding successful
-    /// result for the views. Never keep two sets of rows.
-    retained: ResultSlot,
+    /// The latest failed attempt, independent of the displayed result.
+    query_failure: Option<Box<QueryFailure>>,
     /// The graph of the Overview tab: the schema graph (issue #133 fills it).
     overview_graph: GraphModel,
     /// The graph of the Query tab: the last result (issue #131 fills it).
@@ -120,7 +116,7 @@ impl OpenDatabase {
             tab: DatabaseTab::Overview,
             selection: SelectedElements::none(),
             result: ResultSlot::Empty,
-            retained: ResultSlot::Empty,
+            query_failure: None,
             overview_graph: GraphModel::new(),
             query_graph: GraphModel::new(),
             ask_graph: GraphModel::new(),
@@ -190,42 +186,33 @@ impl OpenDatabase {
         self.selection = selection;
     }
 
-    /// The latest attempt, including its request and diagnostic on failure.
+    /// The successful result the views, inspector and Pin share.
     pub fn result(&self) -> &ResultSlot {
         &self.result
     }
 
-    /// The result the views and inspector read, even after a failed rerun.
-    pub fn displayed_result(&self) -> &ResultSlot {
-        match self.retained {
-            ResultSlot::Ready(_) => &self.retained,
-            _ => &self.result,
-        }
-    }
-
+    /// Replacing or explicitly clearing the result retires the diagnostic.
     pub fn set_result(&mut self, result: ResultSlot) {
-        if matches!(result, ResultSlot::Failed(_)) {
-            if matches!(self.result, ResultSlot::Ready(_)) {
-                self.retained = std::mem::take(&mut self.result);
-            }
-        } else {
-            self.retained = ResultSlot::Empty;
-        }
         self.result = result;
+        self.clear_query_failure();
     }
 
-    /// Loading another statement retires the diagnostic, leaving any
-    /// displayed rows and their original request in place.
+    /// The failed request and its diagnostic, for the status line and Ask.
+    pub fn query_failure(&self) -> Option<&QueryFailure> {
+        self.query_failure.as_deref()
+    }
+
+    pub fn set_query_failure(&mut self, failure: QueryFailure) {
+        self.query_failure = Some(Box::new(failure));
+    }
+
+    /// Loading another statement keeps the last successful result.
     pub fn clear_query_failure(&mut self) {
-        if matches!(self.result, ResultSlot::Failed(_)) {
-            self.result = std::mem::take(&mut self.retained);
-        }
+        self.query_failure = None;
     }
 
-    /// Takes the last result out, leaving the slot empty: a pinned result
-    /// (issue #29) moves out of the main view without a copy.
+    /// Pin moves out only the displayed result, leaving any diagnostic.
     pub fn take_result(&mut self) -> ResultSlot {
-        self.retained = ResultSlot::Empty;
         std::mem::take(&mut self.result)
     }
 
@@ -653,6 +640,7 @@ pub fn open_session_with_limits(
 mod tests {
     use super::*;
     use crate::engine::RelateEngine;
+    use crate::query::{self, QueryRequest, RunKind};
     use crate::session::{Params, RunOptions, SessionKind};
 
     fn memory_session() -> Session {
@@ -834,16 +822,7 @@ mod tests {
             let db = workspace.get_mut(a).unwrap();
             db.set_tab(DatabaseTab::Query);
             db.select(Some(Selected::Node("n1".into())));
-            db.set_result(ResultSlot::Failed(Box::new(QueryFailure {
-                request: crate::query::QueryRequest {
-                    statement: "RETURN 1".into(),
-                    params: Params::new(),
-                    kind: crate::query::RunKind::Run,
-                    options: RunOptions::default(),
-                },
-                error: SessionError::Cancelled,
-                took: std::time::Duration::ZERO,
-            })));
+            db.set_query_failure(cancelled("RETURN 1"));
             let mut graph = GraphModel::new();
             graph.slots_mut().slot("Person");
             assert!(db.set_graph(DatabaseTab::Query, graph.clone()));
@@ -863,10 +842,78 @@ mod tests {
             workspace.get(b).unwrap().graph(DatabaseTab::Query),
             Some(&GraphModel::new())
         );
-        // Taking the result (a pin, issue #29) leaves the slot empty.
-        let db = workspace.get_mut(a).unwrap();
-        assert!(matches!(db.take_result(), ResultSlot::Failed(_)));
+        assert!(workspace.get(b).unwrap().query_failure().is_none());
+        assert_eq!(db.query_failure().unwrap().error, SessionError::Cancelled);
         assert_eq!(db.result(), &ResultSlot::Empty);
+    }
+
+    fn request(statement: &str) -> QueryRequest {
+        QueryRequest {
+            statement: statement.into(),
+            params: Params::new(),
+            kind: RunKind::Run,
+            options: RunOptions::default(),
+        }
+    }
+
+    fn success(db: &OpenDatabase, statement: &str) -> ResultSlot {
+        let request = request(statement);
+        let session = db.session().unwrap();
+        ResultSlot::Ready(Box::new(QueryResult {
+            output: query::start(session, &request).wait().unwrap(),
+            request,
+            took: std::time::Duration::from_millis(12),
+            snapshot_at: session.snapshot_time(),
+        }))
+    }
+
+    fn cancelled(statement: &str) -> QueryFailure {
+        QueryFailure {
+            request: request(statement),
+            error: SessionError::Cancelled,
+            took: std::time::Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn last_result_survives_repeated_failures_and_clearing_the_diagnostic() {
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let db = workspace.get_mut(id).unwrap();
+        let first = success(db, "RETURN 1");
+        db.set_result(first.clone());
+        for statement in ["RETURN 2", "RETURN 3"] {
+            let failure = cancelled(statement);
+            db.set_query_failure(failure.clone());
+            assert_eq!(db.query_failure(), Some(&failure));
+            assert_eq!(db.result(), &first);
+        }
+        db.clear_query_failure();
+        assert!(db.query_failure().is_none());
+        assert_eq!(db.result(), &first);
+
+        db.set_query_failure(cancelled("RETURN 4"));
+        let next = success(db, "RETURN 5");
+        db.set_result(next.clone());
+        assert!(db.query_failure().is_none());
+        assert_eq!(db.result(), &next);
+    }
+
+    #[test]
+    fn last_result_moves_to_a_pin_independently_of_the_latest_failure() {
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let db = workspace.get_mut(id).unwrap();
+        let ready = success(db, "RETURN 1");
+        let failure = cancelled("RETURN 2");
+        db.set_result(ready.clone());
+        db.set_query_failure(failure.clone());
+        assert_eq!(db.take_result(), ready);
+        assert_eq!(db.take_result(), ResultSlot::Empty);
+        assert_eq!(db.query_failure(), Some(&failure));
+        db.set_result(ResultSlot::Empty);
+        assert_eq!(db.result(), &ResultSlot::Empty);
+        assert!(db.query_failure().is_none());
     }
 
     #[test]
