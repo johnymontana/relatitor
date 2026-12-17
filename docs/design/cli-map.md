@@ -191,7 +191,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 |---|---|---|
 | `graph.zoom_in` | Zoom the graph in one step, from wherever the user's own zoom left it (Query result and schema graph) | none |
 | `graph.zoom_out` | Zoom the graph out one step (Query result and schema graph) | none |
-| `graph.create` | Stage a node in the Query graph (#70). The form locates JSON errors and the status bar confirms the staged node (#690). | none |
+| `graph.create` | Stage a node in the Query graph (#70). On macOS, enter typed rows with schema and stored ontology hints or switch to Advanced JSON (#689). The form locates JSON errors and the status bar confirms the staged node (#690). | none |
 | `graph.draw` | Draw a relationship and review or reverse its direction before staging (#70, #691). The status bar confirms the staged relationship (#690). | none |
 | `graph.connect` | Choose two visible nodes by caption or #ID, then review or reverse the relationship before staging (#691). The form reports JSON errors and the status bar confirms staging (#690). | none |
 | `graph.edit` | Highlight the clicked element and open the inspector’s typed editor to change or add a property for review (#70, #712). | none |

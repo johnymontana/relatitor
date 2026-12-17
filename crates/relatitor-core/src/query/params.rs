@@ -326,7 +326,7 @@ pub fn param_row(name: &str, value: &Value) -> ParamRow {
 }
 
 /// `value` as JSON, when it is made only of JSON's kinds of value.
-fn to_json(value: &Value) -> Option<serde_json::Value> {
+pub(crate) fn to_json(value: &Value) -> Option<serde_json::Value> {
     use serde_json::Value as J;
     Some(match value {
         Value::Null => J::Null,

@@ -1,5 +1,7 @@
 //! Graph popups share one description and one route for answers (#69).
 //! GPUI draws them over the native view. A child view draws its own copy.
+mod create;
+
 use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable, Subscription, Window, actions, anchored,
     deferred, div, point, prelude::*, px,
@@ -51,6 +53,7 @@ struct Open {
     menu: Option<Entity<ContextMenu>>,
     fields: Vec<Entity<TextInput>>,
     diagnostic: Option<FormDiagnostic>,
+    create: Option<create::Create>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -243,30 +246,51 @@ impl Shell {
         let Some(open) = self.graph_popups.open.as_mut() else {
             return;
         };
-        let Some(diagnostic) = &mut open.diagnostic else {
+        if open.popup.id != token {
             return;
+        }
+        let (revision, text) = if let Some(create) = &open.create {
+            if !create.advanced || field != 1 {
+                return;
+            }
+            (create.revision, create.editor.read(cx).text())
+        } else {
+            let Some(diagnostic) = &open.diagnostic else {
+                return;
+            };
+            if !matches!(diagnostic.error, FormError::Properties { field: affected, .. } if affected == field)
+            {
+                return;
+            }
+            (diagnostic.revision, open.fields[field].read(cx).text())
         };
-        let FormError::Properties {
-            field: affected, ..
-        } = diagnostic.error
-        else {
-            return;
-        };
-        if open.popup.id != token
-            || affected != field
-            || self
-                .edits
-                .stage(open.database)
-                .is_none_or(|stage| stage.revision() != diagnostic.revision)
+        if self
+            .edits
+            .stage(open.database)
+            .is_none_or(|s| s.revision() != revision)
         {
             return;
         }
-        if let Err(error) = canvas::properties(field, open.fields[field].read(cx).text()) {
-            diagnostic.error = error;
+        if let Err(error) = canvas::properties(field, text) {
+            if let Some(create) = &open.create
+                && let Some(range) = error.property_range(text)
+                // Keep typing a new entry after a comma possible.
+                && create.editor.read(cx).cursor() != range.end
+            {
+                create.editor.update(cx, |e, cx| e.reveal(range, cx));
+            }
+            let diagnostic = FormDiagnostic {
+                revision,
+                heading: open
+                    .diagnostic
+                    .take()
+                    .map_or_else(|| std::mem::take(&mut open.popup.title), |d| d.heading),
+                error,
+            };
             open.popup.title = diagnostic.title();
-        } else {
-            open.popup.title = std::mem::take(&mut diagnostic.heading);
-            open.diagnostic = None;
+            open.diagnostic = Some(diagnostic);
+        } else if let Some(diagnostic) = open.diagnostic.take() {
+            open.popup.title = diagnostic.heading;
         }
         cx.notify();
     }
@@ -287,6 +311,7 @@ impl Shell {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
         let mut menu = None;
+        let mut create = None;
         if cfg!(target_os = "macos") || cfg!(test) {
             if popup.kind == PopupKind::Menu {
                 let owner = cx.weak_entity();
@@ -315,7 +340,28 @@ impl Shell {
                 ));
                 menu = Some(entity);
             } else {
-                for (index, field) in popup.fields.iter().enumerate() {
+                if popup
+                    .items
+                    .first()
+                    .is_some_and(|i| i.action == "graph.stage")
+                    && let Some(revision) =
+                        self.edits.canvas(id).and_then(|c| c.creation_revision())
+                {
+                    create = Some(create::Create::new(
+                        token,
+                        revision,
+                        &popup.fields[1].value,
+                        window,
+                        cx,
+                    ));
+                    self.load_creation_ontology(id, token, cx);
+                }
+                let count = if create.is_some() {
+                    1
+                } else {
+                    popup.fields.len()
+                };
+                for (index, field) in popup.fields.iter().take(count).enumerate() {
                     let input = cx.new(|cx| {
                         TextInput::new(cx)
                             .placeholder(field.label.clone())
@@ -325,6 +371,7 @@ impl Shell {
                         &input,
                         window,
                         move |shell, _, event, window, cx| match event {
+                            InputEvent::Changed if shell.creation(token).is_some() => cx.notify(),
                             InputEvent::Changed => shell.recheck_properties(token, index, cx),
                             InputEvent::Submitted => shell.submit_popup(token, 0, window, cx),
                         },
@@ -359,6 +406,7 @@ impl Shell {
             menu,
             fields,
             diagnostic: None,
+            create,
             _subscriptions: subscriptions,
             request: self.surfaces.get(id).map(|s| s.read(cx).graph_request()),
         });
@@ -379,11 +427,21 @@ impl Shell {
             return;
         };
         let action = item.action.clone();
-        let values: Vec<_> = open
+        let mut values: Vec<_> = open
             .fields
             .iter()
             .map(|f| f.read(cx).text().to_owned())
             .collect();
+        if let Some(create) = &open.create {
+            if action == "graph.stage" {
+                let Ok(text) = create.properties(cx) else {
+                    return;
+                };
+                values.push(text);
+            } else {
+                values.push(String::new());
+            }
+        }
         self.answer_popup(token, Some(&action), &values, window, cx);
     }
 
@@ -536,7 +594,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .debug_selector(|| "graph-editor".into())
-                        .w(px(380.))
+                        .w(px(if open.create.is_some() { 760. } else { 380. }))
                         .p(px(10.))
                         .gap(px(6.))
                         .bg(theme.ground)
@@ -573,6 +631,30 @@ impl Shell {
                                     .child(input.clone())
                             },
                         ));
+                let mut invalid = false;
+                let editor = if let Some(create) = &open.create {
+                    let catalog = self
+                        .workspace()
+                        .get(id)
+                        .and_then(|db| db.catalog().catalog());
+                    let keys = canvas::node_keys(
+                        open.fields[0].read(cx).text(),
+                        catalog,
+                        create.stored.as_ref(),
+                    );
+                    let error = if create.advanced {
+                        open.diagnostic
+                            .as_ref()
+                            .filter(|d| matches!(d.error, FormError::Properties { .. }))
+                            .map(|d| d.error.to_string())
+                    } else {
+                        create.typed_properties(cx).err()
+                    };
+                    invalid = error.is_some();
+                    editor.child(create.render(token, &keys, error, cx))
+                } else {
+                    editor
+                };
                 let buttons = div().flex().flex_wrap().gap(px(6.)).children(
                     open.popup.items.iter().enumerate().map(|(i, item)| {
                         Button::new(("graph-popup-item", i), item.label.clone())
@@ -581,7 +663,7 @@ impl Shell {
                             } else {
                                 ButtonKind::Default
                             })
-                            .disabled(!item.enabled)
+                            .disabled(!item.enabled || (i == 0 && invalid))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.submit_popup(token, i, window, cx)
                             }))
@@ -612,6 +694,11 @@ impl Shell {
     ) {
         let open = self.graph_popups.open.as_ref().expect("open graph editor");
         assert_eq!(open.popup.kind, PopupKind::Editor);
+        if open.create.is_some() {
+            let values = values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+            self.answer_popup(open.popup.id, Some("graph.stage"), &values, window, cx);
+            return;
+        }
         assert_eq!(open.fields.len(), values.len());
         for (field, value) in open.fields.iter().zip(values) {
             field.update(cx, |input, cx| input.set_text(value, cx));
