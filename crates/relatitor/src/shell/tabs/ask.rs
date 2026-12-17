@@ -10,12 +10,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Entity, Task, actions};
+use gpui::{AppContext as _, Context, Entity, Focusable, Task, Window, actions};
 use relatitor_core::ask::{Answer, Conversation, Outcome, Question, Turn};
 use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
 use relatitor_core::model::{ModelClient, ProviderClient};
+use relatitor_core::provider::AskReadiness;
 use relatitor_core::settings::{AiDataSwitches, ModelChoice};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState, Scope};
 
 use super::query::views::table::ResultTable;
 use crate::services::AppSecrets;
@@ -163,7 +164,7 @@ impl Thread {
 }
 
 fn choice(shell: &Shell) -> Option<ModelChoice> {
-    shell.persist.store.as_ref()?.load_app().model
+    shell.provider.choice(shell.persist.store.as_ref())
 }
 
 fn sharing(shell: &Shell, id: DatabaseId) -> Option<AiDataSwitches> {
@@ -174,7 +175,7 @@ fn sharing(shell: &Shell, id: DatabaseId) -> Option<AiDataSwitches> {
     Some(prefs.ai_data)
 }
 
-fn visible(shell: &Shell) -> bool {
+pub(in crate::shell) fn visible(shell: &Shell) -> bool {
     shell.route.is_showing(DatabaseTab::Ask) || shell.route.ask_open()
 }
 
@@ -225,6 +226,28 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl Shell {
+    pub(in crate::shell) fn resume_ask(
+        &mut self,
+        id: DatabaseId,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(cx, |route| {
+            match scope {
+                Scope::Database => route.show_database(),
+                Scope::Fleet => route.show_fleet(),
+                Scope::Settings => (),
+            }
+            if !route.is_showing(DatabaseTab::Ask) && !route.ask_open() {
+                route.toggle_ask();
+            }
+        });
+        if let Some(thread) = self.ask.threads.get(&id) {
+            window.focus(&thread.field.focus_handle(cx), cx);
+        }
+    }
+
     pub(in crate::shell) fn new_question(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.route.workspace().active_id() else {
             return;
@@ -251,10 +274,12 @@ impl Shell {
             self.select_tab(DatabaseTab::Ask, cx);
             return;
         }
-        let Some(model) = choice(self) else {
-            self.show_model_settings(cx);
+        let (Some(id), Some(model)) = (self.workspace().active_id(), choice(self)) else {
             return;
         };
+        if self.provider.readiness(id, Some(&model)) != AskReadiness::Ready {
+            return;
+        }
         let Some(secrets) = cx.try_global::<AppSecrets>() else {
             return;
         };

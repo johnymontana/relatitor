@@ -1,11 +1,13 @@
 //! Provider setup (#57). Keychain calls and the explicit Test request run off
 //! the GPUI thread. A stored credential never comes back to the UI.
-use gpui::{AppContext as _, Context, Entity, actions, div, prelude::*, px};
-use relatitor_core::provider::{list_models, valid_model_id};
+use gpui::{AppContext as _, Context, Entity, Focusable, actions, div, prelude::*, px};
+use relatitor_core::provider::{
+    AskReadiness, ask_readiness, list_models, selected_model, valid_model_id,
+};
 use relatitor_core::settings::{
     ModelChoice, ModelProvider, SecretKey, SecretValue, Secrets, SettingsStore,
 };
-use relatitor_core::shell::{OpenState, PreferencesState, Route, Scope};
+use relatitor_core::shell::{DatabaseId, OpenState, PreferencesState, Route, Scope};
 
 use super::Shell;
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
@@ -38,6 +40,8 @@ pub(super) struct ProviderSettings {
     key: Entity<TextInput>,
     model: Entity<TextInput>,
     saved: Option<bool>,
+    checked_for: Option<DatabaseId>,
+    ask_return: Option<(DatabaseId, Scope)>,
     busy: bool,
     status: String,
     models: Vec<String>,
@@ -45,10 +49,22 @@ pub(super) struct ProviderSettings {
 }
 
 impl ProviderSettings {
+    pub(super) fn readiness(&self, id: DatabaseId, model: Option<&ModelChoice>) -> AskReadiness {
+        ask_readiness(model, self.saved, self.busy || self.checked_for != Some(id))
+    }
+
+    pub(super) fn choice(&self, store: Option<&SettingsStore>) -> Option<ModelChoice> {
+        selected_model(self.provider, store?.load_app().model)
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        PROVIDERS[usize::from(self.provider == ModelProvider::Anthropic)].1
+    }
+
     pub fn new(store: Option<&SettingsStore>, cx: &mut Context<Shell>) -> Self {
         let choice = store.and_then(|store| store.load_app().model);
         let provider = choice.as_ref().map_or(PROVIDERS[0].0, |c| c.provider);
-        let name = choice.map_or_else(String::new, |c| c.model);
+        let name = selected_model(provider, choice).map_or_else(String::new, |c| c.model);
         let key = cx.new(|cx| {
             TextInput::new(cx)
                 .api_key()
@@ -69,6 +85,8 @@ impl ProviderSettings {
             key,
             model,
             saved: None,
+            checked_for: None,
+            ask_return: None,
             busy: false,
             status: String::new(),
             models: Vec::new(),
@@ -102,7 +120,7 @@ impl Operation {
                 let Some(key) = secrets.get(account).map_err(|_| KEYCHAIN_ERROR)? else {
                     return Ok(Outcome::Missing);
                 };
-                list_models(provider, &key).map(Outcome::Models)
+                Ok(Outcome::Models(list_models(provider, &key)))
             }
             Self::Remove => {
                 secrets.delete(account).map_err(|_| KEYCHAIN_ERROR)?;
@@ -115,7 +133,7 @@ impl Operation {
 enum Outcome {
     Present,
     Missing,
-    Models(Vec<String>),
+    Models(Result<Vec<String>, &'static str>),
 }
 
 impl Shell {
@@ -127,13 +145,35 @@ impl Shell {
     }
 
     pub(super) fn prepare_provider(&mut self, cx: &mut Context<Self>) {
-        let state = &self.provider;
-        if self.route.scope() == Scope::Settings {
-            if state.saved.is_none() && !state.busy && state.status.is_empty() {
-                self.key_operation(Operation::Check, cx);
+        let settings = self.route.scope() == Scope::Settings;
+        let active = self.route.workspace().active();
+        let target = active
+            .filter(|db| db.state() == &OpenState::Open)
+            .filter(|_| super::tabs::ask::visible(self))
+            .map(|db| db.id());
+        let state = &mut self.provider;
+        if !settings {
+            state.ask_return = None;
+            if !state.key.read(cx).text().is_empty() {
+                state.key.update(cx, |input, cx| input.set_text("", cx));
             }
-        } else if !state.key.read(cx).text().is_empty() {
-            state.key.update(cx, |input, cx| input.set_text("", cx));
+        } else if state
+            .ask_return
+            .is_some_and(|(id, _)| Some(id) != self.route.workspace().active_id())
+        {
+            state.ask_return = None;
+        }
+        // Recheck on entry and target changes, never on every redraw. An
+        // in-flight operation finishes before we check a different target.
+        if !settings && target.is_none() {
+            state.checked_for = None;
+        }
+        if !state.busy
+            && ((target.is_some() && target != state.checked_for)
+                || (settings && state.saved.is_none() && state.status.is_empty()))
+        {
+            state.checked_for = target;
+            self.key_operation(Operation::Check, cx);
         }
     }
 
@@ -147,12 +187,8 @@ impl Shell {
         state.models.clear();
         state.picking = false;
         state.key.update(cx, |input, cx| input.set_text("", cx));
-        let name = self
-            .persist
-            .store
-            .as_ref()
-            .and_then(|s| s.load_app().model)
-            .filter(|c| c.provider == provider)
+        let name = state
+            .choice(self.persist.store.as_ref())
             .map_or_else(String::new, |c| c.model);
         state
             .model
@@ -179,7 +215,11 @@ impl Shell {
         if state.busy {
             return;
         }
+        if matches!(op, Operation::Check) {
+            state.saved = None;
+        }
         let Some(service) = cx.try_global::<AppSecrets>().cloned() else {
+            state.saved = None;
             state.status = "No secret store is available.".into();
             cx.notify();
             return;
@@ -210,13 +250,17 @@ impl Shell {
                         state.saved = Some(true);
                         "Key saved. Test the connection to list models.".into()
                     }
-                    Ok(Outcome::Models(ids)) => {
+                    Ok(Outcome::Models(Ok(ids))) => {
                         state.saved = Some(true);
                         state.models = ids;
                         state.picking = !state.models.is_empty();
                         format!("Connected. {} models available.", state.models.len())
                     }
-                    Err(error) => error.into(),
+                    Ok(Outcome::Models(Err(error))) => error.into(),
+                    Err(error) => {
+                        state.saved = None;
+                        error.into()
+                    }
                 };
                 state.key.update(cx, |field, cx| {
                     field.set_placeholder(
@@ -292,9 +336,33 @@ pub(super) fn sharing(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Div {
     )
 }
 
-pub(super) fn setup_button(cx: &mut Context<Shell>) -> Button {
-    Button::new("model-settings", "AI settings")
-        .on_click(cx.listener(|s, _, _, cx| s.show_model_settings(cx)))
+pub(super) fn setup_button(
+    id: DatabaseId,
+    readiness: AskReadiness,
+    cx: &mut Context<Shell>,
+) -> Button {
+    let label = match readiness {
+        AskReadiness::MissingKey => "Add API key",
+        AskReadiness::MissingModel => "Choose model",
+        AskReadiness::Unavailable => "Retry",
+        AskReadiness::Checking | AskReadiness::Ready => "AI settings",
+    };
+    Button::new("model-settings", label)
+        .disabled(readiness == AskReadiness::Checking)
+        .on_click(cx.listener(move |s, _, window, cx| {
+            if readiness == AskReadiness::Unavailable {
+                s.key_operation(Operation::Check, cx);
+                return;
+            }
+            s.provider.ask_return.get_or_insert((id, s.route.scope()));
+            s.show_model_settings(cx);
+            let input = if readiness == AskReadiness::MissingKey {
+                &s.provider.key
+            } else {
+                &s.provider.model
+            };
+            window.focus(&input.focus_handle(cx), cx);
+        }))
 }
 
 pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
@@ -317,21 +385,9 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
     } else {
         "Keys are stored in the system keychain."
     };
-    let choice = shell
-        .persist
-        .store
-        .as_ref()
-        .and_then(|s| s.load_app().model);
-    let current = choice.map_or_else(
+    let current = state.choice(shell.persist.store.as_ref()).map_or_else(
         || "No model selected".to_string(),
-        |choice| {
-            let provider = if choice.provider == ModelProvider::OpenAi {
-                "OpenAI"
-            } else {
-                "Anthropic"
-            };
-            format!("Using {provider} · {}", choice.model)
-        },
+        |choice| format!("Using {} · {}", state.name(), choice.model),
     );
     let can_retry = state.saved.is_none() && !state.busy && cx.try_global::<AppSecrets>().is_some();
     let disclosure = "Test requests model names only. Ask sends your question with the schema or ontology and index details.";
@@ -351,7 +407,12 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
         .child(
             row()
                 .child(div().w(px(80.)).child("API key"))
-                .child(div().w(px(256.)).child(state.key.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "provider-key".into())
+                        .w(px(256.))
+                        .child(state.key.clone()),
+                )
                 .child(
                     Button::new(
                         "save-provider-key",
@@ -392,7 +453,12 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
         .child(
             row()
                 .child(div().w(px(80.)).child("Model"))
-                .child(div().w(px(256.)).child(state.model.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "provider-model".into())
+                        .w(px(256.))
+                        .child(state.model.clone()),
+                )
                 .when(!state.models.is_empty(), |r| {
                     r.child(
                         Button::new(
@@ -418,7 +484,16 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
                                 || state.model.read(cx).text().trim().is_empty(),
                         )
                         .on_click(cx.listener(|s, _, _, cx| s.save_model(cx))),
-                ),
+                )
+                .when(state.ask_return.is_some(), |r| {
+                    r.child(Button::new("ask-back", "Back to Ask").on_click(cx.listener(
+                        |s, _, window, cx| {
+                            if let Some((id, scope)) = s.provider.ask_return.take() {
+                                s.resume_ask(id, scope, window, cx);
+                            }
+                        },
+                    )))
+                }),
         )
         .when(state.picking, |this| this.child(model_list(state, cx)))
         .child(SMALL.apply(div()).text_color(muted).child(disclosure))
