@@ -20,6 +20,25 @@ if [[ -n "$foreign" ]]; then
     exit 1
 fi
 
+# Check the generated Finder association, including the literal dotted tag key.
+plutil -convert json -o - "$app/Contents/Info.plist" | node -e '
+const assert = require("node:assert/strict");
+const info = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const uti = "io.github.johnymontana.relatitor.relate-database";
+assert.deepEqual(info.UTImportedTypeDeclarations, [{
+    UTTypeIdentifier: uti,
+    UTTypeDescription: "Relate Database",
+    UTTypeConformsTo: ["public.data", "public.database"],
+    UTTypeTagSpecification: {"public.filename-extension": ["rl"]},
+}]);
+assert.deepEqual(info.CFBundleDocumentTypes, [{
+    CFBundleTypeName: "Relate Database",
+    CFBundleTypeRole: "Editor",
+    LSHandlerRank: "Default",
+    LSItemContentTypes: [uti],
+}]);
+'
+
 if [[ $# -eq 1 ]]; then
     exit 0
 fi

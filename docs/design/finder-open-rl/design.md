@@ -6,9 +6,9 @@
 
 When Finder uses Relatitor for `.rl` files, I can double-click a database to open it in the main window, whether Relatitor is running or closed.
 
-## What exists
+## Starting point in 0.3.0
 
-- The [release guide](../../release.md#not-covered) lists Finder opening as a gap. The [bundle template](../../../packaging/macos/Info.plist.in) names the app and its icon but declares no document types. The [release check](../../../packaging/macos/check-bundle.sh) runs the executable directly. It cannot tell whether Finder delivered a document.
+- The 0.3.0 alpha declared no document types. The [current bundle template](../../../packaging/macos/Info.plist.in) adds the declaration. The [release guide](../../release.md#testing-finder-opening) covers Finder checks. The [release check](../../../packaging/macos/check-bundle.sh) runs the executable directly. It cannot tell whether Finder delivered a document.
 - [Startup](../../../crates/relatitor/src/main.rs) accepts command-line paths. The [main window](../../../crates/relatitor/src/window.rs) loads recents and passes those paths to [`Shell::open_paths`](../../../crates/relatitor/src/shell/open.rs). The Open dialog and file drops use the same method. A running app receives no new command-line arguments when Finder asks it to open another file.
 - GPUI 0.3.0 already exposes `Application::on_open_urls`. Its macOS delegate forwards each [AppKit request](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application%28_%3Aopen%3A%29) as a batch of absolute URL strings. It drops a request if no callback is registered. GPUI creates the window asynchronously.
 
