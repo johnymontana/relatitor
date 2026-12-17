@@ -24,20 +24,6 @@ impl Entity {
     }
 }
 
-fn target(change: &Change) -> Target {
-    match change {
-        Change::CreateNode { temporary, .. } => Target::Node(ElementId::Temporary(*temporary)),
-        Change::CreateRelationship { temporary, .. } => {
-            Target::Relationship(ElementId::Temporary(*temporary))
-        }
-        Change::DeleteNode { id, .. }
-        | Change::AddLabel { id, .. }
-        | Change::RemoveLabel { id, .. } => Target::Node(*id),
-        Change::DeleteRelationship { id } => Target::Relationship(*id),
-        Change::SetProperty { target, .. } | Change::RemoveProperty { target, .. } => *target,
-    }
-}
-
 pub(super) fn overlay(
     changes: &[Change],
     check_ends: bool,
@@ -48,7 +34,7 @@ pub(super) fn overlay(
     let mut nodes = BTreeSet::new();
     let mut rels = BTreeSet::new();
     for change in changes {
-        match target(change) {
+        match change.target() {
             Target::Node(id) => {
                 nodes.insert(id);
             }
@@ -162,7 +148,7 @@ pub(super) fn overlay(
         }
     }
     for (i, change) in changes.iter().enumerate() {
-        let at = target(change);
+        let at = change.target();
         match change {
             Change::CreateNode {
                 labels, properties, ..

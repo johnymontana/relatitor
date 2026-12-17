@@ -75,6 +75,10 @@ impl Preview {
         true
     }
 
+    pub fn known(&self) -> Option<&DetachImpact> {
+        self.outcome.as_ref()?.as_ref().ok()
+    }
+
     pub fn loading(&self) -> bool {
         self.outcome.is_none()
     }

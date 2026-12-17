@@ -47,6 +47,8 @@ pub struct Pin {
     /// safe mode reads the store again (ADR-0048), so a pin can be of an
     /// earlier snapshot than the one open.
     pub snapshot_at: SystemTime,
+    /// A commit on this same writer doesn't change its opening time.
+    pub before_commit: bool,
     /// How long it took.
     pub took: Duration,
     /// Its counts, for the status words.
@@ -194,7 +196,7 @@ pub fn pin_view(shell: &Shell, id: DatabaseId, pin: &Pin, cx: &mut Context<Shell
         .and_then(|db| db.session())
         .map(|session| session.snapshot_time());
     let snapshot = format!("snapshot of {}", clock_text(pin.snapshot_at));
-    let earlier = current.is_some_and(|now| now != pin.snapshot_at);
+    let earlier = pin.before_commit || current.is_some_and(|now| now != pin.snapshot_at);
     let summary = pin
         .summary
         .unwrap_or_else(|| ResultSummary::of(&pin.result));
@@ -232,6 +234,7 @@ pub fn pin_view(shell: &Shell, id: DatabaseId, pin: &Pin, cx: &mut Context<Shell
                         .apply(div())
                         .flex()
                         .items_center()
+                        .flex_wrap()
                         .gap(px(6.))
                         .text_color(theme.muted)
                         .child(icon(Icon::Pin).size(px(12.)))
@@ -245,6 +248,7 @@ pub fn pin_view(shell: &Shell, id: DatabaseId, pin: &Pin, cx: &mut Context<Shell
                                     .items_center()
                                     .gap(px(4.))
                                     .child(icon(Icon::Clock).size(px(12.)))
+                                    .debug_selector(|| "pin-historical".into())
                                     .child("an earlier snapshot than the one open now"),
                             )
                         })
@@ -312,6 +316,7 @@ impl Shell {
             statement: result.request.statement,
             pinned_at: SystemTime::now(),
             snapshot_at: result.snapshot_at,
+            before_commit: false,
             took: result.took,
             summary: tab.summary.take(),
             result: rows,

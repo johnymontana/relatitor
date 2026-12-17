@@ -109,9 +109,7 @@ pub fn status_text(
     }
 }
 
-/// What the status line says when there is no result: nothing has run yet,
-/// or the last result was moved into a pinned tab (issue #29), which is the
-/// only way a statement that ran leaves no result (issue #39).
+/// Initial and pinned-result states. A commit has a separate message.
 pub fn empty_text(pinned: bool) -> &'static str {
     if pinned {
         "The last result was pinned. Run a statement for a new one."
@@ -237,8 +235,12 @@ pub fn render(
         db.and_then(|db| db.session()).map(|s| s.snapshot_time()),
         SystemTime::now(),
     );
-    if !runner.is_busy() && matches!(slot, ResultSlot::Empty) && tab.last_request.is_some() {
-        status.text = empty_text(true).to_owned();
+    if !runner.is_busy() && matches!(slot, ResultSlot::Empty) {
+        if tab.cleared_by_commit {
+            status.text = "Result cleared after commit. Run a statement for fresh rows.".into();
+        } else if tab.last_request.is_some() {
+            status.text = empty_text(true).to_owned();
+        }
     }
     let error = match slot {
         ResultSlot::Failed(failure) if !runner.is_busy() => match &failure.error {

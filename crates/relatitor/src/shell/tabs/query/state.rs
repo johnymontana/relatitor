@@ -54,6 +54,7 @@ pub struct QueryTab {
     /// Original time and row count, independent of later history or Clear.
     pub(super) result_stamp: String,
     pub(super) show_result_statement: bool,
+    pub cleared_by_commit: bool,
     /// The last result's counts, worked out once when it arrived.
     pub summary: Option<ResultSummary>,
     pub history: super::history::HistoryState,
@@ -153,6 +154,7 @@ impl QueryTab {
             last_request: None,
             result_stamp: String::new(),
             show_result_statement: false,
+            cleared_by_commit: false,
             summary: None,
             history: super::history::HistoryState::new(db, cx),
             sidebar: super::sidebar::SidebarState::new(db, cx),
