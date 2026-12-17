@@ -738,6 +738,21 @@ fn checkpoint_preview_waits_for_confirmation_in_both_themes(cx: &mut TestAppCont
     }
 }
 
+pub(super) fn wait_for_schemas(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..300 {
+        cx.executor().advance_clock(Duration::from_millis(80));
+        cx.run_until_parked();
+        if shell.read_with(
+            cx,
+            |s, _| matches!(&s.fleet.tool, Some(Tool::Compare(tab)) if !tab.comparison.busy()),
+        ) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("schema comparison did not finish");
+}
+
 #[gpui::test]
 fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/out");
@@ -768,17 +783,7 @@ fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext
         click(cx, "fleet-check-2", false);
         click(cx, "fleet-compare", false);
         click(cx, "fleet-review-start", false);
-        for _ in 0..300 {
-            cx.executor().advance_clock(Duration::from_millis(80));
-            cx.run_until_parked();
-            if shell.read_with(
-                cx,
-                |s, _| matches!(&s.fleet.tool,Some(Tool::Compare(tab)) if !tab.comparison.busy()),
-            ) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_schemas(&shell, cx);
         click(cx, "compare-content", false);
         click(cx, "content-run", false);
         assert!(cx.debug_bounds("content-row-0-0").is_some());

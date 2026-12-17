@@ -52,15 +52,23 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(&Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_indexed(rows, settings, move |_, session| run(session))
+        Self::start_indexed(rows.iter().enumerate(), settings, move |_, session| {
+            run(session)
+        })
     }
 
-    pub fn start_indexed(
-        rows: &[Row],
+    /// A subset of a comparison keeps the original column indices.
+    pub fn start_indexed<'a>(
+        rows: impl IntoIterator<Item = (usize, &'a Row)>,
         settings: Option<&Path>,
         run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_verified(rows, settings, |_| Ok(()), run)
+        Self::start_rows(
+            rows,
+            settings,
+            |_| Ok(()),
+            move |index, session, cancel| wait(run(index, session), cancel),
+        )
     }
 
     /// Check the frozen observation on the worker, including time spent
@@ -83,6 +91,15 @@ impl<T: Send + 'static> Reads<T> {
         verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
         run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_rows(rows.iter().enumerate(), settings, verify, run)
+    }
+
+    fn start_rows<'a>(
+        rows: impl IntoIterator<Item = (usize, &'a Row)>,
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
             cancel: CancelToken::new(),
@@ -90,7 +107,7 @@ impl<T: Send + 'static> Reads<T> {
         };
         let settings = settings.map(Path::to_owned);
         let mut queue = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows {
             if row.status == Status::WriterActive {
                 let _ = tx.send(Event::Done(
                     index,

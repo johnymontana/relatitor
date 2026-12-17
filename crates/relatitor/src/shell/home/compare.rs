@@ -40,7 +40,32 @@ impl CompareTab {
         cx: &mut Context<Shell>,
     ) -> Result<Self, String> {
         let comparison = Comparison::start(rows, settings)?;
-        let poll = cx.spawn(async move |this, cx| {
+        let mut tab = Self {
+            comparison,
+            targets: rows.to_vec(),
+            content: None,
+            filter: Filter::default(),
+            visible: Vec::new(),
+            list: VirtualListState::fixed(0, px(44.)),
+            _poll: Self::poll_schemas(None, cx),
+        };
+        tab.refilter();
+        Ok(tab)
+    }
+
+    pub(super) fn retry(
+        &mut self,
+        i: usize,
+        settings: Option<&Path>,
+        cx: &mut Context<Shell>,
+    ) -> Result<(), String> {
+        self.comparison.retry(i, &self.targets[i], settings)?;
+        self._poll = Self::poll_schemas(Some(i), cx);
+        Ok(())
+    }
+
+    fn poll_schemas(retry: Option<usize>, cx: &mut Context<Shell>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(80))
@@ -51,6 +76,12 @@ impl CompareTab {
                     };
                     if tab.comparison.poll() {
                         tab.refilter();
+                        if let Some(i) = retry
+                            && !tab.comparison.busy()
+                            && let Some(content) = &mut tab.content
+                        {
+                            content.retried(i, &tab.comparison.columns()[i], cx);
+                        }
                         cx.notify();
                     }
                     tab.comparison.busy()
@@ -59,18 +90,7 @@ impl CompareTab {
                     break;
                 }
             }
-        });
-        let mut tab = Self {
-            comparison,
-            targets: rows.to_vec(),
-            content: None,
-            filter: Filter::default(),
-            visible: Vec::new(),
-            list: VirtualListState::fixed(0, px(44.)),
-            _poll: poll,
-        };
-        tab.refilter();
-        Ok(tab)
+        })
     }
 
     fn refilter(&mut self) {
@@ -87,7 +107,7 @@ impl CompareTab {
 
     pub fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
         if let Some(contents) = &self.content {
-            return contents.render(&self.targets, cx);
+            return contents.render(&self.targets, self.comparison.busy(), cx);
         }
         let theme = cx.theme().clone();
         let columns = self.comparison.columns();
@@ -190,9 +210,9 @@ impl CompareTab {
             .child(SMALL.apply(div()).text_color(theme.muted).child(status))
             .children(columns.iter().enumerate().filter_map(|(i, col)| {
                 let reason = match &col.state {
-                    State::Failed(message) => message.as_str(),
-                    State::Locked => "Locked by an active writer",
-                    State::Stopped => "Stopped",
+                    State::Failed(error) => error.to_string(),
+                    State::Locked => "Locked by an active writer".into(),
+                    State::Stopped => "Stopped".into(),
                     _ => return None,
                 };
                 Some(

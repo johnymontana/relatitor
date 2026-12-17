@@ -6,7 +6,7 @@ use relatitor_core::fleet::{
     Registry, Row, Sources, Status,
     content::{self, Group, Mapping, Mode, Report},
 };
-use relatitor_core::session::CancelToken;
+use relatitor_core::session::{CancelToken, SessionError};
 use std::path::Path;
 
 fn store(path: &Path, query: &str) {
@@ -48,7 +48,7 @@ fn run(rows: &[Row], mode: Mode) -> Report {
             } else {
                 ("Person", "name", "age", "vec")
             };
-            Mapping {
+            Ok(Mapping {
                 label: label.into(),
                 name: name.into(),
                 property: if mode == Mode::Vectors {
@@ -56,7 +56,7 @@ fn run(rows: &[Row], mode: Mode) -> Report {
                 } else {
                     age.into()
                 },
-            }
+            })
         })
         .collect();
     let report = content::compare(rows, mappings, mode, None, &CancelToken::new()).unwrap();
@@ -170,7 +170,7 @@ fn zero_direction_has_identity_and_no_cross_store_vector_score() {
     };
     let report = content::compare(
         &rows,
-        vec![mapping; 2],
+        vec![Ok(mapping); 2],
         Mode::Vectors,
         None,
         &CancelToken::new(),
@@ -183,6 +183,47 @@ fn zero_direction_has_identity_and_no_cross_store_vector_score() {
     );
     assert!(report.matrix[0][1].is_none());
     assert_eq!(report.details(0, 1)[0].note, "No direction");
+}
+
+#[test]
+fn readable_stores_keep_positions_and_only_recheck_reviewed_mappings() {
+    let (_temp, rows) = fixtures();
+    let mapping = Ok(Mapping {
+        label: "Person".into(),
+        name: "name".into(),
+        property: String::new(),
+    });
+    // The schema review saw a writer at B. It has gone by the time
+    // the workers start. A stale table must not promote B to a reader.
+    let unavailable = Err(SessionError::Locked {
+        path: rows[1].path.clone(),
+    });
+    let run = |mappings| content::compare(&rows, mappings, Mode::Names, None, &CancelToken::new());
+    let reviewed = vec![mapping.clone(), unavailable.clone(), mapping.clone()];
+    let report = run(reviewed.clone()).unwrap();
+    assert_eq!(report.matrix[0][2].unwrap().shared, 1);
+    assert!(report.matrix[1].iter().all(Option::is_none));
+    assert_eq!(
+        report.columns[1].facts.as_ref().err(),
+        unavailable.as_ref().err()
+    );
+    for (i, column) in report.columns.iter().enumerate() {
+        assert_eq!(column.path, rows[i].path);
+        assert_eq!(column.queries.len(), usize::from(i != 1));
+    }
+    // C acquires a writer after review. Its lease must be checked even
+    // though the snapshot supplied to compare still lists it as idle.
+    let _writer = Database::open(rows[2].path.to_str().unwrap()).unwrap();
+    let report = run(reviewed).unwrap();
+    assert_eq!(report.columns[0].queries.len(), 1);
+    for column in &report.columns[1..] {
+        assert!(matches!(column.facts, Err(SessionError::Locked { .. })));
+        assert!(column.queries.is_empty());
+    }
+    let error = run(vec![mapping, unavailable, Err(SessionError::Cancelled)])
+        .err()
+        .unwrap();
+    assert_eq!(error, content::RECOVERY);
 }
 
 #[test]
@@ -207,7 +248,7 @@ fn paging_and_unavailable_columns() {
     };
     let report = content::compare(
         &rows,
-        vec![mapping.clone(), mapping],
+        vec![Ok(mapping); 2],
         Mode::Names,
         None,
         &CancelToken::new(),

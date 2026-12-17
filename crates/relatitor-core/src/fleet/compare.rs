@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 
 use super::{
-    Row,
+    Row, Status,
     read::{Event, Reads},
 };
 use crate::catalog::{Catalog, ComparedCatalog, load_for_comparison};
@@ -25,7 +25,7 @@ pub enum State {
     Ready,
     Locked,
     Stopped,
-    Failed(String),
+    Failed(SessionError),
 }
 
 impl State {
@@ -58,6 +58,19 @@ impl Column {
         self.catalog.as_ref()
     }
 
+    /// Checkpoint facts can be displayed, but cannot supply field mappings.
+    pub fn readable_catalog(&self) -> Result<&Catalog, SessionError> {
+        match &self.state {
+            State::Ready => self.catalog().ok_or(SessionError::Closed),
+            State::Locked => Err(SessionError::Locked {
+                path: self.path.clone(),
+            }),
+            State::Failed(error) => Err(error.clone()),
+            State::Stopped => Err(SessionError::Cancelled),
+            State::Waiting | State::Reading => Err(SessionError::Closed),
+        }
+    }
+
     fn finish(&mut self, result: Result<ComparedCatalog, SessionError>) {
         self.state = match result {
             Ok((catalog, declarations)) => {
@@ -67,7 +80,7 @@ impl Column {
             }
             Err(SessionError::Locked { .. }) => State::Locked,
             Err(SessionError::Cancelled) => State::Stopped,
-            Err(e) => State::Failed(e.to_string()),
+            Err(e) => State::Failed(e),
         };
     }
 }
@@ -108,6 +121,20 @@ impl Comparison {
 
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// Retry one frozen path. The worker checks the current writer lease
+    /// even if discovery still shows the writer that prompted this retry.
+    pub fn retry(&mut self, i: usize, target: &Row, settings: Option<&Path>) -> Result<(), String> {
+        if self.busy() || self.columns.get(i).is_none_or(|c| c.path != target.path) {
+            return Err("Wait for this comparison to finish and retry the same database.".into());
+        }
+        let mut row = target.clone();
+        row.status = Status::Unknown;
+        self.reads = Reads::start_indexed([(i, &row)], settings, |_, s| load_for_comparison(s))
+            .map_err(|e| format!("Could not retry the schema read. {e}"))?;
+        self.columns[i].state = State::Waiting;
+        Ok(())
     }
     pub fn rows(&self) -> &[Record] {
         &self.rows
@@ -151,5 +178,40 @@ impl Comparison {
             self.rows = matrix::align(&self.columns);
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::ColdCatalog;
+
+    #[test]
+    fn readable_stores_exclude_checkpoint_only_catalogs_with_their_reason() {
+        let path = PathBuf::from("exporter.rl");
+        let mut column = Column {
+            name: "Coding".into(),
+            path: path.clone(),
+            state: State::Waiting,
+            catalog: Some(
+                ColdCatalog {
+                    nodes: 1,
+                    relationships: 0,
+                    indexes: vec![],
+                    constraints: vec![],
+                }
+                .into(),
+            ),
+            declarations: Default::default(),
+        };
+        for error in [
+            SessionError::Locked { path: path.clone() },
+            SessionError::Cancelled,
+            SessionError::NotFound { path },
+        ] {
+            column.finish(Err(error.clone()));
+            assert!(column.catalog().is_some());
+            assert_eq!(column.readable_catalog(), Err(error));
+        }
     }
 }
