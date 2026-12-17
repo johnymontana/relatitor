@@ -66,8 +66,8 @@ fn name(text: &str, what: &str) -> Result<String, String> {
 // serde_json turns an integer outside i64 and u64 into an approximate
 // float. After syntax validation inspect integer tokens in the original
 // text, skipping strings and leaving explicit floats and exponents alone.
-fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
-    let value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, serde_json::Error> {
+    let value = serde_json::from_str(text)?;
     let mut quoted = false;
     let mut escaped = false;
     let tokens = text.split(|c| {
@@ -85,7 +85,7 @@ fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
             && !token.contains(['.', 'e', 'E'])
             && token.parse::<i64>().is_err()
         {
-            return Err("Use a signed 64-bit integer.".into());
+            return Err(de::Error::custom("Use a signed 64-bit integer."));
         }
     }
     Ok(value)
@@ -145,23 +145,55 @@ impl<'de> Deserialize<'de> for Properties {
     }
 }
 
-fn properties(text: &str) -> Result<Map, String> {
+/// Keep the parser's line and column and the exact properties field. A
+/// relationship to a new node has two independent JSON objects.
+#[derive(Debug)]
+pub enum FormError {
+    Properties {
+        field: usize,
+        error: serde_json::Error,
+    },
+    Message(String),
+}
+
+impl From<String> for FormError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl fmt::Display for FormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Properties { error, .. } => write!(f, "Check Properties (JSON object). {error}"),
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
+/// Recheck only the edited field, without building another candidate stage.
+pub fn properties(field: usize, text: &str) -> Result<Map, FormError> {
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
     parse_json::<Properties>(text)
         .map(|p| p.0)
-        .map_err(|e| format!("Check Properties (JSON object). {e}"))
+        .map_err(|error| FormError::Properties { field, error })
 }
 
-fn create_node(temporary: TempId, labels: &str, props: &str) -> Result<Change, String> {
+fn create_node(
+    temporary: TempId,
+    labels: &str,
+    props: &str,
+    field: usize,
+) -> Result<Change, FormError> {
     let mut names = Vec::new();
     if !labels.trim().is_empty() {
         let mut seen = BTreeSet::new();
         for label in labels.split(',') {
             let label = name(label, "label")?;
             if !seen.insert(label.clone()) {
-                return Err("Give each label only once.".into());
+                return Err(FormError::Message("Give each label only once.".into()));
             }
             names.push(label);
         }
@@ -169,7 +201,7 @@ fn create_node(temporary: TempId, labels: &str, props: &str) -> Result<Change, S
     Ok(Change::CreateNode {
         temporary,
         labels: names,
-        properties: properties(props)?,
+        properties: properties(field, props)?,
     })
 }
 
@@ -405,17 +437,17 @@ pub fn propose(
     graph: &GraphModel,
     gesture: &Gesture,
     values: &[String],
-) -> Result<Stage, String> {
+) -> Result<Stage, FormError> {
     let current = Current::new(stage, graph);
     let mut candidate = stage.clone();
     match (gesture, values) {
         (Gesture::CreateNode, [labels, props]) => {
-            let node = create_node(candidate.temporary_id(), labels, props)?;
+            let node = create_node(candidate.temporary_id(), labels, props, 1)?;
             candidate.push(node);
         }
         (Gesture::Connect { from, to }, [kind, props, more @ ..]) => {
             let kind = name(kind, "relationship type")?;
-            let properties = properties(props)?;
+            let properties = properties(1, props)?;
             let mut changes = Vec::new();
             let (start, end) = match (from, to, more) {
                 (Some(a), Some(b), []) => (current.node(a)?, current.node(b)?),
@@ -423,7 +455,7 @@ pub fn propose(
                 | (None, Some(existing), [labels, props]) => {
                     let existing = current.node(existing)?;
                     let id = candidate.temporary_id();
-                    changes.push(create_node(id, labels, props)?);
+                    changes.push(create_node(id, labels, props, 3)?);
                     let new = ElementId::Temporary(id);
                     if from.is_some() {
                         (existing, new)
@@ -431,7 +463,11 @@ pub fn propose(
                         (new, existing)
                     }
                 }
-                _ => return Err("Check the endpoints and their fields.".into()),
+                _ => {
+                    return Err(FormError::Message(
+                        "Check the endpoints and their fields.".into(),
+                    ));
+                }
             };
             changes.push(Change::CreateRelationship {
                 temporary: candidate.temporary_id(),
@@ -445,7 +481,11 @@ pub fn propose(
         (Gesture::Delete(selection), []) => {
             candidate.push_group(current.deletion(stage, selection)?);
         }
-        _ => return Err("The fields changed. Open the form again.".into()),
+        _ => {
+            return Err(FormError::Message(
+                "The fields changed. Open the form again.".into(),
+            ));
+        }
     }
     Ok(candidate)
 }
@@ -496,7 +536,7 @@ mod tests {
         graph: &GraphModel,
         gesture: Gesture,
         values: &[&str],
-    ) -> Result<Stage, String> {
+    ) -> Result<Stage, FormError> {
         let values: Vec<_> = values.iter().map(|s| s.to_string()).collect();
         propose(stage, graph, &gesture, &values)
     }
@@ -616,6 +656,26 @@ mod tests {
     }
 
     #[test]
+    fn canvas_feedback_identifies_the_failed_object_and_position() {
+        let stage = Stage::new();
+        let graph = graph(&["1"], &[]);
+        let bad = r#"{"id":90,"name":"Reviewer","active":true,"age":30,}"#;
+        for (gesture, values, expected) in [
+            (Gesture::CreateNode, vec!["Person", bad], 1),
+            (connect("1", None), vec!["KNOWS", bad, "Person", "{}"], 1),
+            (connect("1", None), vec!["KNOWS", "{}", "Person", bad], 3),
+        ] {
+            let failure = propose_fields(&stage, &graph, gesture, &values).unwrap_err();
+            let FormError::Properties { field, error } = failure else {
+                panic!("expected a JSON diagnostic");
+            };
+            assert_eq!((field, error.line(), error.column()), (expected, 1, 51));
+            assert!(properties(field, &bad.replace(",}", "}")).is_ok());
+        }
+        assert!(stage.is_empty());
+    }
+
+    #[test]
     fn bad_fields_and_stale_references_never_change_the_stage_or_graph() {
         let graph = graph(&["1", "2", "pending:2"], &[]);
         let before = graph.snapshot();
@@ -667,11 +727,17 @@ mod tests {
             "18446744073709551616",
         ] {
             let raw = format!(r#"{{"key":[1,{number}]}}"#);
-            assert!(properties(&raw).unwrap_err().contains("64-bit"));
+            assert!(
+                properties(1, &raw)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("64-bit")
+            );
             assert!(fields::Kind::Integer.parse(number, "").is_err());
         }
 
         let map = properties(
+            1,
             r#"{
             " low ": -9223372036854775808,
             "high": 9223372036854775807,
@@ -735,6 +801,7 @@ mod tests {
         assert!(
             propose(&stage, &graph, &node, &[])
                 .unwrap_err()
+                .to_string()
                 .contains("incident relationships first")
         );
         stage.push(Change::DeleteRelationship {

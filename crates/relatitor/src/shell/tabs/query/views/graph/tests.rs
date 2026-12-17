@@ -2241,6 +2241,13 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
 }
 
+fn canvas_title(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    let bounds = cx.debug_bounds("graph-editor").expect("open editor");
+    assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+    assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+    shell.read_with(cx, |s, _| s.graph_editor_title().unwrap().to_owned())
+}
+
 #[gpui::test]
 fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
@@ -2271,12 +2278,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
     };
     let a = node("Person 01");
     let b = node("Person 02");
-    let title = |cx: &mut VisualTestContext| {
-        let bounds = cx.debug_bounds("graph-editor").expect("open editor");
-        assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
-        assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
-        shell.read_with(cx, |s, _| s.graph_editor_title().unwrap().to_owned())
-    };
+    let title = |cx: &mut VisualTestContext| canvas_title(&shell, cx);
     let select_all = if cfg!(target_os = "macos") {
         "cmd-a"
     } else {
@@ -2362,5 +2364,164 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
         press("tab tab tab tab tab enter", cx);
         assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+    }
+}
+
+#[gpui::test]
+fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::shell::ResultSlot;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    cx.simulate_accessibility_activation();
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(
+        &shell,
+        id,
+        "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 5",
+        RunKind::Run,
+        cx,
+    );
+    // The previous result remains editable after a failed query. The error,
+    // underline and history must survive both correction and cancellation.
+    run(&shell, id, "MATCH (p:Person) RETURNN p", RunKind::Run, cx);
+    let diagnostics = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.query.get(id).unwrap();
+            let result = s.workspace().get(id).unwrap().result();
+            assert!(matches!(result, ResultSlot::Failed(_)));
+            (
+                result.clone(),
+                tab.editor.read(cx).syntax_error().unwrap().clone(),
+                tab.history.entries.clone(),
+            )
+        })
+    };
+    let previous = diagnostics(cx);
+    let title = |cx: &mut VisualTestContext| canvas_title(&shell, cx);
+    let status = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.status
+                .shown_message(s.route())
+                .map(|m| m.text.to_string())
+        })
+    };
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let create = |cx: &mut VisualTestContext| {
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            cx,
+        );
+        cx.simulate_input("Stage a new graph node");
+        press("enter", cx);
+        assert_eq!(title(cx), "Create node");
+        cx.simulate_input("Person");
+        press("tab", cx);
+        press(select_all, cx);
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        create(cx);
+        let prior_status = status(cx);
+        cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30,}"#);
+        press("enter", cx);
+        let diagnostic = "trailing comma at line 1 column 51";
+        assert!(title(cx).contains(diagnostic));
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
+        assert_eq!(status(cx), prior_status);
+        let old = shell.update(cx, |s, cx| s.graph_popup_id(cx).unwrap());
+        press("tab", cx);
+        press(select_all, cx);
+        cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30}"#);
+        cx.run_until_parked();
+        assert_eq!(title(cx), "Create node");
+        assert!(!cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
+        assert_eq!(status(cx), prior_status);
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        let message = status(cx).unwrap();
+        assert!(
+            message.contains("Staged") && message.contains("Person"),
+            "{message}"
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+
+        create(cx);
+        cx.simulate_input(r#"{"id":3,}"#);
+        press("enter", cx);
+        assert!(title(cx).contains("trailing comma at line 1 column 9"));
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.answer_popup(
+                    old,
+                    Some("graph.stage"),
+                    &["Person".into(), "{}".into()],
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert!(title(cx).contains("column 9"));
+        press("tab tab tab", cx);
+        assert_eq!(crate::shell::tests::focused_label(cx), "Cancel");
+        press("enter", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        assert_eq!(status(cx), Some(message));
+        create(cx);
+        press("escape", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+
+        let graph = query_graph(&shell, id, cx);
+        let from = graph.nodes()[0].id.clone();
+        let to = graph.nodes()[1].id.clone();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.canvas_action("graph.draw", window, cx);
+                s.canvas_event(
+                    id,
+                    &FromPage::DrawEnded {
+                        from,
+                        to: Some(to),
+                        at: None,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        press(select_all, cx);
+        cx.simulate_input("KNOWS");
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        let message = status(cx).unwrap();
+        assert!(
+            message.contains("Staged") && message.contains("KNOWS"),
+            "{message}"
+        );
+        assert!(!message.contains("trailing comma"));
+        assert_eq!(diagnostics(cx), previous);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            assert_eq!(stage.len(), 2);
+            stage.clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
     }
 }
