@@ -344,6 +344,8 @@ Each run counts an entity once, even when its name occurs several times. **Locat
 
 In Edit mode, select an entity to stage a new name, remove its links to this chunk or merge it into another entity from this source. A merge keeps the chosen entity’s existing values, adds missing properties and labels, moves the other node’s relationships and deletes that node. Review all changes before committing.
 
+Tab to an entity and press Enter to edit its name. A rename marks each affected chunk **Pending**. Each occurrence shows the old and proposed names and opens with the proposed name in the field. **Review** opens the staged changes. The source stays verbatim and **Stored baseline** identifies the extraction used for comparison. Review a pending link removal or merge before editing the affected link or merging the same entity again (#696).
+
 ## Vector pictures
 
 Used in the inspector, tables and the Vectors lens. ADR-0019.

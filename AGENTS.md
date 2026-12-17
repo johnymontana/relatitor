@@ -140,6 +140,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Vectors lens plots a label’s vectors using cached PCA, with pan, zoom, lasso, colour groups and counts. Selecting one point searches the full vector index for its neighbours. The lens favours useful categories for colour and distinguishes visible points from the projected sample and eligible population. It reports how much variance the projection keeps (#575, #576). A selection opens in Query as a graph or table (#91, #92). Select neighbours preserves rank and numeric score in the table and exports (#695).
 - Search by meaning uses the stored embedding model or asks once per database. It states that the typed text goes to OpenAI, checks the returned dimension and ranks matches through the local vector index (#93).
 - The Reader lens follows document chunks in chain order and highlights extracted names in the original text. It shows the document total and keeps comparisons with other open databases active across chunk navigation. Each run separates located and unlocated entities, highlighted mentions and relationships. Tab through the details or expand unmatched stores (#717). Reader supports a saved mapping and stages link removals, name changes and merges in Edit mode (#94, #579, #580).
+- Reader marks each affected chunk as Pending. Every occurrence of a renamed entity shows the change and a Review button. Source text and comparison runs use the stored extraction (#696).
 
 **Search and the command palette**
 

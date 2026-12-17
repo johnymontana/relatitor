@@ -192,35 +192,36 @@ impl<'a> Changes<'a> {
 
     pub fn for_target(stage: &'a Stage, target: Target) -> Self {
         let mut fields = Self::default();
-        for change in stage.changes() {
-            match change {
-                Change::SetProperty {
-                    target: t,
-                    key,
-                    value,
-                } if *t == target => {
-                    fields.properties.insert(key, Some(value));
-                }
-                Change::RemoveProperty { target: t, key } if *t == target => {
-                    fields.properties.insert(key, None);
-                }
-                Change::AddLabel { id, label } | Change::RemoveLabel { id, label }
-                    if target == Target::Node(*id) =>
-                {
-                    fields
-                        .labels
-                        .insert(label, matches!(change, Change::AddLabel { .. }));
-                }
-                Change::DeleteNode { id, .. } if target == Target::Node(*id) => {
-                    fields.deleted = true
-                }
-                Change::DeleteRelationship { id } if target == Target::Relationship(*id) => {
-                    fields.deleted = true
-                }
-                _ => {}
-            }
+        for change in stage.changes().filter(|c| c.target() == target) {
+            fields.record(change);
         }
         fields
+    }
+
+    /// Index a stage once when a view shows many elements at a time.
+    pub(crate) fn by_target(stage: &'a Stage) -> BTreeMap<Target, Self> {
+        let mut fields = BTreeMap::<Target, Self>::new();
+        for change in stage.changes() {
+            fields.entry(change.target()).or_default().record(change);
+        }
+        fields
+    }
+
+    fn record(&mut self, change: &'a Change) {
+        match change {
+            Change::SetProperty { key, value, .. } => {
+                self.properties.insert(key, Some(value));
+            }
+            Change::RemoveProperty { key, .. } => {
+                self.properties.insert(key, None);
+            }
+            Change::AddLabel { label, .. } | Change::RemoveLabel { label, .. } => {
+                self.labels
+                    .insert(label, matches!(change, Change::AddLabel { .. }));
+            }
+            Change::DeleteNode { .. } | Change::DeleteRelationship { .. } => self.deleted = true,
+            Change::CreateNode { .. } | Change::CreateRelationship { .. } => {}
+        }
     }
 }
 

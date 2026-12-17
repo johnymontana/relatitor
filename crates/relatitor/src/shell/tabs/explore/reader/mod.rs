@@ -124,6 +124,8 @@ struct Comparison {
     job: Option<Job>,
 }
 struct CorrectionForm {
+    revision: u64,
+    conflicts: std::collections::HashSet<i64>,
     entity: reader::Entity,
     name: Field<TextInput>,
     picking: bool,
@@ -151,7 +153,7 @@ pub(super) struct Reader {
     show_unmatched: bool,
     edit: Option<CorrectionForm>,
     merging: Option<Job>,
-    notice: Option<String>,
+    notice: Option<(u64, String)>,
 }
 
 impl Reader {
@@ -233,13 +235,35 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         request.filter.clone(),
         RunOptions::for_profile(&shell.default_guardrails()),
     );
-    let job = Job::start(pending, cx, move |s, outcome, _| {
+    // Entering Edit opens another session. Retain the selected chunk
+    // by id, then compare the writer's fresh extraction.
+    let previous = view.page().map(|(_, chunk)| (chunk.id, view.comparing));
+    let job = Job::start(pending, cx, move |s, outcome, cx| {
         let Some(v) = s.reader_mut(id) else {
             return;
         };
         v.loading = None;
         match outcome {
-            Ok(lib) => v.library = Some(lib),
+            Ok(lib) => {
+                let position = previous.and_then(|(chunk, by)| {
+                    lib.documents.iter().enumerate().find_map(|(i, doc)| {
+                        doc.chunks
+                            .iter()
+                            .position(|c| c.id == chunk)
+                            .map(|j| (i, j, by))
+                    })
+                });
+                v.library = Some(lib);
+                if let Some((source, at, by)) = position {
+                    v.source = source;
+                    v.at = at;
+                    if let Some(by) = by
+                        && s.active_reader() == Some(id)
+                    {
+                        s.compare_reader(by, cx);
+                    }
+                }
+            }
             Err(error) => v.error = Some(error.to_string()),
         }
     });
@@ -469,8 +493,55 @@ impl Shell {
         cx.notify();
     }
 
+    fn edit_reader_entity(
+        &mut self,
+        id: DatabaseId,
+        entity_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stage) = self.edits.stage(id) else {
+            return;
+        };
+        let Some((doc, chunk)) = self.reader(id).and_then(Reader::page) else {
+            return;
+        };
+        let Some(entity) = chunk.entities.iter().find(|e| e.id == entity_id) else {
+            return;
+        };
+        let changes = reader::Corrections::new(stage);
+        let pending = changes.pending(entity);
+        if pending.blocked.is_some() {
+            return;
+        }
+        let mut entity = entity.clone();
+        if let Some(name) = pending.name {
+            entity.name = name.to_owned();
+        }
+        let form = CorrectionForm {
+            revision: stage.revision(),
+            conflicts: changes.merge_conflicts(doc),
+            name: cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder("Entity name")
+                    .text_value(&entity.name)
+            }),
+            entity,
+            picking: false,
+        };
+        if let Some(v) = self.reader_mut(id).filter(|v| v.merging.is_none()) {
+            window.focus(&gpui::Focusable::focus_handle(&form.name, cx), cx);
+            v.edit = Some(form);
+            v.notice = None;
+            cx.notify();
+        }
+    }
+
     fn correct_reader(&mut self, action: Correction, cx: &mut Context<Self>) {
         let Some(id) = self.active_reader() else {
+            return;
+        };
+        let Some(revision) = self.edits.stage(id).map(|stage| stage.revision()) else {
             return;
         };
         let Some(v) = self.reader_mut(id) else {
@@ -479,12 +550,20 @@ impl Shell {
         if v.merging.is_some() {
             return;
         }
-        let Some(form) = v.edit.as_mut() else {
+        let Some(form) = v.edit.as_mut().filter(|f| f.revision == revision) else {
             return;
         };
         if matches!(action, Correction::PickMerge) {
+            if form.conflicts.contains(&form.entity.id) {
+                return;
+            }
             form.picking = !form.picking;
             cx.notify();
+            return;
+        }
+        if let Correction::Merge(to) = action
+            && (!form.picking || form.conflicts.contains(&to))
+        {
             return;
         }
         let entity = form.entity.clone();
@@ -502,7 +581,11 @@ impl Shell {
                 };
                 let pending = reader::merge(session, entity.id, to, RunOptions::background());
                 let job = Job::start(pending, cx, move |s, outcome, _| {
-                    let Some(stage) = s.edits.stage_mut(id) else {
+                    let Some(stage) = s
+                        .edits
+                        .stage_mut(id)
+                        .filter(|stage| stage.revision() == revision)
+                    else {
                         s.reader_notice(
                             id,
                             Err("The edit session changed. No merge was staged.".into()),
@@ -526,15 +609,20 @@ impl Shell {
     }
 
     fn reader_notice(&mut self, id: DatabaseId, result: Result<(), String>) {
+        let revision = self.edits.stage(id).map(|stage| stage.revision());
         if let Some(v) = self.reader_mut(id) {
             v.merging = None;
             if result.is_ok() {
                 v.edit = None;
             }
-            v.notice =
-                Some(result.err().unwrap_or_else(|| {
-                    "Correction staged. Review changes before committing.".into()
-                }));
+            v.notice = revision.map(|r| {
+                (
+                    r,
+                    result.err().unwrap_or_else(|| {
+                        "Correction staged. Review changes before committing.".into()
+                    }),
+                )
+            });
         }
     }
 }
