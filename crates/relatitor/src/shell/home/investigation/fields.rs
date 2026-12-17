@@ -140,7 +140,7 @@ impl Investigation {
             .collect::<Vec<_>>()
             .join(", ");
         if report.omitted.len() > 4 {
-            preview.push_str("…");
+            preview.push('…');
         }
         row().child(popover).child(SMALL.text(preview))
     }

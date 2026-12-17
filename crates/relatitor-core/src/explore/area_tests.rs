@@ -49,6 +49,7 @@ fn map_accessibility_coordinates_follow_the_shared_filter_rules() {
         (MapTool::Circle, "0,0,NaN"),
         (MapTool::Polygon, "0,1,2,3"),
         (MapTool::Polygon, "0,1,2,3,4"),
+        (MapTool::Polygon, "0,0,3,0,0,3,4"),
         (MapTool::Polygon, "0,0,3,3,0,3,3,0"),
         (MapTool::Polygon, "0,1,2,3,4,x"),
     ] {
