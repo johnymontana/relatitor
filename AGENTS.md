@@ -97,6 +97,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
+- Explain in Ask opens a masked, editable copy of the failed Query attempt. Review context shows the request locally. Suggest fix sends it once. EXPLAIN checks the suggestion without running it. Replace in editor is undoable. Writes still need staged review and Commit (#723).
 - Before the first question, the Ask tab offers up to three starter questions from the cached schema. Show relevant schema reveals the labels and links. Choosing a question adds it to the editable draft without sending (#722).
 - The Ask tab and rail check for a saved key locally. Add API key or Choose model focuses the missing field in Settings. Back to Ask returns to the unsent question (#699).
 - Review context in the Ask tab or rail shows the next request locally. Expand the question, permitted thread, schema or ontology, indexes and opted-in values. Closing keeps the draft. Only Ask or Follow up sends the request (#701).

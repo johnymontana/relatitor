@@ -431,6 +431,7 @@ impl Shell {
             self.set_query_notice(id, Some(messages::busy_notice()), cx);
             return;
         }
+        self.ask.end_correction(id);
         editor.update(cx, |editor, cx| editor.set_syntax_error(None, cx));
         if let Some(tab) = self.query.get_mut(id) {
             tab.last_request = Some(request);

@@ -141,6 +141,7 @@ pub(super) fn panel(
     id: DatabaseId,
     target: &str,
     review: &Review,
+    correcting: bool,
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
     let mut panel = column()
@@ -266,6 +267,10 @@ pub(super) fn panel(
             SMALL
                 .apply(div())
                 .text_color(cx.theme().muted)
-                .child("A repair also sends the rejected draft and its diagnostic."),
+                .child(if correcting {
+                    "One request. The suggestion is checked locally and never run."
+                } else {
+                    "A repair also sends the rejected draft and its diagnostic."
+                }),
         )
 }

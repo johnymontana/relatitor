@@ -208,7 +208,7 @@ pub(super) fn run(
 }
 
 /// Advances the test clock and real time until `until` holds.
-pub(super) fn settle(
+pub(in crate::shell::tabs) fn settle(
     cx: &mut VisualTestContext,
     mut until: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
@@ -224,7 +224,7 @@ pub(super) fn settle(
     }
 }
 
-pub(super) fn settle_runner(
+pub(in crate::shell::tabs) fn settle_runner(
     shell: &Entity<Shell>,
     id: DatabaseId,
     cx: &mut VisualTestContext,

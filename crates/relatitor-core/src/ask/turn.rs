@@ -63,6 +63,8 @@ struct Exchange {
 /// The final draft and its values are in [`Trace::final_draft`].
 pub enum Outcome {
     Rows(Arc<ResultSet>),
+    /// A checked correction for Query, deliberately stopped before Run.
+    Suggestion,
     /// The planner classified the proposal as a write. It was never run.
     NeedsApproval,
 }
@@ -84,6 +86,7 @@ pub enum AskError {
     Session(SessionError),
     /// See the last attempt for the exact rejection or warning.
     AttemptsExhausted,
+    SuggestionRejected,
     WorkerUnavailable,
 }
 
@@ -99,6 +102,9 @@ impl fmt::Display for AskError {
             Self::AttemptsExhausted => {
                 f.write_str("Four drafts failed validation. See the last attempt.")
             }
+            Self::SuggestionRejected => f.write_str(
+                "The suggestion failed validation. Edit the request and review it again.",
+            ),
             Self::WorkerUnavailable => f.write_str("The model worker stopped unexpectedly."),
         }
     }
@@ -181,6 +187,7 @@ pub struct Turn {
     started: Instant,
     stage_started: Instant,
     trace: Trace,
+    check_only: bool,
 }
 
 impl Conversation {
@@ -304,11 +311,20 @@ impl Preview {
         )
     }
 
+    /// A Query correction approves one request only. No automatic follow-up
+    /// can forward a new diagnostic, and even a clean read stops at EXPLAIN.
+    pub fn check_correction(self, client: Arc<dyn ModelClient>) -> Turn {
+        let mut turn = self.start(client);
+        turn.check_only = true;
+        turn
+    }
+
     /// Use the reviewed bytes even when a live database subsequently changes.
     pub fn start(self, client: Arc<dyn ModelClient>) -> Turn {
         let now = Instant::now();
         Turn {
             conversation: self.conversation,
+            check_only: false,
             client,
             trace: Trace {
                 options: self.question.options,
@@ -409,7 +425,9 @@ impl Turn {
         };
         self.stage = Stage::Done;
         self.trace.total_time = self.started.elapsed();
-        if let Ok(result) = &outcome {
+        if let Ok(result) = &outcome
+            && !self.check_only
+        {
             let statement = self
                 .trace
                 .context
@@ -423,7 +441,7 @@ impl Turn {
             });
             self.conversation.latest = match result {
                 Outcome::Rows(rows) => Some(Arc::clone(rows)),
-                Outcome::NeedsApproval => None,
+                Outcome::NeedsApproval | Outcome::Suggestion => None,
             };
         }
         Some(Answer {
@@ -492,6 +510,7 @@ impl Turn {
                     Ok(plan) if plan.query_kind.writes() => {
                         return Ok(Some(Outcome::NeedsApproval));
                     }
+                    Ok(_) if self.check_only => return Ok(Some(Outcome::Suggestion)),
                     Ok(_) => {
                         let draft = last
                             .draft
@@ -521,6 +540,9 @@ impl Turn {
     }
 
     fn generate(&mut self, correction: Option<String>) -> Result<(), AskError> {
+        if self.check_only && correction.is_some() {
+            return Err(AskError::SuggestionRejected);
+        }
         if self.trace.attempts.len() == MAX_ATTEMPTS {
             return Err(AskError::AttemptsExhausted);
         }

@@ -538,6 +538,7 @@ impl Shell {
     /// databases (issue #166) and the command palette use it.
     pub fn activate_database(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if self.route.workspace_mut().activate(id) {
+            self.invalidate_correction();
             self.route.show_database();
             cx.notify();
         }
@@ -852,6 +853,21 @@ impl Render for Shell {
         )
         .on_action(
             cx.listener(|this, _: &ShowQuery, _, cx| this.select_tab(DatabaseTab::Query, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &tabs::ask::ExplainFailure, window, cx| {
+                this.explain_failure(window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &tabs::ask::CancelCorrection, window, cx| {
+                this.cancel_correction(window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &tabs::ask::ReplaceInEditor, window, cx| {
+                this.replace_in_editor(window, cx)
+            }),
         )
         .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
         .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))

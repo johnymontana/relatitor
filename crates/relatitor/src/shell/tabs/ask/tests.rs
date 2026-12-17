@@ -1,3 +1,5 @@
+mod explain_failure;
+
 use gpui::{TestAppContext, VisualTestContext, px, size};
 use relatitor_core::model::{RecordedClient, RecordedReply};
 use relatitor_core::result::Value;
