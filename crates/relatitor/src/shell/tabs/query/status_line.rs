@@ -7,10 +7,11 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{AnyElement, ClipboardItem, Context, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{
-    QueryOutput, ResultSummary, plan_line, status_line as summary_line, took_text, truncation_note,
+    QueryFailure, QueryOutput, ResultSummary, plan_line, status_line as summary_line, took_text,
+    truncation_note,
 };
 use relatitor_core::session::{Rejection, SessionError};
-use relatitor_core::shell::{DatabaseId, OpenDatabase, ResultSlot};
+use relatitor_core::shell::{OpenDatabase, ResultSlot};
 
 use super::state::QueryTab;
 use crate::icons::{Icon, icon};
@@ -38,6 +39,7 @@ pub fn status_text(
     state: &RunState,
     elapsed: Option<Duration>,
     slot: &ResultSlot,
+    failure: Option<&QueryFailure>,
     summary: Option<&ResultSummary>,
     current: Option<SystemTime>,
     now: SystemTime,
@@ -63,9 +65,9 @@ pub fn status_text(
         }
         _ => {}
     }
-    match slot {
-        ResultSlot::Empty => plain(Icon::Play, empty_text(false).to_owned()),
-        ResultSlot::Failed(failure) => plain(
+    match (slot, failure) {
+        (ResultSlot::Empty, None) => plain(Icon::Play, empty_text(false).to_owned()),
+        (_, Some(failure)) => plain(
             Icon::Warning,
             format!(
                 "{} did not complete · {}",
@@ -73,7 +75,7 @@ pub fn status_text(
                 took_text(failure.took)
             ),
         ),
-        ResultSlot::Ready(result) => {
+        (ResultSlot::Ready(result), None) => {
             let (text, note) = match (&result.output, summary) {
                 (QueryOutput::Plan(explained), _) => (
                     plan_line(&explained.plan, explained.notifications.len(), result.took),
@@ -125,7 +127,7 @@ pub(super) fn last_result(
     tab: &QueryTab,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
-    let ResultSlot::Ready(result) = db.displayed_result() else {
+    let ResultSlot::Ready(result) = db.result() else {
         return None;
     };
     if tab.history.shown().is_some() {
@@ -136,7 +138,7 @@ pub(super) fn last_result(
     let options = tab.guardrails.run_options();
     let reason = if tab.runner.read(cx).is_busy() {
         "Running another statement"
-    } else if let ResultSlot::Failed(failure) = db.result() {
+    } else if let Some(failure) = db.query_failure() {
         if !failure.request.matches_editor(editor, &rows, &options) {
             "Editor changed since last attempt"
         } else {
@@ -216,41 +218,42 @@ pub(super) fn last_result(
     )
 }
 
-/// The status line of database `id`'s Query tab.
+/// The status line for this database’s latest attempt.
 pub fn render(
-    shell: &Shell,
-    id: DatabaseId,
+    db: &OpenDatabase,
     tab: &QueryTab,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
-    let db = shell.route().workspace().get(id);
     let runner = tab.runner.read(cx);
-    let slot = db.map_or(&ResultSlot::Empty, |db| db.result());
+    let slot = db.result();
+    let failure = db.query_failure();
     let mut status = status_text(
         runner.state(),
         runner.elapsed(),
         slot,
+        failure,
         tab.summary.as_ref(),
-        db.and_then(|db| db.session()).map(|s| s.snapshot_time()),
+        db.session().map(|s| s.snapshot_time()),
         SystemTime::now(),
     );
     if !runner.is_busy()
+        && failure.is_none()
         && tab.view == super::ResultView::Graph
         && tab.history.shown().is_none()
         && matches!(slot, ResultSlot::Ready(result) if result.output.rows().is_some())
     {
         status.text = format!("Original result · {}", status.text);
     }
-    if !runner.is_busy() && matches!(slot, ResultSlot::Empty) {
+    if !runner.is_busy() && failure.is_none() && matches!(slot, ResultSlot::Empty) {
         if tab.cleared_by_commit {
             status.text = "Result cleared after commit. Run a statement for fresh rows.".into();
         } else if tab.last_request.is_some() {
             status.text = empty_text(true).to_owned();
         }
     }
-    let error = match slot {
-        ResultSlot::Failed(failure) if !runner.is_busy() => match &failure.error {
+    let error = match failure {
+        Some(failure) if !runner.is_busy() => match &failure.error {
             SessionError::Rejected {
                 reason: Rejection::Invalid,
                 message,
@@ -294,18 +297,14 @@ pub fn render(
                 ),
             )
         })
-        .when(
-            matches!(slot, ResultSlot::Failed(_)) && !runner.is_busy(),
-            |el| {
-                el.child(
-                    div().debug_selector(|| "explain-failure".into()).child(
-                        Button::new("explain-failure", "Explain in Ask").on_click(
-                            cx.listener(|s, _, window, cx| s.explain_failure(window, cx)),
-                        ),
-                    ),
-                )
-            },
-        )
+        .when(failure.is_some() && !runner.is_busy(), |el| {
+            el.child(
+                div().debug_selector(|| "explain-failure".into()).child(
+                    Button::new("explain-failure", "Explain in Ask")
+                        .on_click(cx.listener(|s, _, window, cx| s.explain_failure(window, cx))),
+                ),
+            )
+        })
         .when_some(status.note, |this, note| {
             this.child(
                 div()

@@ -146,12 +146,7 @@ impl Shell {
         operator: usize,
         cx: &mut Context<Shell>,
     ) {
-        let index = match self
-            .route
-            .workspace()
-            .get(id)
-            .map(|db| db.displayed_result())
-        {
+        let index = match self.route.workspace().get(id).map(|db| db.result()) {
             Some(ResultSlot::Ready(result)) => result
                 .output
                 .plan()

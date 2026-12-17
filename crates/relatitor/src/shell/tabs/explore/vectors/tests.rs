@@ -240,15 +240,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
         settle(&shell, cx, "ranked table", |s, cx| {
             s.query.get(id).is_some_and(|tab| !tab.is_busy(cx))
         });
-        shell.read_with(cx, |s, _| {
-            let db = s.workspace().get(id).unwrap();
-            let ResultSlot::Ready(result) = db.result() else {
-                panic!("{:?}", db.result())
-            };
-            assert_eq!(s.query.get(id).unwrap().view, ResultView::Table);
-            assert_eq!(result.request.statement, scatter::SHOW_RANKED);
-            assert_eq!(result.request.params["limit"], Value::Integer(10));
-            let rows = result.output.rows().unwrap();
+        let check_rows = |rows: &relatitor_core::result::ResultSet| {
             assert_eq!(rows.rows.len(), hits.len());
             let order = (0..hits.len()).collect::<Vec<_>>();
             let csv = to_csv(rows, &order);
@@ -275,14 +267,49 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
                 assert_eq!(score, hit.score);
                 assert_eq!(json[i]["score"]["value"].as_f64(), Some(hit.score));
             }
+        };
+        let check_visible = |cx: &mut gpui::VisualTestContext| {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Item 18 (#18) · item_embedding · rebounded cosine"));
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Cell" && node["aria"]["label"] == "0.765"
+            }));
+            assert!(drawn("chip-0-2", cx));
+            let source = cx.debug_bounds("neighbour-source").unwrap();
+            assert!(source.right() <= cx.debug_bounds("table-copy-control").unwrap().left());
+            assert!(cx.debug_bounds("chip-0-2").unwrap().bottom() < px(780.));
+        };
+        let (request, table) = shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            let ResultSlot::Ready(result) = db.result() else {
+                panic!("{:?}", db.result())
+            };
+            assert_eq!(s.query.get(id).unwrap().view, ResultView::Table);
+            assert_eq!(result.request.statement, scatter::SHOW_RANKED);
+            assert_eq!(result.request.params["limit"], Value::Integer(10));
+            check_rows(result.output.rows().unwrap());
+            (
+                result.request.clone(),
+                s.query.get(id).unwrap().views.table.table.clone().unwrap(),
+            )
         });
-        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(tree.contains("Item 18 (#18) · item_embedding · rebounded cosine"));
-        assert!(tree.contains("0.765"));
-        assert!(drawn("chip-0-2", cx));
-        let source = cx.debug_bounds("neighbour-source").unwrap();
-        assert!(source.right() <= cx.debug_bounds("table-copy-control").unwrap().left());
-        assert!(cx.debug_bounds("chip-0-2").unwrap().bottom() < px(780.));
+        check_visible(cx);
+        click("query-pin", cx);
+        assert!(drawn("pin-view", cx));
+        check_visible(cx);
+        shell.read_with(cx, |s, cx| {
+            let pin = s.query.get(id).unwrap().history.shown().unwrap();
+            assert_eq!(pin.request, request);
+            assert_eq!(pin.table, table);
+            check_rows(&pin.result);
+            for (rank, hit) in hits.iter().enumerate() {
+                assert_eq!(
+                    pin.table.read(cx).node_id_at(rank),
+                    Some(hit.node.id.to_string())
+                );
+            }
+        });
         click("tab-Explore", cx);
         click("vectors-graph", cx);
         settle(&shell, cx, "selected graph", |s, cx| {

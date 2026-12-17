@@ -139,7 +139,7 @@ pub enum TableSelection {
 
 /// A result's rows as a virtualized table. See the module documentation.
 pub struct ResultTable {
-    result: Arc<ResultSet>,
+    pub(in crate::shell::tabs::query) result: Arc<ResultSet>,
     neighbour_source: Option<String>,
     database: DatabaseId,
     shell: WeakEntity<Shell>,

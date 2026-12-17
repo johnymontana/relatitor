@@ -1,7 +1,10 @@
 //! Retained Query results and their source (#714).
 
 use super::*;
-use crate::shell::{keys, tests::press};
+use crate::shell::{
+    keys,
+    tests::{focused_label, press},
+};
 use relatitor_core::graph::bridge::Layout;
 use relatitor_core::shell::Selected;
 
@@ -57,11 +60,9 @@ fn last_result_survives_a_failed_run_in_graph_and_table(cx: &mut TestAppContext)
             assert!(strip.contains(&reason.origin) && strip.contains(&reason.bottom_right()));
             shell.read_with(cx, |s, cx| {
                 let db = s.workspace().get(id).unwrap();
-                let ResultSlot::Failed(failure) = db.result() else {
-                    panic!("expected failure")
-                };
+                let failure = db.query_failure().expect("expected failure");
                 assert_eq!(failure.request.statement, malformed);
-                let ResultSlot::Ready(result) = db.displayed_result() else {
+                let ResultSlot::Ready(result) = db.result() else {
                     panic!("expected sample")
                 };
                 assert_eq!(
@@ -81,7 +82,7 @@ fn last_result_survives_a_failed_run_in_graph_and_table(cx: &mut TestAppContext)
         press("escape tab tab enter", cx);
         assert!(drawn("result-table", cx));
         check_retained(cx);
-        press("tab tab tab enter", cx);
+        press("tab tab tab tab enter", cx);
         assert!(drawn("last-result-statement", cx));
         press("enter", cx);
         assert!(!drawn("last-result-statement", cx));
@@ -169,8 +170,70 @@ fn last_result_tracks_parameter_edits_and_keeps_pins_independent(cx: &mut TestAp
     shell.read_with(cx, |s, _| {
         let tab = s.query.get(id).unwrap();
         let pin = tab.history.shown().unwrap();
-        assert_eq!(tab.last_request.as_ref().unwrap().statement, pin.statement);
-        assert_eq!(pin.statement, "RETURN $n");
+        assert_eq!(
+            tab.last_request.as_ref().unwrap().statement,
+            pin.request.statement
+        );
+        assert_eq!(pin.request.statement, "RETURN $n");
         assert_eq!(pin.result.rows, [[Value::Integer(3)]]);
     });
+}
+
+#[gpui::test]
+fn last_result_pin_after_a_failed_rerun_keeps_the_success_and_diagnostic(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_accessibility_activation();
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.run_label_sample(id, "Person", cx));
+        settle_runner(&shell, id, cx);
+        let (success, table, summary) = shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            let ResultSlot::Ready(result) = db.result() else {
+                panic!("expected sample")
+            };
+            let tab = s.query.get(id).unwrap();
+            assert_eq!(db.graph(DatabaseTab::Query).unwrap().nodes().len(), 25);
+            (
+                result.clone(),
+                tab.views.table.table.clone().unwrap(),
+                tab.summary,
+            )
+        });
+        let invalid = "MATCH (p:Person RETURN p LIMIT 3";
+        set_statement(&shell, id, invalid, cx);
+        focus_editor(&shell, id, cx);
+        press(keys("cmd-enter", "ctrl-enter"), cx);
+        assert!(matches!(settle_runner(&shell, id, cx), RunState::Failed(_)));
+        press("escape tab tab tab tab tab", cx);
+        assert_eq!(focused_label(cx), "Pin");
+        press("enter", cx);
+        assert!(drawn("pin-view", cx));
+        assert!(drawn("result-table", cx));
+        assert!(drawn("explain-failure", cx));
+        assert!(!drawn("last-result", cx));
+        shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            assert_eq!(db.query_failure().unwrap().request.statement, invalid);
+            assert_eq!(db.result(), &ResultSlot::Empty);
+            assert!(db.graph(DatabaseTab::Query).unwrap().nodes().is_empty());
+            let tab = s.query.get(id).unwrap();
+            assert!(tab.views.table.table.is_none());
+            assert!(tab.summary.is_none());
+            let pin = tab.history.shown().unwrap();
+            assert_eq!(pin.table, table);
+            assert_eq!(pin.request.statement, query::sample::label_sample("Person"));
+            assert_eq!(pin.request, success.request);
+            assert_eq!(pin.result.as_ref(), success.output.rows().unwrap());
+            assert_eq!(pin.result.rows.len(), 25);
+            assert_eq!(pin.snapshot_at, success.snapshot_at);
+            assert_eq!(pin.took, success.took);
+            assert_eq!(pin.summary, summary);
+        });
+    }
 }

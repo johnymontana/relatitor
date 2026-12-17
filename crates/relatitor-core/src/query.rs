@@ -8,9 +8,9 @@
 //!   [`start`] sends it to a session; [`check`] first reports any `$name` the
 //!   statement uses that has no value, so nothing is sent.
 //! - [`QueryResult`] and [`QueryFailure`] are what the app keeps of a
-//!   statement that ended, with how long it took. The workspace holds the last
-//!   attempt in `OpenDatabase::result()` (`crate::shell::ResultSlot`). The
-//!   views read `OpenDatabase::displayed_result()` to retain rows on failure.
+//!   statement that ended, with how long it took. The views and Pin share
+//!   `OpenDatabase::result()`. A failed rerun updates only
+//!   `OpenDatabase::query_failure()`.
 //! - [`QueryGuardrails`] are the toolbar's pills: a timeout that is always on,
 //!   a row limit that is a display limit ("Show first N rows"), and the
 //!   namespace (ADR-0031, ADR-0048). Safe mode is the session's own

@@ -2370,7 +2370,6 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
 #[gpui::test]
 fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
-    use relatitor_core::shell::ResultSlot;
     let Some((_dir, path)) = fixture_copy("ontology.rl") else {
         return;
     };
@@ -2392,10 +2391,9 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
     let diagnostics = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             let tab = s.query.get(id).unwrap();
-            let result = s.workspace().get(id).unwrap().result();
-            assert!(matches!(result, ResultSlot::Failed(_)));
+            let failure = s.workspace().get(id).unwrap().query_failure().unwrap();
             (
-                result.clone(),
+                failure.clone(),
                 tab.editor.read(cx).syntax_error().unwrap().clone(),
                 tab.history.entries.clone(),
             )

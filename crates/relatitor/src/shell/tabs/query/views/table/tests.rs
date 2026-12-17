@@ -22,7 +22,7 @@ use relatitor_core::result::{
 };
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, Selected, ShellLayout,
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, Selected, ShellLayout,
 };
 
 use super::export::{ExportFormat, contents, outcome_message, write};
@@ -767,10 +767,7 @@ fn a_statement_returning_nodes_fills_the_table_view(cx: &mut TestAppContext) {
         s.run_query(id, RunKind::Run, cx);
     });
     let patience = Instant::now();
-    while !matches!(
-        shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
-        ResultSlot::Ready(_) | ResultSlot::Failed(_)
-    ) {
+    while shell.read_with(cx, |s, cx| s.query.get(id).unwrap().is_busy(cx)) {
         assert!(
             patience.elapsed() < Duration::from_secs(60),
             "the statement ends"

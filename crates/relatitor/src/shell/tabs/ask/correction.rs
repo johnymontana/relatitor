@@ -2,7 +2,6 @@
 //! tab. Returning to ordinary Ask restores the prior draft, answer and graph.
 use super::{AskTabs, Context, DatabaseId, DatabaseTab, Focusable, Outcome, Shell, Thread, Window};
 use relatitor_core::ask::failure_question;
-use relatitor_core::shell::ResultSlot;
 use std::time::SystemTime;
 
 pub(super) struct Correction {
@@ -36,7 +35,7 @@ impl Shell {
         };
         if !self.route.workspace().active().is_some_and(|db| {
             db.id() == c.id
-                && matches!(db.result(), ResultSlot::Failed(_))
+                && db.query_failure().is_some()
                 && db
                     .session()
                     .is_some_and(|s| s.snapshot_time() == c.snapshot)
@@ -55,7 +54,7 @@ impl Shell {
             return;
         };
         let id = db.id();
-        let (Some(session), ResultSlot::Failed(failure)) = (db.session(), db.result()) else {
+        let (Some(session), Some(failure)) = (db.session(), db.query_failure()) else {
             return;
         };
         if !self.route.is_showing(DatabaseTab::Query)

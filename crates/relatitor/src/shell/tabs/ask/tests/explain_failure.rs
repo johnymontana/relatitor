@@ -4,7 +4,6 @@ use crate::shell::tests::{focused_label, press};
 use relatitor_core::model::{Message, RecordedRequest};
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
-use relatitor_core::shell::ResultSlot;
 
 const FAILED: &str = "MATCH (p:Person {name:$name, city:'private literal'} RETURN p LIMIT 8237";
 const EDITED: &str = "RETURN 'local unsent edit'";
@@ -116,7 +115,7 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
             let expected = shell.read_with(cx, |s, _| {
                 let db = s.workspace().get(id).unwrap();
                 assert_eq!(db.graph(DatabaseTab::Query).unwrap().nodes().len(), 25);
-                assert!(matches!(db.result(), ResultSlot::Failed(_)));
+                assert_eq!(db.query_failure().unwrap().request.statement, FAILED);
                 let request = s.ask.threads[&id]
                     .review
                     .as_ref()
