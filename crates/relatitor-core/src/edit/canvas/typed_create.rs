@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{FormError, Json, name, parse_json, property};
-use crate::catalog::{Catalog, ConstraintKind, EntityKind, base_types};
-use crate::ontology::{ConstraintType, Document, drift};
+use crate::catalog::{Catalog, EntityKind, base_types};
+use crate::ontology::{Document, drift, required_keys};
 use crate::query::{ParamKind, ParamRow, param_row, parse_param, to_json};
 use crate::result::Map;
 
@@ -54,10 +54,7 @@ pub fn node_keys(
             for rule in catalog.constraints.iter().filter(|rule| {
                 rule.entity == EntityKind::Node
                     && rule.label_or_type == label
-                    && matches!(
-                        rule.kind,
-                        ConstraintKind::Existence | ConstraintKind::NodeKey
-                    )
+                    && rule.kind.requires_properties()
             }) {
                 for key in &rule.properties {
                     keys.entry(key.clone()).or_default().required = true;
@@ -73,18 +70,7 @@ pub fn node_keys(
                 let key = field.name.as_ref().unwrap_or(id);
                 keys.entry(key.clone()).or_default().kind = kind(&drift::expected(field));
             }
-            // The ontology reader expands must_exist to EXISTS, as in Review.
-            for id in node
-                .constraints
-                .values()
-                .filter(|c| c.r#type == ConstraintType::Exists)
-                .flat_map(|c| &c.properties)
-            {
-                let key = node
-                    .properties
-                    .get(id)
-                    .and_then(|p| p.name.as_ref())
-                    .unwrap_or(id);
+            for key in required_keys(&node.properties, &node.constraints) {
                 keys.entry(key.clone()).or_default().required = true;
             }
         }

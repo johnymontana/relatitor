@@ -5,7 +5,7 @@ use super::{
 };
 use crate::catalog::{ConstraintEntry, ConstraintKind, EntityKind, SchemaProperties};
 use crate::cypher::quote_name;
-use crate::ontology::{ConstraintType, GraphModel, RelationshipTarget};
+use crate::ontology::{GraphModel, RelationshipTarget, required_keys};
 use crate::result::{ResultSet, Value};
 use crate::session::{Params, SessionError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,10 +69,7 @@ pub(super) fn constraints(
                 continue;
             };
             let Some(parts) = values(e, rule) else {
-                if matches!(
-                    rule.kind,
-                    ConstraintKind::Existence | ConstraintKind::NodeKey
-                ) {
+                if rule.kind.requires_properties() {
                     let mut problem = Problem::new(
                         index,
                         true,
@@ -298,17 +295,11 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
         if properties.is_empty() {
             continue;
         }
-        // Relate expands must_exist into EXISTS when decoding the document.
         // Check the final values, but only flag a key the stage removed or
         // made mandatory. A different edit may expose an old omission.
         let mut reported = BTreeSet::new();
         for (owner, fields, constraints, introduced) in requirements {
-            for id in constraints
-                .values()
-                .filter(|c| c.r#type == ConstraintType::Exists)
-                .flat_map(|c| &c.properties)
-            {
-                let key = fields.get(id).and_then(|p| p.name.as_ref()).unwrap_or(id);
+            for key in required_keys(fields, constraints) {
                 let Some(index) = introduced.max(e.changed.get(key).copied()) else {
                     continue;
                 };
