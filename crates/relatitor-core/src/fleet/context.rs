@@ -25,6 +25,20 @@ fn trimmed(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Label a source in captured target order. Query across can include more
+/// than 26 databases, so continue after Z with AA, AB, and so on.
+pub fn source_label(mut index: usize, name: &str) -> String {
+    let mut letters = String::new();
+    loop {
+        letters.insert(0, char::from(b'A' + (index % 26) as u8));
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    format!("{letters} · {name}")
+}
+
 impl Row {
     /// Registry paths are already canonical. Never resolve a link again to
     /// attribute an earlier result to its new destination.
@@ -506,6 +520,13 @@ fn selected_bundle() -> Row {
         tags: vec![],
         metadata: None,
         cached_while_locked: false,
+    }
+}
+
+#[test]
+fn source_letters_continue_after_z() {
+    for (index, letters) in [(0, "A"), (25, "Z"), (26, "AA"), (701, "ZZ"), (702, "AAA")] {
+        assert_eq!(source_label(index, "Docs"), format!("{letters} · Docs"));
     }
 }
 

@@ -568,8 +568,10 @@ fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppC
             assert!(summary.left() >= px(0.) && summary.right() <= px(1280.));
             assert!(summary.top() >= px(0.) && summary.bottom() <= px(800.));
             assert!(summary.bottom() <= cx.debug_bounds("across-cell-0-0").unwrap().top());
-            // Leave the editor, then go back through Targets and Run to Group.
-            press("escape shift-tab shift-tab shift-tab space", cx);
+            // Leave the editor and pass the three target checkboxes.
+            press("escape shift-tab shift-tab shift-tab", cx);
+            // Back through the list and Run to Group.
+            press("shift-tab shift-tab shift-tab space", cx);
             shell.read_with(cx, |s, _| {
                 let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
                     panic!("not in query")
@@ -593,10 +595,12 @@ fn safe_mode_detail_copies_per_store_and_waits_for_run(cx: &mut TestAppContext) 
         std::thread::current().id()
     )));
     let stores = store::agent_context(&dir.0).unwrap();
-    let snapshot = Registry::default().scan(&Sources {
+    let mut snapshot = Registry::default().scan(&Sources {
         recents: vec![stores.docs, stores.compatibility],
         ..Default::default()
     });
+    snapshot.rows[0].context.correction = Some("Docs agent".into());
+    snapshot.rows[1].context.correction = Some("Test run".into());
     let run = if cfg!(target_os = "macos") {
         "cmd-enter"
     } else {
@@ -633,14 +637,14 @@ fn safe_mode_detail_copies_per_store_and_waits_for_run(cx: &mut TestAppContext) 
         press(run, cx);
         wait_for_across(cx, REFUSED);
 
-        // From the editor, Tab through Params and the results list to Details.
+        // From the editor, Tab through Params, the results list and the source to Details.
         for (keys, selector, name) in [
             (
-                "escape tab tab tab enter",
+                "escape tab tab tab tab enter",
                 "across-error-message-0",
-                "docs.rl",
+                "A · Docs agent",
             ),
-            ("tab space", "across-error-message-1", "run-81.rl"),
+            ("tab tab space", "across-error-message-1", "B · Test run"),
         ] {
             press(keys, cx);
             let detail = cx.debug_bounds(selector).expect("open error details");
@@ -689,7 +693,7 @@ fn safe_mode_detail_copies_per_store_and_waits_for_run(cx: &mut TestAppContext) 
         edit("MATCH (", cx);
         press(run, cx);
         wait_for_across(cx, REFUSED);
-        press("escape tab tab tab enter", cx);
+        press("escape tab tab tab tab enter", cx);
         press("tab enter", cx);
         let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
         assert!(
