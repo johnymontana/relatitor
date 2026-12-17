@@ -44,23 +44,15 @@ fn masked(statement: &str) -> String {
     use TokenType as T;
     let mut output = String::new();
     let mut end = 0;
-    let mut literal = false;
+    let mut previous_literal = false;
+    let mut previous_name = false;
     for token in lexer::tokenize(statement) {
         let start = token.offset as usize;
         let next = token.end as usize;
         if token.ty == T::EOF {
             break;
         }
-        // A damaged quote can leave text that looks like an identifier.
-        // Do not try to infer where the intended literal ended.
-        if token.ty == T::Error || literal && token.ty == T::Identifier {
-            return "[incomplete or ambiguous statement masked]".into();
-        }
-        let gap = &statement[end..start];
-        if !gap.is_empty() {
-            output.push(if gap.contains('\n') { '\n' } else { ' ' });
-        }
-        literal = matches!(
+        let literal = matches!(
             token.ty,
             T::String
                 | T::InterpString
@@ -73,6 +65,22 @@ fn masked(statement: &str) -> String {
                 | T::NAN
                 | T::ObfuscatedLiteral
         );
+        // A broken quote can turn a value into several tokens, e.g.
+        // 'Ticket '123-private' closed'. Stop at adjacent operands before
+        // punctuation makes the rest look like ordinary query text.
+        let name = matches!(token.ty, T::Identifier | T::Parameter);
+        if token.ty == T::Error
+            || (previous_literal && (literal || name))
+            || (previous_name && literal)
+        {
+            return "[incomplete or ambiguous statement masked]".into();
+        }
+        previous_literal = literal;
+        previous_name = name;
+        let gap = &statement[end..start];
+        if !gap.is_empty() {
+            output.push(if gap.contains('\n') { '\n' } else { ' ' });
+        }
         let text = &statement[start..next];
         if literal || text.contains('`') {
             output.push_str("[masked]");
@@ -105,11 +113,8 @@ mod tests {
     use crate::result::Value;
     use crate::session::Params;
 
-    #[test]
-    fn masks_values_and_does_not_quote_the_engine_or_parameters() {
-        let statement = r#"MATCH (p:Person WHERE p.name = $name AND p.city = 'Don\'t send' // private
-RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /* private */"#;
-        let failure = QueryFailure {
+    fn failure(statement: &str) -> QueryFailure {
+        QueryFailure {
             request: QueryRequest {
                 statement: statement.into(),
                 params: Params::from([("name".into(), Value::String("private".into()))]),
@@ -123,8 +128,14 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
                 span: Some(6..7),
             },
             took: Duration::ZERO,
-        };
-        let text = failure_question(&failure);
+        }
+    }
+
+    #[test]
+    fn masks_values_and_does_not_quote_the_engine_or_parameters() {
+        let statement = r#"MATCH (p:Person WHERE p.name = $name AND p.city = 'Don\'t send' // private
+RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /* private */"#;
+        let text = failure_question(&failure(statement));
         assert!(
             text.contains("MATCH (p:Person WHERE p.name = $name"),
             "{text}"
@@ -143,6 +154,11 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             "RETURN 'private",
             r#"RETURN "private"#,
             "RETURN 'O'private'",
+            "RETURN 'Ticket '123-private' closed'",
+            "RETURN 'Ticket '123-private + ' closed'",
+            "RETURN 'Ticket ' true-private' closed'",
+            "RETURN 'Ticket '$private' closed'",
+            "RETURN 'Ticket '-private' closed'",
             "RETURN 0xprivate",
             "RETURN 5eprivate",
             "RETURN /* private",
@@ -151,7 +167,11 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             "RETURN 'bad\\qprivate'",
             "RETURN s'private {",
         ] {
-            assert!(!masked(text).contains("private"), "{text}");
+            let question = failure_question(&failure(text));
+            assert!(
+                !question.contains("private"),
+                "{text} leaked into {question}"
+            );
         }
     }
 
@@ -159,7 +179,7 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
     fn checks_one_reviewed_request_without_running_or_forwarding_a_new_diagnostic() {
         use crate::ask::{AskError, Conversation, Outcome, Question};
         use crate::engine::RelateEngine;
-        use crate::model::{RecordedClient, RecordedReply};
+        use crate::model::{Message, RecordedClient, RecordedReply, RecordedRequest};
         use crate::session::{Location, Session};
         use std::{sync::Arc, time::Instant};
 
@@ -168,7 +188,7 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             let preview = Conversation::default().preview(
                 &session,
                 Question {
-                    text: "Suggest a correction".into(),
+                    text: failure_question(&failure("RETURN 'Ticket '123-private' closed'")),
                     model: "recorded".into(),
                     switches: Default::default(),
                     options: Default::default(),
@@ -187,7 +207,15 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
                 assert!(start.elapsed() < Duration::from_secs(10));
                 std::thread::sleep(Duration::from_millis(1));
             };
-            assert_eq!(client.take_requests().len(), 1);
+            let requests = client.take_requests();
+            let [RecordedRequest::Prompt(prompt)] = &requests[..] else {
+                panic!("expected one correction request")
+            };
+            let [Message::User(question)] = &prompt.messages[..] else {
+                panic!("expected only the failed question")
+            };
+            assert!(question.contains("[incomplete or ambiguous statement masked]"));
+            assert!(!question.contains("private"));
             assert_eq!(answer.trace.attempts.len(), 1);
             assert!(answer.trace.attempts[0].explain.is_some());
             assert!(answer.trace.run_time.is_none());
