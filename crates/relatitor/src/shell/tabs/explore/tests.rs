@@ -1526,3 +1526,4 @@ fn a_label_change_on_the_table_lens_drops_the_hits_node(cx: &mut TestAppContext)
 }
 
 mod conditions;
+mod heatmap_reveal;

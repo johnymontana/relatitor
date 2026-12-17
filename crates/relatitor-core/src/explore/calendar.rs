@@ -331,10 +331,15 @@ impl PickerState {
     /// Shows `chosen` as the days chosen: the cursor on its first day, its
     /// month shown, and the mode that gives it (see [`mode_of`]).
     pub fn show(&mut self, chosen: (Date, Date)) {
-        self.mode = mode_of(chosen, self.first);
-        self.anchor = None;
+        self.reveal(chosen, chosen.0);
+    }
+
+    /// A completed selection elsewhere replaces a pending keyboard range.
+    /// The active end is inclusive, even when the drag went backwards.
+    pub fn reveal(&mut self, chosen: (Date, Date), active: Date) {
+        self.set_mode(mode_of(chosen, self.first));
         self.chosen = Some(chosen);
-        self.move_to(chosen.0);
+        self.move_to(active);
     }
 
     /// Shows the shared filter's date range when it is on `property`;
