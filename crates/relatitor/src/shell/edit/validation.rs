@@ -3,7 +3,7 @@ use super::{EditModes, Shell};
 use crate::{theme::ActiveTheme, typography::SMALL, ui::button::Button};
 use gpui::{AppContext as _, Context, Div, div, prelude::*, px};
 use relatitor_core::{
-    edit::Validation,
+    edit::{Problem, Validation},
     session::{CancelToken, SessionError},
     shell::DatabaseId,
 };
@@ -35,6 +35,12 @@ impl EditModes {
 
     pub(in crate::shell) fn validation(&self, id: DatabaseId) -> Option<&Validation> {
         self.check(id)?.outcome.as_ref()?.as_ref().ok()
+    }
+
+    pub(super) fn selected_problem(&self, id: DatabaseId) -> Option<&Problem> {
+        self.validation(id)?
+            .problems()
+            .get(self.check(id)?.selected)
     }
 
     pub(super) fn approved(&self, id: DatabaseId) -> bool {
@@ -92,6 +98,7 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
                 && check.revision == revision
             {
                 check.outcome = Some(result);
+                s.edits.reveal_missing_field(id);
                 cx.notify();
             }
         })
@@ -126,6 +133,7 @@ impl Shell {
             && let Some(check) = self.edits.0.get_mut(&id).and_then(|l| l.check.as_mut())
         {
             check.selected = (check.selected + 1) % count;
+            self.edits.reveal_missing_field(id);
             cx.notify();
         }
     }
@@ -186,8 +194,24 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<Di
                 div()
                     .debug_selector(|| "edit-problem".into())
                     .flex_1()
+                    .min_w_0()
                     .child(description),
             );
+            if problem.missing_property.is_some() {
+                row = row.child(
+                    div().debug_selector(|| "edit-show-field".into()).child(
+                        Button::new("edit-show-field", "Show in Review")
+                            .disabled(shell.edits.busy(id))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.route.workspace().active_id() == Some(id)
+                                    && s.edits.check(id).is_some_and(|c| c.revision == revision)
+                                {
+                                    s.open_review(id, cx);
+                                }
+                            })),
+                    ),
+                );
+            }
             if count > 1 {
                 row = row.child(
                     Button::new("edit-next-problem", "Next issue")

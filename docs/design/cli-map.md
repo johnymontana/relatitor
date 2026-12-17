@@ -82,7 +82,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 | Action id | Title | Shortcut |
 |---|---|---|
-| `database.next_edit_problem` | Show the next constraint or ontology problem in staged changes (#73) | none |
+| `database.next_edit_problem` | Show the next constraint or ontology problem and reveal a missing required field when Review is open (#73, #684) | none |
 | `fleet.maintenance` | Review actions for selected Fleet databases (#82) | none |
 | `shell.show_overview` | Show the Overview tab | ⌘1 |
 | `shell.show_query` | Show the Query tab | ⌘2 |
@@ -130,7 +130,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
 | `database.close` | Close this database: drop its session, which releases the store, and its graph surface | none |
-| `edit.review` | Review the staged statements and typed parameters (#72) | none |
+| `edit.review` | Review staged statements and typed parameters. Show in Review locates the change that leaves a required field missing (#72, #684) | none |
 | `edit.undo` | Undo one edit or group | none |
 | `edit.redo` | Restore the last undone edit or group | none |
 | `edit.copy_script` | Copy the reviewed statements with typed parameter blocks | none |

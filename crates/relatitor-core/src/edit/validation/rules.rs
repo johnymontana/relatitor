@@ -5,10 +5,10 @@ use super::{
 };
 use crate::catalog::{ConstraintEntry, ConstraintKind, EntityKind, SchemaProperties};
 use crate::cypher::quote_name;
-use crate::ontology::{GraphModel, RelationshipTarget};
+use crate::ontology::{ConstraintType, GraphModel, RelationshipTarget};
 use crate::result::{ResultSet, Value};
 use crate::session::{Params, SessionError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn accepts(expected: &str, value: &Value) -> bool {
     let raw = expected.trim().trim_end_matches(" NOT NULL");
@@ -179,20 +179,31 @@ fn conflicts(
         }))
 }
 
-fn endpoint(graph: &Overlay, model: &GraphModel, id: ElementId, end: &RelationshipTarget) -> bool {
+fn endpoint(
+    graph: &Overlay,
+    model: &GraphModel,
+    id: ElementId,
+    end: &RelationshipTarget,
+    introduced: &mut Option<usize>,
+) -> bool {
     let Some(node) = graph.get(&Target::Node(id)).filter(|n| !n.deleted) else {
         return false;
+    };
+    let mut matches_label = |label: &String| {
+        // Only a label this definition needs can introduce its requirements.
+        *introduced = (*introduced).max(node.added.get(label).copied());
+        node.owners.contains(label)
     };
     if !end.node.is_empty() {
         let Some(spec) = model.nodes.get(&end.node) else {
             return false;
         };
         let label = spec.labels.identifier.as_ref().unwrap_or(&end.node);
-        if !node.owners.contains(label) {
+        if !matches_label(label) {
             return false;
         }
     }
-    end.label.is_empty() || node.owners.contains(&end.label)
+    end.label.is_empty() || matches_label(&end.label)
 }
 
 pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<Problem>) {
@@ -212,14 +223,18 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
         }
         let Some(at) = at else { continue };
         let mut properties = Vec::new();
+        let mut requirements = Vec::new();
         if let Some((start, end)) = e.ends {
             let kind = &e.owners[0];
             let mut known = false;
             for rel in model.relationships.values().filter(|r| r.r#type == *kind) {
                 known = true;
-                if endpoint(graph, model, start, &rel.from) && endpoint(graph, model, end, &rel.to)
+                let mut introduced = e.labels; // creation of the relationship
+                if endpoint(graph, model, start, &rel.from, &mut introduced)
+                    && endpoint(graph, model, end, &rel.to, &mut introduced)
                 {
                     properties.push(&rel.properties);
+                    requirements.push((kind, &rel.properties, &rel.constraints, introduced));
                 }
             }
             if properties.is_empty() {
@@ -241,7 +256,16 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
             for label in &e.owners {
                 let mut found = false;
                 for (id, node) in &model.nodes {
-                    if node.labels.identifier.as_ref().unwrap_or(id) == label
+                    let identifies = node.labels.identifier.as_ref().unwrap_or(id) == label;
+                    if identifies {
+                        requirements.push((
+                            label,
+                            &node.properties,
+                            &node.constraints,
+                            e.added.get(label).copied(),
+                        ));
+                    }
+                    if identifies
                         || node.labels.implied.contains(label)
                         || node.labels.optional.contains(label)
                     {
@@ -263,6 +287,35 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
         if properties.is_empty() {
             continue;
         }
+        // Relate expands must_exist into EXISTS when decoding the document.
+        // Check the final values, but only flag a key the stage removed or
+        // made mandatory. A different edit may expose an old omission.
+        let mut reported = BTreeSet::new();
+        for (owner, fields, constraints, introduced) in requirements {
+            for id in constraints
+                .values()
+                .filter(|c| c.r#type == ConstraintType::Exists)
+                .flat_map(|c| &c.properties)
+            {
+                let key = fields.get(id).and_then(|p| p.name.as_ref()).unwrap_or(id);
+                let Some(index) = introduced.max(e.changed.get(key).copied()) else {
+                    continue;
+                };
+                if e.properties.get(key).is_some_and(|v| *v != Value::Null) || !reported.insert(key)
+                {
+                    continue;
+                }
+                let mut problem = Problem::new(
+                    index,
+                    false,
+                    "Ontology",
+                    format!("{owner}.{key} is required."),
+                    "Supply a value or revert the change.",
+                );
+                problem.missing_property = Some(key.clone());
+                problems.push(problem);
+            }
+        }
         for (key, value) in &e.properties {
             let Some(index) = e.index(key) else { continue };
             if *value == Value::Null {
@@ -270,7 +323,12 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
             }
             let mut types = Vec::new();
             let mut matched = false;
-            for prop in properties.iter().filter_map(|props| props.get(key)) {
+            for prop in properties.iter().filter_map(|props| {
+                props
+                    .get(key)
+                    .filter(|prop| prop.name.is_none())
+                    .or_else(|| props.values().find(|prop| prop.name.as_ref() == Some(key)))
+            }) {
                 let kind = serde_json::to_value(prop.r#type).unwrap_or_default();
                 let kind = kind.as_str().unwrap_or("ANY");
                 if accepts(kind, value)

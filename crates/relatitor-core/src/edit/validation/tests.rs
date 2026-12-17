@@ -135,3 +135,119 @@ fn a_stored_value_released_before_the_next_create_is_available() {
     assert!(!stage.validate(&session, opts).wait().unwrap().blocked());
     assert_eq!(stage.commit(&session, false, opts).wait().unwrap().len(), 2);
 }
+
+#[test]
+fn required_properties_follow_the_matching_labels_and_endpoints() {
+    let doc = Document::parse(
+        r#"
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: required
+name: Required properties
+nodes:
+  person:
+    label: Person
+    properties:
+      name: {type: STRING, must_exist: true}
+      age: {type: INTEGER}
+  other: {label: Other}
+relationships:
+  knows:
+    type: KNOWS
+    from: {node: person}
+    to: {node: person}
+    properties:
+      date: {name: since, type: INTEGER}
+    constraints:
+      required: {type: EXISTS, properties: [date]}
+"#,
+    )
+    .unwrap();
+    let check = |stage: &Stage| {
+        let mut problems = Vec::new();
+        let graph = data::overlay(
+            &stage.changes().cloned().collect::<Vec<_>>(),
+            true,
+            &mut |_, _| panic!("all targets are new"),
+            &mut problems,
+        )
+        .unwrap();
+        rules::ontology(&graph, doc.model(), &mut problems);
+        problems
+    };
+    let mut stage = Stage::new();
+    let a = stage.create_node(vec!["Person".into()], Map::new());
+    let b = stage.create_node(vec!["Other".into()], Map::new());
+    let edge = stage.create_relationship(a, b, "KNOWS".into(), Map::new());
+    stage.push(Change::AddLabel {
+        id: b,
+        label: "Person".into(),
+    });
+    stage.push(Change::AddLabel {
+        id: a,
+        label: "Other".into(),
+    });
+    let problems = check(&stage);
+    assert!(problems.iter().all(|p| !p.blocking));
+    assert_eq!(
+        problems
+            .iter()
+            .map(|p| (p.index, p.missing_property.as_deref()))
+            .collect::<Vec<_>>(),
+        [(0, Some("name")), (3, Some("name")), (3, Some("since"))]
+    );
+    for id in [a, b] {
+        stage.push(Change::SetProperty {
+            target: Target::Node(id),
+            key: "name".into(),
+            value: Value::String("Test".into()),
+        });
+    }
+    stage.push(Change::SetProperty {
+        target: Target::Relationship(edge),
+        key: "since".into(),
+        value: Value::Integer(2026),
+    });
+    assert!(check(&stage).is_empty());
+    stage.push(Change::RemoveProperty {
+        target: Target::Relationship(edge),
+        key: "since".into(),
+    });
+    assert_eq!(check(&stage)[0].index, stage.len() - 1);
+    stage.push(Change::DeleteRelationship { id: edge });
+    assert!(check(&stage).is_empty());
+    stage.create_relationship(b, a, "KNOWS".into(), Map::new());
+    assert_eq!(check(&stage)[0].index, stage.len() - 1);
+    stage.push(Change::DeleteNode {
+        id: a,
+        detach: true,
+    });
+    assert!(check(&stage).is_empty());
+
+    // The same absent name and since on stored elements are unrelated to
+    // an age edit or a label that neither definition requires.
+    let id = ElementId::Stored(0);
+    let old = data::Overlay::from([
+        (
+            Target::Node(id),
+            data::Entity {
+                owners: vec!["Person".into(), "Other".into()],
+                labels: Some(1),
+                added: [("Other".into(), 1)].into(),
+                changed: [("age".into(), 0)].into(),
+                ..Default::default()
+            },
+        ),
+        (
+            Target::Relationship(id),
+            data::Entity {
+                owners: vec!["KNOWS".into()],
+                ends: Some((id, id)),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let mut problems = Vec::new();
+    rules::ontology(&old, doc.model(), &mut problems);
+    assert!(problems.is_empty(), "{problems:?}");
+}
