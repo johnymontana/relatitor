@@ -2,6 +2,9 @@
 //! Input lives with the selection. Staged changes live with the lease.
 
 mod form;
+mod graph;
+
+pub(super) use graph::{GraphProperty, property_panel};
 
 use gpui::{Context, Div, Window, actions, div, prelude::*};
 use relatitor_core::{
@@ -64,6 +67,15 @@ struct Element<'a> {
 
 impl<'a> Element<'a> {
     fn read(state: &'a InspectorState) -> Option<Self> {
+        if let Some(panel) = &state.property_target
+            && let Some(properties) = &panel.pending
+        {
+            return Some(Self {
+                target: panel.target,
+                properties,
+                labels: &[],
+            });
+        }
         match state.details() {
             Details::Node(d) => Some(Self {
                 target: Target::Node(ElementId::Stored(d.node.id)),

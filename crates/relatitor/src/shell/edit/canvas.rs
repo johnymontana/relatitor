@@ -5,7 +5,7 @@ use crate::shell::tabs::query::ResultView;
 use gpui::{AppContext as _, Context, Window, actions};
 use relatitor_core::{
     edit::{
-        Change, TempId,
+        Change, Stage, TempId,
         canvas::{self, Gesture},
     },
     graph::{
@@ -123,11 +123,6 @@ impl Form {
                 }
                 "Connect nodes"
             }
-            Gesture::Edit(_) => {
-                fields.push(field("Property name", ""));
-                fields.push(field("Value (JSON)", "\"\""));
-                "Set a property"
-            }
             Gesture::Delete(_) => "Delete selection",
         };
         items.push(item("graph.cancel", "Cancel"));
@@ -170,6 +165,10 @@ fn selected(graph: &GraphModel) -> Option<Target> {
 }
 
 impl Shell {
+    pub(in crate::shell) fn canvas_checking(&self, id: DatabaseId) -> bool {
+        self.edits.canvas(id).is_some_and(|c| c.checking.is_some())
+    }
+
     pub(in crate::shell) fn canvas_live(&self, id: DatabaseId) -> bool {
         self.route.scope() == Scope::Database
             && self.route.tab() == QUERY
@@ -273,7 +272,8 @@ impl Shell {
                     self.edit_warning(id, "Select one node or relationship to edit.", cx);
                     return;
                 };
-                Gesture::Edit(t)
+                self.open_property_target(id, t, window, cx);
+                return;
             }
             "graph.delete" => {
                 let mut group = graph.selection().clone();
@@ -315,14 +315,9 @@ impl Shell {
             FromPage::CanvasDoubleClick { at, position } => {
                 self.start_gesture(id, Gesture::CreateNode, *at, Some(*position), window, cx)
             }
-            FromPage::NodeDoubleClick { id: node, at, .. } => self.start_gesture(
-                id,
-                Gesture::Edit(Target::Node { id: node.clone() }),
-                at.unwrap_or(DEFAULT_ANCHOR),
-                None,
-                window,
-                cx,
-            ),
+            FromPage::NodeDoubleClick { id: node, .. } => {
+                self.open_property_target(id, Target::Node { id: node.clone() }, window, cx)
+            }
             FromPage::DrawEnded { from, to, at }
                 if self.edits.canvas(id).is_some_and(|c| c.drawing) =>
             {
@@ -584,22 +579,7 @@ impl Shell {
         let Some(graph) = db.graph(QUERY) else {
             return;
         };
-        let protected = if let Gesture::Edit(target) = &form.gesture
-            && let Some(key) = values.first()
-        {
-            self.query
-                .get(id)
-                .and_then(|t| t.views.graph.canvas_property(target, key.trim()))
-                .is_some_and(|v| !relatitor_core::edit::fields::editable(v))
-        } else {
-            false
-        };
-        let proposal = if protected {
-            Err("Vector properties are read-only.".to_owned())
-        } else {
-            canvas::propose(&lease.stage, graph, &form.gesture, values)
-        };
-        let candidate = match proposal {
+        let candidate = match canvas::propose(&lease.stage, graph, &form.gesture, values) {
             Ok(stage) => stage,
             Err(message) => {
                 self.edit_warning(id, &message, cx);
@@ -609,64 +589,85 @@ impl Shell {
                 return;
             }
         };
+        if !preview {
+            self.check_canvas_candidate(id, candidate, form.position, false, window, cx);
+            return;
+        }
         let Some(session) = db.session() else {
             return;
         };
         let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
         // A reverse checks an independent candidate against the writer's
         // ontology. Only the same, still-open popup can receive that answer.
-        if preview {
-            let checking = Popup {
-                id: 0,
-                at: form.at,
-                kind: PopupKind::Menu,
-                title: "Checking direction…".into(),
-                fields: Vec::new(),
-                items: vec![item("graph.cancel", "Cancel direction check")],
-            };
-            self.show_graph_popup(id, QUERY, None, checking, window, cx);
-            let Some(token) = self.graph_popup_id(cx) else {
-                return;
-            };
-            let values = values.to_vec();
-            let job = cx.background_spawn(async move { pending.wait() });
-            cx.spawn_in(window, async move |this, cx| {
-                let checked = job.await;
-                this.update_in(cx, |s, window, cx| {
-                    if !s.canvas_live(id) || s.graph_popup_id(cx) != Some(token) {
-                        return;
-                    }
-                    let stage = s.edits.stage(id).unwrap();
-                    if stage.revision() != form.revision {
-                        s.edit_warning(id, "The stage changed. Open the editor again.", cx);
-                        s.answer_popup(token, None, &[], window, cx);
-                        return;
-                    }
-                    let warning = match checked {
-                        Ok(report) => report
-                            .problems()
-                            .iter()
-                            .find(|problem| problem.index >= stage.len())
-                            .map(|problem| problem.description()),
-                        Err(e) => Some(e.to_string()),
-                    };
-                    s.show_form(id, form, &values, warning.as_deref(), window, cx);
-                })
-                .ok();
-            })
-            .detach();
+        let checking = Popup {
+            id: 0,
+            at: form.at,
+            kind: PopupKind::Menu,
+            title: "Checking direction…".into(),
+            fields: Vec::new(),
+            items: vec![item("graph.cancel", "Cancel direction check")],
+        };
+        self.show_graph_popup(id, QUERY, None, checking, window, cx);
+        let Some(token) = self.graph_popup_id(cx) else {
             return;
-        }
+        };
+        let values = values.to_vec();
+        let job = cx.background_spawn(async move { pending.wait() });
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = job.await;
+            this.update_in(cx, |s, window, cx| {
+                if !s.canvas_live(id) || s.graph_popup_id(cx) != Some(token) {
+                    return;
+                }
+                let stage = s.edits.stage(id).unwrap();
+                if stage.revision() != form.revision {
+                    s.edit_warning(id, "The stage changed. Open the editor again.", cx);
+                    s.answer_popup(token, None, &[], window, cx);
+                    return;
+                }
+                let warning = match checked {
+                    Ok(report) => report
+                        .problems()
+                        .iter()
+                        .find(|problem| problem.index >= stage.len())
+                        .map(|problem| problem.description()),
+                    Err(e) => Some(e.to_string()),
+                };
+                s.show_form(id, form, &values, warning.as_deref(), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(in crate::shell) fn check_canvas_candidate(
+        &mut self,
+        id: DatabaseId,
+        candidate: Stage,
+        position: Option<Point>,
+        property: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+            return;
+        };
+        let revision = lease.stage.revision();
         let marker = Rc::new(());
-        self.edits.canvas_mut(id).unwrap().checking = Some(marker.clone());
+        lease.canvas.checking = Some(marker.clone());
+        let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
         let op = self
             .begin_notice(id, cx)
             .expect("validating an open database");
         let job = cx.background_spawn(async move { pending.wait() });
         self.edit_activity(cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let checked = job.await;
-            this.update(cx, |s, cx| {
+            this.update_in(cx, |s, window, cx| {
+                let current = !property || s.property_target_current(id);
                 let Some(lease) = s.edits.0.get_mut(&id) else {
                     return;
                 };
@@ -679,7 +680,7 @@ impl Shell {
                     return;
                 }
                 lease.canvas.checking = None;
-                if lease.review.busy || lease.stage.revision() != form.revision {
+                if !current || lease.review.busy || lease.stage.revision() != revision {
                     return;
                 }
                 let refusal = match checked {
@@ -691,10 +692,13 @@ impl Shell {
                     Err(e) => Some(e.to_string()),
                 };
                 if let Some(why) = refusal {
+                    if property {
+                        s.property_check_failed(id, &why, window, cx);
+                    }
                     s.set_notice(op, Some(crate::shell::StatusMessage::warning(why)), cx);
                     return;
                 }
-                if let Some(p) = form.position
+                if let Some(p) = position
                     && let Some(temporary) =
                         candidate
                             .changes()
@@ -707,6 +711,10 @@ impl Shell {
                     lease.canvas.positions.insert(temporary, p);
                 }
                 lease.stage = candidate;
+                if property {
+                    s.close_property_target(id);
+                    window.focus(&s.focus_handle, cx);
+                }
                 cx.notify();
             })
             .ok();

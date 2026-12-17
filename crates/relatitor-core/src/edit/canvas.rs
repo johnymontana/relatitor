@@ -10,7 +10,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value as Json;
 
 use super::{Change, ElementId, Stage, Target, TempId, fields};
-use crate::graph::{GraphModel, Selection, bridge};
+use crate::graph::{GraphModel, Selection, bridge, result_view::truncate_caption};
 use crate::query;
 use crate::result::{Map, Value};
 
@@ -25,8 +25,6 @@ pub enum Gesture {
         from: Option<String>,
         to: Option<String>,
     },
-    /// Property key, value (JSON).
-    Edit(bridge::Target),
     /// No fields. Non-detaching deletion, edges first.
     Delete(Selection),
 }
@@ -331,6 +329,51 @@ pub fn endpoint(graph: &GraphModel, text: &str) -> Result<String, String> {
     Ok(first.id.clone())
 }
 
+/// Identify a property editor by the exact clicked element, including the
+/// id space. Captions are only for display and may be shared by many nodes.
+pub fn property_target(
+    stage: &Stage,
+    graph: &GraphModel,
+    element: &bridge::Target,
+) -> Result<(Target, String), String> {
+    let current = Current::new(stage, graph);
+    match element {
+        bridge::Target::Node { id } => {
+            let target = Target::Node(current.node(id)?);
+            Ok((target, node_description(graph.node(id).unwrap())))
+        }
+        bridge::Target::Relationship { id } => {
+            let target = Target::Relationship(current.edge(id)?);
+            let edge = graph.relationship(id).unwrap();
+            let kind = truncate_caption(&edge.rel_type, 32);
+            let mut description = format!("{kind} · relationship #{id}");
+            if !edge.caption.is_empty() && edge.caption != edge.rel_type {
+                description = format!("{} · {description}", truncate_caption(&edge.caption, 48));
+            }
+            Ok((target, description.replace(['\n', '\r'], " ")))
+        }
+    }
+}
+
+/// Pending elements have no store record for the inspector to load.
+pub fn pending_properties(stage: &Stage, target: Target) -> Option<&Map> {
+    stage.changes().find_map(|change| match change {
+        Change::CreateNode { properties, .. } | Change::CreateRelationship { properties, .. }
+            if change.target() == target =>
+        {
+            Some(properties)
+        }
+        _ => None,
+    })
+}
+
+fn node_description(node: &crate::graph::GraphNode) -> String {
+    let label = node.labels.first().map_or("No label", String::as_str);
+    let caption = truncate_caption(&node.caption, 48);
+    let label = truncate_caption(label, 32);
+    format!("{caption} · {label} · #{}", node.id).replace(['\n', '\r'], " ")
+}
+
 /// Describe the exact directed pair accepted by the canvas. A blank end
 /// gets the id the candidate would allocate, without reserving it on Cancel.
 pub fn direction(
@@ -339,7 +382,6 @@ pub fn direction(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<String, String> {
-    use crate::graph::result_view::truncate_caption;
     let current = Current::new(stage, graph);
     let describe = |id: Option<&str>| -> Result<String, String> {
         let Some(id) = id else {
@@ -347,11 +389,7 @@ pub fn direction(
             return Ok(format!("New node · #{id} · labels below"));
         };
         current.node(id)?;
-        let node = graph.node(id).unwrap();
-        let label = node.labels.first().map_or("No label", String::as_str);
-        let caption = truncate_caption(&node.caption, 48);
-        let label = truncate_caption(label, 32);
-        Ok(format!("{caption} · {label} · #{id}").replace(['\n', '\r'], " "))
+        Ok(node_description(graph.node(id).unwrap()))
     };
     Ok(format!(
         "From  {}\n→ To  {}",
@@ -403,19 +441,6 @@ pub fn propose(
                 properties,
             });
             candidate.push_group(changes);
-        }
-        (Gesture::Edit(element), [key, text]) => {
-            let target = match element {
-                bridge::Target::Node { id } => Target::Node(current.node(id)?),
-                bridge::Target::Relationship { id } => Target::Relationship(current.edge(id)?),
-            };
-            let key = name(key, "property name")?;
-            let json = parse_json(text).map_err(|e| format!("Check Value (JSON). {e}"))?;
-            candidate.push(Change::SetProperty {
-                target,
-                key,
-                value: property(&json)?,
-            });
         }
         (Gesture::Delete(selection), []) => {
             candidate.push_group(current.deletion(stage, selection)?);
@@ -622,18 +647,6 @@ mod tests {
                 Gesture::CreateNode,
                 vec!["A", r#"{"v":[1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0]}"#],
             ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "2".into() }),
-                vec!["name", "1"],
-            ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "1".into() }),
-                vec!["name", "null"],
-            ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "1".into() }),
-                vec!["", "1"],
-            ),
             (Gesture::Delete(Selection::default()), vec![]),
         ] {
             assert!(
@@ -648,8 +661,6 @@ mod tests {
 
     #[test]
     fn integer_bounds_and_trimmed_keys_match_for_creation_and_edits() {
-        let graph = graph(&["1"], &[]);
-        let edit = Gesture::Edit(bridge::Target::Node { id: "1".into() });
         for number in [
             "-9223372036854775809",
             "9223372036854775808",
@@ -657,11 +668,7 @@ mod tests {
         ] {
             let raw = format!(r#"{{"key":[1,{number}]}}"#);
             assert!(properties(&raw).unwrap_err().contains("64-bit"));
-            assert!(
-                propose_fields(&Stage::new(), &graph, edit.clone(), &["key", number])
-                    .unwrap_err()
-                    .contains("64-bit")
-            );
+            assert!(fields::Kind::Integer.parse(number, "").is_err());
         }
 
         let map = properties(
@@ -684,18 +691,46 @@ mod tests {
     }
 
     #[test]
-    fn relationship_and_node_with_same_id_are_not_interchangeable() {
+    fn property_target_pending_values_are_scoped_to_the_creation() {
+        let mut stage = Stage::new();
+        let id = stage.create_node(
+            vec!["Item".into()],
+            Map::from([("active".into(), Value::Boolean(false))]),
+        );
+        let graph = graph(&["1", "pending:1"], &[]);
+        let node = bridge::Target::Node { id: graph_id(id) };
+        let (target, _) = property_target(&stage, &graph, &node).unwrap();
+        assert_eq!(
+            pending_properties(&stage, target).unwrap()["active"],
+            Value::Boolean(false)
+        );
+        assert!(pending_properties(&stage, Target::Node(ElementId::Stored(1))).is_none());
+        assert!(stage.undo());
+        assert!(property_target(&stage, &graph, &node).is_err());
+    }
+
+    #[test]
+    fn property_target_uses_id_and_kind_even_with_matching_captions() {
         let graph = graph(&["1", "2"], &[("1", "1", "2")]);
-        let stage = Stage::new();
-        let edit = Gesture::Edit(bridge::Target::Relationship { id: "1".into() });
-        let mut stage = propose_fields(&stage, &graph, edit.clone(), &["weight", "42"]).unwrap();
-        assert!(matches!(
-            stage.changes().next(),
-            Some(Change::SetProperty {
-                target: Target::Relationship(ElementId::Stored(1)),
-                ..
-            })
-        ));
+        let mut stage = Stage::new();
+        let node = |id: &str| bridge::Target::Node { id: id.into() };
+        let edit = bridge::Target::Relationship { id: "1".into() };
+        let (target, description) = property_target(&stage, &graph, &edit).unwrap();
+        assert_eq!(target, Target::Relationship(ElementId::Stored(1)));
+        assert_eq!(description, "R · relationship #1");
+        assert_eq!(
+            property_target(&stage, &graph, &node("2")).unwrap(),
+            (
+                Target::Node(ElementId::Stored(2)),
+                "Item · Item · #2".into()
+            )
+        );
+        assert!(property_target(&stage, &graph, &node("3")).is_err());
+        stage.push(Change::SetProperty {
+            target,
+            key: "weight".into(),
+            value: Value::Integer(42),
+        });
         let node = Gesture::Delete(Selection::of_nodes(["1"]));
         assert!(
             propose(&stage, &graph, &node, &[])
@@ -705,7 +740,7 @@ mod tests {
         stage.push(Change::DeleteRelationship {
             id: ElementId::Stored(1),
         });
-        assert!(propose_fields(&stage, &graph, edit, &["weight", "1"]).is_err());
+        assert!(property_target(&stage, &graph, &edit).is_err());
         let result = propose(&stage, &graph, &node, &[]).unwrap();
         assert!(matches!(
             result.changes().last(),

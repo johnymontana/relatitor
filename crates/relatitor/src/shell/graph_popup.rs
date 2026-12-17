@@ -69,6 +69,18 @@ impl Shell {
             .map(|open| open.popup.id)
     }
 
+    pub(in crate::shell) fn close_query_popup(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        if self
+            .graph_popups
+            .open
+            .as_ref()
+            .is_some_and(|o| o.database == id && o.tab == DatabaseTab::Query)
+        {
+            self.graph_popups.open = None;
+            self.send_popup(id, None, cx);
+        }
+    }
+
     pub(in crate::shell) fn graph_menu_open(&self) -> bool {
         self.graph_popups.open.is_some()
     }
