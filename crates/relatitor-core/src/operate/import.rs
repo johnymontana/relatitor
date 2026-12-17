@@ -10,8 +10,16 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod columns;
+pub use columns::{ColumnRole, ColumnSpec};
+
 type Result<T> = std::result::Result<T, String>;
 const MAX_WAIT: Duration = Duration::from_secs(3600);
+const SAMPLE_ROWS: usize = 3;
+
+fn sample(text: &str) -> String {
+    crate::graph::result_view::truncate_caption(text, 40)
+}
 
 fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -22,6 +30,7 @@ pub struct Source {
     path: PathBuf,
     parquet: bool,
     names: Vec<String>,
+    samples: Vec<Vec<String>>,
 }
 impl Source {
     pub fn inspect(path: &Path) -> Result<Self> {
@@ -38,9 +47,30 @@ impl Source {
             Some("csv") => false,
             _ => return Err("Choose a .csv or .parquet file.".into()),
         };
+        let mut samples = Vec::new();
         let names: Vec<String> = if parquet {
+            use parquet::record::Field;
             let reader =
                 SerializedFileReader::new(File::open(path).map_err(message)?).map_err(message)?;
+            // A codec unsupported by the row reader must not prevent mapping
+            // a schema the CLI can read.
+            if let Ok(rows) = reader.get_row_iter(None) {
+                for row in rows.take(SAMPLE_ROWS).map_while(|row| row.ok()) {
+                    samples.push(
+                        row.get_column_iter()
+                            .map(|(_, field)| match field {
+                                Field::Null => String::new(),
+                                Field::Str(text) => sample(text),
+                                Field::ListInternal(_)
+                                | Field::MapInternal(_)
+                                | Field::Group(_)
+                                | Field::Bytes(_) => "…".into(),
+                                other => sample(&other.to_string()),
+                            })
+                            .collect(),
+                    );
+                }
+            }
             reader
                 .metadata()
                 .file_metadata()
@@ -50,13 +80,17 @@ impl Source {
                 .map(|c| c.name().to_owned())
                 .collect()
         } else {
-            csv::Reader::from_path(path)
-                .map_err(message)?
+            let mut reader = csv::Reader::from_path(path).map_err(message)?;
+            let names = reader
                 .headers()
                 .map_err(message)?
                 .iter()
                 .map(String::from)
-                .collect()
+                .collect();
+            for row in reader.records().take(SAMPLE_ROWS) {
+                samples.push(row.map_err(message)?.iter().map(sample).collect());
+            }
+            names
         };
         if names.is_empty() || names.iter().any(|n| n.contains(['\n', '\r'])) {
             return Err("Choose a file with single-line column names.".into());
@@ -65,6 +99,7 @@ impl Source {
             path: path.to_owned(),
             parquet,
             names,
+            samples,
         })
     }
     pub fn path(&self) -> &Path {
@@ -89,12 +124,7 @@ impl Source {
                 names[key] = format!("{}:ID", names[key].split(':').next().unwrap_or_default());
             }
         }
-        let mut writer = csv::Writer::from_writer(Vec::new());
-        writer.write_record(names).expect("in-memory header");
-        String::from_utf8(writer.into_inner().expect("header"))
-            .expect("UTF-8 headers")
-            .trim_end_matches('\n')
-            .to_owned()
+        columns::record(names)
     }
 }
 
@@ -117,24 +147,9 @@ impl Mapping {
                 "Supply a node label or relationship type without a leading dash, commas or equals signs.".into(),
             );
         }
-        if self.header.contains(['\n', '\r']) {
-            return Err("Use one line for each header.".into());
-        }
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .trim(csv::Trim::All)
-            .from_reader(self.header.as_bytes());
-        let fields = reader
-            .records()
-            .next()
-            .ok_or("Enter the typed column names.")?
-            .map_err(message)?;
-        if fields.len() != self.source.names.len() || fields.iter().any(str::is_empty) {
-            return Err(format!(
-                "{} needs {} named columns in source order.",
-                self.tag,
-                self.source.names.len()
-            ));
+        let fields = self.source.fields(&self.header)?;
+        if fields.iter().any(str::is_empty) {
+            return Err("Name each property or skip its column.".into());
         }
         Ok(fields)
     }
@@ -222,7 +237,7 @@ impl Plan {
             .arg(&self.target);
         for (i, mapping) in self.files.iter().enumerate() {
             if Source::inspect(mapping.source.path())? != mapping.source {
-                return Err("Column names changed. Choose the file again.".into());
+                return Err("The source columns or sample changed. Choose the file again.".into());
             }
             let csv = folder.path().join(format!("input-{}.csv", i + 1));
             let name = csv
