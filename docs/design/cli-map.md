@@ -110,6 +110,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.activate_entry` | Preview the focused database or toggle a group’s expansion (#667) | Enter in the Fleet table |
 | `fleet.search_contexts` | Preview selected contexts and paths for search | none |
 | `fleet.stop_search` | Stop Fleet search and keep completed results | none |
+| `fleet.use_selection` | Use the selected source passage as the local clarification excerpt (#678) | none |
+| `fleet.restore_source` | Restore the starting excerpt for this source property (#678) | none |
 | `fleet.tag` | Tag selected databases | none |
 | `fleet.edit_name` | Focus the context name field for the previewed database | none |
 | `fleet.reset_name` | Return to the name suggested from the database path | none |

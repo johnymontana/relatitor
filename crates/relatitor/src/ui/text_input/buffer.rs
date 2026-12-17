@@ -30,7 +30,10 @@ impl TextBuffer {
     }
 
     pub(super) fn with_lines(text: &str, multiline: bool) -> Self {
-        let text = normalize(text, multiline);
+        Self::verbatim(normalize(text, multiline), multiline)
+    }
+
+    pub(super) fn verbatim(text: String, multiline: bool) -> Self {
         let end = text.len();
         Self {
             text,

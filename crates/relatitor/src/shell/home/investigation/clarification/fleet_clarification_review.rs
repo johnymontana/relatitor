@@ -207,6 +207,134 @@ impl Demo<'_> {
 }
 
 #[gpui::test]
+fn exact_excerpt_keeps_the_chosen_source_and_focus(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use gpui::Focusable;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.ui.simulate_accessibility_activation();
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        for selector in [
+            "clarification-source",
+            "clarification-use-selection",
+            "clarification-restore",
+            "clarification-selection",
+            "clarification-excerpt",
+            "clarification-counter",
+            "clarification-map",
+        ] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(
+                bounds.top() > px(0.) && bounds.bottom() < px(800.),
+                "{selector}"
+            );
+            assert!(
+                bounds.left() > px(0.) && bounds.right() < px(1280.),
+                "{selector}"
+            );
+        }
+        d.enter("clarification-wording", WORDING);
+        // Tab back through Restore and Use selection to the read-only D-17 field.
+        press("shift-tab shift-tab shift-tab", d.ui);
+        press("end shift-left shift-left shift-left backspace", d.ui);
+        d.ui.simulate_input("x");
+        press("tab enter", d.ui);
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.source_text.read(cx).text(), form.original());
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "2.4");
+        });
+
+        let before = d.ui.debug_bounds("clarification-excerpt").unwrap();
+        d.enter("clarification-excerpt", "2.5");
+        press("tab enter", d.ui);
+        assert!(d.ui.debug_bounds("fleet-search-notice").is_none());
+        assert_eq!(d.ui.debug_bounds("clarification-excerpt").unwrap(), before);
+        assert!(
+            d.ui.debug_bounds("clarification-excerpt-error")
+                .unwrap()
+                .top()
+                >= before.bottom()
+        );
+        let focus = d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(matches!(form.step, Step::Draft));
+            assert!(form.draft(cx).is_err());
+            form.excerpt.focus_handle(cx)
+        });
+        assert!(d.ui.update(|window, _| focus.is_focused(window)));
+        press("shift-tab shift-tab shift-tab enter", d.ui);
+        assert!(d.ui.debug_bounds("clarification-excerpt-error").is_none());
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.excerpt.read(cx).text(), form.original());
+        });
+
+        // Replace only the in-memory example with a repeated multibyte phrase.
+        let text = format!("é🍎\r\n{}é🍎", "a".repeat(507));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            let Value::Node(mut node) = form.source.value().clone() else {
+                panic!()
+            };
+            node.properties
+                .insert("text".into(), Value::String(text.clone()));
+            form.source = form
+                .source
+                .origin()
+                .record(form.source.owner().clone(), Value::Node(node), &[])
+                .unwrap();
+            form.restore_source(cx);
+            assert_eq!(
+                form.draft(cx).unwrap().citation.excerpt(),
+                text.trim_end_matches('🍎')
+            );
+        });
+        d.ui.run_until_parked();
+        d.click("clarification-source");
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            d.ui,
+        );
+        d.click("clarification-use-selection");
+        let status = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(status.contains("513/512 selected"));
+        assert!(status.contains("512/512 characters"));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(form.selection(cx).is_err());
+            assert_eq!(form.excerpt.read(cx).text().chars().count(), 512);
+        });
+        d.click("clarification-source");
+        press("end shift-left shift-left tab enter", d.ui);
+        let status = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(status.contains("2/512 characters · Source characters 512–513"));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(
+                form.excerpt_bytes(cx).unwrap(),
+                text.len() - "é🍎".len()..text.len()
+            );
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "é🍎");
+        });
+        d.click("clarification-field-1"); // id
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.wording.read(cx).text(), WORDING);
+            assert_eq!(form.source_text.read(cx).selection(), 0..4);
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "D-17");
+        });
+    }
+}
+
+#[gpui::test]
 fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
 
@@ -382,7 +510,7 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
         d.enter("clarification-wording", WORDING);
         d.enter("clarification-excerpt", "This was never said");
         d.click("clarification-map");
-        d.wait("fleet-search-notice");
+        d.wait("clarification-excerpt-error");
         d.map(WORDING);
         d.click("clarification-propose");
         d.click("clarification-types-review");

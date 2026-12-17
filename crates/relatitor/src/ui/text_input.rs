@@ -173,6 +173,7 @@ pub struct TextInput {
     masked: bool,
     mono: bool,
     disabled: bool,
+    read_only: bool,
     preview: Option<Interaction>,
     wrapped: Option<multiline::Wrapped>,
     last_layout: Option<ShapedLine>,
@@ -201,6 +202,7 @@ impl TextInput {
             masked: false,
             mono: false,
             disabled: false,
+            read_only: false,
             preview: None,
             wrapped: None,
             last_layout: None,
@@ -218,6 +220,27 @@ impl TextInput {
 
     pub fn composing(&self) -> bool {
         self.buffer.marked().is_some()
+    }
+
+    /// Allow focus, navigation, selection and copying without edits.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.buffer.selection()
+    }
+
+    /// Load original text into a wrapping field without normalising CRLF.
+    /// The selection uses byte offsets into the original string.
+    pub fn set_verbatim(&mut self, text: &str, selection: Range<usize>, cx: &mut Context<Self>) {
+        assert!(self.buffer.multiline);
+        self.buffer = TextBuffer::verbatim(text.into(), true);
+        self.buffer.set_selection(selection);
+        self.history = UndoStack::default();
+        self.invalidate_wrap();
+        cx.notify();
     }
 
     /// Text shown in the muted colour while the input is empty.
@@ -382,6 +405,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let before = self.buffer.selection();
         let Some(change) = apply(&mut self.buffer) else {
             return;
@@ -444,7 +470,9 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = text_clipboard::read(cx) {
+        if !self.read_only
+            && let Some(text) = text_clipboard::read(cx)
+        {
             if self.masked && !text.is_ascii() {
                 return;
             }
@@ -463,7 +491,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.masked {
+        if self.masked || self.read_only {
             return;
         }
         let selected = self.buffer.selected_text();
@@ -597,7 +625,7 @@ impl EntityInputHandler for TextInput {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.is_live()
+        self.is_live() && !self.read_only
     }
 
     fn replace_text_in_range(
@@ -738,6 +766,9 @@ impl Render for TextInput {
             })
             .when(self.disabled, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(self.read_only, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_read_only())
             })
             .flex()
             .items_center()
