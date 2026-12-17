@@ -5,7 +5,7 @@ mod receipt;
 mod view;
 pub(in crate::shell) use view::panel;
 
-use super::{EditModes, Lease, Shell};
+use super::{EditModes, Lease, Shell, impact::Preview as Impact};
 use crate::{
     icons::Icon,
     shell::{
@@ -22,7 +22,7 @@ use relatitor_core::{
     fleet::{clarification::Preview, references::RecordRef},
     graph::GraphModel,
     session::RunOptions,
-    shell::{DatabaseId, DatabaseTab, ResultSlot},
+    shell::{DatabaseId, DatabaseTab, OpenDatabase, ResultSlot},
 };
 
 actions!(
@@ -116,6 +116,7 @@ struct Summary {
     counts: Counts,
     rows: VirtualListState,
     checkpoint: bool,
+    impact: Option<Impact>,
 }
 
 impl Lease {
@@ -136,6 +137,15 @@ impl EditModes {
     }
 
     fn can_commit(&self, id: DatabaseId) -> bool {
+        if self
+            .0
+            .get(&id)
+            .and_then(|lease| lease.review.summary.as_ref())
+            .and_then(|summary| summary.impact.as_ref())
+            .is_some_and(Impact::loading)
+        {
+            return false;
+        }
         self.validation(id)
             .is_some_and(|v| !v.blocked() && (v.problems().is_empty() || self.approved(id)))
     }
@@ -152,13 +162,12 @@ impl EditModes {
     }
 }
 
-pub(in crate::shell) fn prepare(shell: &mut Shell) {
-    let Some(id) = shell.route.workspace().active_id() else {
-        return;
-    };
-    let Some(lease) = shell.edits.0.get_mut(&id) else {
-        return;
-    };
+pub(super) fn prepare(
+    lease: &mut Lease,
+    db: &OpenDatabase,
+    options: RunOptions,
+    cx: &mut Context<Shell>,
+) {
     let stage = &lease.stage;
     let review = &mut lease.review;
     let revision = stage.revision();
@@ -178,6 +187,14 @@ pub(in crate::shell) fn prepare(shell: &mut Shell) {
         counts: stage.counts(),
         rows: VirtualListState::measured(stage.len()),
         checkpoint: stage.checkpoint_by_default(),
+        impact: Impact::start(
+            db,
+            stage,
+            None,
+            options,
+            |lease| lease.review.summary.as_mut()?.impact.as_mut(),
+            cx,
+        ),
     });
 }
 

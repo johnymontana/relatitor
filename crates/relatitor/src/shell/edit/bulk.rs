@@ -9,6 +9,7 @@ use relatitor_core::query::{ParamKind, param_row, parse_param};
 use relatitor_core::session::{CancelToken, RunOptions};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenDatabase, Selected, SelectedElements};
 
+use super::{Lease, impact::Preview};
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
@@ -116,6 +117,7 @@ pub(super) struct Panel {
     detach: bool,
     error: Option<String>,
     confirm: Option<BulkEdit>,
+    impact: Option<Preview>,
     staged: Option<(GroupId, String)>,
 }
 
@@ -136,6 +138,36 @@ impl Panel {
             },
         })
     }
+}
+
+pub(super) fn prepare(
+    lease: &mut Lease,
+    db: &OpenDatabase,
+    options: RunOptions,
+    cx: &mut Context<Shell>,
+) {
+    let Some(panel) = &mut lease.bulk else { return };
+    if !matches!(panel.confirm, Some(BulkEdit::Delete { detach: true }))
+        || !panel.source.current(db)
+    {
+        panel.impact = None;
+        return;
+    }
+    if panel
+        .impact
+        .as_ref()
+        .is_some_and(|preview| preview.revision == lease.stage.revision())
+    {
+        return;
+    }
+    panel.impact = Preview::start(
+        db,
+        &lease.stage,
+        panel.targets.as_ref(),
+        options,
+        |lease| lease.bulk.as_mut()?.impact.as_mut(),
+        cx,
+    );
 }
 
 impl Shell {
@@ -213,6 +245,7 @@ impl Shell {
             detach: false,
             error: None,
             confirm: None,
+            impact: None,
             staged: None,
         };
         if let Some(lease) = self.edits.0.get_mut(&id) {
@@ -257,6 +290,13 @@ impl Shell {
         }
         cx.notify();
         let edit = if confirm {
+            if matches!(panel.confirm, Some(BulkEdit::Delete { detach: true }))
+                && panel.impact.as_ref().is_none_or(|impact| {
+                    impact.loading() || impact.revision != lease.stage.revision()
+                })
+            {
+                return;
+            }
             let Some(edit) = panel.confirm.take() else {
                 return;
             };
@@ -422,6 +462,9 @@ pub(in crate::shell) fn panel(
         return Some(body);
     };
     if let Some(edit) = &panel.confirm {
+        if let Some(impact) = &panel.impact {
+            body = body.child(impact.row(false, cx));
+        }
         let mut summary = edit.title();
         if let BulkEdit::SetProperty { key, value } = edit {
             let param = param_row(key, value);
@@ -434,6 +477,7 @@ pub(in crate::shell) fn panel(
                     .child(tagged(
                         "bulk-confirm",
                         Button::new("bulk-confirm", "Confirm and stage")
+                            .disabled(panel.impact.as_ref().is_some_and(Preview::loading))
                             .kind(ButtonKind::Primary)
                             .on_click(cx.listener(move |s, _, _, cx| s.stage_bulk(id, true, cx))),
                     ))

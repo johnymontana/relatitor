@@ -4,6 +4,7 @@
 pub(super) mod bulk;
 pub(super) mod canvas;
 pub(super) mod convert;
+mod impact;
 pub(super) mod review;
 pub(super) mod validation;
 
@@ -56,6 +57,20 @@ struct Lease {
     check: Option<validation::Check>,
     bulk: Option<bulk::Panel>,
     conversion: Option<convert::Panel>,
+}
+
+pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let Some(db) = shell.route.workspace().active() else {
+        return;
+    };
+    if shell.edits.stage(db.id()).is_none() {
+        return;
+    }
+    let options = shell.ask_guardrails(db.id()).run_options();
+    if let Some(lease) = shell.edits.0.get_mut(&db.id()) {
+        bulk::prepare(lease, db, options, cx);
+        review::prepare(lease, db, options, cx);
+    }
 }
 
 impl EditModes {

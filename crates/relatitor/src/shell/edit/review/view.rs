@@ -66,6 +66,9 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if !review.open {
         return Some(body);
     }
+    if let Some(impact) = &summary.impact {
+        body = body.child(impact.row(true, cx));
+    }
     if review.busy {
         body = body.child(if stage.is_empty() {
             if review.ask {

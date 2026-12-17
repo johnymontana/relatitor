@@ -1,6 +1,9 @@
 //! One change for each distinct selected element (#71). A filter means
 //! every matching node, independent of the lens sample, page or row limit.
 
+mod impact;
+pub use impact::DetachImpact;
+
 use std::collections::HashSet;
 use std::fmt;
 

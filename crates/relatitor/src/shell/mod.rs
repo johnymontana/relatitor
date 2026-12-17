@@ -739,7 +739,7 @@ impl Render for Shell {
         self.prepare_remote();
         self.prepare_images(cx);
         edit::validation::prepare(self, cx);
-        edit::review::prepare(self);
+        edit::prepare(self, cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
