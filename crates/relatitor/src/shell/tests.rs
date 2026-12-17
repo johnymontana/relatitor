@@ -76,6 +76,16 @@ pub(super) fn press(keys: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+pub(super) fn focused_label(cx: &mut VisualTestContext) -> String {
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let focus = tree["gpui_focus"].as_str().expect("keyboard focus");
+    tree["nodes"][focus]["aria"]["label"]
+        .as_str()
+        .expect("accessible name of focused element")
+        .to_owned()
+}
+
 fn tab_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Scope, DatabaseTab) {
     shell.read_with(cx, |shell, _| (shell.route().scope(), shell.route().tab()))
 }

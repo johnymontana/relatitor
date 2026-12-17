@@ -3,7 +3,7 @@ use super::*;
 use crate::shell::{
     home::tests::{Temp, click, window},
     store,
-    tests::press,
+    tests::{focused_label, press},
 };
 use gpui::{TestAppContext, VisualTestContext};
 use relatitor_core::{
@@ -28,9 +28,7 @@ fn preview(cx: &mut VisualTestContext) {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("ontology-source").is_some());
-    let tree = tree(cx);
-    let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
-    assert_eq!(focused["aria"]["label"], "Ontology destinations");
+    assert_eq!(focused_label(cx), "Ontology destinations");
 }
 
 #[gpui::test]

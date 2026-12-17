@@ -1,6 +1,6 @@
 //! Exercise the real action, close veto and focus behaviour at the GPUI boundary.
 use super::*;
-use crate::shell::tests::press;
+use crate::shell::tests::{focused_label, press};
 use crate::{
     Quit,
     shell::{ShowFleet, ShowSettings, edit::review::CommitChanges},
@@ -102,12 +102,7 @@ fn all_routes_protect_both_leases_and_only_discard_on_request(cx: &mut TestAppCo
         );
         cx.dispatch_action(Quit);
         press("shift-tab", cx);
-        let label = cx.update(|w, _| {
-            let tree: serde_json::Value =
-                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["label"].clone()
-        });
-        assert_eq!(label, "Discard and quit");
+        assert_eq!(focused_label(cx), "Discard and quit");
         press("enter", cx);
         redraw(&shell, cx);
         assert!(!drawn("quit-dialog", cx));
