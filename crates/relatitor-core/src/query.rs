@@ -46,11 +46,11 @@ pub use guardrails::{
     ROW_LIMIT_PRESETS, RowLimit, TIMEOUT_PRESETS, duration_text, parse_row_limit, parse_timeout,
     row_limit_label, timeout_label,
 };
-pub(crate) use params::from_json;
 pub use params::{
     ParamDiagnostic, ParamError, ParamKind, ParamRow, missing_parameters, param_row,
     parameter_names, params_from_rows, parse_param,
 };
+pub(crate) use params::{from_json, to_json};
 pub use request::{QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind};
 pub use run::{MissingParameters, check, start};
 pub use summary::{ResultSummary, plan_line, status_line, took_text, truncation_note};

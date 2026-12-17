@@ -3,6 +3,9 @@
 //! revision and database still match before accepting it. Nothing here
 //! mutates the displayed graph or opens a store.
 
+mod typed_create;
+pub use typed_create::{PropertyKey, node_keys, property_rows, typed_properties};
+
 use std::collections::BTreeSet;
 use std::fmt;
 

@@ -74,6 +74,13 @@ pub(in crate::shell) struct Canvas {
     pub(in crate::shell) position: Option<Point>,
 }
 
+impl Canvas {
+    pub(in crate::shell) fn creation_revision(&self) -> Option<u64> {
+        let form = self.form.as_ref()?;
+        matches!(form.gesture, Gesture::CreateNode).then_some(form.revision)
+    }
+}
+
 struct Form {
     revision: u64,
     gesture: Gesture,

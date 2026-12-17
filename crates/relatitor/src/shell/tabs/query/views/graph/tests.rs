@@ -2428,7 +2428,7 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
         press("enter", cx);
         assert_eq!(title(cx), "Create node");
         cx.simulate_input("Person");
-        press("tab", cx);
+        press("tab enter", cx); // Advanced JSON
         press(select_all, cx);
     };
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -2436,20 +2436,19 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
         create(cx);
         let prior_status = status(cx);
         cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30,}"#);
-        press("enter", cx);
+        cx.run_until_parked();
         let diagnostic = "trailing comma at line 1 column 51";
         assert!(title(cx).contains(diagnostic));
         assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
         assert_eq!(status(cx), prior_status);
         let old = shell.update(cx, |s, cx| s.graph_popup_id(cx).unwrap());
-        press("tab", cx);
         press(select_all, cx);
         cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30}"#);
         cx.run_until_parked();
         assert_eq!(title(cx), "Create node");
         assert!(!cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
         assert_eq!(status(cx), prior_status);
-        press("enter", cx);
+        press("tab enter", cx);
         wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
         let message = status(cx).unwrap();
         assert!(
@@ -2463,7 +2462,7 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
 
         create(cx);
         cx.simulate_input(r#"{"id":3,}"#);
-        press("enter", cx);
+        cx.run_until_parked();
         assert!(title(cx).contains("trailing comma at line 1 column 9"));
         cx.update(|window, cx| {
             shell.update(cx, |s, cx| {
@@ -2477,7 +2476,7 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
             })
         });
         assert!(title(cx).contains("column 9"));
-        press("tab tab tab", cx);
+        press("tab", cx);
         assert_eq!(crate::shell::tests::focused_label(cx), "Cancel");
         press("enter", cx);
         assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
@@ -2523,5 +2522,159 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
             cx.notify();
         });
         redraw(&shell, cx);
+    }
+}
+
+#[gpui::test]
+fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+    use relatitor_core::result::Value;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    cx.simulate_accessibility_activation();
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let create = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| shell.update(cx, |s, cx| s.canvas_action("graph.create", w, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("Person");
+        cx.run_until_parked();
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+    };
+    let check = |extra: bool, cx: &mut VisualTestContext| {
+        wait_for_canvas(&shell, cx, |s| s.edits.validation(id).is_some());
+        let read = shell.read_with(cx, |s, _| {
+            let plan = s.edits.stage(id).unwrap().compile();
+            assert_eq!(plan.len(), 1);
+            assert!(plan[0].statement.contains("Person"));
+            let params = &plan[0].params;
+            assert_eq!(params["p0"], Value::Boolean(true));
+            assert_eq!(params["p1"], Value::Integer(30));
+            assert_eq!(params["p2"], Value::Integer(90));
+            assert_eq!(params["p3"], Value::String("Reviewer".into()));
+            let issues = s.edits.validation(id).unwrap().problems();
+            if extra {
+                assert_eq!(params["p4"], Value::String("edited".into()));
+                assert!(
+                    issues
+                        .iter()
+                        .any(|p| p.message.contains("spare") && !p.blocking)
+                );
+            } else {
+                assert_eq!(params.len(), 4);
+                assert!(issues.is_empty());
+            }
+            s.workspace().get(id).unwrap().session().unwrap().run(
+                "MATCH (n:Person {id:90}) RETURN n LIMIT 1",
+                Default::default(),
+                Default::default(),
+            )
+        });
+        assert!(read.wait().unwrap().rows.is_empty());
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        create(cx);
+        let started = Instant::now();
+        loop {
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            if tree.contains("id · Integer · Required") {
+                assert!(tree.contains("name · String · Required"));
+                assert!(
+                    tree.contains("age · Integer") && !tree.contains("age · Integer · Required")
+                );
+                assert!(tree.contains("active · Boolean"));
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "missing required marks"
+            );
+            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        press("tab tab", cx);
+        for (key, value) in [("id", "90"), ("name", "Reviewer"), ("age", "30")] {
+            assert_eq!(focused_label(cx), "Search schema or enter a new key");
+            cx.simulate_input(key);
+            press("enter", cx);
+            assert_eq!(focused_label(cx), format!("Value for {key}"));
+            cx.simulate_input(value);
+            press("enter", cx);
+        }
+        press("shift-tab shift-tab", cx);
+        for label in ["City", "Person"] {
+            press(select_all, cx);
+            cx.simulate_input(label);
+        }
+        press("tab tab", cx);
+        cx.simulate_input("active");
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "active · False");
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "active · True");
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+        press("tab tab", cx);
+        assert_eq!(focused_label(cx), "Stage");
+        press("enter", cx);
+        check(false, cx);
+
+        create(cx);
+        press("tab enter", cx);
+        assert_eq!(focused_label(cx), "Properties (JSON object)");
+        press(select_all, cx);
+        cx.simulate_input("{\n  \"id\":90,\"name\":\"Reviewer\",\"active\":true,\"age\":30,\"spare\":\"change\",\n}");
+        cx.run_until_parked();
+        assert!(canvas_title(&shell, cx).contains("trailing comma at line 3 column 1"));
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            },
+            cx,
+        );
+        assert!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()
+                && !s.canvas_checking(id))
+        );
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Cancel", "invalid JSON disables Stage");
+        press("shift-tab backspace", cx);
+        assert_eq!(
+            canvas_title(&shell, cx),
+            "Create node",
+            "Delete removes the selected comma"
+        );
+        press("shift-tab enter", cx);
+        assert_eq!(focused_label(cx), "Search schema or enter a new key");
+        for _ in 0..50 {
+            if focused_label(cx) == "Value for spare" {
+                break;
+            }
+            press("tab", cx);
+        }
+        assert_eq!(focused_label(cx), "Value for spare");
+        press(select_all, cx);
+        cx.simulate_input("edited");
+        press("enter", cx);
+        press("shift-tab enter", cx);
+        press("tab enter", cx);
+        check(true, cx);
     }
 }

@@ -289,6 +289,7 @@ pub struct CodeEditor {
     tokens: Vec<Token>,
     syntax_errors: Vec<SyntaxError>,
     yaml: bool,
+    json_properties: bool,
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
@@ -329,6 +330,7 @@ impl CodeEditor {
             tokens: Vec::new(),
             syntax_errors: Vec::new(),
             yaml: false,
+            json_properties: false,
             find: FindState::default(),
             find_input,
             layout: None,
@@ -349,6 +351,12 @@ impl CodeEditor {
     pub fn yaml(mut self) -> Self {
         self.yaml = true;
         self.retokenize();
+        self
+    }
+
+    /// A form field. Tab and Shift-Tab reach the adjacent controls.
+    pub fn json_properties(mut self) -> Self {
+        self.json_properties = true;
         self
     }
 
@@ -775,7 +783,7 @@ impl CodeEditor {
     }
 
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.tab_leaves) {
+        if self.json_properties || std::mem::take(&mut self.tab_leaves) {
             // Escape, then Tab: let the focus scope move the focus on.
             cx.propagate();
             return;
@@ -790,7 +798,7 @@ impl CodeEditor {
     }
 
     fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.tab_leaves) {
+        if self.json_properties || std::mem::take(&mut self.tab_leaves) {
             cx.propagate();
             return;
         }
@@ -1220,7 +1228,9 @@ impl Render for CodeEditor {
         let text_area = div()
             .id("code-editor-text")
             .role(gpui::Role::MultilineTextInput)
-            .aria_label(if self.yaml {
+            .aria_label(if self.json_properties {
+                "Properties (JSON object)"
+            } else if self.yaml {
                 "Ontology YAML"
             } else {
                 "Cypher editor"
