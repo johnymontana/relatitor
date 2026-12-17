@@ -227,6 +227,8 @@ Fleet actions (#82) freeze the selection and build a plan on a background thread
 
 ### Agent contexts in Fleet
 
+From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::DemoWorkspace` on a worker. The core builds three stores in an owned temporary directory from [synthetic sources](../fixtures/README.md#agent-context-in-fleet). Local `context_search::Run` results supply the decision and task references. Only staging takes an edit lease, through the ordinary clarification preview and stage checks. The guided panel in `shell/home/demo_workspace.rs` owns the stage separately from personal editors and has no commit action. Reset drops the panel and its directory. The example never enters the settings store or Fleet watcher.
+
 The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
 
 For one completed context, `fleet::context_search::Run::search_fields` rechecks the frozen store and searches only the selected omitted fields with the same text and roles (#670). The reader checks the file and checkpoint before and after the snapshot. It uses local parameterized scans without a provider. New hits append in order so existing selections stay valid. Matching records gain the additional field provenance.

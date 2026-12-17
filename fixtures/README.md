@@ -112,6 +112,8 @@ The [release 2.4 example](../docs/design/agent-context-fleet/design.md) uses thr
 - **Coding** (`exporter.rl`, Agent Memory 1.3.0) has the open task `T-42`, “Remove export API in 2.4”, and an existing `(Note)-[:ABOUT]->(Task)` link. A note can hold `text`, `citation` and `excerpt`.
 - **Compatibility run 81** (`run-81.rl`, Test Results 1.0.0) records “Export API compatibility test passed.” in `TestResult.result`. It has no vector index.
 
+The desktop [2.4 demo](../docs/design/screens.md#a-fleet-home) builds its own temporary copies from these sources. Only the demo adds [demo.cypher](src/agent-context/demo.cypher) to the Docs script. It names the export API in D-17 so a local text search finds the decision without embeddings.
+
 Use `AGENT_QUERY` (“export API”) with `AGENT_VECTOR` as the recorded reply. The four synthetic coordinates exercise the cosine index on `Statement.embedding` locally. The statement does not contain the search phrase. Run `cargo test --locked -p relatitor-core --test fleet_agent_examples` to check the stored documents, index and paths.
 
 In a core test with `mod support;`, keep the temporary directory alive until all readers close.

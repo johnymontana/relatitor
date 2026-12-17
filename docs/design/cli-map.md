@@ -12,6 +12,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Query across (`fleet.run_across`, #81, #665, #669, #673). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with each source's letter and context name from the run. Count data rows separately from per-store outcomes. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
+| `CREATE · db.ontology.set · MATCH` | From empty Fleet, `fleet.try_example` builds three temporary 2.4 databases and searches locally for “export API”. The guided review stages a note and link in memory (#682). | Fleet |
 | `relate query --read-only` | Check the selected destination task and compose a linked clarification (`fleet.clarify`). The destination's Edit and Review controls handle the separate write. | Fleet |
 | `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). In Compare, inspect the routes to each node in its snapshot and choose one for citation using the local results (#666). | Fleet |
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
@@ -101,6 +102,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `shell.show_operate` | Show the Operate tab | ⌘7 |
 | `shell.next_tab` | Show the next database tab | Ctrl+Tab, ⌥⌘→ |
 | `shell.previous_tab` | Show the previous database tab | Ctrl+Shift+Tab, ⌥⌘← |
+| `fleet.reset_demo` | Discard the demo stage and remove its three temporary stores (#682) | none |
 | `fleet.watch_folder` | Add a watched folder | none |
 | `fleet.reveal` | Reveal the previewed database | none |
 | `fleet.search_contexts` | Preview selected contexts and paths for search | none |

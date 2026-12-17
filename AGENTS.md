@@ -20,6 +20,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Fleet**
 
+- On empty Fleet, **Try the 2.4 example** builds three temporary databases and searches for “export API” locally. Cite D-17 on T-42, stage and discard the note and link, then reset the demo. The example uses no keys and saves no preferences or recent paths (#682).
 - Fleet home lists recent paths and scans watched folders to depth four. The list reads checkpoint metadata without opening databases. A plus sign on a total means at least one count is unknown. Open sessions can supply separate label counts in the preview (#76, #77).
 - Sort by a column or filter by name, path, status or tag. Click a row to preview a store. Checkboxes select stores or groups, Shift-click extends the selection and filtering removes hidden targets. Tags apply to checked stores or, with none checked, to the preview. Long recent and group names fit their rows and totals wrap as whole cards (#544, #545, #546).
 - Compare aligns counts, properties, indexes and constraints for two to eight stores. The first readable schema is the reference. Letters identify the same stores in the schema and content views. Hover over a name for its full path (#79, #547).
