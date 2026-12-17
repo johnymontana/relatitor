@@ -7,6 +7,7 @@
 //! folder, so nothing in `fixtures/out` is ever opened live or recorded. A
 //! missing fixture skips with a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
 
+mod commit_receipt;
 mod guard_quit;
 
 use std::path::{Path, PathBuf};
@@ -903,6 +904,27 @@ fn required_properties_link_to_review_and_reset_the_override_when_the_stage_chan
     std::fs::remove_dir_all(dir).ok();
 }
 
+fn edit_copy(shell: &Entity<Shell>, file: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| s.open_recent(file, cx));
+    wait_until(shell, cx, "open", |s| settled(s, &[id]));
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_until(shell, cx, "editing", editing);
+    id
+}
+
+fn wait_for_read(shell: &Entity<Shell>, cx: &mut VisualTestContext, done: impl Fn(&Shell) -> bool) {
+    for _ in 0..250 {
+        cx.executor()
+            .advance_clock(crate::query_runner::POLL_INTERVAL);
+        cx.run_until_parked();
+        if shell.read_with(cx, |s, _| done(s)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("read did not finish");
+}
+
 fn select_people(
     shell: &Entity<Shell>,
     id: DatabaseId,
@@ -910,7 +932,6 @@ fn select_people(
     count: usize,
     cx: &mut VisualTestContext,
 ) {
-    use crate::query_runner::POLL_INTERVAL;
     use crate::shell::tabs::query::ResultView;
     use relatitor_core::query::RunKind;
     use relatitor_core::shell::ResultSlot;
@@ -923,19 +944,12 @@ fn select_people(
         );
         s.run_query(id, RunKind::Run, cx);
     });
-    for _ in 0..250 {
-        cx.executor().advance_clock(POLL_INTERVAL);
-        cx.run_until_parked();
-        if shell.read_with(cx, |s, _| {
-            matches!(
-                s.workspace().get(id).unwrap().result(),
-                ResultSlot::Ready(_)
-            )
-        }) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_read(shell, cx, |s| {
+        matches!(
+            s.workspace().get(id).unwrap().result(),
+            ResultSlot::Ready(_)
+        )
+    });
     shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
     redraw(shell, cx);
     click("chip-0-0", cx);

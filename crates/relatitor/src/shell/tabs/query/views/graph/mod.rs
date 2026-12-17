@@ -114,7 +114,7 @@ pub struct GraphView {
     /// The legend of the graph showing.
     legend: Legend,
     /// Each node's full caption, by id, for the search.
-    captions: HashMap<String, String>,
+    pub(in crate::shell) captions: HashMap<String, String>,
     /// The search field, made once.
     search: Option<Entity<TextInput>>,
     /// How many nodes the search text finds, while there is search text.

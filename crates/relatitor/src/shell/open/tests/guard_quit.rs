@@ -13,14 +13,6 @@ use relatitor_core::{
     shell::{Selected, open_session},
 };
 
-fn edit_copy(shell: &Entity<Shell>, file: &Path, cx: &mut VisualTestContext) -> DatabaseId {
-    let id = shell.update(cx, |s, cx| s.open_recent(file, cx));
-    wait_until(shell, cx, "open", |s| settled(s, &[id]));
-    shell.update(cx, |s, cx| s.toggle_edit(cx));
-    wait_until(shell, cx, "editing", editing);
-    id
-}
-
 #[gpui::test]
 fn all_routes_protect_both_leases_and_only_discard_on_request(cx: &mut TestAppContext) {
     let Some(source) = fixture("ontology.rl") else {

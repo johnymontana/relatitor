@@ -20,6 +20,9 @@ const INCIDENT: &str = "MATCH (n) WHERE id(n) IN $ids OPTIONAL MATCH (n)-[r]-() 
 pub struct DetachImpact {
     pub nodes: usize,
     pub direct: usize,
+    /// Including implicit removals. Review knows these ids before a
+    /// successful detach makes the relationships impossible to look up.
+    pub(in crate::edit) removed: HashSet<ElementId>,
     /// Distinct additional relationships and one directed example per type.
     pub by_type: BTreeMap<String, (usize, String)>,
 }
@@ -104,6 +107,7 @@ impl Stage {
             let mut impact = DetachImpact {
                 nodes: nodes.len(),
                 direct,
+                removed: handled,
                 ..Default::default()
             };
             // The same id can arrive from both selected ends or a loop.
@@ -112,7 +116,7 @@ impl Stage {
                 if !prior.contains(&start)
                     && !prior.contains(&end)
                     && (nodes.contains(&start) || nodes.contains(&end))
-                    && handled.insert(id)
+                    && impact.removed.insert(id)
                 {
                     impact.add(kind, start, end);
                 }

@@ -433,6 +433,7 @@ impl Shell {
         editor.update(cx, |editor, cx| editor.set_syntax_error(None, cx));
         if let Some(tab) = self.query.get_mut(id) {
             tab.last_request = Some(request);
+            tab.cleared_by_commit = false;
             tab.started = Some(Instant::now());
             tab.notice = None;
             tab.popover = None;

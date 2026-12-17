@@ -17,6 +17,9 @@ pub(super) fn row() -> Div {
 
 pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
     let id = shell.route.workspace().active_id()?;
+    if let Some(receipt) = shell.commit_receipt(id) {
+        return Some(receipt.render(id, shell, cx));
+    }
     let lease = shell.edits.0.get(&id)?;
     let review = &lease.review;
     let stage = &lease.stage;

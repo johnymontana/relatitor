@@ -47,6 +47,26 @@ pub(super) struct Receipt {
 }
 
 impl Shell {
+    pub(super) fn inspect_committed(
+        &mut self,
+        id: DatabaseId,
+        selected: Selected,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace().active_id() != Some(id) {
+            return;
+        }
+        if self.route.ask_open() {
+            self.route.toggle_ask();
+        }
+        // Ontology and some Explore lenses own their own
+        // inspectors. Overview always shows the data inspector.
+        self.select_tab(super::DatabaseTab::Overview, cx);
+        self.layout.inspector.collapsed = false;
+        self.route.select(Some(selected));
+        cx.notify();
+    }
+
     pub(super) fn check_receipt_source(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         let Some(receipt) = self
             .edits
@@ -111,18 +131,7 @@ impl Receipt {
         ] {
             actions = actions.child(div().debug_selector(move || selector.into()).child(
                 Button::new(selector, label).on_click(cx.listener(move |s, _, _, cx| {
-                    if s.workspace().active_id() != Some(id) {
-                        return;
-                    }
-                    if s.route.ask_open() {
-                        s.route.toggle_ask();
-                    }
-                    // Ontology and some Explore lenses own their own
-                    // inspectors. Overview always shows the data inspector.
-                    s.select_tab(super::DatabaseTab::Overview, cx);
-                    s.layout.inspector.collapsed = false;
-                    s.route.select(Some(selected.clone()));
-                    cx.notify();
+                    s.inspect_committed(id, selected.clone(), cx);
                 })),
             ));
         }

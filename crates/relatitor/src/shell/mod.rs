@@ -213,6 +213,8 @@ pub struct Shell {
     images: images::Images,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
+    /// A commit outlives the Query result and the writer lease.
+    receipts: std::collections::HashMap<DatabaseId, edit::review::committed::Receipt>,
     quit: Option<quit::Dialog>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
@@ -312,6 +314,7 @@ impl Shell {
             images: images::Images::new(store.as_ref()),
             ask: Default::default(),
             edits: edit::EditModes::default(),
+            receipts: Default::default(),
             quit: None,
             persist: Persist {
                 store,
@@ -485,6 +488,7 @@ impl Shell {
         self.snapshot_starts.remove(&id);
         self.status.drop_for(id);
         self.edits.drop_for(id);
+        self.receipts.remove(&id);
         self.query.drop_for(id);
         self.ask.drop_for(id);
         self.surfaces.drop_for(id);
@@ -909,6 +913,7 @@ impl Render for Shell {
         )
         .map(|this| home::on_actions(this, cx))
         .map(|this| edit::review::on_actions(this, cx))
+        .map(|this| edit::review::committed::on_actions(this, self, cx))
         .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
             s.canvas_action("graph.create", w, cx)
         }))

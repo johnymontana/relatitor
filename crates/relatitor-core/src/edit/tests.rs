@@ -459,3 +459,77 @@ fn reverting_a_field_keeps_indivisible_groups_together() {
     assert!(stage.undo());
     assert_eq!(stage.len(), 2);
 }
+
+#[test]
+fn commit_receipt_resolves_new_ids_and_groups_changes_by_element_kind() {
+    use crate::shell::Selected;
+
+    let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let a = node(&mut stage);
+    let b = node(&mut stage);
+    let relationship = stage.create_relationship(a, b, "KNOWS".into(), Map::new());
+    stage.push(set(Target::Node(a), "reviewed", Value::Boolean(true)));
+    stage.push(set(Target::Relationship(relationship), "since", date()));
+    let changes = stage
+        .commit(&editor, false, RunOptions::default())
+        .wait()
+        .unwrap();
+    let targets = stage.committed_targets(&changes, None);
+    assert_eq!(targets.len(), 3);
+    assert_eq!(
+        targets[0].inspect,
+        Some(Selected::Node(changes[0].id.to_string()))
+    );
+    assert_eq!(
+        targets[2].inspect,
+        Some(Selected::Relationship(changes[2].id.to_string()))
+    );
+    assert_eq!(
+        targets[2].description,
+        format!("Created relationship #{}", changes[2].id)
+    );
+
+    stage.clear();
+    let rel = ElementId::Stored(changes[2].id);
+    stage.push(set(Target::Relationship(rel), "n", Value::Integer(2)));
+    stage.push(Change::DeleteNode {
+        id: ElementId::Stored(changes[0].id),
+        detach: true,
+    });
+    let options = RunOptions::default();
+    let impact = stage
+        .detach_impact(&editor, None, options)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let changes = stage.commit(&editor, false, options).wait().unwrap();
+    let targets = stage.committed_targets(&changes, Some(&impact));
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .all(|t| t.description.starts_with("Deleted ") && t.inspect.is_none())
+    );
+    let unknown = stage.committed_targets(&changes, None);
+    assert!(unknown[0].description.contains("unknown") && unknown[0].inspect.is_none());
+}
+
+#[test]
+fn commit_receipt_hides_inspect_for_a_target_deleted_later_in_the_same_commit() {
+    let (_dir, editor) = open();
+    let mut stage = Stage::new();
+    let id = node(&mut stage);
+    stage.push(Change::DeleteNode { id, detach: false });
+    let changes = stage
+        .commit(&editor, false, RunOptions::default())
+        .wait()
+        .unwrap();
+    let targets = stage.committed_targets(&changes, None);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        targets[0].description,
+        format!("Deleted node #{}", changes[0].id)
+    );
+    assert!(targets[0].inspect.is_none());
+}

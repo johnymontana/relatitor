@@ -1,6 +1,7 @@
 //! One review belongs to the writer lease. Keep a submitted batch frozen
 //! until its transaction ends, even if the user switches tabs or databases.
 
+pub(in crate::shell) mod committed;
 mod receipt;
 mod view;
 pub(in crate::shell) use view::panel;
@@ -451,6 +452,10 @@ impl Shell {
             Op::Commit if !review.discarding && !lease.stage.is_empty() => {
                 let checkpoint = summary.checkpoint;
                 self.commit_review(id, checkpoint, cx);
+                if self.edits.busy(id) {
+                    // The Commit button and list are about to disappear.
+                    window.focus(&self.focus_handle, cx);
+                }
             }
             _ => {}
         }
@@ -584,15 +589,32 @@ impl Shell {
                             .take()
                             .filter(|(group, _)| lease.stage.group(0) == Some(*group))
                             .and_then(|(_, evidence)| evidence.committed(&changes));
+                        let count = changes.len();
+                        let noun = if count == 1 { "change" } else { "changes" };
+                        let summary = format!("Committed {count} {noun}");
+                        let targets = receipt.is_none().then(|| {
+                            let impact = lease
+                                .review
+                                .summary
+                                .as_ref()
+                                .and_then(|review| review.impact.as_ref())
+                                .and_then(Impact::known);
+                            lease.stage.committed_targets(&changes, impact)
+                        });
                         lease.finish_stage();
                         lease.review.receipt = receipt;
+                        if let Some(targets) = targets {
+                            s.show_commit_receipt(id, summary.clone(), targets, cx);
+                        } else {
+                            s.receipts.remove(&id);
+                        }
                         s.keep_editing(id, cx);
                         s.refresh_committed(id, cx);
                         s.check_receipt_source(id, cx);
                         s.set_notice(
                             op,
                             Some(StatusMessage {
-                                text: format!("Committed {} changes.", changes.len()).into(),
+                                text: format!("{summary}.").into(),
                                 icon: Icon::Check,
                                 tone: PillTone::Confirmed,
                             }),
@@ -629,6 +651,10 @@ impl Shell {
             db.explore_mut().frame = frame;
         }
         if let Some(tab) = self.query.get_mut(id) {
+            for pin in &mut tab.history.pins {
+                pin.before_commit = true;
+            }
+            tab.cleared_by_commit = true;
             tab.summary = None;
             tab.last_request = None;
             tab.views = Default::default();

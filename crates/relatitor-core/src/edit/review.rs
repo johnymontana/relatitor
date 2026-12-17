@@ -2,7 +2,9 @@
 //! Values stay typed, separate from the statement, including references
 //! to ids the transaction has not allocated yet (#72).
 
-use super::{Change, ElementId, GroupId, Stage, Target};
+use super::{Change, ChangeResult, ElementId, GroupId, Stage, Target, bulk::DetachImpact};
+use crate::shell::Selected;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +102,76 @@ impl Change {
     }
 }
 
+/// One affected element, even when several statements modified it.
+/// Only surviving targets can be inspected or opened in Query.
+pub struct CommittedTarget {
+    pub description: String,
+    pub inspect: Option<Selected>,
+}
+
 impl Stage {
+    /// Pair this frozen stage with its successful transaction in script order.
+    /// Keep the allocated ids, never the draft values or temporary ids.
+    pub fn committed_targets(
+        &self,
+        results: &[ChangeResult],
+        impact: Option<&DetachImpact>,
+    ) -> Vec<CommittedTarget> {
+        assert_eq!(self.len(), results.len());
+        let deleted: HashSet<_> = self
+            .changes()
+            .filter(|c| c.deletes())
+            .map(Change::target)
+            .collect();
+        let detach = self
+            .changes()
+            .any(|c| matches!(c, Change::DeleteNode { detach: true, .. }));
+        let mut seen = HashSet::new();
+        let mut targets = Vec::new();
+        for (change, result) in self.changes().zip(results) {
+            let at = change.target();
+            if !seen.insert(at) {
+                continue;
+            }
+            let id = result.id.to_string();
+            let (selected, removed) = match at {
+                Target::Node(_) => (Selected::Node(id), Some(deleted.contains(&at))),
+                Target::Relationship(key) => {
+                    let removed = if deleted.contains(&at) {
+                        Some(true)
+                    } else if detach {
+                        impact.map(|i| i.removed.contains(&key))
+                    } else {
+                        Some(false)
+                    };
+                    (Selected::Relationship(id), removed)
+                }
+            };
+            let verb = match removed {
+                Some(true) => "Deleted",
+                None => "Detach status unknown for",
+                Some(false) if result.created.is_some() => "Created",
+                Some(false) => "Updated",
+            };
+            let mut description = format!(
+                "{verb} {} #{}",
+                selected.kind().to_lowercase(),
+                selected.key()
+            );
+            if removed == Some(false)
+                && let Change::SetProperty { key, .. } | Change::RemoveProperty { key, .. } = change
+            {
+                description.push_str(" · ");
+                description.push_str(&crate::graph::result_view::truncate_caption(key, 48));
+            }
+            targets.push(CommittedTarget {
+                description,
+                inspect: (removed == Some(false)).then_some(selected),
+            });
+        }
+        targets
+    }
+
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for change in self.changes() {

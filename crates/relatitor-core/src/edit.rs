@@ -9,7 +9,7 @@ mod compile;
 mod generated;
 pub mod preview;
 mod review;
-pub use review::Counts;
+pub use review::{CommittedTarget, Counts};
 mod validation;
 pub use validation::{Problem, Validation};
 pub mod convert;
@@ -91,6 +91,20 @@ pub enum Change {
 }
 
 impl Change {
+    fn target(&self) -> Target {
+        match self {
+            Change::CreateNode { temporary, .. } => Target::Node(ElementId::Temporary(*temporary)),
+            Change::CreateRelationship { temporary, .. } => {
+                Target::Relationship(ElementId::Temporary(*temporary))
+            }
+            Change::DeleteNode { id, .. }
+            | Change::AddLabel { id, .. }
+            | Change::RemoveLabel { id, .. } => Target::Node(*id),
+            Change::DeleteRelationship { id } => Target::Relationship(*id),
+            Change::SetProperty { target, .. } | Change::RemoveProperty { target, .. } => *target,
+        }
+    }
+
     pub fn deletes(&self) -> bool {
         matches!(
             self,
