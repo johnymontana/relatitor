@@ -97,7 +97,7 @@ impl ContentTab {
                     div().debug_selector(|| "content-run".into()).child(
                         Button::new("content-run", "Compare")
                             .kind(ButtonKind::Primary)
-                            .disabled(!self.can_compare())
+                            .disabled(!self.can_compare(cx))
                             .on_click(cx.listener(|s, _, _, cx| run(s, cx))),
                     ),
                 )
@@ -156,7 +156,7 @@ impl ContentTab {
                 .child(label)
         };
         div().id("content-inputs").flex_1().min_h_0().overflow_y_scroll()
-            .when(!self.can_compare(), |d| d.child(recovery(cx)))
+            .when(!self.enough_readers(), |d| d.child(recovery(cx)))
             .child(div().flex().gap(px(10.)).pb(px(8.))
                 .child(title("Database")).child(title("Label")).child(title("Name property"))
                 .when(extra, |d| d.child(title(if self.mode == Mode::Vectors {"Vector property"} else {"Property"}))))
@@ -168,10 +168,7 @@ impl ContentTab {
                         .child(div().truncate().text_ellipsis_middle().child(identity(i, &target.name())))
                         .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())));
                 match fields {
-                    Ok(fields) => row
-                        .child(div().debug_selector(move || format!("content-label-{i}")).flex_1().min_w_0().child(fields.label.clone()))
-                        .child(div().flex_1().min_w_0().child(fields.name.clone()))
-                        .when(extra, |d| d.child(div().flex_1().min_w_0().child(fields.property.clone()))),
+                    Ok(fields) => self.editors(i, fields, row, cx),
                     Err(error) => row
                         .child(SMALL.apply(div()).debug_selector(move || format!("content-unavailable-{i}")).flex_1().min_w_0()
                             .text_color(theme.warn).child(unavailable(error)))
@@ -249,6 +246,7 @@ impl ContentTab {
             Coverage::RightEmpty => {
                 "Only the left database has entries matching the selected fields."
             }
+            Coverage::OnlyNullShared => "The only shared value is NULL. No non-null values match.",
             Coverage::NoEligibleVectors => "No unique name has a nonzero vector in this database.",
             Coverage::NoComparablePairs if self.rows.shared.is_empty() => {
                 "The selected fields have no names in common."
@@ -370,7 +368,8 @@ impl ContentTab {
                     .children((0..columns.len()).map(|i| label(i, false))),
             )
             .children(columns.iter().enumerate().map(|(i, c)| {
-                let summary = profile(c, report.mode);
+                let mapping = self.fields[i].as_ref().ok().map(|fields| fields.read(cx));
+                let summary = profile(c, report.mode, mapping.as_ref());
                 div()
                     .py(px(3.))
                     .child(
@@ -422,7 +421,13 @@ impl ContentTab {
                             } else {
                                 theme.muted
                             })
-                            .child(summary)
+                            .child(
+                                div()
+                                    .id(("content-profile", i))
+                                    .role(gpui::Role::Status)
+                                    .aria_label(summary.clone())
+                                    .child(summary),
+                            )
                             .when(self.fields[i].is_err(), |d| d.child(retry_button(i, cx))),
                     )
             }))
@@ -498,17 +503,31 @@ fn unavailable(error: &SessionError) -> String {
     }
 }
 
-fn profile(column: &content::Column, mode: Mode) -> String {
+fn profile(column: &content::Column, mode: Mode, mapping: Option<&content::Mapping>) -> String {
     let p = match &column.facts {
         Ok(facts) => &facts.profile,
         Err(error) => return unavailable(error),
     };
-    let mut summary = format!(
+    let mut summary = String::new();
+    if let Some(mapping) = mapping {
+        summary.push_str(&format!("{}.{} · ", mapping.label, mapping.name));
+        if mode.needs_property() {
+            summary.push_str(&format!("{} · ", mapping.property));
+        }
+    }
+    if mode == Mode::Values {
+        summary.push_str(&format!(
+            "{} non-null · {} NULL · ",
+            p.non_null,
+            p.nodes - p.non_null
+        ));
+    }
+    summary.push_str(&format!(
         "{} nodes · {} unnamed · {} duplicate names",
         p.nodes,
         p.unnamed,
         p.duplicates.len()
-    );
+    ));
     if !p.duplicates.is_empty() {
         let sample = p
             .duplicates

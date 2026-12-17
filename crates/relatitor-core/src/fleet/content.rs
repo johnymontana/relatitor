@@ -3,7 +3,9 @@
 //! the selected fields, in pages of a single stable snapshot.
 
 mod details;
+mod fields;
 pub use details::{Coverage, Detail, Group, Score};
+pub use fields::{Field, FieldIssue, FieldSchema, Mapping};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,9 +16,9 @@ use super::{
     compare::RANGE,
     read::{Event, Reads},
 };
+use crate::catalog;
 use crate::cypher::quote_name;
-use crate::engine::EngineSession;
-use crate::result::{Value, table::cell_text};
+use crate::result::{ResultSet, Value, table::cell_text};
 use crate::session::{CancelToken, Params, RunOptions, SessionError};
 
 pub const NORMALIZATION: &str = "Names are lowercased. Leading and trailing whitespace is removed and internal whitespace becomes one space. Blank or non-text names are excluded.";
@@ -68,13 +70,6 @@ impl Mode {
 }
 
 #[derive(Clone, Debug)]
-pub struct Mapping {
-    pub label: String,
-    pub name: String,
-    pub property: String,
-}
-
-#[derive(Clone, Debug)]
 pub struct Query {
     pub statement: String,
     pub params: Params,
@@ -83,6 +78,8 @@ pub struct Query {
 #[derive(Default, Debug)]
 pub struct Profile {
     pub nodes: usize,
+    /// Values mode counts present values even on nodes without a usable name.
+    pub non_null: usize,
     pub unnamed: usize,
     pub duplicates: BTreeMap<String, usize>,
     pub dimensions: BTreeMap<usize, usize>,
@@ -118,6 +115,8 @@ pub struct Column {
     pub name: String,
     pub path: PathBuf,
     pub queries: Vec<Query>,
+    /// Fresh fields for Change fields, including when the mapping drifted.
+    pub schema: Option<FieldSchema>,
     pub facts: Result<Facts, SessionError>,
 }
 
@@ -172,6 +171,7 @@ pub fn compare(
             path: row.path.clone(),
             name: row.name(),
             queries: vec![],
+            schema: None,
             facts: Err(mapping
                 .as_ref()
                 .err()
@@ -184,44 +184,33 @@ pub fn compare(
         let trace = traces[i].clone();
         session.submit(move |engine, cancel| {
             let mapping = mapping?;
-            let mut facts = Facts::default();
-            let mut run = |edges: bool| {
-                let mut offset = 0;
-                loop {
-                    if cancel.is_cancelled() {
-                        return Err(SessionError::Cancelled);
-                    }
-                    let request = query(&mapping, mode, edges, offset);
-                    trace
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(request.clone());
-                    let data = page(engine, &request, cancel)?;
-                    let count = data.len();
-                    for row in data {
-                        if cancel.is_cancelled() {
-                            return Err(SessionError::Cancelled);
-                        }
-                        facts.add(mode, edges, &row)?;
-                    }
-                    if count < PAGE {
-                        break;
-                    }
-                    offset += PAGE as i64;
-                }
-                Ok(())
+            let mut execute = |request: Query| {
+                trace
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(request.clone());
+                engine.run(
+                    &request.statement,
+                    &request.params,
+                    &RunOptions::background(),
+                    cancel,
+                )
             };
-            run(false)?;
-            if mode == Mode::Relationships {
-                run(true)?;
-            }
-            Ok(facts)
+            let schema = catalog::node_properties(&execute(Query {
+                statement: catalog::NODE_PROPERTIES.into(),
+                params: Params::new(),
+            })?)?;
+            let result = read_fields(&mapping, mode, &schema, cancel, execute);
+            Ok((schema, result))
         })
     })
     .map_err(|e| format!("Could not start content reads. {e}"))?;
     while let Some(event) = readers.wait(cancel).map_err(|e| e.to_string())? {
-        if let Event::Done(i, facts) = event {
-            columns[i].facts = facts;
+        if let Event::Done(i, outcome) = event {
+            columns[i].facts = outcome.and_then(|(schema, facts)| {
+                columns[i].schema = Some(schema);
+                facts
+            });
         }
     }
     for (column, log) in columns.iter_mut().zip(logs) {
@@ -235,18 +224,48 @@ pub fn compare(
     })
 }
 
-fn page(
-    engine: &mut dyn EngineSession,
-    query: &Query,
+fn read_fields(
+    mapping: &Mapping,
+    mode: Mode,
+    schema: &FieldSchema,
     cancel: &CancelToken,
-) -> Result<Vec<Vec<Value>>, SessionError> {
-    let result = engine.run(
-        &query.statement,
-        &query.params,
-        &RunOptions::background(),
-        cancel,
-    )?;
-    Ok(result.rows)
+    mut execute: impl FnMut(Query) -> Result<ResultSet, SessionError>,
+) -> Result<Facts, SessionError> {
+    mapping
+        .check(mode, schema)
+        .map_err(|issue| SessionError::Unsupported {
+            message: format!(
+                "Schema changed. {} Use Change fields to review it.",
+                issue.message()
+            ),
+        })?;
+    let mut facts = Facts::default();
+    let mut run = |edges: bool| {
+        let mut offset = 0;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(SessionError::Cancelled);
+            }
+            let data = execute(query(mapping, mode, edges, offset))?.rows;
+            let count = data.len();
+            for row in data {
+                if cancel.is_cancelled() {
+                    return Err(SessionError::Cancelled);
+                }
+                facts.add(mode, edges, &row)?;
+            }
+            if count < PAGE {
+                break;
+            }
+            offset += PAGE as i64;
+        }
+        Ok(())
+    };
+    run(false)?;
+    if mode == Mode::Relationships {
+        run(true)?;
+    }
+    Ok(facts)
 }
 
 fn query(mapping: &Mapping, mode: Mode, edges: bool, offset: i64) -> Query {
@@ -308,6 +327,7 @@ impl Facts {
         if mode.needs_property() {
             let field = row.get(1).ok_or_else(invalid)?;
             if mode == Mode::Values {
+                self.profile.non_null += usize::from(!matches!(field, Value::Null));
                 let key = serde_json::to_string(field).map_err(|_| invalid())?;
                 self.values
                     .entry(key)

@@ -58,6 +58,7 @@ pub use findings::{
 pub use headline::{Headline, format_size, headline, indexes_by_kind, size_on_disk};
 pub use load::CATALOG_TIMEOUT;
 pub(crate) use load::{ComparedCatalog, load_for_comparison};
+pub(crate) use load::{NODE_PROPERTIES, node_properties};
 pub use model::{
     CatalogSource, ColdCatalog, ConstraintEntry, ConstraintKind, Count, EntityKind, IndexEntry,
     IndexKind, LabelEntry, PropertyEntry, RelationshipTypeEntry,

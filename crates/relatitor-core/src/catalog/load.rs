@@ -24,7 +24,7 @@ pub const CATALOG_TIMEOUT: Duration = DEFAULT_TIMEOUT;
 
 pub(super) const LABELS: &str = "CALL db.labels()";
 pub(super) const RELATIONSHIP_TYPES: &str = "CALL db.relationshipTypes()";
-pub(super) const NODE_PROPERTIES: &str = "CALL db.schema.nodeTypeProperties()";
+pub(crate) const NODE_PROPERTIES: &str = "CALL db.schema.nodeTypeProperties()";
 pub(super) const RELATIONSHIP_PROPERTIES: &str = "CALL db.schema.relTypeProperties()";
 pub(super) const INDEXES: &str = "SHOW INDEXES";
 pub(super) const CONSTRAINTS: &str = "SHOW CONSTRAINTS";
@@ -431,7 +431,7 @@ fn boolean(value: &Value) -> Option<bool> {
 /// by label combination (`:A:B`); a property is listed under each label of
 /// each combination it is seen in. It is mandatory for a label when it is
 /// mandatory in every combination that has the label.
-pub(super) fn node_properties(
+pub(crate) fn node_properties(
     result: &ResultSet,
 ) -> Result<BTreeMap<String, Vec<PropertyEntry>>, SessionError> {
     let s = NODE_PROPERTIES;

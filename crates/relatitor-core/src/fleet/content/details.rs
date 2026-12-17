@@ -20,6 +20,7 @@ pub enum Coverage {
     BothEmpty,
     LeftEmpty,
     RightEmpty,
+    OnlyNullShared,
     NoEligibleVectors,
     NoComparablePairs,
     Measured(Score),
@@ -32,6 +33,7 @@ impl Coverage {
             Self::BothEmpty => "Both empty".into(),
             Self::LeftEmpty => "Left empty".into(),
             Self::RightEmpty => "Right empty".into(),
+            Self::OnlyNullShared => "Only NULL in common".into(),
             Self::NoEligibleVectors => "No eligible vectors".into(),
             Self::NoComparablePairs => "No comparable pairs".into(),
             Self::Measured(score) => format!("{} · {:.1}%", score.shared, score.percent),
@@ -193,6 +195,13 @@ impl Report {
         let (left_empty, right_empty) = match self.mode {
             Mode::Names => (a.names.is_empty(), b.names.is_empty()),
             Mode::Relationships => (a.edges.is_empty(), b.edges.is_empty()),
+            Mode::Values
+                if score.shared == 1
+                    && a.profile.non_null < a.profile.nodes
+                    && b.profile.non_null < b.profile.nodes =>
+            {
+                return Coverage::OnlyNullShared;
+            }
             Mode::Values => (a.values.is_empty(), b.values.is_empty()),
             Mode::Vectors if score.shared == 0 => return Coverage::NoEligibleVectors,
             Mode::Vectors => return Coverage::Measured(score),
@@ -287,6 +296,7 @@ fn comparison_coverage_uses_the_mapped_set_on_each_side() {
                 name: name.into(),
                 path: Default::default(),
                 queries: vec![],
+                schema: None,
                 facts: Ok(facts),
             }
         })
@@ -310,4 +320,54 @@ fn comparison_coverage_uses_the_mapped_set_on_each_side() {
     assert_eq!(report.coverage(0, 1), Coverage::BothEmpty);
     assert_eq!(report.coverage(0, 1).label(), "Both empty");
     assert!(report.details(0, 1).is_empty());
+}
+
+#[test]
+fn comparison_fields_keep_null_counts_and_distinguish_null_only_from_empty() {
+    use crate::result::Value;
+    let mode = Mode::Values;
+    let columns: Vec<_> = [
+        vec![],
+        vec![Value::Null],
+        vec![Value::Null, Value::Integer(1)],
+        vec![Value::String("NULL".into())],
+    ]
+    .into_iter()
+    .map(|values| {
+        let mut facts = Facts::default();
+        for value in values {
+            facts.add(mode, false, &[Value::Null, value]).unwrap();
+        }
+        Column {
+            name: String::new(),
+            path: Default::default(),
+            schema: None,
+            queries: vec![],
+            facts: Ok(facts),
+        }
+    })
+    .collect();
+    let report = Report {
+        mode,
+        matrix: matrix(&columns, mode, &CancelToken::new()).unwrap(),
+        columns,
+    };
+    assert_eq!(report.coverage(0, 0), Coverage::BothEmpty);
+    assert_eq!(report.coverage(0, 1), Coverage::LeftEmpty);
+    assert_eq!(report.coverage(1, 1), Coverage::OnlyNullShared);
+    assert_eq!(report.coverage(1, 2).label(), "Only NULL in common");
+    assert_eq!(report.coverage(1, 3).label(), "0 · 0.0%");
+    assert_eq!(report.coverage(2, 2).label(), "2 · 100.0%");
+    assert_eq!(
+        report.columns[1].facts.as_ref().unwrap().profile.non_null,
+        0
+    );
+    let sparse = &report.columns[2].facts.as_ref().unwrap().profile;
+    assert_eq!((sparse.non_null, sparse.nodes), (1, 2));
+    let details = report.details(1, 2);
+    let row = details.iter().find(|r| r.key == "NULL").unwrap();
+    assert_eq!(
+        (row.left.as_str(), row.right.as_str()),
+        ("1 · 100.0%", "1 · 50.0%")
+    );
 }
