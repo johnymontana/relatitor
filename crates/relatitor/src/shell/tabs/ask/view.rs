@@ -230,8 +230,10 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
+    let correcting = shell.ask.correcting(id);
     let cannot_review = thread.ready_text(cx).is_none() || switches.is_none() || model.is_none();
     let disabled = cannot_review
+        || (correcting && thread.review.is_none())
         || thread
             .review
             .as_ref()
@@ -243,7 +245,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         .pr(px(8.))
         .overflow_y_scroll()
         .flex_none()
-        .when(panel && thread.table.is_some(), |el| {
+        .when((panel && thread.table.is_some()) || correcting, |el| {
             el.flex_shrink_1().min_h_0()
         })
         .max_h(gpui::relative(if thread.table.is_some() {
@@ -263,10 +265,22 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                         .child(name),
                 )
                 .child(provider_settings::setup_button(id, readiness, cx))
-                .child(
-                    Button::new("ask-new", "New question")
-                        .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
-                )
+                .map(|r| {
+                    if correcting {
+                        r.child(
+                            div()
+                                .debug_selector(|| "ask-cancel-correction".into())
+                                .child(Button::new("ask-cancel-correction", "Cancel").on_click(
+                                    cx.listener(|s, _, window, cx| s.cancel_correction(window, cx)),
+                                )),
+                        )
+                    } else {
+                        r.child(
+                            Button::new("ask-new", "New question")
+                                .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
+                        )
+                    }
+                })
                 .child(
                     div().debug_selector(|| "ask-review-context".into()).child(
                         Button::new(
@@ -282,6 +296,20 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     ),
                 ),
         )
+        .when(correcting, |v| {
+            let label = format!("Failed Query · {}", db.database().name);
+            let hint = "Edit the masked statement and diagnostic. Review context before sending. \
+                        Samples, parameter values, previous rows and history stay local.";
+            v.child(
+                column()
+                    .flex_none()
+                    .debug_selector(|| "ask-failure-attachment".into())
+                    .child(HEADING.text(label))
+                    .when(thread.answer.is_none() && thread.review.is_none(), |el| {
+                        el.child(SMALL.apply(div()).text_color(muted).child(hint))
+                    }),
+            )
+        })
         .when_some(
             thread.review.as_ref().zip(model.as_ref()),
             |v, (review, model)| {
@@ -289,6 +317,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     id,
                     &format!("{} · {provider} · {}", db.database().name, model.model),
                     review,
+                    correcting,
                     cx,
                 ))
             },
@@ -311,7 +340,9 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                                 .on_click(cx.listener(|s, _, _, cx| s.stop_ask(cx))),
                         )
                     } else {
-                        let label = if thread.questions.is_empty() {
+                        let label = if correcting {
+                            "Suggest fix"
+                        } else if thread.questions.is_empty() {
                             "Ask"
                         } else {
                             "Follow up"
@@ -348,14 +379,16 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     )
                 }),
         )
-        .when_some(switches, |v, s| {
+        .when_some(switches.filter(|_| !correcting), |v, s| {
             v.child(SMALL.apply(div()).text_color(muted).child(disclosure(s)))
         })
         .when(
-            !panel || shell.route.scope() != relatitor_core::shell::Scope::Settings,
+            !correcting
+                && (!panel || shell.route.scope() != relatitor_core::shell::Scope::Settings),
             |v| v.child(provider_settings::sharing(shell, cx)),
         );
     if !panel
+        && !correcting
         && thread.questions.is_empty()
         && thread.review.is_none()
         && let Some((catalog, patterns)) = shell.overview.cached_schema(db)
@@ -380,13 +413,44 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     }
     let mut toolbar = None;
     if let Some(answer) = &thread.answer {
-        controls = controls.child(trace_view(id, thread, &answer.trace, cx));
+        controls = controls.child(trace_view(shell, id, thread, &answer.trace, cx));
         match &answer.outcome {
             Err(error) => controls = controls.child(error.to_string()),
+            Ok(Outcome::Suggestion) => {
+                let ready = shell.checked_replacement(cx).is_some();
+                toolbar = Some(
+                    column()
+                        .flex_none()
+                        .child(if ready {
+                            "Only the statement changes. Check Params before running."
+                        } else {
+                            "The editor changed. Review the request again for a new comparison."
+                        })
+                        .child(
+                            row().debug_selector(|| "ask-replace".into()).child(
+                                Button::new("ask-replace", "Replace in editor")
+                                    .disabled(!ready)
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.replace_in_editor(window, cx)
+                                    })),
+                            ),
+                        ),
+                );
+            }
             Ok(Outcome::NeedsApproval) => {
-                controls = controls.child(column().debug_selector(||"ask-approval".into())
+                let review = column()
+                    .flex_none()
+                    .debug_selector(|| "ask-approval".into())
                     .child("This statement would change the database. Enter edit mode to review the targets. Only Commit writes changes.")
-                    .child(div().debug_selector(||"ask-approve".into()).child(Button::new("ask-approve","Review in edit mode…").on_click(cx.listener(|s,_,_,cx|s.review_ask_write(cx))))));
+                    .child(div().debug_selector(|| "ask-approve".into()).child(
+                        Button::new("ask-approve", "Review in edit mode…")
+                            .on_click(cx.listener(|s, _, _, cx| s.review_ask_write(cx))),
+                    ));
+                if correcting {
+                    toolbar = Some(review);
+                } else {
+                    controls = controls.child(review);
+                }
             }
             Ok(Outcome::Rows(rows)) => {
                 let graph = db
@@ -544,7 +608,11 @@ fn starter_questions(
 }
 
 fn draft_text(draft: &Draft) -> String {
-    let mut text = draft.statement.clone();
+    format!("{}{}", draft.statement, parameter_text(draft))
+}
+
+fn parameter_text(draft: &Draft) -> String {
+    let mut text = String::new();
     for (name, value) in &draft.params {
         let param = relatitor_core::query::param_row(name, value);
         text.push_str(&format!(
@@ -609,6 +677,7 @@ fn step(id: DatabaseId, ix: usize, name: String, cx: &mut Context<Shell>) -> But
 }
 
 fn trace_view(
+    shell: &Shell,
     id: DatabaseId,
     thread: &Thread,
     trace: &Trace,
@@ -703,6 +772,31 @@ fn trace_view(
                 )),
         );
     if let Some(draft) = final_draft {
+        if let Some(c) = shell.ask.correction.as_ref().filter(|c| c.id == id) {
+            view = view.child(HEADING.text("Checked with EXPLAIN · not run"));
+            if let Some((_, diff)) = &c.diff {
+                view = view.child(
+                    MONO.apply(div())
+                        .debug_selector(|| "ask-correction-diff".into())
+                        .whitespace_normal()
+                        .child(if diff.is_empty() {
+                            "No statement changes.".to_owned()
+                        } else {
+                            diff.clone()
+                        }),
+                );
+            }
+            if !draft.params.is_empty() {
+                view = view.child("Checked with these example parameters").child(
+                    MONO.apply(div())
+                        .child(parameter_text(draft).trim().to_owned()),
+                );
+            }
+            if thread.expanded == Some(last) {
+                view = view.child(MONO.apply(div()).child(diagnostic(trace, last - 1)));
+            }
+            return view;
+        }
         view =
             view.child(format!("Final query · Draft {last}"))
                 .child(MONO.apply(div()).child(draft_text(draft)))

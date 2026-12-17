@@ -7,9 +7,11 @@
 
 mod category;
 mod draft;
+mod explain_failure;
 mod starters;
 mod turn;
 pub use draft::{Draft, Rejection};
+pub use explain_failure::failure_question;
 pub use starters::{Starter, schema_starters};
 pub use turn::{
     Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Preview, Progress, Question,

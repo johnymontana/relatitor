@@ -716,6 +716,12 @@ With samples on, the job looks for one non-null value per property among the fir
 
 `Conversation::preview` prepares a single turn without a model client. `Request::prompt` builds the initial message from the reviewed question, eligible exchanges and bounded JSON lines. `AskContext::sections` groups those same lines for the disclosure. Sending with the preview open consumes that read. Closing it drops the read and its poller. A changed question, model, target, thread or session invalidates the review. Changing a sharing switch replaces the read and collapses the sections. The composer retains the draft (#701).
 
+### Failed Query corrections (issue #723)
+
+`ask::failure_question` takes the current `QueryFailure`. The engine lexer masks literals and discards comments. An ambiguous token can withhold the whole statement. The diagnostic contains only the failure class and any source position. The temporary Ask thread uses neither prior exchanges nor either data sharing switch. Changing databases drops its request and restores the prior thread.
+
+`Preview::check_correction` consumes the reviewed request. It allows one generation, applies normal draft and planning checks and stops at `Suggestion` or `NeedsApproval`. The local diff compares the checked text with the current editor. Replace in editor requires that same buffer, preserves local parameter rows and records one undoable text edit. Writes use the existing edit review.
+
 ### Ask turns (issue #60, ADR-0032)
 
 Keep one `ask::Conversation` per open database. Start a `Turn` with the current question, model, sharing switches and guardrails. Poll `try_take` against that session and keep the returned conversation for follow-ups. A new conversation starts empty. Changing sessions invalidates an in-flight turn and starts the next question with no prior exchanges. Stop or drop the turn when the user withdraws permission. The session thread loads metadata, plans statements and runs a read. A separate worker streams each model reply so other database reads can proceed.

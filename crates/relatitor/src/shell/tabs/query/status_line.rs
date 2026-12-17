@@ -294,6 +294,18 @@ pub fn render(
                 ),
             )
         })
+        .when(
+            matches!(slot, ResultSlot::Failed(_)) && !runner.is_busy(),
+            |el| {
+                el.child(
+                    div().debug_selector(|| "explain-failure".into()).child(
+                        Button::new("explain-failure", "Explain in Ask").on_click(
+                            cx.listener(|s, _, window, cx| s.explain_failure(window, cx)),
+                        ),
+                    ),
+                )
+            },
+        )
         .when_some(status.note, |this, note| {
             this.child(
                 div()

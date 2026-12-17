@@ -1,5 +1,6 @@
 //! A thread belongs to an open database. Its tab and the global panel share
 //! that thread, never the Query editor or its results (#61, ADR-0032).
+mod correction;
 mod preview;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,9 @@ use crate::ui::text_input::{InputEvent, TextInput};
 actions!(
     ask,
     [
+        ExplainFailure,
+        CancelCorrection,
+        ReplaceInEditor,
         NewQuestion,
         SendQuestion,
         StopAsk,
@@ -39,6 +43,24 @@ actions!(
 );
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ExplainFailure>(
+        "query.explain_failure",
+        "Explain a failed query in Ask",
+        ActionScope::Sidebar,
+        MapsTo::AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<CancelCorrection>(
+        "ask.cancel_correction",
+        "Cancel the Query correction",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
+    registry.register(ActionEntry::new::<ReplaceInEditor>(
+        "ask.replace_in_editor",
+        "Replace in editor with the checked correction",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
     registry.register(ActionEntry::new::<ToggleStarterSchema>(
         "ask.toggle_starter_schema",
         "Show or hide the schema behind Ask starter questions",
@@ -87,6 +109,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryErr
 #[derive(Default)]
 pub(in crate::shell) struct AskTabs {
     threads: HashMap<DatabaseId, Thread>,
+    correction: Option<correction::Correction>,
     picking: bool,
     #[cfg(test)]
     client: Option<Arc<dyn ModelClient>>,
@@ -98,6 +121,7 @@ impl AskTabs {
     }
 
     pub fn drop_for(&mut self, id: DatabaseId) {
+        self.end_correction(id);
         self.threads.remove(&id);
     }
 }
@@ -135,8 +159,12 @@ impl Thread {
         });
         cx.subscribe(&field, move |shell, _, _: &InputEvent, cx| {
             if shell.route.workspace().active_id() == Some(id) {
+                let correcting = shell.ask.correcting(id);
                 if let Some(thread) = shell.ask.threads.get_mut(&id) {
                     thread.stop();
+                    if correcting {
+                        thread.answer = None;
+                    }
                 }
                 cx.notify();
             }
@@ -207,7 +235,11 @@ fn sharing(shell: &Shell, id: DatabaseId) -> Option<AiDataSwitches> {
     let PreferencesState::Loaded(prefs) = db.preferences() else {
         return None;
     };
-    Some(prefs.ai_data)
+    Some(if shell.ask.correcting(id) {
+        AiDataSwitches::default()
+    } else {
+        prefs.ai_data
+    })
 }
 
 pub(in crate::shell) fn visible(shell: &Shell) -> bool {
@@ -217,6 +249,7 @@ pub(in crate::shell) fn visible(shell: &Shell) -> bool {
 pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let id = shell.route.workspace().active_id();
     let showing = visible(shell);
+    shell.invalidate_correction();
     for (key, thread) in &mut shell.ask.threads {
         if id != Some(*key) {
             thread.stop();
@@ -290,6 +323,7 @@ impl Shell {
         if !visible(self) {
             self.select_tab(DatabaseTab::Ask, cx);
         }
+        self.ask.end_correction(id);
         self.ask.threads.insert(id, Thread::new(id, cx));
         self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
         cx.notify();
@@ -347,6 +381,7 @@ impl Shell {
         };
         let options = self.ask_guardrails(id).run_options();
         let saved_choice = choice(self);
+        let correcting = self.ask.correcting(id);
         let Some(thread) = self.ask.threads.get_mut(&id) else {
             return;
         };
@@ -363,6 +398,9 @@ impl Shell {
                 return;
             }
             thread.review.take()
+        } else if correcting {
+            // Even the global Ask action must wait for a local review.
+            return;
         } else {
             None
         };
@@ -373,7 +411,11 @@ impl Shell {
         }
         thread.choice = Some(model.clone());
         let turn = if let Some(review) = reviewed {
-            review.preview.start(client)
+            if correcting {
+                review.preview.check_correction(client)
+            } else {
+                review.preview.start(client)
+            }
         } else {
             thread.conversation.start(
                 session,
@@ -386,8 +428,10 @@ impl Shell {
                 },
             )
         };
-        thread.field.update(cx, |input, cx| input.set_text("", cx));
-        thread.questions.push(text);
+        if !correcting {
+            thread.field.update(cx, |input, cx| input.set_text("", cx));
+            thread.questions.push(text);
+        }
         thread.expanded = None;
         thread.show_diagnostics = false;
         thread.answer = None;
@@ -413,7 +457,9 @@ impl Shell {
             saved_choice,
             _timer: timer,
         });
-        self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+        if !correcting {
+            self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+        }
         cx.notify();
     }
 
@@ -441,6 +487,7 @@ impl Shell {
             return;
         };
         let options = answer.trace.options;
+        self.ask.end_correction(id);
         self.activate_database(id, cx);
         self.switch_edit(
             Some(crate::shell::edit::review::Proposal::Ask(draft, options)),
@@ -509,6 +556,14 @@ impl Shell {
             thread.table = Some(table);
         } else if answer.outcome.is_err() {
             thread.expanded = Some(answer.trace.attempts.len());
+        }
+        if let Some(correction) = &mut self.ask.correction
+            && correction.id == id
+            && let Some(draft) = answer.trace.final_draft()
+            && let Some(tab) = self.query.get(id)
+        {
+            let editor = tab.editor.read(cx).text();
+            correction.diff = Some((editor.to_owned(), draft.correction_diff(editor)));
         }
         thread.answer = Some(answer);
         if let Some(graph) = graph {

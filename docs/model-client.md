@@ -15,6 +15,12 @@ The desktop app uses the provider key configured in Settings → AI provider. Th
 
 Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
 
+## Corrections for a failed Query
+
+**Explain in Ask** prepares an editable copy of the failed attempt. The app masks literals and leaves out comments. It can omit a statement with ambiguous syntax. The diagnostic gives the failure type and location when available. Check any text you add yourself.
+
+**Review context** shows the provider, database, edited question, instructions, schema or ontology and indexes. This request excludes earlier questions, sample values, parameter values and result rows even if sharing is enabled for ordinary Ask. **Suggest fix** sends the reviewed request once. A failed check requires another review before sending again. The comparison with the current editor stays on this device.
+
 ## Review the next Ask request
 
 After selecting a model and typing a question, choose **Review context** in Ask. You can inspect the request without an API key. The preview reads the selected database, keeps the draft in memory and makes no provider call. Expand a section to read the outgoing text. Keyboard users can move between sections with Tab, open a section with Return, then Tab into its text and use Page Up or Page Down.
