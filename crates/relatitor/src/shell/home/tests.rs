@@ -585,6 +585,151 @@ fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn across_export_reviews_the_frozen_run_and_saves_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::Registry;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = Temp(std::env::temp_dir().join(format!(
+            "relatitor-across-export-{choice:?}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let stores = store::agent_context(&dir.0).unwrap();
+        let writer = relate::Database::open(stores.coding.to_str().unwrap()).unwrap();
+        let mut snapshot = Registry::default().scan(&Sources {
+            recents: vec![stores.docs, stores.coding, stores.compatibility],
+            ..Default::default()
+        });
+        for row in &mut snapshot.rows {
+            row.context.correction = Some("Agent".into());
+        }
+        let locked = snapshot.rows[1].path.clone();
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| {
+            s.fleet.replace(snapshot, cx);
+            s.fleet.limits.row_limit = 1;
+        });
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-2", true);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+        let editor = shell.read_with(cx, |s, _| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            tab.editor.clone()
+        });
+        editor.update(cx, |editor, cx| {
+            editor.set_text(
+                "UNWIND [1, 2] AS n RETURN n AS database, null AS status",
+                cx,
+            )
+        });
+        click(cx, "across-run", false);
+        wait_for_across(
+            cx,
+            "Last run · 3 of 3 databases finished · 2 of 4 rows shown · 2 succeeded · 1 locked",
+        );
+
+        // Change the source availability, next targets and statement. Neither
+        // the review nor the two files should pick up any of those changes.
+        drop(writer);
+        click(cx, "fleet-query-target-0", false);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("RETURN 99 AS replacement", cx);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        press("escape tab tab tab space", cx);
+        assert!(cx.debug_bounds("across-source-0-full-label").is_some());
+        // Back through the results and Params, leave the editor and
+        // continue past the targets and Run to Group by database.
+        press("shift-tab shift-tab shift-tab", cx);
+        press("escape shift-tab shift-tab shift-tab", cx);
+        press("shift-tab shift-tab shift-tab space", cx);
+        assert!(
+            cx.debug_bounds("across-source-5-C · Agent").is_some(),
+            "groups"
+        );
+        press("shift-tab enter", cx);
+        for selector in [
+            "across-export-preview",
+            "across-coverage-A · Agent · First 1 of 2 rows",
+            "across-coverage-B · Agent · Locked",
+            "across-coverage-C · Agent · First 1 of 2 rows",
+            "Copy selection (1)",
+            "across-export-CSV",
+            "across-export-JSON",
+        ] {
+            let rect = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            assert!(
+                rect.left() >= px(0.) && rect.right() <= px(1280.),
+                "{rect:?}"
+            );
+            assert!(
+                rect.top() >= px(0.) && rect.bottom() <= px(800.),
+                "{rect:?}"
+            );
+        }
+        press("tab tab enter", cx);
+        let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+        assert!(copied.contains("B · Agent\tPartial · Locked"));
+        assert!(copied.ends_with("A · Agent\tData\t1\t\n"), "{copied}");
+        assert!(!copied.contains('/') && !copied.contains("replacement"));
+
+        press("tab enter", cx);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
+        shell.read_with(cx, |s, _| {
+            let notice = s.status_bar().message(s.route()).unwrap();
+            assert_eq!(notice.text.as_ref(), "Copied 1 row and source coverage");
+        });
+        assert!(cx.debug_bounds("Copy selection (1)").is_some());
+        let csv = dir.0.join("results.csv");
+        press("enter", cx);
+        cx.simulate_new_path_selection(|_| Some(csv.clone()));
+        cx.run_until_parked();
+        let text = fs::read_to_string(csv).unwrap();
+        assert_eq!(text.matches(",Data,").count(), 2);
+        assert!(text.contains("B · Agent,Partial · Locked"));
+        assert!(!text.contains('/') && !text.contains("replacement"));
+        press("shift-tab shift-tab space", cx);
+        press("tab tab tab enter", cx);
+        let json = dir.0.join("results.json");
+        // The dialog owns the reviewed result even if a new run starts.
+        cx.dispatch_action(across::RunAcross);
+        wait_for_across(
+            cx,
+            "Last run · 2 of 2 databases finished · 1 row · 1 succeeded · 1 locked",
+        );
+        cx.simulate_new_path_selection(|_| Some(json.clone()));
+        cx.run_until_parked();
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(json).unwrap()).unwrap();
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["coverage"][1]["path"], locked.to_str().unwrap());
+        assert_eq!(report["coverage"][1]["status"], "Locked");
+        assert_eq!(report["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(report["rows"][1]["database"], "C · Agent");
+        assert_eq!(report["rows"][1]["values"]["status (2)"]["type"], "NULL");
+        assert!(cx.debug_bounds("across-export-preview").is_none());
+        click(cx, "across-export", false);
+        assert!(
+            cx.debug_bounds("across-coverage-A · Agent · Locked")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("Copy all").is_some());
+        press("escape", cx);
+        assert!(cx.debug_bounds("across-export-preview").is_none());
+    }
+}
+
+#[gpui::test]
 fn safe_mode_detail_copies_per_store_and_waits_for_run(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
     use relatitor_core::fleet::Registry;

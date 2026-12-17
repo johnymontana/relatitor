@@ -110,9 +110,27 @@ fn start_folder() -> PathBuf {
 
 /// Asks where to save, then writes the kept rows there off the UI thread.
 pub(super) fn start(table: &ResultTable, format: ExportFormat, cx: &mut Context<ResultTable>) {
-    let chosen = cx.prompt_for_new_path(&start_folder(), Some(format.suggested_name()));
     let result: Arc<ResultSet> = table.result.clone();
     let order: Vec<usize> = table.order.to_vec();
+    save(
+        format,
+        cx,
+        move |path| write(path, format, &result, &order),
+        |table, message, cx| {
+            table.tell(message, cx);
+        },
+    );
+}
+
+/// Query and Fleet both capture the reviewed rows before opening the
+/// dialog. Cancellation skips the writer and leaves the status untouched.
+pub(in crate::shell) fn save<T: 'static>(
+    format: ExportFormat,
+    cx: &mut Context<T>,
+    write_file: impl FnOnce(&Path) -> std::io::Result<usize> + Send + 'static,
+    tell: impl FnOnce(&mut T, StatusMessage, &mut Context<T>) + 'static,
+) {
+    let chosen = cx.prompt_for_new_path(&start_folder(), Some(format.suggested_name()));
     cx.spawn(async move |this, cx| {
         let path = match chosen.await {
             Ok(Ok(Some(path))) => path,
@@ -123,16 +141,16 @@ pub(super) fn start(table: &ResultTable, format: ExportFormat, cx: &mut Context<
                     icon: Icon::Warning,
                     tone: PillTone::Danger,
                 };
-                this.update(cx, |table, cx| table.tell(message, cx)).ok();
+                this.update(cx, |view, cx| tell(view, message, cx)).ok();
                 return;
             }
         };
         let written = path.clone();
         let outcome = cx
-            .background_spawn(async move { write(&written, format, &result, &order) })
+            .background_spawn(async move { write_file(&written) })
             .await;
         let message = outcome_message(format, &path, &outcome);
-        this.update(cx, |table, cx| table.tell(message, cx)).ok();
+        this.update(cx, |view, cx| tell(view, message, cx)).ok();
     })
     .detach();
 }

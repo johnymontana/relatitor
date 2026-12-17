@@ -123,6 +123,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.query_across` | Choose query targets. On a failed read, Details shows the reason. Copy puts the database name and explanation on the clipboard. Safe-mode refusals include a bounded example (#669). | none |
 | `fleet.stop_across` | Cancel queued and active fleet reads | none |
 | `fleet.group_across` | Group result rows by database, keeping the same source letters and context names | none |
+| `fleet.export_across` | Review a completed Query across run, copy checked rows as TSV or export all shown rows as CSV or JSON with source coverage. Include database paths only by request (#675). | none |
 | `shell.show_fleet` | Show fleet home | none |
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |

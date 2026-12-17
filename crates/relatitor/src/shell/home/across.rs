@@ -1,11 +1,13 @@
 //! Fleet Query across (#81). Freeze the list of candidates on entry.
 //! A changed discovery result can neither add a target nor switch its path.
 
+pub(in crate::shell) mod export;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use super::{Shell, Tool, showing};
-use crate::icons::{Icon, icon};
+use super::{Shell, Tool, showing, table::checkmark};
+use crate::icons::Icon;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
@@ -19,7 +21,9 @@ use crate::ui::text_input::TextInput;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_list::{VirtualList, VirtualListState};
 use crate::ui::virtual_table::{Column, VirtualTable};
-use gpui::{AnyElement, App, Context, Entity, Subscription, Task, actions, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Entity, Subscription, Task, Toggled, actions, div, prelude::*, px,
+};
 use relatitor_core::fleet::{
     Row,
     across::{Across, Entry, Progress, Target, parameters},
@@ -98,7 +102,8 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 }
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    this.on_action(cx.listener(|s, _: &RunAcross, _, cx| s.run_across(cx)))
+    export::on_actions(this, cx)
+        .on_action(cx.listener(|s, _: &RunAcross, _, cx| s.run_across(cx)))
         .on_action(cx.listener(|s, _: &StopAcross, _, cx| s.stop_across(cx)))
         .on_action(cx.listener(|s, _: &GroupAcross, _, cx| s.group_across(cx)))
 }
@@ -118,6 +123,10 @@ pub(super) struct QueryTab {
     error: Option<String>,
     /// Target index in the last run, independent of table grouping.
     detail: Option<usize>,
+    /// Data rows keep their target and row indices across regrouping.
+    selected: BTreeSet<Entry>,
+    export_open: bool,
+    include_paths: bool,
     poll: Option<Task<()>>,
 }
 
@@ -156,6 +165,9 @@ impl QueryTab {
             results: VirtualListState::fixed(0, px(32.)),
             error: None,
             detail: None,
+            selected: BTreeSet::new(),
+            export_open: false,
+            include_paths: false,
             poll: None,
         }
     }
@@ -232,6 +244,11 @@ impl QueryTab {
             };
             let problem = unavailable || progress.is_some_and(Progress::problem);
             let enabled = !tab.busy() && !unavailable;
+            let state = if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            };
             let detail = format!("{name} · {label}\n{}", row.path.display());
             let ring = focus_ring(theme);
             let item = div()
@@ -239,11 +256,7 @@ impl QueryTab {
                 .debug_selector(move || format!("fleet-query-target-{i}"))
                 .role(gpui::Role::CheckBox)
                 .aria_label(name.clone())
-                .aria_toggled(if checked {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
+                .aria_toggled(state)
                 .focus_visible(move |s| s.shadow(ring))
                 .size_full()
                 .flex()
@@ -256,23 +269,7 @@ impl QueryTab {
                 .when(!enabled, |d| {
                     d.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .child(
-                    div()
-                        .size(px(16.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(theme.line_strong)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(checked, |d| {
-                            d.bg(theme.accent)
-                                .border_color(theme.accent)
-                                .text_color(theme.on_accent)
-                                .child(icon(Icon::Check).size(px(12.)))
-                        }),
-                )
+                .child(checkmark(state, cx).flex_none())
                 .child(
                     div()
                         .flex()
@@ -318,6 +315,9 @@ impl QueryTab {
             )
             .child(HEADING.text("Query across"))
             .child(div().flex_1())
+            .when_some(self.run.as_ref().filter(|_| !self.busy()), |d, run| {
+                d.child(self.export_menu(run, cx))
+            })
             .child(
                 div().debug_selector(|| "across-group".into()).child(
                     Switch::new("across-group", self.grouped)
@@ -564,9 +564,40 @@ impl QueryTab {
             let name = target.name().to_owned();
             let detail = format!("{name}\n{}", target.path.display());
             let ring = focus_ring(theme);
+            let selectable = matches!(entry, Entry::Row { .. })
+                && matches!(target.progress, Progress::Done { .. });
             let source = cell
                 .role(gpui::Role::RowHeader)
                 .aria_label(name.clone())
+                .when(selectable, |d| {
+                    let state = if tab.selected.contains(&entry) {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    };
+                    let owner = shell.downgrade();
+                    d.role(gpui::Role::CheckBox)
+                        .aria_label(format!(
+                            "Select result row {} from {name} for copying",
+                            row + 1
+                        ))
+                        .aria_toggled(state)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(checkmark(state, cx).flex_none())
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                if let Some(tab) = s.across_mut() {
+                                    if !tab.selected.remove(&entry) {
+                                        tab.selected.insert(entry);
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        })
+                })
                 .focus_visible(move |s| s.shadow(ring))
                 .min_w_0()
                 .text_color(colour)
@@ -664,6 +695,9 @@ impl Shell {
                     tab.progress[candidate] = Some(index);
                 }
                 tab.detail = None;
+                tab.selected.clear();
+                tab.export_open = false;
+                tab.include_paths = false;
                 tab.run = Some(run);
                 tab.sync();
                 tab.results.scroll_to(0);
