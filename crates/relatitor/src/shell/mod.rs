@@ -915,6 +915,9 @@ impl Render for Shell {
         .on_action(cx.listener(|s, _: &edit::canvas::DrawRelationship, w, cx| {
             s.canvas_action("graph.draw", w, cx)
         }))
+        .on_action(cx.listener(|s, _: &edit::canvas::ConnectNodes, w, cx| {
+            s.canvas_action("graph.connect", w, cx)
+        }))
         .on_action(cx.listener(|s, _: &edit::canvas::EditGraphElement, w, cx| {
             s.canvas_action("graph.edit", w, cx)
         }))

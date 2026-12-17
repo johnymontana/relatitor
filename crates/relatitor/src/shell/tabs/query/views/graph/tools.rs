@@ -140,6 +140,13 @@ pub(in crate::shell) fn graph_tools(
                             },
                         )),
                     )
+                    .child(
+                        Button::new("graph-connect", "Connect nodes…")
+                            .disabled(!live)
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.canvas_action("graph.connect", window, cx)
+                            })),
+                    )
                     .into_any_element(),
             );
         }

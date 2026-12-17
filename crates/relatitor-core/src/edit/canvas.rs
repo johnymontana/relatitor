@@ -19,9 +19,12 @@ use crate::result::{Map, Value};
 pub enum Gesture {
     /// Labels (comma separated), properties (JSON object).
     CreateNode,
-    /// Relationship type, properties. Without an existing end, append
-    /// the new node's labels and properties.
-    Connect { from: String, to: Option<String> },
+    /// Relationship type, properties. One endpoint can be a new node
+    /// (None) with labels and properties in the last two fields.
+    Connect {
+        from: Option<String>,
+        to: Option<String>,
+    },
     /// Property key, value (JSON).
     Edit(bridge::Target),
     /// No fields. Non-detaching deletion, edges first.
@@ -299,6 +302,64 @@ impl<'a> Current<'a> {
     }
 }
 
+/// Resolve keyboard input against this graph only. Never guess which of
+/// several equal captions the person meant, even if one was selected.
+pub fn endpoint(graph: &GraphModel, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if let Some(id) = text.strip_prefix('#') {
+        return graph
+            .node(id)
+            .map(|n| n.id.clone())
+            .ok_or_else(|| "No such ID in view.".into());
+    }
+    if text.is_empty() {
+        return Err("Enter a caption or #ID.".into());
+    }
+    let mut matches = graph
+        .nodes()
+        .iter()
+        .filter(|n| n.caption.eq_ignore_ascii_case(text));
+    let Some(first) = matches.next() else {
+        return Err("No matching caption in view. Enter the caption or #ID.".into());
+    };
+    if let Some(other) = matches.next() {
+        return Err(format!(
+            "Several nodes share that caption. Enter an ID such as #{} or #{}.",
+            first.id, other.id
+        ));
+    }
+    Ok(first.id.clone())
+}
+
+/// Describe the exact directed pair accepted by the canvas. A blank end
+/// gets the id the candidate would allocate, without reserving it on Cancel.
+pub fn direction(
+    stage: &Stage,
+    graph: &GraphModel,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<String, String> {
+    use crate::graph::result_view::truncate_caption;
+    let current = Current::new(stage, graph);
+    let describe = |id: Option<&str>| -> Result<String, String> {
+        let Some(id) = id else {
+            let id = graph_id(ElementId::Temporary(stage.next_temporary_id()));
+            return Ok(format!("New node · #{id} · labels below"));
+        };
+        current.node(id)?;
+        let node = graph.node(id).unwrap();
+        let label = node.labels.first().map_or("No label", String::as_str);
+        let caption = truncate_caption(&node.caption, 48);
+        let label = truncate_caption(label, 32);
+        Ok(format!("{caption} · {label} · #{id}").replace(['\n', '\r'], " "))
+    };
+    Ok(format!(
+        "From  {}\n→ To  {}",
+        describe(from)?,
+        describe(to)?
+    ))
+}
+
 /// Return a new candidate, preserving the caller's stage, identifiers and
 /// undo history on any error. A new end node and its edge are one undo step.
 pub fn propose(
@@ -315,18 +376,24 @@ pub fn propose(
             candidate.push(node);
         }
         (Gesture::Connect { from, to }, [kind, props, more @ ..]) => {
-            let start = current.node(from)?;
             let kind = name(kind, "relationship type")?;
             let properties = properties(props)?;
             let mut changes = Vec::new();
-            let end = match (to, more) {
-                (Some(id), []) => current.node(id)?,
-                (None, [labels, props]) => {
+            let (start, end) = match (from, to, more) {
+                (Some(a), Some(b), []) => (current.node(a)?, current.node(b)?),
+                (Some(existing), None, [labels, props])
+                | (None, Some(existing), [labels, props]) => {
+                    let existing = current.node(existing)?;
                     let id = candidate.temporary_id();
                     changes.push(create_node(id, labels, props)?);
-                    ElementId::Temporary(id)
+                    let new = ElementId::Temporary(id);
+                    if from.is_some() {
+                        (existing, new)
+                    } else {
+                        (new, existing)
+                    }
                 }
-                _ => return Err("Check the end node and its fields.".into()),
+                _ => return Err("Check the endpoints and their fields.".into()),
             };
             changes.push(Change::CreateRelationship {
                 temporary: candidate.temporary_id(),
@@ -411,7 +478,7 @@ mod tests {
 
     fn connect(from: &str, to: Option<&str>) -> Gesture {
         Gesture::Connect {
-            from: from.into(),
+            from: Some(from.into()),
             to: to.map(String::from),
         }
     }
@@ -468,6 +535,59 @@ mod tests {
         assert_eq!(plan[0].params["end"], Value::Integer(2));
         assert_eq!(graph.snapshot(), before);
         assert!(stage.is_empty());
+    }
+
+    #[test]
+    fn edge_direction_disambiguates_captions_and_allows_self_links() {
+        let graph = graph(&["1", "2"], &[]);
+        let stage = Stage::new();
+        assert!(endpoint(&graph, "Item").unwrap_err().contains("#1 or #2"));
+        assert_eq!(endpoint(&graph, "#2").unwrap(), "2");
+        assert!(endpoint(&graph, "#02").is_err());
+        assert_eq!(
+            direction(&stage, &graph, Some("2"), Some("1")).unwrap(),
+            "From  Item · Item · #2\n→ To  Item · Item · #1"
+        );
+        for to in ["1", "2"] {
+            let candidate =
+                propose_fields(&stage, &graph, connect("2", Some(to)), &["R", "{}"]).unwrap();
+            let edge = &candidate.compile()[0];
+            assert_eq!(edge.params["start"], Value::Integer(2));
+            assert_eq!(edge.params["end"], Value::Integer(to.parse().unwrap()));
+        }
+        assert!(stage.is_empty());
+    }
+
+    #[test]
+    fn edge_direction_can_start_at_a_new_or_already_pending_node() {
+        let mut stage = Stage::new();
+        let pending = stage.create_node(vec!["Item".into()], Map::new());
+        let graph = graph(&["1", "pending:1"], &[]);
+        let proposed = direction(&stage, &graph, None, Some("pending:1")).unwrap();
+        assert!(proposed.starts_with("From  New node · #pending:2"));
+        assert!(proposed.ends_with("#pending:1"));
+        let mut candidate = propose_fields(
+            &stage,
+            &graph,
+            Gesture::Connect {
+                from: None,
+                to: Some(graph_id(pending)),
+            },
+            &["R", "{}", "Item", "{}"],
+        )
+        .unwrap();
+        let plan = candidate.compile();
+        assert_eq!(plan[2].bindings["start"].get(), 2);
+        assert_eq!(Some(plan[2].bindings["start"]), plan[1].creates);
+        assert_eq!(Some(plan[2].bindings["end"]), plan[0].creates);
+        assert!(candidate.undo());
+        assert_eq!(candidate.compile(), stage.compile());
+        assert_eq!(stage.temporary_id().get(), 2);
+        stage.push(Change::DeleteNode {
+            id: pending,
+            detach: false,
+        });
+        assert!(direction(&stage, &graph, Some("1"), Some("pending:1")).is_err());
     }
 
     #[test]

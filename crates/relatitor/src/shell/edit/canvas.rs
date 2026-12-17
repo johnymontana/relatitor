@@ -21,6 +21,7 @@ actions!(
     [
         CreateGraphNode,
         DrawRelationship,
+        ConnectNodes,
         EditGraphElement,
         DeleteGraphElements
     ]
@@ -36,6 +37,12 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<DrawRelationship>(
         "graph.draw",
         "Draw a relationship",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ConnectNodes>(
+        "graph.connect",
+        "Connect nodes",
         ActionScope::Database,
         MapsTo::AppOnly,
     ))?;
@@ -93,7 +100,7 @@ fn new_node(fields: &mut Vec<PopupField>) {
 }
 
 impl Form {
-    fn popup(&self, values: &[String], warning: Option<&str>) -> Popup {
+    fn popup(&self, values: &[String], warning: Option<&str>, direction: Option<String>) -> Popup {
         let mut fields = Vec::new();
         let mut items = vec![item("graph.stage", "Stage")];
         let title = match &self.gesture {
@@ -101,23 +108,20 @@ impl Form {
                 new_node(&mut fields);
                 "Create node"
             }
-            Gesture::Connect { to, .. } => {
+            Gesture::Connect { from, to } => {
                 fields.push(field(
                     "Relationship type",
                     self.types.first().map(String::as_str).unwrap_or(""),
                 ));
                 fields.push(field("Relationship properties (JSON object)", "{}"));
-                if to.is_none() {
+                if from.is_none() || to.is_none() {
                     new_node(&mut fields);
                 }
+                items.push(item("graph.reverse", "Reverse"));
                 if self.types.len() > 1 {
                     items.push(item("graph.choose_type", "Choose type…"));
                 }
-                if to.is_some() {
-                    "Connect nodes"
-                } else {
-                    "Connect to a new node"
-                }
+                "Connect nodes"
             }
             Gesture::Edit(_) => {
                 fields.push(field("Property name", ""));
@@ -130,13 +134,17 @@ impl Form {
         for (field, value) in fields.iter_mut().zip(values) {
             field.value.clone_from(value);
         }
+        let title = match direction {
+            Some(detail) => format!("{title}\n{detail}"),
+            None => title.into(),
+        };
         Popup {
             id: 0,
             at: self.at,
             kind: PopupKind::Editor,
             title: warning
-                .map(|why| format!("{title} · {why}"))
-                .unwrap_or_else(|| title.into()),
+                .map(|why| format!("{title}\n{why}"))
+                .unwrap_or(title),
             fields,
             items,
         }
@@ -209,7 +217,7 @@ impl Shell {
             self.edit_warning(id, "Enter edit mode before making a canvas change.", cx);
             return;
         }
-        if matches!(action, "graph.create" | "graph.draw") {
+        if matches!(action, "graph.create" | "graph.draw" | "graph.connect") {
             self.select_tab(QUERY, cx);
             self.ensure_query_tab(id, cx);
             if let Some(canvas) = self.edits.canvas_mut(id) {
@@ -238,6 +246,16 @@ impl Shell {
         };
         let mut position = None;
         let gesture = match action {
+            "graph.connect" => {
+                let fields = match graph.selection().nodes.as_slice() {
+                    [a, b] => [format!("#{a}"), format!("#{b}")],
+                    [a] => [format!("#{a}"), String::new()],
+                    _ => Default::default(),
+                };
+                self.set_graph_select_mode(id, QUERY, false, cx);
+                self.pick_endpoints(id, &fields, None, window, cx);
+                return;
+            }
             "graph.draw" => {
                 self.set_graph_select_mode(id, QUERY, false, cx);
                 if let Some(canvas) = self.edits.canvas_mut(id) {
@@ -314,7 +332,7 @@ impl Shell {
                 self.start_gesture(
                     id,
                     Gesture::Connect {
-                        from: from.clone(),
+                        from: Some(from.clone()),
                         to: to.clone(),
                     },
                     DEFAULT_ANCHOR,
@@ -340,6 +358,31 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    fn pick_endpoints(
+        &mut self,
+        id: DatabaseId,
+        values: &[String],
+        warning: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let popup = Popup {
+            id: 0,
+            at: DEFAULT_ANCHOR,
+            title: warning.unwrap_or_else(|| "Choose nodes in view".into()),
+            kind: PopupKind::Editor,
+            fields: vec![
+                field("From · caption or #ID", &values[0]),
+                field("To · caption or #ID", &values[1]),
+            ],
+            items: vec![
+                item("graph.preview", "Preview"),
+                item("graph.cancel", "Cancel"),
+            ],
+        };
+        self.show_graph_popup(id, QUERY, None, popup, window, cx);
     }
 
     pub(in crate::shell) fn start_gesture(
@@ -391,12 +434,46 @@ impl Shell {
             types,
         };
         if matches!(form.gesture, Gesture::Delete(_)) {
-            self.accept_gesture(id, form, &[], window, cx);
+            self.check_gesture(id, form, &[], false, window, cx);
         } else {
-            let popup = form.popup(&[], None);
-            lease.canvas.form = Some(form);
-            self.show_graph_popup(id, QUERY, None, popup, window, cx);
+            self.show_form(id, form, &[], None, window, cx);
         }
+    }
+
+    fn show_form(
+        &mut self,
+        id: DatabaseId,
+        form: Form,
+        values: &[String],
+        warning: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        let direction = if let Gesture::Connect { from, to } = &form.gesture {
+            let Some(graph) = self
+                .route
+                .workspace()
+                .get(id)
+                .and_then(|db| db.graph(QUERY))
+            else {
+                return;
+            };
+            match canvas::direction(&lease.stage, graph, from.as_deref(), to.as_deref()) {
+                Ok(detail) => Some(detail),
+                Err(why) => {
+                    self.edit_warning(id, why, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let popup = form.popup(values, warning, direction);
+        lease.canvas.form = Some(form);
+        self.show_graph_popup(id, QUERY, None, popup, window, cx);
     }
 
     pub(in crate::shell) fn answer_gesture(
@@ -410,18 +487,57 @@ impl Shell {
         if !self.canvas_live(id) {
             return;
         }
+        if action == "graph.preview"
+            && let [a, b] = values
+        {
+            let Some(graph) = self
+                .route
+                .workspace()
+                .get(id)
+                .and_then(|db| db.graph(QUERY))
+            else {
+                return;
+            };
+            match (canvas::endpoint(graph, a), canvas::endpoint(graph, b)) {
+                (Ok(from), Ok(to)) => self.start_gesture(
+                    id,
+                    Gesture::Connect {
+                        from: Some(from),
+                        to: Some(to),
+                    },
+                    DEFAULT_ANCHOR,
+                    None,
+                    window,
+                    cx,
+                ),
+                (Err(why), _) => {
+                    self.pick_endpoints(id, values, Some(format!("From · {why}")), window, cx)
+                }
+                (_, Err(why)) => {
+                    self.pick_endpoints(id, values, Some(format!("To · {why}")), window, cx)
+                }
+            }
+            return;
+        }
         let Some(canvas) = self.edits.canvas_mut(id) else {
             return;
         };
-        let Some(form) = canvas.form.take() else {
+        let Some(mut form) = canvas.form.take() else {
             return;
         };
+        if action == "graph.reverse"
+            && let Gesture::Connect { from, to } = &mut form.gesture
+        {
+            std::mem::swap(from, to);
+            self.check_gesture(id, form, values, true, window, cx);
+            return;
+        }
         if action == "graph.stage" {
-            self.accept_gesture(id, form, values, window, cx);
+            self.check_gesture(id, form, values, false, window, cx);
             return;
         }
         if action == "graph.choose_type" {
-            let mut editor = form.popup(values, None);
+            let mut editor = form.popup(values, None, None);
             let items = form
                 .types
                 .iter()
@@ -441,18 +557,17 @@ impl Shell {
             && let Some(value) = canvas.saved.first_mut()
         {
             value.clone_from(name);
-            let popup = form.popup(&canvas.saved, None);
-            canvas.saved.clear();
-            canvas.form = Some(form);
-            self.show_graph_popup(id, QUERY, None, popup, window, cx);
+            let values = std::mem::take(&mut canvas.saved);
+            self.show_form(id, form, &values, None, window, cx);
         }
     }
 
-    fn accept_gesture(
+    fn check_gesture(
         &mut self,
         id: DatabaseId,
         form: Form,
         values: &[String],
+        preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -489,9 +604,7 @@ impl Shell {
             Err(message) => {
                 self.edit_warning(id, &message, cx);
                 if !matches!(form.gesture, Gesture::Delete(_)) {
-                    let popup = form.popup(values, Some(&message));
-                    self.edits.canvas_mut(id).unwrap().form = Some(form);
-                    self.show_graph_popup(id, QUERY, None, popup, window, cx);
+                    self.show_form(id, form, values, Some(&message), window, cx);
                 }
                 return;
             }
@@ -500,6 +613,50 @@ impl Shell {
             return;
         };
         let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
+        // A reverse checks an independent candidate against the writer's
+        // ontology. Only the same, still-open popup can receive that answer.
+        if preview {
+            let checking = Popup {
+                id: 0,
+                at: form.at,
+                kind: PopupKind::Menu,
+                title: "Checking direction…".into(),
+                fields: Vec::new(),
+                items: vec![item("graph.cancel", "Cancel direction check")],
+            };
+            self.show_graph_popup(id, QUERY, None, checking, window, cx);
+            let Some(token) = self.graph_popup_id(cx) else {
+                return;
+            };
+            let values = values.to_vec();
+            let job = cx.background_spawn(async move { pending.wait() });
+            cx.spawn_in(window, async move |this, cx| {
+                let checked = job.await;
+                this.update_in(cx, |s, window, cx| {
+                    if !s.canvas_live(id) || s.graph_popup_id(cx) != Some(token) {
+                        return;
+                    }
+                    let stage = s.edits.stage(id).unwrap();
+                    if stage.revision() != form.revision {
+                        s.edit_warning(id, "The stage changed. Open the editor again.", cx);
+                        s.answer_popup(token, None, &[], window, cx);
+                        return;
+                    }
+                    let warning = match checked {
+                        Ok(report) => report
+                            .problems()
+                            .iter()
+                            .find(|problem| problem.index >= stage.len())
+                            .map(|problem| problem.description()),
+                        Err(e) => Some(e.to_string()),
+                    };
+                    s.show_form(id, form, &values, warning.as_deref(), window, cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let marker = Rc::new(());
         self.edits.canvas_mut(id).unwrap().checking = Some(marker.clone());
         let op = self
