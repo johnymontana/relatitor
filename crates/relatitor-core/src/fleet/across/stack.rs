@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use crate::fleet::Row;
+use crate::fleet::{Row, context::source_label};
 use crate::result::{ResultSet, Value};
 use crate::session::{Rejection, SessionError};
 
@@ -74,6 +74,8 @@ pub struct Target {
 }
 
 impl Target {
+    /// Display only. The run keeps the letter and context name it started
+    /// with, even if the next selection or a Fleet correction changes.
     pub fn name(&self) -> &str {
         match &self.name {
             Value::String(name) => name,
@@ -123,27 +125,18 @@ pub struct Stack {
 
 impl Stack {
     pub(super) fn new(rows: &[Row]) -> Self {
-        let mut names = BTreeMap::new();
-        for row in rows {
-            *names.entry(row.name()).or_insert(0) += 1;
-        }
         let targets = rows
             .iter()
-            .map(|row| {
-                let mut name = row.name();
-                if names[&name] > 1 {
-                    name = row.path.display().to_string();
-                }
-                Target {
-                    path: row.path.clone(),
-                    name: Value::String(name),
-                    progress: Progress::Waiting,
-                    status: Value::Null,
-                    result: None,
-                    columns: BTreeMap::new(),
-                    start: 0,
-                    group_start: 0,
-                }
+            .enumerate()
+            .map(|(i, row)| Target {
+                path: row.path.clone(),
+                name: Value::String(source_label(i, &row.context_name())),
+                progress: Progress::Waiting,
+                status: Value::Null,
+                result: None,
+                columns: BTreeMap::new(),
+                start: 0,
+                group_start: 0,
             })
             .collect();
         Self {
@@ -452,6 +445,45 @@ mod tests {
     }
 
     #[test]
+    fn across_sources_keep_duplicate_corrections_with_their_original_paths() {
+        let mut rows = [row("a/memory.rl"), row("b/memory.rl"), row("c/run.rl")];
+        for row in &mut rows[..2] {
+            row.context.correction = Some("Docs agent".into());
+        }
+        let mut stack = Stack::new(&rows);
+        rows[0].context.correction = Some("Renamed".into());
+        rows.reverse();
+        stack.finish(2, Err(SessionError::Closed));
+        stack.finish(
+            1,
+            Err(SessionError::Locked {
+                path: rows[1].path.clone(),
+            }),
+        );
+        stack.finish(0, Ok(result(&["n"], &[3])));
+        stack.align();
+        for (i, (name, path)) in [
+            ("A · Docs agent", "a/memory.rl"),
+            ("B · Docs agent", "b/memory.rl"),
+            ("C · c · run", "c/run.rl"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = &stack.targets()[i];
+            assert_eq!(target.name(), name);
+            assert_eq!(target.path, PathBuf::from(path));
+            assert_eq!(stack.entry(2 * i, true), Some(Entry::Group(i)));
+            for entry in [stack.entry(i, false), stack.entry(2 * i + 1, true)] {
+                assert_eq!(
+                    stack.cell(entry.unwrap(), 0),
+                    Some(&Value::String(name.into()))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn union_by_name_in_target_order_including_duplicates_and_sparse_nulls() {
         let mut stack = Stack::new(&[row("a/store.rl"), row("b/store.rl"), row("c.rl")]);
         stack.finish(1, Ok(result(&["b", "a", "database"], &[4, 3, 7])));
@@ -481,7 +513,7 @@ mod tests {
             ]
         );
         let cell = |i, j| stack.cell(stack.entry(i, false).unwrap(), j).unwrap();
-        assert_eq!(cell(0, 0), &Value::String("a/store.rl".into()));
+        assert_eq!(cell(0, 0), &Value::String("A · a · store".into()));
         assert_eq!(cell(0, 2), &Value::Integer(2));
         assert_eq!(cell(0, 4), &Value::Null);
         assert_eq!(cell(1, 1), &Value::Integer(3));

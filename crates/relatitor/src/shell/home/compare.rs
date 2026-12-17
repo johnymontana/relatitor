@@ -17,11 +17,7 @@ use gpui::{AnyElement, App, Context, Task, div, prelude::*, px};
 use relatitor_core::fleet::Row;
 use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
 
-/// Both comparisons retain the captured target order. A stable letter
-/// disambiguates identical basenames and filenames that differ in the middle.
-pub(super) fn identity(index: usize, name: &str) -> String {
-    format!("{} · {name}", char::from(b'A' + index as u8))
-}
+pub(super) use relatitor_core::fleet::context::source_label as identity;
 
 pub(super) struct CompareTab {
     pub comparison: Comparison,

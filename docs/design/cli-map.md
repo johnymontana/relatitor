@@ -9,7 +9,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH` | Fleet Compare (`fleet.compare`, #79). Load read-only snapshots of two to eight databases, compare counts, labels and types, properties, indexes and constraints. A locked or failed column keeps available checkpoint facts. | M5 |
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH` | Retry an unavailable schema in Contents (#668). The row button retries that store. The palette action `fleet.retry_comparison` retries the first unavailable store. Review its fields before comparing. | M5 |
 | `relate query --read-only` | Compare contents (`fleet.run_comparison`, #80, #668, #709, #710). Recheck the chosen fields with `db.schema.nodeTypeProperties()` in each participating snapshot. Show statements and parameters per database, including zero statements for skipped stores. Distinguish empty sets, NULL-only matches, excluded vectors and unavailable reads from measured scores. | M5 |
-| `relate query --read-only` | Query across (`fleet.run_across`, #81, #665, #669). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. Count data rows separately from per-store outcomes. | M5 |
+| `relate query --read-only` | Query across (`fleet.run_across`, #81, #665, #669, #673). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with each source's letter and context name from the run. Count data rows separately from per-store outcomes. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
 | `relate query --read-only` | Check the selected destination task and compose a linked clarification (`fleet.clarify`). The destination's Edit and Review controls handle the separate write. | Fleet |
@@ -114,7 +114,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.comparison_queries` | Show the statements and parameters for the comparison | none |
 | `fleet.query_across` | Choose query targets. On a failed read, Details shows the reason. Copy puts the database name and explanation on the clipboard. Safe-mode refusals include a bounded example (#669). | none |
 | `fleet.stop_across` | Cancel queued and active fleet reads | none |
-| `fleet.group_across` | Group result rows by database | none |
+| `fleet.group_across` | Group result rows by database, keeping the same source letters and context names | none |
 | `shell.show_fleet` | Show fleet home | none |
 | `shell.show_database` | Show the current database | none |
 | `shell.show_settings` | Show the settings page | ⌘, |

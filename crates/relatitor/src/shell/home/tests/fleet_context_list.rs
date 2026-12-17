@@ -122,6 +122,120 @@ impl log::Log for Opens {
 }
 
 #[gpui::test]
+fn across_sources_keep_names_and_keyboard_paths_when_the_next_selection_changes(
+    cx: &mut TestAppContext,
+) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::table::Column;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (_root, _, paths) = create(choice, ["Trials", "Other"]);
+        let _writer = relate::Database::open(paths[1].to_str().unwrap()).unwrap();
+        let mut snapshot = Registry::default().scan(&Sources {
+            recents: paths[..3].to_vec(),
+            ..Default::default()
+        });
+        for (row, name) in
+            snapshot
+                .rows
+                .iter_mut()
+                .zip(["Docs agent", "Coding agent", "Docs agent"])
+        {
+            row.context.correction = Some(name.into());
+        }
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+        click(cx, "across-run", false);
+        wait_for_across(
+            cx,
+            "Last run · 3 of 3 databases finished · 2 rows · 2 succeeded · 1 locked",
+        );
+        for selector in [
+            "across-check-0-A · Docs agent",
+            "across-check-1-B · Coding agent",
+            "across-check-2-C · Docs agent",
+            "across-source-0-A · Docs agent",
+            "across-source-1-B · Coding agent",
+            "across-source-2-C · Docs agent",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{choice:?} {selector}");
+        }
+
+        shell.update_in(cx, |s, window, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            let targets = tab.run.as_ref().unwrap().stack().targets();
+            assert!(targets.iter().map(|t| &t.path).eq(&paths[..3]));
+            s.fleet
+                .table
+                .correct_context(&StoreIdentity::new(&paths[0], None), "Renamed");
+            s.fleet.table.sort_by(Column::Path);
+            s.fleet.table.sort_by(Column::Path); // Reverse the Fleet display order.
+            window.focus(&tab.editor.focus_handle(cx), cx);
+            cx.notify();
+        });
+        // Uncheck A for the next run, then group the previous one.
+        press("escape shift-tab shift-tab shift-tab space", cx);
+        assert!(cx.debug_bounds("across-check-0-full-label").is_some());
+        press("shift-tab shift-tab shift-tab space", cx);
+        for selector in [
+            "across-check-0-A · Docs agent",
+            "across-source-0-A · Docs agent",
+            "across-source-1-A · Docs agent",
+            "across-source-2-B · Coding agent",
+            "across-source-3-B · Coding agent",
+            "across-source-4-C · Docs agent",
+            "across-source-5-C · Docs agent",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{choice:?} {selector}");
+        }
+        shell.update_in(cx, |s, window, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            window.focus(&tab.editor.focus_handle(cx), cx);
+        });
+        press("escape tab tab tab", cx);
+        for selector in [
+            "across-source-0-full-label",
+            "across-source-1-full-label",
+            "across-source-2-full-label",
+            "across-source-3-full-label",
+        ] {
+            let tip = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            assert!(tip.left() >= px(0.) && tip.right() <= px(1280.));
+            assert!(tip.top() >= px(0.) && tip.bottom() <= px(800.));
+            press("tab", cx);
+        }
+        shell.update(cx, |s, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            tab.editor
+                .update(cx, |editor, cx| editor.set_text("MATCH (", cx));
+        });
+        click(cx, "across-run", false);
+        wait_for_across(
+            cx,
+            "Last run · 2 of 2 databases finished · 0 rows · 0 succeeded · 1 error · 1 locked",
+        );
+        assert!(
+            cx.debug_bounds("across-source-1-A · Coding agent")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("across-source-3-B · Docs agent").is_some());
+    }
+}
+
+#[gpui::test]
 fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
     log::set_logger(&Opens).unwrap();
     let original = log::max_level();

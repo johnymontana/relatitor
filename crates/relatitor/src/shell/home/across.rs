@@ -11,6 +11,7 @@ use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind};
 use crate::ui::code_editor::{CodeEditor, EditorEvent};
+use crate::ui::interaction::focus_ring;
 use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::switch::Switch;
 use crate::ui::text_clipboard;
@@ -201,16 +202,16 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn progress(&self, index: usize) -> Option<&Progress> {
+    fn target(&self, index: usize) -> Option<&Target> {
         let target = self.progress[index]?;
-        Some(&self.run.as_ref()?.stack().targets()[target].progress)
+        Some(&self.run.as_ref()?.stack().targets()[target])
     }
 
     pub fn render(&self, limits: Guardrails, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let n = self.checked.len();
         let scope = cx.entity().downgrade();
-        let targets = VirtualList::new("fleet-query-targets", &self.targets, move |i, _, cx| {
+        let targets = VirtualList::new("fleet-query-targets", &self.targets, move |i, win, cx| {
             let Some(shell) = scope.upgrade() else {
                 return div().into_any_element();
             };
@@ -220,7 +221,9 @@ impl QueryTab {
             let row = &tab.rows[i];
             let theme = cx.theme();
             let checked = tab.checked.contains(&i);
-            let progress = tab.progress(i);
+            let target = tab.target(i);
+            let name = target.map_or_else(|| row.context_name(), |t| t.name().to_owned());
+            let progress = target.map(|t| &t.progress);
             let unavailable = tab.unavailable.contains(&i);
             let label = if unavailable {
                 "Unavailable · select again in Fleet".to_owned()
@@ -228,9 +231,20 @@ impl QueryTab {
                 progress.map_or_else(|| row.status_name(), Progress::label)
             };
             let problem = unavailable || progress.is_some_and(Progress::problem);
-            div()
+            let enabled = !tab.busy() && !unavailable;
+            let detail = format!("{name} · {label}\n{}", row.path.display());
+            let ring = focus_ring(theme);
+            let item = div()
                 .id(("fleet-query-target", i))
                 .debug_selector(move || format!("fleet-query-target-{i}"))
+                .role(gpui::Role::CheckBox)
+                .aria_label(name.clone())
+                .aria_toggled(if checked {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .focus_visible(move |s| s.shadow(ring))
                 .size_full()
                 .flex()
                 .gap(px(8.))
@@ -238,11 +252,10 @@ impl QueryTab {
                 .px(px(8.))
                 .border_b_1()
                 .border_color(theme.line)
-                .when(!tab.busy() && !unavailable, |d| d.cursor_pointer())
-                .tooltip(Tooltip::text(
-                    format!("{} · {label}", row.path.display()),
-                    None,
-                ))
+                .when(enabled, |d| d.cursor_pointer())
+                .when(!enabled, |d| {
+                    d.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
                 .child(
                     div()
                         .size(px(16.))
@@ -265,7 +278,12 @@ impl QueryTab {
                         .flex()
                         .flex_col()
                         .min_w_0()
-                        .child(div().truncate().child(row.context_name()))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(name.clone())
+                                .debug_selector(move || format!("across-check-{i}-{name}")),
+                        )
                         .child(
                             SMALL
                                 .apply(div())
@@ -280,7 +298,8 @@ impl QueryTab {
                             tab.toggle(i, cx);
                         }
                     })
-                })
+                });
+            Tooltip::on_focus_and_hover(item, format!("across-check-{i}"), detail, 46., win, cx)
                 .into_any_element()
         });
         let bar = div()
@@ -438,11 +457,9 @@ impl QueryTab {
             "across-results",
             &self.results,
             columns,
-            move |row, col, _, cx| {
-                if let Some(shell) = scope.upgrade()
-                    && let Some(tab) = shell.read(cx).across()
-                {
-                    return tab.cell(row, col, &shell, cx);
+            move |row, col, window, cx| {
+                if let Some(shell) = scope.upgrade() {
+                    return Self::cell(&shell, row, col, window, cx);
                 }
                 div().into_any_element()
             },
@@ -513,34 +530,75 @@ impl QueryTab {
             .into_any_element()
     }
 
-    fn cell(&self, row: usize, col: usize, shell: &Entity<Shell>, cx: &App) -> AnyElement {
-        let Some(stack) = self.run.as_ref().map(Across::stack) else {
+    fn cell(
+        shell: &Entity<Shell>,
+        row: usize,
+        col: usize,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let Some(tab) = shell.read(cx).across() else {
             return div().into_any_element();
         };
-        let Some(entry) = stack.entry(row, self.grouped) else {
+        let Some(stack) = tab.run.as_ref().map(Across::stack) else {
+            return div().into_any_element();
+        };
+        let Some(entry) = stack.entry(row, tab.grouped) else {
             return div().into_any_element();
         };
         let theme = cx.theme();
+        let i = match entry {
+            Entry::Group(i) | Entry::Row { target: i, .. } => i,
+        };
+        let target = &stack.targets()[i];
+        let cell = MONO
+            .apply(div())
+            .id(("across-cell", row * stack.columns().len() + col))
+            .debug_selector(move || format!("across-cell-{row}-{col}"));
+        if col == 0 {
+            let colour = match entry {
+                Entry::Group(_) => theme.accent_strong,
+                _ if target.progress.problem() => theme.warn,
+                _ => theme.text,
+            };
+            let name = target.name().to_owned();
+            let detail = format!("{name}\n{}", target.path.display());
+            let ring = focus_ring(theme);
+            let source = cell
+                .role(gpui::Role::RowHeader)
+                .aria_label(name.clone())
+                .focus_visible(move |s| s.shadow(ring))
+                .min_w_0()
+                .text_color(colour)
+                .child(
+                    div()
+                        .truncate()
+                        .child(name.clone())
+                        .debug_selector(move || format!("across-source-{row}-{name}")),
+                );
+            return Tooltip::on_focus_and_hover(
+                source,
+                format!("across-source-{row}"),
+                detail,
+                22.,
+                window,
+                cx,
+            )
+            .into_any_element();
+        }
         let (text, colour) = match entry {
-            Entry::Group(i) => {
-                let target = &stack.targets()[i];
-                match col {
-                    0 => (target.name().to_owned(), theme.accent_strong),
-                    1 => (target.progress.label(), theme.muted),
-                    _ => return div().into_any_element(),
-                }
-            }
-            Entry::Row { target, .. } => {
+            Entry::Group(_) if col == 1 => (target.progress.label(), theme.muted),
+            Entry::Group(_) => return div().into_any_element(),
+            Entry::Row { .. } => {
                 let Some(value) = stack.cell(entry, col) else {
                     return div().into_any_element();
                 };
-                let source = &stack.targets()[target];
                 if Some(col) == stack.status_column()
-                    && matches!(source.progress, Progress::Failed(_))
+                    && matches!(target.progress, Progress::Failed(_))
                 {
-                    return self.failure_status(target, source, shell, cx);
+                    return tab.failure_status(i, target, shell, cx);
                 }
-                let problem = source.progress.problem();
+                let problem = target.progress.problem();
                 if matches!(value, Value::Null) {
                     ("null".into(), theme.muted)
                 } else {
@@ -551,10 +609,7 @@ impl QueryTab {
                 }
             }
         };
-        MONO.apply(div())
-            .id(("across-cell", row * stack.columns().len() + col))
-            .debug_selector(move || format!("across-cell-{row}-{col}"))
-            .text_color(colour)
+        cell.text_color(colour)
             .truncate()
             .tooltip(Tooltip::text(text.clone(), None))
             .child(text)
