@@ -2,7 +2,7 @@
 //! snapshot. A single background watcher owns discovery while Fleet is visible.
 
 pub(super) mod across;
-mod compare;
+pub(super) mod compare;
 pub(super) mod content;
 pub(super) mod context;
 pub(super) mod demo_workspace;
@@ -74,6 +74,11 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
         .on_action(
             cx.listener(|shell, _: &Compare, _, cx| shell.fleet.choose(Destination::Compare, cx)),
+        )
+        .on_action(
+            cx.listener(|shell, _: &compare::SwitchToWriter, _, cx| {
+                shell.switch_to_writer(None, cx)
+            }),
         )
         .on_action(cx.listener(|shell, _: &QueryAcross, _, cx| {
             shell.fleet.choose(Destination::QueryAcross, cx)

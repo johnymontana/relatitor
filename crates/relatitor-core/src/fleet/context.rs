@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Registry, Row, Sources, Status,
-    discover::Stamp,
+    discover::{Stamp, handle_id},
     read::{Event, Reads},
 };
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
     ontology::{self, Document},
     session::{CancelToken, RunOptions, SessionError, StoreForm},
     settings::StoreIdentity,
+    shell::OpenDatabase,
 };
 
 fn trimmed(text: &str) -> Option<String> {
@@ -74,6 +75,29 @@ impl Row {
         self.path == earlier.path
             && self.context.same_file(&earlier.context)
             && self.context.arrived <= earlier.context.arrived
+    }
+
+    /// Attribute a current writer observation to exactly one editor in this
+    /// window. The handle retained through enter_edit pins the original file
+    /// even if a different store has since appeared at the same path.
+    pub fn writer_owner<'a>(
+        &self,
+        databases: impl Iterator<Item = &'a OpenDatabase>,
+    ) -> Option<&'a OpenDatabase> {
+        if self.status != Status::WriterActive {
+            return None;
+        }
+        let file = self.context.file_id?;
+        let mut matches = databases.filter(|db| {
+            db.session().is_some_and(|session| {
+                session.is_editor()
+                    && session
+                        .original_file()
+                        .is_some_and(|h| handle_id(&h) == file)
+            })
+        });
+        let owner = matches.next()?;
+        matches.next().is_none().then_some(owner)
     }
 
     /// Blocking, read-only observation of this selected store. Preserve the
@@ -542,6 +566,48 @@ fn only_a_known_earlier_writer_is_ignored_during_search() {
     assert!(row.new_writer_since(start));
     row.status = Status::Idle;
     assert!(!row.new_writer_since(start));
+}
+
+#[test]
+fn writer_owner_requires_a_unique_verified_editor() {
+    use crate::engine::RelateEngine;
+    use crate::shell::{DatabaseRef, Workspace, open_session};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.rl");
+    drop(relate::Database::open(path.to_str().unwrap()).unwrap());
+    let mut workspace = Workspace::new();
+    let db = DatabaseRef::from_path(&path);
+    let id = workspace.begin_open(db.clone());
+    let reader = open_session(&RelateEngine, &db).unwrap();
+    assert!(workspace.finish_open(id, Ok(reader)).is_none());
+    let mut row = Registry::default()
+        .scan(&Sources {
+            recents: vec![path],
+            ..Default::default()
+        })
+        .rows
+        .pop()
+        .unwrap();
+    row.status = Status::WriterActive;
+    assert!(row.writer_owner(workspace.iter()).is_none(), "reader");
+    let editor = workspace
+        .begin_session_change(id)
+        .unwrap()
+        .enter_edit()
+        .unwrap();
+    assert!(workspace.finish_open(id, Ok(editor)).is_none());
+    assert_eq!(row.writer_owner(workspace.iter()).unwrap().id(), id);
+    assert!(
+        row.writer_owner(workspace.iter().chain(workspace.iter()))
+            .is_none(),
+        "ambiguous"
+    );
+    row.status = Status::Unknown;
+    assert!(row.writer_owner(workspace.iter()).is_none());
+    row.status = Status::WriterActive;
+    row.context.file_id = None;
+    assert!(row.writer_owner(workspace.iter()).is_none());
 }
 
 #[test]

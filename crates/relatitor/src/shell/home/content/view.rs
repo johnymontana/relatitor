@@ -1,6 +1,6 @@
 //! Mappings, pair matrix and the exact statements read from each snapshot.
 
-use super::super::compare::identity;
+use super::super::compare::{identity, writer_controls};
 use super::{
     ContentTab, Group, Mode, Report, Row, SessionError, Shell, Tool, current, current_mut, queries,
     retry, run, stop,
@@ -14,11 +14,13 @@ use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, Context, div, prelude::*, px};
 use relatitor_core::fleet::content::{self, Coverage, NORMALIZATION};
+use relatitor_core::shell::OpenDatabase;
 
 impl ContentTab {
     pub(in crate::shell::home) fn render(
         &self,
         targets: &[Row],
+        writers: &[Option<&OpenDatabase>],
         retrying: bool,
         cx: &mut Context<Shell>,
     ) -> AnyElement {
@@ -104,9 +106,9 @@ impl ContentTab {
             });
         let body = if let Some(report) = &self.report {
             if self.show_queries {
-                query_view(report, cx)
+                query_view(report, writers, cx)
             } else {
-                self.results(report, cx)
+                self.results(report, writers, cx)
             }
         } else if retrying {
             SMALL.text("Checking the schema again…").into_any_element()
@@ -115,7 +117,7 @@ impl ContentTab {
                 .text("Reading the selected fields in read-only snapshots…")
                 .into_any_element()
         } else {
-            self.inputs(targets, cx)
+            self.inputs(targets, writers, cx)
         };
         div()
             .flex()
@@ -145,7 +147,12 @@ impl ContentTab {
             .into_any_element()
     }
 
-    fn inputs(&self, targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
+    fn inputs(
+        &self,
+        targets: &[Row],
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let extra = self.mode.needs_property();
         let title = |label: &'static str| {
@@ -169,11 +176,15 @@ impl ContentTab {
                         .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())));
                 match fields {
                     Ok(fields) => self.editors(i, fields, row, cx),
-                    Err(error) => row
-                        .child(SMALL.apply(div()).debug_selector(move || format!("content-unavailable-{i}")).flex_1().min_w_0()
-                            .text_color(theme.warn).child(unavailable(error)))
-                        .child(div().flex_1().flex().child(retry_button(i, cx)))
-                        .when(extra, |d| d.child(div().flex_1())),
+                    Err(error) => {
+                        let reason = match writers[i] {
+                            Some(db) => writer_controls(i, db, cx),
+                            None => SMALL.apply(div()).text_color(theme.warn).child(unavailable(error)),
+                        };
+                        row.child(reason.debug_selector(move || format!("content-unavailable-{i}")).flex_1().min_w_0())
+                            .child(div().flex_1().flex().child(retry_button(i, cx)))
+                            .when(extra, |d| d.child(div().flex_1()))
+                    }
                 }
             }))
             .child(SMALL.apply(div()).mt(px(10.)).text_color(theme.muted)
@@ -181,7 +192,12 @@ impl ContentTab {
             .into_any_element()
     }
 
-    fn results(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+    fn results(
+        &self,
+        report: &Report,
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (left, right) = self.rows.pair;
         let coverage = report.coverage(left, right);
@@ -192,7 +208,7 @@ impl ContentTab {
             .flex_1()
             .min_h_0()
             .gap(px(8.))
-            .child(self.matrix(report, cx));
+            .child(self.matrix(report, writers, cx));
         let summary = SMALL
             .apply(div().id("content-summary"))
             .debug_selector(|| "content-summary".into())
@@ -337,7 +353,12 @@ impl ContentTab {
             .into_any_element()
     }
 
-    fn matrix(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+    fn matrix(
+        &self,
+        report: &Report,
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let columns = &report.columns;
         let caption = if report.mode == Mode::Vectors {
@@ -428,6 +449,9 @@ impl ContentTab {
                                     .aria_label(summary.clone())
                                     .child(summary),
                             )
+                            .when_some(writers[i], |d, writer| {
+                                d.child(writer_controls(i, writer, cx))
+                            })
                             .when(self.fields[i].is_err(), |d| d.child(retry_button(i, cx))),
                     )
             }))
@@ -497,7 +521,7 @@ fn retry_button(i: usize, cx: &mut Context<Shell>) -> impl IntoElement {
 
 fn unavailable(error: &SessionError) -> String {
     match error {
-        SessionError::Locked { .. } => "Unavailable · Locked by an active writer".into(),
+        SessionError::Locked { .. } => "Unavailable · Writer active at last check".into(),
         SessionError::Cancelled => "Unavailable · Stopped".into(),
         _ => format!("Unavailable · {error}"),
     }
@@ -553,8 +577,12 @@ fn profile(column: &content::Column, mode: Mode, mapping: Option<&content::Mappi
     summary
 }
 
-fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
-    let theme = cx.theme();
+fn query_view(
+    report: &Report,
+    writers: &[Option<&OpenDatabase>],
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
     div()
         .id("content-statements")
         .flex_1()
@@ -582,6 +610,9 @@ fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
                             .text_color(theme.warn)
                             .child(unavailable(error)),
                     )
+                })
+                .when_some(writers[i], |d, writer| {
+                    d.child(writer_controls(i, writer, cx))
                 })
                 .children(column.queries.iter().map(|q| {
                     let params = q

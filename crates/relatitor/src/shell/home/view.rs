@@ -71,7 +71,7 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             Tool::Review(review) => review.render(cx),
             Tool::Investigation(search) => search.render(cx),
             Tool::Maintenance(tab) => tab.render(cx),
-            Tool::Compare(tab) => tab.render(cx),
+            Tool::Compare(tab) => tab.render(shell, cx),
             Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
         }
     } else {

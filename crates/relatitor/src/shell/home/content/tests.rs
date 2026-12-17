@@ -9,6 +9,90 @@ use relatitor_core::{
 };
 
 #[gpui::test]
+fn writer_owner_switches_to_the_editor_and_retry_reads_after_leave(cx: &mut TestAppContext) {
+    use crate::shell::{ShowFleet, tests::focused_label};
+    use relatitor_core::{
+        result::Map,
+        shell::{Mode, Scope},
+    };
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let root = Temp(std::env::temp_dir().join(format!(
+            "relatitor-writer-owner-{choice:?}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let stores = store::agent_context(&root.0).unwrap();
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        cx.simulate_accessibility_activation();
+        let editor = shell.update(cx, |s, cx| s.open_recent(&stores.coding, cx));
+        cx.run_until_parked();
+        click(cx, "edit-toggle", false);
+        shell.update(cx, |s, cx| {
+            s.edits
+                .stage_mut(editor)
+                .unwrap()
+                .create_node(vec!["Note".into()], Map::new());
+            s.open_recent(&stores.docs, cx);
+        });
+        cx.run_until_parked();
+        let snapshot = Registry::default().scan(&Sources {
+            watched_folders: vec![root.0.clone()],
+            ..Default::default()
+        });
+        shell.update(cx, |s, cx| {
+            assert_ne!(s.workspace().active_id(), Some(editor));
+            s.fleet.sources.watched_folders = vec![root.0.clone()];
+            s.fleet.replace(snapshot, cx);
+        });
+        cx.dispatch_action(ShowFleet);
+        cx.run_until_parked();
+        open_contents(&shell, cx);
+        let switch = cx.debug_bounds("compare-switch-1").unwrap();
+        let retry = cx.debug_bounds("content-retry-1").unwrap();
+        assert!(switch.right() <= retry.left() && switch.bottom() <= px(776.));
+        assert!(cx.debug_bounds("compare-switch-0").is_none());
+        click(cx, "content-run", false);
+        click(cx, "content-queries", false);
+        assert!(cx.debug_bounds("compare-switch-1").is_some());
+        click(cx, "content-queries", false);
+        click(cx, "content-pair-0-2", false);
+        let switch = cx.debug_bounds("compare-switch-1").unwrap();
+        assert!(switch.left() >= px(0.) && switch.right() <= px(1280.));
+        assert!(switch.top() >= px(0.) && switch.bottom() <= px(776.));
+        // Tab past B's row heading. The unavailable cells take no focus.
+        press("tab tab", cx);
+        assert_eq!(focused_label(cx), "Switch to database B · exporter.rl");
+        press("enter", cx);
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.route.scope(), Scope::Database);
+            assert_eq!(s.workspace().active_id(), Some(editor));
+            assert_eq!(s.workspace().active().unwrap().mode(), Mode::Editing);
+            assert_eq!(s.edits.stage(editor).unwrap().len(), 1);
+        });
+        assert!(matches!(
+            relate::Database::open(stores.coding.to_str().unwrap()),
+            Err(relate::Error::Locked(_))
+        ));
+        // The user must resolve the stage before leaving the writer.
+        click(cx, "edit-toggle", false);
+        shell.update(cx, |s, _| {
+            assert!(s.edits.stage_mut(editor).unwrap().undo())
+        });
+        click(cx, "edit-toggle", false);
+        cx.dispatch_action(ShowFleet);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("compare-switch-1").is_none());
+        click(cx, "content-retry-1", false);
+        wait_for_schemas(&shell, cx);
+        assert!(cx.debug_bounds("content-label-1").is_some());
+        assert!(cx.debug_bounds("content-retry-1").is_none());
+        assert!(shell.read_with(cx, |s, cx| current(s).unwrap().can_compare(cx)));
+    }
+}
+
+#[gpui::test]
 fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let root = Temp(std::env::temp_dir().join(format!(
@@ -29,6 +113,7 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
         shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
         cx.run_until_parked();
         open_contents(&shell, cx);
+        assert!(cx.debug_bounds("compare-switch-1").is_none());
         assert!(cx.debug_bounds("content-label-1").is_none());
         let source = cx.debug_bounds("content-source-1").unwrap();
         let reason = cx.debug_bounds("content-unavailable-1").unwrap();

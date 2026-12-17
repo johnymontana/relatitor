@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::{Shell, Tool, content};
 use crate::icons::Icon;
+use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, SMALL};
 use crate::ui::button::Button;
@@ -16,8 +17,95 @@ use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, App, Context, Task, div, prelude::*, px};
 use relatitor_core::fleet::Row;
 use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
+use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 pub(super) use relatitor_core::fleet::context::source_label as identity;
+
+gpui::actions!(fleet, [SwitchToWriter]);
+
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<SwitchToWriter>(
+        "fleet.switch_to_writer",
+        "Switch to the first database being edited in this comparison",
+        ActionScope::Fleet,
+        MapsTo::AppOnly,
+    ))
+}
+
+impl Shell {
+    pub(super) fn switch_to_writer(
+        &mut self,
+        requested: Option<(usize, DatabaseId)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Tool::Compare(tab)) = &self.fleet.tool else {
+            return;
+        };
+        let Some((i, id)) = requested
+            .or_else(|| (0..tab.targets.len()).find_map(|i| Some((i, tab.writer(i, self)?.id()))))
+        else {
+            return;
+        };
+        let Some(target) = tab.targets.get(i).cloned() else {
+            return;
+        };
+        let settings = self.fleet.sources.settings_path.clone();
+        // A replacement may still be inside the watcher's debounce interval.
+        // Check the selected file off the UI thread, then recheck the editor.
+        let check = cx.background_spawn(async move { target.refreshed(settings) });
+        cx.spawn(async move |this, cx| {
+            let current = check.await;
+            let _ = this.update(cx, |shell, cx| {
+                if super::showing(&shell.route)
+                    && let Some(Tool::Compare(tab)) = &shell.fleet.tool
+                    && let Ok(row) = current
+                    && tab
+                        .targets
+                        .get(i)
+                        .is_some_and(|target| row.same_store(target))
+                    && tab.writer(i, shell).is_some_and(|db| db.id() == id)
+                    && row.status == super::Status::WriterActive
+                {
+                    shell.activate_database(id, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+pub(super) fn writer_controls(i: usize, db: &OpenDatabase, cx: &mut Context<Shell>) -> gpui::Div {
+    let id = db.id();
+    let name = identity(i, &db.database().name);
+    let status = format!("Editing in this window · {name}");
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .id(("compare-owner", i))
+                .role(gpui::Role::Status)
+                .aria_label(status)
+                .child(
+                    Pill::new(("compare-editing", i), "Editing in this window")
+                        .tone(PillTone::Warning)
+                        .icon(Icon::Edit),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("compare-switch-{i}"))
+                .child(
+                    Button::new(("compare-switch", i), "Switch to database")
+                        .aria_label(format!("Switch to database {name}"))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.switch_to_writer(Some((i, id)), cx);
+                        })),
+                ),
+        )
+}
 
 pub(super) struct CompareTab {
     pub comparison: Comparison,
@@ -101,9 +189,25 @@ impl CompareTab {
         self.list.set_count(self.visible.len());
     }
 
-    pub fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+    fn writer<'a>(&self, i: usize, shell: &'a Shell) -> Option<&'a OpenDatabase> {
+        let locked = match &self.content {
+            Some(content) => content.locked(i),
+            None => self.comparison.columns()[i].state == State::Locked,
+        };
+        if !locked {
+            return None;
+        }
+        let latest = &shell.fleet.table.snapshot().rows;
+        let row = latest.iter().find(|row| row.same_store(&self.targets[i]))?;
+        row.writer_owner(shell.workspace().iter())
+    }
+
+    pub fn render(&self, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+        let writers: Vec<_> = (0..self.targets.len())
+            .map(|i| self.writer(i, shell))
+            .collect();
         if let Some(contents) = &self.content {
-            return contents.render(&self.targets, self.comparison.busy(), cx);
+            return contents.render(&self.targets, &writers, self.comparison.busy(), cx);
         }
         let theme = cx.theme().clone();
         let columns = self.comparison.columns();
@@ -207,19 +311,26 @@ impl CompareTab {
             .children(columns.iter().enumerate().filter_map(|(i, col)| {
                 let reason = match &col.state {
                     State::Failed(error) => error.to_string(),
-                    State::Locked => "Locked by an active writer".into(),
+                    State::Locked => "Writer active at last check".into(),
                     State::Stopped => "Stopped".into(),
                     _ => return None,
                 };
                 Some(
                     SMALL
                         .apply(div())
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
                         .text_color(theme.warn)
                         .debug_selector(move || format!("compare-problem-{i}"))
                         .child(format!(
                             "{} · {reason}. Excluded from differences.",
-                            col.name
-                        )),
+                            identity(i, &col.name)
+                        ))
+                        .when_some(writers[i], |d, writer| {
+                            d.child(writer_controls(i, writer, cx))
+                        }),
                 )
             }))
             .child(
