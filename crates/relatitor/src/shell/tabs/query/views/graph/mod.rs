@@ -113,6 +113,8 @@ pub const ZOOM_STEP: f64 = 1.25;
 pub struct GraphView {
     /// The legend of the graph showing.
     legend: Legend,
+    /// Changes to graph counts before applying visibility filters.
+    pending_counts: String,
     /// Each node's full caption, by id, for the search.
     pub(in crate::shell) captions: HashMap<String, String>,
     /// The search field, made once.
@@ -281,6 +283,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         view.full_counts = full_counts;
         view.base = Some(base);
         view.canvas_revision = None;
+        view.pending_counts.clear();
         if !same {
             view.exploration = kept;
             view.pending = None;

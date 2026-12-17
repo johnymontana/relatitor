@@ -73,7 +73,7 @@ pub const NOTHING_NEW_TEXT: &str = "Every neighbour is already in view.";
 /// The Query graph of database `id` as its last result and its exploration
 /// say, before hidden labels are left out. None before the Query tab has a
 /// result.
-fn target_graph(shell: &Shell, id: DatabaseId) -> Option<ResultGraph> {
+fn target_graph(shell: &Shell, id: DatabaseId) -> Option<(ResultGraph, String)> {
     let view = &shell.query.get(id)?.views.graph;
     let base = view.base.as_ref()?;
     let prefs = shell
@@ -81,7 +81,21 @@ fn target_graph(shell: &Shell, id: DatabaseId) -> Option<ResultGraph> {
         .workspace()
         .get(id)
         .and_then(|db| loaded(db.preferences()));
-    Some(explored_graph(base, &view.exploration, prefs))
+    if let Some(stage) = shell.edits.stage(id).filter(|stage| !stage.is_empty())
+        && let Some(canvas) = shell.edits.canvas(id)
+    {
+        return Some(relatitor_core::edit::preview::projected_graph(
+            base,
+            &view.exploration,
+            prefs,
+            stage,
+            &canvas.positions,
+        ));
+    }
+    Some((
+        explored_graph(base, &view.exploration, prefs),
+        String::new(),
+    ))
 }
 
 /// Brings database `id`'s Query graph, and its surface when it shows it, to
@@ -93,18 +107,13 @@ pub(in crate::shell) fn refresh(
     id: DatabaseId,
     cx: &mut Context<Shell>,
 ) -> bool {
-    let Some(full) = target_graph(shell, id) else {
+    let Some((full, pending_counts)) = target_graph(shell, id) else {
         return false;
     };
     let Some(tab) = shell.query.get(id) else {
         return false;
     };
-    let mut target = visible(&full.model, &tab.views.graph.exploration);
-    if let Some(stage) = shell.edits.stage(id)
-        && let Some(canvas) = shell.edits.canvas(id)
-    {
-        relatitor_core::edit::preview::project(stage, &canvas.positions, &mut target);
-    }
+    let target = visible(&full.model, &tab.views.graph.exploration);
     // An undone or discarded creation cannot stay in the inspector. A
     // later lease may reuse that temporary id. Keep stored selections,
     // including those hidden by the legend or Remove from view.
@@ -137,6 +146,7 @@ pub(in crate::shell) fn refresh(
         let view = &mut tab.views.graph;
         view.full_counts = (full.model.nodes().len(), full.model.relationships().len());
         view.legend = full.legend;
+        view.pending_counts = pending_counts;
         view.captions = full.captions;
         view.matches = matches;
     }
@@ -442,13 +452,14 @@ impl Shell {
         view.pending = None;
         view.notice = None;
         view.hover = None;
-        let Some(full) = target_graph(self, id) else {
+        let Some((full, pending_counts)) = target_graph(self, id) else {
             return;
         };
         if let Some(tab) = self.query.get_mut(id) {
             let view = &mut tab.views.graph;
             view.full_counts = (full.model.nodes().len(), full.model.relationships().len());
             view.legend = full.legend;
+            view.pending_counts = pending_counts;
             view.captions = full.captions;
         }
         self.set_graph(id, DatabaseTab::Query, full.model, cx);

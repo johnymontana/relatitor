@@ -4,10 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Change, ElementId, Stage, Target, TempId, canvas::graph_id};
 use crate::graph::{
-    DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, Point,
-    result_view::truncate_caption,
+    DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, Point,
+    explore::{Exploration, before_visibility, keep_hidden_chips},
+    result_view::{ResultGraph, legend, truncate_caption},
+    style::Legend,
 };
-use crate::result::Value;
+use crate::result::{self, Value, group_thousands};
+use crate::settings::DatabasePreferences;
 
 #[derive(Default)]
 struct Marks {
@@ -35,14 +38,94 @@ impl Marks {
     }
 }
 
+/// Count the whole projection before a label eye or Remove from view
+/// hides any elements. The toolbar counts what remains after those filters.
+pub fn projected_graph(
+    base: &result::Graph,
+    exploration: &Exploration,
+    prefs: Option<&DatabasePreferences>,
+    stage: &Stage,
+    positions: &BTreeMap<TempId, Point>,
+) -> (ResultGraph, String) {
+    let mut graph = before_visibility(base, exploration, prefs);
+    let before = graph.model.nodes().len();
+    let pending = project(stage, positions, &mut graph.model);
+    if graph.model.nodes().len() != before {
+        let mut chips = legend(&graph.model);
+        match &mut graph.legend {
+            Legend::Labels(labels) => *labels = chips,
+            Legend::Groups {
+                label,
+                labels,
+                other,
+                ..
+            }
+            | Legend::Amounts {
+                label,
+                labels,
+                other,
+                ..
+            } => {
+                // Pending nodes have no committed style values. Show them
+                // in Other without changing any saved group or range.
+                chips.retain(|chip| chip.label != *label);
+                *labels = chips;
+                let neutral: Vec<_> = graph.model.nodes()[before..]
+                    .iter()
+                    .filter(|n| n.labels.first() == Some(label))
+                    .map(|n| GraphNode {
+                        slot: LABEL_SLOTS,
+                        ..n.clone()
+                    })
+                    .collect();
+                *other += neutral.len();
+                graph
+                    .model
+                    .update(neutral, vec![])
+                    .expect("created nodes are in the model");
+            }
+        }
+    }
+    keep_hidden_chips(&mut graph.legend, exploration.hidden_labels(), prefs);
+    (graph, pending)
+}
+
+/// Group by the same first label as the legend, then by relationship type.
+/// A stored deletion remains drawn struck through. Creating and deleting
+/// the same temporary element has no net effect.
+fn deltas<'a>(
+    items: impl Iterator<Item = (&'a str, &'a str)>,
+    removed: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut counts = BTreeMap::new();
+    for (id, name) in items {
+        let sign = match (id.starts_with("pending:"), removed.contains(id)) {
+            (true, false) => "+",
+            (false, true) => "−",
+            _ => continue,
+        };
+        *counts.entry((sign, name)).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|((sign, name), count)| format!("{sign}{} {name}", group_thousands(count)))
+        .collect()
+}
+
 /// Project over a fresh copy of the committed view each time. Updating the
 /// model with this projection is the same operation as an expansion or a
 /// style change. Removing the stage therefore restores the original text,
 /// ids, labels, sizes and widths without a compensating database read.
-pub fn project(stage: &Stage, positions: &BTreeMap<TempId, Point>, model: &mut GraphModel) {
+/// Returns signed counts of additions and deletions in this graph.
+pub fn project(
+    stage: &Stage,
+    positions: &BTreeMap<TempId, Point>,
+    model: &mut GraphModel,
+) -> String {
     if stage.is_empty() {
-        return;
+        return String::new();
     }
+    let mut detached = BTreeSet::new();
     let mut nodes = Marks::default();
     let mut edges = Marks::default();
     let mut created = Vec::new();
@@ -93,7 +176,10 @@ pub fn project(stage: &Stage, positions: &BTreeMap<TempId, Point>, model: &mut G
                     width: 2.,
                 });
             }
-            Change::DeleteNode { id, .. } => {
+            Change::DeleteNode { id, detach } => {
+                if *detach {
+                    detached.insert(graph_id(*id));
+                }
                 nodes.removed.insert(graph_id(*id));
             }
             Change::DeleteRelationship { id } => {
@@ -138,6 +224,31 @@ pub fn project(stage: &Stage, positions: &BTreeMap<TempId, Point>, model: &mut G
             .add(Vec::new(), connected)
             .expect("both endpoints are visible");
     }
+    // A self-loop, an edge between two detached nodes or an explicit
+    // delete of the same edge still removes just one relationship.
+    if !detached.is_empty() {
+        for edge in model.relationships() {
+            if detached.contains(&edge.from) || detached.contains(&edge.to) {
+                edges.removed.insert(edge.id.clone());
+            }
+        }
+    }
+    let mut pending = deltas(
+        model.nodes().iter().map(|n| {
+            (
+                n.id.as_str(),
+                n.labels.first().map_or("unlabelled", String::as_str),
+            )
+        }),
+        &nodes.removed,
+    );
+    pending.extend(deltas(
+        model
+            .relationships()
+            .iter()
+            .map(|r| (r.id.as_str(), r.rel_type.as_str())),
+        &edges.removed,
+    ));
     let changed_nodes = model
         .nodes()
         .iter()
@@ -165,6 +276,7 @@ pub fn project(stage: &Stage, positions: &BTreeMap<TempId, Point>, model: &mut G
     model
         .update(changed_nodes, changed_edges)
         .expect("only visible elements were marked");
+    pending.join(" · ")
 }
 
 #[cfg(test)]

@@ -169,8 +169,10 @@ pub(in crate::shell) fn graph_tools(
             .when_some(counts, |this, text| {
                 this.child(
                     SMALL
-                        .apply(div())
+                        .apply(div().id("graph-counts"))
                         .debug_selector(|| "graph-counts".into())
+                        .role(gpui::Role::Status)
+                        .aria_label(text.clone())
                         .flex_none()
                         .whitespace_nowrap()
                         .text_color(theme.muted)

@@ -42,6 +42,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{CAPTION, SMALL};
+use crate::ui::interaction::focus_ring;
 use crate::ui::tooltip::Tooltip;
 
 /// What a chip says after its label: its count, whether it is showing, and
@@ -171,8 +172,13 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             None => is_hidden.then(|| "hidden".to_owned()),
         };
         let eye_label = label.clone();
+        let ring = focus_ring(&theme);
         let eye = div()
             .id(("legend-eye", index))
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(eye_tip(&label, is_hidden))
+            .focus_visible(move |style| style.shadow(ring))
             .debug_selector({
                 let label = label.clone();
                 move || format!("legend-eye-{label}")
@@ -196,8 +202,17 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
                 cx.stop_propagation();
                 shell.toggle_label_hidden(id, &eye_label, cx)
             }));
+        let ring = focus_ring(&theme);
         let words = div()
             .id(("legend-chip-words", index))
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(
+                count
+                    .as_ref()
+                    .map_or_else(|| text.clone(), |count| format!("{text} {count}")),
+            )
+            .focus_visible(move |style| style.shadow(ring))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -254,10 +269,10 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             part("legend-labels", children)
         })
     };
-    match legend {
+    let row = match legend {
         Legend::Labels(chips) => {
             let children = label_chips(chips, 0, cx);
-            row.children(children).into_any_element()
+            row.children(children)
         }
         Legend::Groups {
             label,
@@ -298,7 +313,6 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             let labels = labels_part(labels, cx);
             row.child(part("legend-colour-by", children))
                 .children(labels)
-                .into_any_element()
         }
         Legend::Amounts {
             label,
@@ -341,7 +355,24 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             let labels = labels_part(labels, cx);
             row.child(part("legend-colour-by", children))
                 .children(labels)
-                .into_any_element()
         }
-    }
+    };
+    let pending = shell
+        .query
+        .get(id)
+        .map(|tab| &tab.views.graph.pending_counts)
+        .filter(|text| !text.is_empty());
+    row.when_some(pending, |this, counts| {
+        let text = format!("Pending · {counts}");
+        this.child(
+            SMALL
+                .apply(div().id("graph-pending-counts"))
+                .debug_selector(|| "graph-pending-counts".into())
+                .role(gpui::Role::Status)
+                .aria_label(text.clone())
+                .text_color(theme.warn)
+                .child(text),
+        )
+    })
+    .into_any_element()
 }
