@@ -190,6 +190,7 @@ fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
     let cursor = summary.cursor;
     let rows = VirtualListState::from_measured(&summary.rows);
     let expanded = summary.expanded;
+    let expanded_values = summary.expanded_values;
     let list = VirtualList::new("review-changes", &rows, move |index, _, cx| {
         let Some(shell) = owner.upgrade() else {
             return div().into_any_element();
@@ -248,12 +249,24 @@ fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
             );
         }
         let label = if expanded { "Collapse" } else { "Show Cypher" };
+        let diff = shell
+            .read(cx)
+            .edits
+            .validation(id)
+            .and_then(|report| report.property_diff(index));
+        let mut heading = format!("{}. {}", index + 1, change.description());
+        if let Some(diff) = &diff
+            && !diff.caption.is_empty()
+        {
+            heading.push_str(" · ");
+            heading.push_str(diff.caption);
+        }
         let mut description = row()
             .child(control(Op::Details(index), label, "review-details"))
             .child(
                 div()
                     .debug_selector(move || format!("review-description-{index}"))
-                    .child(format!("{}. {}", index + 1, change.description())),
+                    .child(heading),
             );
         if let Some(problem) = shell.read(cx).edits.selected_problem(id)
             && problem.index == index
@@ -279,7 +292,28 @@ fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
                     .child(format!("Failed · {}", error.error)),
             );
         }
+        let values = if let Some(diff) = diff {
+            let show = expanded_values == Some(index);
+            let (mut text, long) = diff.review_text(show);
+            if diff.last != index && !diff.deleted {
+                text.push_str(&format!(" · final write in change {}", diff.last + 1));
+            }
+            if long {
+                let label = if show { "Fold values" } else { "Show values" };
+                description = description.child(control(Op::Values(index), label, "review-values"));
+            }
+            Some(
+                MONO.apply(div())
+                    .debug_selector(move || format!("review-diff-{index}"))
+                    .w_full()
+                    .whitespace_normal()
+                    .child(text),
+            )
+        } else {
+            None
+        };
         item.child(description.child(control(Op::Remove(index), "Remove", "review-remove")))
+            .children(values)
             .when(expanded, |d| {
                 d.child(
                     MONO.apply(div())

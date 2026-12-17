@@ -155,6 +155,97 @@ fn node(stage: &mut Stage) -> ElementId {
 }
 
 #[test]
+fn typed_diff_uses_the_lease_baseline_for_ask_groups_and_history_without_rules() {
+    let (_dir, editor) = open();
+    let options = RunOptions::default();
+    let mut initial = Stage::new();
+    let name = Value::String("Person 00".into());
+    let person = initial.create_node(
+        vec!["Person".into()],
+        Map::from([
+            ("name".into(), name.clone()),
+            ("age".into(), Value::Integer(22)),
+        ]),
+    );
+    let other = node(&mut initial);
+    initial.create_relationship(
+        person,
+        other,
+        "KNOWS".into(),
+        Map::from([("age".into(), Value::Integer(3))]),
+    );
+    let ids = initial.commit(&editor, false, options).wait().unwrap();
+    let target = Target::Node(ElementId::Stored(ids[0].id));
+    let edge = Target::Relationship(ElementId::Stored(ids[2].id));
+    let draft = crate::ask::Draft {
+        statement: "MATCH (p:Person {name:$name}) SET p.age = $v".into(),
+        params: Params::from([
+            ("name".into(), name.clone()),
+            ("v".into(), Value::String("22".into())),
+        ]),
+    };
+    let mut stage = Stage::from_ask(&editor, draft, options).wait().unwrap();
+    let check = |stage: &Stage| stage.validate(&editor, options).wait().unwrap();
+    let first = check(&stage);
+    let age = first.property_diff(0).unwrap();
+    assert_eq!(age.caption, "(:Person) Person 00");
+    assert_eq!(
+        age.review_text(false),
+        (r#"Net · INTEGER 22 → STRING "22""#.into(), false)
+    );
+    let group = stage
+        .push_group([
+            Change::RemoveProperty {
+                target,
+                key: "name".into(),
+            },
+            set(edge, "age", Value::Integer(4)),
+            set(target, "age", Value::Integer(23)),
+            set(target, "note", Value::String("long 🦀 ".repeat(30))),
+        ])
+        .unwrap();
+    let script = stage.script();
+    let report = check(&stage);
+    for i in [0, 3] {
+        let diff = report.property_diff(i).unwrap();
+        assert_eq!(diff.caption, age.caption);
+        assert_eq!(diff.last, 3);
+        assert_eq!(diff.review_text(false).0, "Net · INTEGER 22 → INTEGER 23");
+    }
+    let removed = report.property_diff(1).unwrap();
+    assert_eq!(removed.before, Some(&name));
+    assert_eq!(removed.after, None);
+    assert_eq!(
+        report.property_diff(2).unwrap().before,
+        Some(&Value::Integer(3))
+    );
+    let added = report.property_diff(4).unwrap();
+    assert_eq!(added.before, None);
+    assert!(added.review_text(false).0.ends_with('…'));
+    assert!(added.review_text(true).0.contains(&"long 🦀 ".repeat(30)));
+    assert_eq!(script, stage.script());
+    assert!(stage.remove_group(group));
+    assert_eq!(check(&stage).property_diff(0).unwrap().after, age.after);
+    assert!(stage.undo());
+    assert_eq!(check(&stage).property_diff(0).unwrap().last, 3);
+    stage.push(set(target, "note", Value::Null));
+    let report = check(&stage);
+    assert_eq!(
+        report.property_diff(4).unwrap().review_text(false).0,
+        "Net · absent → NULL (removes property)"
+    );
+    stage.push(Change::DeleteNode {
+        id: ElementId::Stored(ids[0].id),
+        detach: true,
+    });
+    let report = check(&stage);
+    assert!(report.property_diff(0).unwrap().deleted);
+    assert!(report.property_diff(2).unwrap().deleted);
+    stage.clear();
+    assert!(check(&stage).property_diff(0).is_none());
+}
+
+#[test]
 fn a_bundle_keeps_the_committed_stage_after_the_writer_releases_it() {
     let (_dir, editor) = open();
     let mut stage = Stage::new();

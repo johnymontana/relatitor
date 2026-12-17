@@ -11,7 +11,7 @@ pub mod preview;
 mod review;
 pub use review::{CommittedTarget, Counts};
 mod validation;
-pub use validation::{Problem, Validation};
+pub use validation::{Problem, PropertyDiff, Validation};
 pub mod convert;
 pub mod fields;
 #[cfg(test)]

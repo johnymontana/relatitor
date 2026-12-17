@@ -7,11 +7,13 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use super::{Change, Stage};
+use super::{Change, Stage, Target};
 use crate::catalog::{self, SchemaProperties};
 use crate::engine::EngineSession;
 use crate::ontology::{self, Document};
+use crate::result::{Map, Value};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A constraint blocks. A mismatch with a stored ontology can be acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +56,26 @@ impl Problem {
     }
 }
 
+/// One lease baseline per edited element. The final value already lives
+/// in the reviewed script, at the last write to each key.
+#[derive(Clone, PartialEq)]
+struct ReviewedFields {
+    caption: String,
+    original: Map,
+    last: BTreeMap<String, usize>,
+    deleted: bool,
+}
+
+/// Net effect of all statements on one field, including grouped changes.
+/// A NULL parameter removes the key, but remains distinct from REMOVE.
+pub struct PropertyDiff<'a> {
+    pub caption: &'a str,
+    pub before: Option<&'a Value>,
+    pub after: Option<&'a Value>,
+    pub deleted: bool,
+    pub last: usize,
+}
+
 /// Never accept a previous override after a stage edit, database switch or
 /// a change to the reported warnings. Fields are private to the validator.
 #[derive(Clone, PartialEq)]
@@ -61,10 +83,31 @@ pub struct Validation {
     worker: std::thread::ThreadId,
     revision: u64,
     changes: Vec<Change>,
+    fields: BTreeMap<Target, ReviewedFields>,
     problems: Vec<Problem>,
 }
 
 impl Validation {
+    pub fn property_diff(&self, index: usize) -> Option<PropertyDiff<'_>> {
+        let (Change::SetProperty { target, key, .. } | Change::RemoveProperty { target, key }) =
+            self.changes.get(index)?
+        else {
+            return None;
+        };
+        let fields = self.fields.get(target)?;
+        let last = *fields.last.get(key)?;
+        Some(PropertyDiff {
+            caption: &fields.caption,
+            before: fields.original.get(key),
+            after: match &self.changes[last] {
+                Change::SetProperty { value, .. } if !fields.deleted => Some(value),
+                _ => None,
+            },
+            deleted: fields.deleted,
+            last,
+        })
+    }
+
     pub fn problems(&self) -> &[Problem] {
         &self.problems
     }
@@ -96,6 +139,7 @@ pub(super) fn check(
         worker: std::thread::current().id(),
         revision,
         changes,
+        fields: BTreeMap::new(),
         problems: Vec::new(),
     };
     if report.changes.is_empty() {
@@ -115,7 +159,15 @@ pub(super) fn check(
                 "Could not check the stored ontology. Validate it in Ontology before committing."
                     .into(),
         })?;
-    if constraints.is_empty() && document.is_none() {
+    if constraints.is_empty()
+        && document.is_none()
+        && !report.changes.iter().any(|c| {
+            matches!(
+                c,
+                Change::SetProperty { .. } | Change::RemoveProperty { .. }
+            )
+        })
+    {
         return Ok(report);
     }
     let mut read = |statement: &str, params: &Params| {
@@ -139,6 +191,31 @@ pub(super) fn check(
     )?;
     if let Some(doc) = document {
         rules::ontology(&overlay, doc.model(), &mut report.problems);
+    }
+    let detached = report
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::DeleteNode { id, detach: true } => Some(*id),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    for (target, entity) in overlay {
+        if !entity.changed.is_empty() {
+            let deleted = entity.deleted
+                || entity
+                    .ends
+                    .is_some_and(|(a, b)| detached.contains(&a) || detached.contains(&b));
+            report.fields.insert(
+                target,
+                ReviewedFields {
+                    caption: entity.caption,
+                    original: entity.original,
+                    last: entity.changed,
+                    deleted,
+                },
+            );
+        }
     }
     report.problems.sort_by_key(|p| (!p.blocking, p.index));
     Ok(report)
