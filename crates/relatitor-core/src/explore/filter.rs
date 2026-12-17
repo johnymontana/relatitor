@@ -535,13 +535,7 @@ fn area_predicates(
             latitude,
             metres,
         } => {
-            check_point(*longitude, *latitude)?;
-            if !metres.is_finite() {
-                return Err(FilterError::NotFinite);
-            }
-            if *metres < 0.0 {
-                return Err(FilterError::OutOfRange);
-            }
+            check_radius(*longitude, *latitude, *metres)?;
             params.insert("areaProperty".into(), property_value(property)?);
             params.insert("longitude".into(), Value::Float(*longitude));
             params.insert("latitude".into(), Value::Float(*latitude));
@@ -845,7 +839,18 @@ pub(super) fn check_point(longitude: f64, latitude: f64) -> Result<(), FilterErr
     Ok(())
 }
 
-fn check_box(west: f64, south: f64, east: f64, north: f64) -> Result<(), FilterError> {
+pub(super) fn check_radius(longitude: f64, latitude: f64, metres: f64) -> Result<(), FilterError> {
+    check_point(longitude, latitude)?;
+    if !metres.is_finite() {
+        return Err(FilterError::NotFinite);
+    }
+    if metres < 0.0 {
+        return Err(FilterError::OutOfRange);
+    }
+    Ok(())
+}
+
+pub(super) fn check_box(west: f64, south: f64, east: f64, north: f64) -> Result<(), FilterError> {
     check_point(west, south)?;
     check_point(east, north)?;
     if south > north {

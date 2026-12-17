@@ -270,6 +270,8 @@ Nodes with a point property on a basemap that ships inside the app. ADR-0021 to 
 - Lens bar: the point property in use, the count shown, a size legend, and basemap state (zoom, shade on or off, lines on or off).
 - Dots sized by count. With a search area drawn, dots inside are at full strength and the rest fade.
 - Tools: draw a box, draw a circle (radius), draw a polygon, fit, select.
+- To set an area with the keyboard, Tab to Box, Circle or Polygon and press Space. Tab to **Coordinates…** (pencil), press Enter, then Tab to the field. Separate numbers with commas. A box takes west, south, east, north. A circle takes longitude, latitude, radius in metres. A polygon takes at least three longitude and latitude pairs, for example `-10,36,3,36,-3,44`. Press Enter or choose **Apply area**. If the coordinates are invalid, the previous area stays in place (#719).
+- **Review matches** names each switch with the original caption, node id and region. Tab moves between switches, Space toggles the focused match and Escape closes the list and returns focus to **Review matches** (#719).
 - A time brush under the map. It is the same filter the Time lens sets.
 - A side panel: the generated Cypher, the count in the area, the top places, and flags for suspicious points (for example a place whose point is far from others with related names).
 - Toggle: shade regions by count. Dots hide while shading is on.

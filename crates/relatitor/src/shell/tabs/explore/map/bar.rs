@@ -44,6 +44,7 @@ pub struct BarModel<'a> {
     pub slot: u32,
     /// What a press-drag on the map does.
     pub tool: MapTool,
+    pub coordinates: Option<&'a super::coordinates::Coordinates>,
     pub shade: Option<Level>,
     /// Whether the shared filter has an area, for Clear area.
     pub has_area: bool,
@@ -225,6 +226,14 @@ pub fn lens_bar(
         .child(property)
         .when(model.shade.is_none(), |d| d.children(weight))
         .child(tools)
+        .child(super::coordinates::Coordinates::render(
+            model.coordinates,
+            id,
+            model.popover,
+            model.shown.is_some(),
+            theme,
+            cx,
+        ))
         .when(model.shown.is_some(), |d| d.child(shade))
         .children(lines)
         .children(count)
@@ -367,7 +376,17 @@ fn tools(id: DatabaseId, model: &BarModel<'_>, cx: &mut Context<Shell>) -> AnyEl
     let mut segments = SegmentedControl::new("explore-map-tools").selected(selected);
     for tool in TOOLS {
         let (title, each) = tool_title(tool);
-        segments = segments.option(Segment::new(title).icon(each));
+        let help = match tool {
+            MapTool::Select => "Select a place or drag to pan the map.",
+            MapTool::Box => "Drag between corners or use Coordinates to enter the edges.",
+            MapTool::Circle => {
+                "Drag from the centre or use Coordinates to enter the centre and radius."
+            }
+            MapTool::Polygon => {
+                "Click vertices and press Enter or use Coordinates to enter the vertices."
+            }
+        };
+        segments = segments.option(Segment::new(title).icon(each).help(help));
     }
     let segments = segments.on_select(move |index, _, cx| {
         let tool = TOOLS.get(*index).copied().unwrap_or_default();

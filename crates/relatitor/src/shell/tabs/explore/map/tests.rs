@@ -5,6 +5,7 @@
 //! a temporary folder. A missing fixture skips with a message unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod accessibility;
 mod brush;
 mod query;
 

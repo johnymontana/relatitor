@@ -36,6 +36,7 @@
 
 mod bar;
 mod brush;
+mod coordinates;
 mod lines;
 mod load;
 mod matches;
@@ -247,6 +248,7 @@ pub enum MapPopover {
     Weight,
     Lines,
     Dates,
+    Coordinates,
 }
 
 /// The Map lens of one database.
@@ -255,6 +257,7 @@ pub struct MapLens {
     pub(super) state: MapLensState,
     shade: Option<Level>,
     matches: matches::Matches,
+    coordinates: Option<coordinates::Coordinates>,
     runner: Entity<QueryRunner<MapPoints>>,
     load: load::PlacesLoad,
     /// Bumped when the plotted places change, so the overlays are built again.
@@ -295,6 +298,7 @@ impl MapLens {
             state: MapLensState::default(),
             shade: None,
             matches: Default::default(),
+            coordinates: None,
             runner,
             load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
@@ -565,6 +569,7 @@ pub(super) fn render(
             popover: lens.popover,
             slot,
             tool: lens.view.read(cx).tool(),
+            coordinates: lens.coordinates.as_ref(),
             shade: lens.shade,
             has_area: shown.as_ref().is_some_and(|(f, _)| f.area.is_some()),
             lines: lines::LinesPill::of(shell, id),
@@ -601,6 +606,7 @@ pub(super) fn render(
         selected.as_deref(),
         filter.area.as_ref(),
         &theme,
+        window,
         cx,
     );
     column(
@@ -947,8 +953,11 @@ impl Shell {
     /// Sets what a press-drag on the Map lens of `id` does.
     pub(crate) fn set_map_tool(&mut self, id: DatabaseId, tool: MapTool, cx: &mut Context<Self>) {
         if let Some(lens) = self.map_lens_mut(id) {
-            let view = lens.view.clone();
-            view.update(cx, |map, cx| map.set_tool(tool, cx));
+            if lens.view.read(cx).tool() != tool {
+                lens.popover = None;
+                lens.coordinates = coordinates::Coordinates::new(id, tool, cx);
+            }
+            lens.view.update(cx, |map, cx| map.set_tool(tool, cx));
         }
         cx.notify();
     }
