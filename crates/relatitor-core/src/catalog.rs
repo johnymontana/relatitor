@@ -74,7 +74,8 @@ pub use scan::{FINDINGS_BUDGET, FINDINGS_SAMPLE, FindingGroup, FindingsReport, s
 pub(crate) use schema_graph::OBSERVED;
 pub(crate) use schema_graph::observed_patterns;
 pub use schema_graph::{
-    SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,
+    SCHEMA_VISUALIZATION, SchemaPattern, load_observed_patterns, load_schema_patterns,
+    schema_patterns,
 };
 pub use state::CatalogState;
 
