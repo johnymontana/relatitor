@@ -535,6 +535,33 @@ fn guarded_group_history_restores_the_check_and_keeps_ordinary_edits_independent
 }
 
 #[test]
+fn atomic_clarification_removal_policy_survives_undo_only_for_the_guarded_group() {
+    let mut stage = Stage::new();
+    let target = Target::Node(ElementId::Stored(1));
+    let pair = || [set(target, "a", date()), set(target, "b", date())];
+    let group = stage
+        .push_group_with(
+            pair(),
+            GroupPolicy {
+                indivisible: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    stage.push_group(pair());
+    assert_eq!(stage.indivisible_group(0), Some(group));
+    assert_eq!(stage.indivisible_group(1), Some(group));
+    assert_eq!(stage.indivisible_group(2), None);
+    assert!(stage.remove_group(group));
+    assert_eq!(stage.indivisible_group(0), None);
+    assert!(stage.remove(0));
+    assert_eq!(stage.len(), 1);
+    assert!(stage.undo() && stage.undo());
+    assert_eq!(stage.indivisible_group(1), Some(group));
+    assert_eq!(stage.len(), 4);
+}
+
+#[test]
 fn reverting_a_field_keeps_indivisible_groups_together() {
     let mut stage = Stage::new();
     let target = Target::Node(ElementId::Stored(1));

@@ -441,8 +441,8 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppContext) {
-    use crate::shell::tests::press;
+fn review_list_atomic_clarification_shows_and_removes_the_pair(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
 
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.new_app();
@@ -451,6 +451,7 @@ fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppCon
         d.preview();
         d.click("clarification-stage");
         d.wait("review-commit");
+        d.ui.simulate_accessibility_activation();
         d.ui.simulate_resize(size(px(1280.), px(800.)));
         d.ui.run_until_parked();
         d.click("tab-Ontology");
@@ -461,7 +462,18 @@ fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppCon
 
         let list = d.ui.debug_bounds("review-list").unwrap();
         let footer = d.ui.debug_bounds("review-commit").unwrap();
-        assert!(d.ui.debug_bounds("review-clarification").unwrap().bottom() <= list.top());
+        let group = d.ui.debug_bounds("review-clarification").unwrap();
+        let remove = d.ui.debug_bounds("review-remove-clarification").unwrap();
+        assert!(group.bottom() <= list.top());
+        assert!(remove.top() >= group.top() && remove.bottom() <= group.bottom());
+        assert!(remove.left() >= px(0.) && remove.right() <= px(1280.));
+        let tree = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Note citing") && tree.contains("Decision D-17"));
+        assert!(tree.contains("Task T-42") && tree.contains("link in change 2 needs the note"));
+        assert_eq!(tree.matches("Remove note and link").count(), 1);
+        for selector in ["review-group-0", "review-remove-0", "review-remove-1"] {
+            assert!(d.ui.debug_bounds(selector).is_none(), "{selector}");
+        }
         assert!(footer.top() >= list.bottom() && footer.bottom() < px(800.));
         assert!(d.ui.debug_bounds("ontology-document").unwrap().top() >= footer.bottom());
         for selector in ["review-description-0", "review-description-1"] {
@@ -482,7 +494,7 @@ fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppCon
             );
             assert_eq!(d.ui.debug_bounds("review-commit").unwrap(), footer);
         }
-        d.shell.read_with(d.ui, |s, _| {
+        let before = d.shell.read_with(d.ui, |s, _| {
             let stage = s.edits.stage(s.workspace().active_id().unwrap()).unwrap();
             let note = stage.at(0).unwrap();
             let link = stage.at(1).unwrap();
@@ -494,10 +506,26 @@ fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppCon
                 link.review_text()
                     .contains("Bind $start to the id returned for new #1")
             );
+            stage.script()
         });
+        press("shift-tab", d.ui);
+        assert_eq!(focused_label(d.ui), "Remove note and link");
+        press("enter", d.ui);
+        assert!(d.ui.debug_bounds("review-list").is_none());
+        assert!(d.ui.debug_bounds("review-clarification").is_none());
+        assert_eq!(focused_label(d.ui), "Undo");
+        press("enter", d.ui);
+        d.wait("review-remove-clarification");
+        d.shell.read_with(d.ui, |s, _| {
+            let stage = s.edits.stage(s.workspace().active_id().unwrap()).unwrap();
+            assert_eq!(stage.script(), before);
+        });
+        assert!(d.ui.debug_bounds("review-remove-1").is_none());
         assert_eq!(d.count(), Value::Integer(1));
         d.click("review-discard");
         d.click("review-discard-confirm");
+        assert!(d.ui.debug_bounds("review-panel").is_none());
+        assert_eq!(d.count(), Value::Integer(1));
     }
 }
 

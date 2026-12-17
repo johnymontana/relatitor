@@ -1,5 +1,5 @@
 //! A measured list keeps both long parameter blocks and large groups readable.
-use super::{DatabaseId, Op, Shell, Summary};
+use super::{DatabaseId, GroupId, Op, Shell, Summary};
 use crate::{
     theme::ActiveTheme,
     typography::{MONO, SMALL},
@@ -33,6 +33,9 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         let mut button = Button::new(name, label).disabled(disabled || review.busy);
         if matches!(op, Op::Open) {
             button = button.track_focus(&summary.open_focus);
+        }
+        if matches!(op, Op::Undo) {
+            button = button.track_focus(&summary.undo_focus);
         }
         if matches!(op, Op::Commit) {
             button = button.kind(ButtonKind::Primary);
@@ -86,6 +89,10 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if let Some(impact) = &summary.impact {
         body = body.child(impact.row(true, cx));
     }
+    let clarification = review
+        .clarification
+        .as_ref()
+        .filter(|(group, _)| stage.indivisible_group(0) == Some(*group));
     if review.busy {
         body = body.child(if stage.is_empty() {
             if review.ask {
@@ -96,13 +103,29 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         } else {
             "Committing reviewed changes…"
         });
-    } else if let Some((group, evidence)) = &review.clarification
-        && stage.group(0) == Some(*group)
-    {
-        body = body.child(div().debug_selector(|| "review-clarification".into()).child(format!(
-            "Fleet clarification · Task #{} and notes checked. Change 2 links the note from change 1 to this task. Commit or discard both.",
-            evidence.task
-        )));
+    } else if let Some((group, evidence)) = clarification {
+        let dependency =
+            "The link in change 2 needs the note created in change 1. Commit or discard both.";
+        body = body.child(
+            row()
+                .debug_selector(|| "review-clarification".into())
+                .child(
+                    div()
+                        .id("clarification-dependency")
+                        .role(gpui::Role::Status)
+                        .aria_label(format!("{} · {dependency}", evidence.heading))
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(evidence.heading.clone()))
+                        .child(div().text_color(theme.muted).child(dependency)),
+                )
+                .child(button(
+                    "review-remove-clarification",
+                    "Remove note and link",
+                    Op::RemoveGroup(*group),
+                    false,
+                )),
+        );
     } else if review.ask && !stage.is_empty() {
         body = body.child(
             "From Ask · Review the resolved targets and statements below before committing.",
@@ -133,7 +156,12 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
                         .child("↑ ↓ move · Page Up / Down scroll · Enter toggles Cypher"),
                 ),
         )
-        .child(changes(id, summary, cx));
+        .child(changes(
+            id,
+            summary,
+            clarification.map(|(group, _)| *group),
+            cx,
+        ));
     if review.discarding {
         return Some(
             body.child(
@@ -184,7 +212,7 @@ fn navigate<A: gpui::Action>(
     })
 }
 
-fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
+fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Context<Shell>) -> Div {
     let owner = cx.entity().downgrade();
     let revision = summary.revision;
     let cursor = summary.cursor;
@@ -237,7 +265,9 @@ fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
             .px_2()
             .border_b_1()
             .border_color(theme.line);
-        if let Some((group, count)) = lease.stage.group_heading(index) {
+        if let Some((group, count)) = lease.stage.group_heading(index)
+            && Some(group) != pinned
+        {
             item = item.child(
                 row()
                     .child(format!("Group · {count} changes"))
@@ -312,7 +342,10 @@ fn changes(id: DatabaseId, summary: &Summary, cx: &Context<Shell>) -> Div {
         } else {
             None
         };
-        item.child(description.child(control(Op::Remove(index), "Remove", "review-remove")))
+        if lease.stage.indivisible_group(index).is_none() {
+            description = description.child(control(Op::Remove(index), "Remove", "review-remove"));
+        }
+        item.child(description)
             .children(values)
             .when(expanded, |d| {
                 d.child(

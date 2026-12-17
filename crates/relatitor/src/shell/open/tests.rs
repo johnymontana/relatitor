@@ -1488,6 +1488,7 @@ fn review_list_traverses_group_resizes_and_restores_focus(cx: &mut TestAppContex
         assert!(!drawn("review-current-29", cx) && !drawn("review-current-0", cx));
         press("home", cx);
         assert!(drawn("review-group-0", cx) && drawn("review-current-0", cx));
+        assert!(drawn("review-remove-0", cx) && drawn("review-remove-1", cx));
         press("escape", cx);
         assert!(!drawn("review-list", cx));
         assert!(cx.update(|w, _| previous.is_focused(w)));

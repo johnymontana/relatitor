@@ -6,23 +6,43 @@ use gpui::{AppContext as _, Context, Div, div, prelude::*, px};
 use relatitor_core::{
     edit::ChangeResult,
     fleet::references::Citation,
-    result::Value,
+    graph::result_view::truncate_caption,
+    result::{Value, table::cell_text},
     shell::{DatabaseRef, Selected},
 };
 
 pub(super) struct Evidence {
     citation: Citation,
     source: RecordRef,
-    pub(super) task: i64,
+    task: i64,
+    pub(super) heading: String,
 }
 
 impl Evidence {
     pub(super) fn new(preview: &Preview, source: RecordRef) -> Option<Box<Self>> {
-        let Value::Node(task) = preview.draft().task.value() else {
+        let draft = preview.draft();
+        let Value::Node(task) = draft.task.value() else {
             return None;
         };
+        let key = draft
+            .task
+            .key()
+            .get("id")
+            .map(cell_text)
+            .filter(|key| !key.trim().is_empty())
+            .map(|key| format!(" {}", truncate_caption(&key, 32)))
+            .unwrap_or_default();
+        let heading = format!(
+            "Fleet clarification · {} citing {} · {}{key} #{}",
+            truncate_caption(&preview.mapping().link.to, 32),
+            truncate_caption(draft.citation.reference(), 64),
+            truncate_caption(draft.task.owner().name(), 32),
+            task.id
+        )
+        .replace(['\n', '\r'], " ");
         Some(Box::new(Self {
-            citation: preview.draft().citation.clone(),
+            heading,
+            citation: draft.citation.clone(),
             source,
             task: task.id,
         }))

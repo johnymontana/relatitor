@@ -236,7 +236,9 @@ If the destination lacks a suitable link or enough string properties, **Propose 
 
 **Preview note and link** shows the target path, unchanged task, attached notes, new label, three values and relationship direction. Review a duplicate reference or wording before continuing. **Enter Edit mode and review** requests the destination writer lease and rechecks the task, notes and vocabulary. A busy or changed destination stops staging. Resolve any existing stage first.
 
-Review both typed statements in the destination. Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
+In the destination, Review names the cited note and task above both statements. Use Up and Down to select a statement and Enter to inspect its Cypher and typed parameters. The link needs the new note. Shift-Tab from the list reaches **Remove note and link**. Removing both moves focus to **Undo**, which restores both in one step (#676).
+
+Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
 
 ## H. Operate
 
