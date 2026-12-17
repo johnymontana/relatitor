@@ -281,7 +281,7 @@ The [Time lens](../tour.md#time) counts nodes by a date property (ADR-0026). Cho
 
 ### Selecting dates
 
-Click a day or drag across several to set the shared date filter. It includes the first day and excludes the boundary after the last day. For zoned date-times, the heatmap and filter both use the value’s own calendar day (#411). The heatmap and date picker use the system’s first weekday when opened, with Monday as the fallback (#412).
+Click a day or drag across several to set the shared date filter. The picker, filter chip and Map brush show one date for a single day or the first and last days included. A full month uses its name. Open the date pill for the exact exclusive end. For example, a range through 31 Dec 2021 stops before 2022-01-01. **Show Cypher** marks the active query’s `$to` as exclusive. In Time the query counts the chart’s days independently of the selection (#718). For zoned date-times, the heatmap and filter both use the value’s own calendar day (#411). The heatmap and date picker use the system’s first weekday when opened, with Monday as the fallback (#412).
 
 The picker on the right shows the day you click or the day where you release a drag. Its keyboard cursor moves there without taking focus. You can then browse other months while the date filter stays in place (#694).
 

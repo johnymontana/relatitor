@@ -148,7 +148,7 @@ The session job centers the sample, applies eight passes of four-direction block
 
 | Part | Where | State |
 |---|---|---|
-| Time lens | see the Time lens row above | Built: #43 year heatmap and grains, #45 gaps, months and weekdays, #44 date picker, #336 inferred dates and sparklines, #410 Show Cypher, #411 filtering on a zoned date-time's own day, #412 system week start, #457 sparkline series picker. A chart selection passes its active day to `DatePicker::reveal` once. Later frames keep the manually browsed month (#694). |
+| Time lens | see the Time lens row above | Built: #43 year heatmap and grains, #45 gaps, months and weekdays, #44 date picker, #336 inferred dates and sparklines, #410 Show Cypher, #411 filtering on a zoned date-time's own day, #412 system week start, #457 sparkline series picker. A chart selection passes its active day to `DatePicker::reveal` once. Later frames keep the manually browsed month (#694). The date picker, filter chip and Map brush use `calendar::range_words` for inclusive calendar dates. The date popover reads the exclusive end from the filter and Show Cypher reads it from the compiled statement’s `$to` parameter (#718). |
 
 ### Map
 

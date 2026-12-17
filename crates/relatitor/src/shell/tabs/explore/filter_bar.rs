@@ -403,6 +403,9 @@ fn compiled_view(
         .flex_col()
         .gap(px(8.))
         .child(SectionCaption::new("Statement"))
+        .when_some(compiled.params.get("to"), |this, to| {
+            this.child(super::dates::exclusive_end(to, theme))
+        })
         .when(compiled.second_step.is_some(),|d|d.child(SMALL.apply(div()).text_color(theme.muted)
             .child("This query returns one page of candidates. Explore checks the outline in the app before paging, ranking or counting.")))
         .child(

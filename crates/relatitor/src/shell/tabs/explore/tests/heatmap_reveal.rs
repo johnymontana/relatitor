@@ -4,7 +4,7 @@ use relatitor_core::explore::calendar::range_count;
 use relatitor_core::result::Value;
 
 #[gpui::test]
-fn day_and_keyboard(cx: &mut TestAppContext) {
+fn inclusive_dates_day_and_keyboard(cx: &mut TestAppContext) {
     let Some((_dir, path, _)) = copy_of("lens") else {
         return;
     };
@@ -46,7 +46,7 @@ fn day_and_keyboard(cx: &mut TestAppContext) {
         assert!(drawn("explore-time-picker-summary-top", cx));
         assert_eq!(
             dates_chip(&shell, id, cx).as_deref(),
-            Some("on from 2023-03-11 to 2023-03-12")
+            Some("on · Sat 11 Mar 2023")
         );
         assert_eq!(
             shell
@@ -86,6 +86,17 @@ fn day_and_keyboard(cx: &mut TestAppContext) {
                 .all_text()
         });
         assert!(table.contains("Record 22"), "{table}");
+
+        // #718. Extend from the first day in the filter popover.
+        click("explore-dates", cx);
+        assert!(drawn("Exclusive end ($to) · 2023-03-12", cx));
+        cx.simulate_keystrokes("shift-right enter");
+        cx.run_until_parked();
+        assert_eq!(
+            dates_chip(&shell, id, cx).as_deref(),
+            Some("on · 11 – 12 Mar 2023")
+        );
+        assert!(drawn("Exclusive end ($to) · 2023-03-13", cx));
     }
 }
 

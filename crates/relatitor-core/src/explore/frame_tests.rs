@@ -324,13 +324,51 @@ fn each_part_of_the_filter_has_a_chip_with_its_words() {
         [
             (ChipKind::Label, "Event"),
             (ChipKind::Area, "location within 5 km of 51.51° N, 0.13° W"),
-            (ChipKind::Dates, "on from 2024-01-01 to 2024-04-01"),
+            (ChipKind::Dates, "on · 1 Jan – 31 Mar 2024"),
             (ChipKind::Text, "name contains ‘ada’"),
             (ChipKind::Equals, "year = 2024"),
         ]
     );
     assert!(!ChipKind::Label.removable());
     assert!(chips[1..].iter().all(|c| c.kind.removable()));
+}
+
+#[test]
+fn inclusive_dates_use_calendar_days_and_keep_the_half_open_parameters() {
+    use crate::explore::calendar::date_range;
+    for (start, end, words) in [
+        (day(2024, 2, 29), day(2024, 3, 1), "Thu 29 Feb 2024"),
+        (day(2024, 3, 10), day(2024, 3, 11), "Sun 10 Mar 2024"),
+        (day(2024, 11, 3), day(2024, 11, 4), "Sun 3 Nov 2024"),
+        (
+            day(2020, 10, 1),
+            day(2022, 1, 1),
+            "1 Oct 2020 – 31 Dec 2021",
+        ),
+    ] {
+        for kind in [
+            PropertyKind::Date,
+            PropertyKind::DateTime { zoned: false },
+            PropertyKind::DateTime { zoned: true },
+        ] {
+            let mut filter = Filter::label("Record");
+            let range = date_range("on", &kind, (start, end));
+            let (from, to) = range.bounds.values();
+            filter.dates = Some(range);
+            assert_eq!(chips(&filter)[1].text, format!("on · {words}"));
+            let query = compile(&filter, &lens_output(Lens::Table)).unwrap();
+            assert_eq!(query.params["from"], from);
+            assert_eq!(query.params["to"], to);
+            if matches!(kind, PropertyKind::DateTime { zoned: true }) {
+                assert!(
+                    query
+                        .statement
+                        .contains("date.truncate($dateGrain, n[$dateProperty]) < $to")
+                );
+                assert_eq!(to, Value::Date(end));
+            }
+        }
+    }
 }
 
 #[test]
