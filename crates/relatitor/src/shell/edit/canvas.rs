@@ -1,12 +1,16 @@
 //! Canvas proposals are scoped to the writer lease and the Query graph.
 //! DrawInteraction removes the provisional edge before Rust sees the event.
 use super::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
-use crate::shell::tabs::query::ResultView;
+use crate::{
+    icons::Icon,
+    shell::{StatusMessage, tabs::query::ResultView},
+    ui::pill::PillTone,
+};
 use gpui::{AppContext as _, Context, Window, actions};
 use relatitor_core::{
     edit::{
         Change, Stage, TempId,
-        canvas::{self, Gesture},
+        canvas::{self, FormError, Gesture},
     },
     graph::{
         GraphModel, Point, Selection,
@@ -100,7 +104,7 @@ fn new_node(fields: &mut Vec<PopupField>) {
 }
 
 impl Form {
-    fn popup(&self, values: &[String], warning: Option<&str>, direction: Option<String>) -> Popup {
+    fn popup(&self, values: &[String], direction: Option<String>) -> Popup {
         let mut fields = Vec::new();
         let mut items = vec![item("graph.stage", "Stage")];
         let title = match &self.gesture {
@@ -137,9 +141,7 @@ impl Form {
             id: 0,
             at: self.at,
             kind: PopupKind::Editor,
-            title: warning
-                .map(|why| format!("{title}\n{why}"))
-                .unwrap_or(title),
+            title,
             fields,
             items,
         }
@@ -440,7 +442,7 @@ impl Shell {
         id: DatabaseId,
         form: Form,
         values: &[String],
-        warning: Option<&str>,
+        warning: Option<FormError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -466,9 +468,10 @@ impl Shell {
         } else {
             None
         };
-        let popup = form.popup(values, warning, direction);
+        let popup = form.popup(values, direction);
+        let revision = form.revision;
         lease.canvas.form = Some(form);
-        self.show_graph_popup(id, QUERY, None, popup, window, cx);
+        self.show_canvas_form(id, popup, revision, warning, window, cx);
     }
 
     pub(in crate::shell) fn answer_gesture(
@@ -532,7 +535,7 @@ impl Shell {
             return;
         }
         if action == "graph.choose_type" {
-            let mut editor = form.popup(values, None, None);
+            let mut editor = form.popup(values, None);
             let items = form
                 .types
                 .iter()
@@ -581,10 +584,12 @@ impl Shell {
         };
         let candidate = match canvas::propose(&lease.stage, graph, &form.gesture, values) {
             Ok(stage) => stage,
-            Err(message) => {
-                self.edit_warning(id, &message, cx);
-                if !matches!(form.gesture, Gesture::Delete(_)) {
-                    self.show_form(id, form, values, Some(&message), window, cx);
+            Err(error) => {
+                // Only deletion has no form in which to report the error.
+                if matches!(form.gesture, Gesture::Delete(_)) {
+                    self.edit_warning(id, error.to_string(), cx);
+                } else {
+                    self.show_form(id, form, values, Some(error), window, cx);
                 }
                 return;
             }
@@ -633,7 +638,14 @@ impl Shell {
                         .map(|problem| problem.description()),
                     Err(e) => Some(e.to_string()),
                 };
-                s.show_form(id, form, &values, warning.as_deref(), window, cx);
+                s.show_form(
+                    id,
+                    form,
+                    &values,
+                    warning.map(FormError::Message),
+                    window,
+                    cx,
+                );
             })
             .ok();
         })
@@ -695,7 +707,7 @@ impl Shell {
                     if property {
                         s.property_check_failed(id, &why, window, cx);
                     }
-                    s.set_notice(op, Some(crate::shell::StatusMessage::warning(why)), cx);
+                    s.set_notice(op, Some(StatusMessage::warning(why)), cx);
                     return;
                 }
                 if let Some(p) = position
@@ -714,6 +726,20 @@ impl Shell {
                 if property {
                     s.close_property_target(id);
                     window.focus(&s.focus_handle, cx);
+                } else if let Some(
+                    change @ (Change::CreateNode { .. } | Change::CreateRelationship { .. }),
+                ) = lease.stage.changes().last()
+                {
+                    let message = format!("Staged · {}", change.description());
+                    s.set_notice(
+                        op,
+                        Some(StatusMessage {
+                            text: message.into(),
+                            tone: PillTone::Confirmed,
+                            icon: Icon::Check,
+                        }),
+                        cx,
+                    );
                 }
                 cx.notify();
             })

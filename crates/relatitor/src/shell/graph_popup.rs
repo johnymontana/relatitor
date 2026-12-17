@@ -5,6 +5,7 @@ use gpui::{
     deferred, div, point, prelude::*, px,
 };
 use relatitor_core::{
+    edit::canvas::{self, FormError},
     graph::{
         Point, Selection,
         bridge::{FromPage, Popup, PopupKind, Target, ToPage},
@@ -49,7 +50,22 @@ struct Open {
     bulk: Option<Selection>,
     menu: Option<Entity<ContextMenu>>,
     fields: Vec<Entity<TextInput>>,
+    diagnostic: Option<FormDiagnostic>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Owned by one popup id. Closing or replacing the editor retires the
+/// diagnostic without touching the session notice or query diagnostics.
+struct FormDiagnostic {
+    revision: u64,
+    heading: String,
+    error: FormError,
+}
+
+impl FormDiagnostic {
+    fn title(&self) -> String {
+        format!("{}\n{}", self.heading, self.error)
+    }
 }
 
 fn includes_in_group(selection: &Selection, target: &Target) -> bool {
@@ -199,6 +215,62 @@ impl Shell {
         self.show_graph_popup(id, tab, target, menu, window, cx);
     }
 
+    pub(in crate::shell) fn show_canvas_form(
+        &mut self,
+        id: DatabaseId,
+        mut popup: Popup,
+        revision: u64,
+        warning: Option<FormError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let diagnostic = warning.map(|error| {
+            let diagnostic = FormDiagnostic {
+                revision,
+                heading: std::mem::take(&mut popup.title),
+                error,
+            };
+            popup.title = diagnostic.title();
+            diagnostic
+        });
+        self.show_graph_popup(id, DatabaseTab::Query, None, popup, window, cx);
+        if let Some(open) = self.graph_popups.open.as_mut() {
+            open.diagnostic = diagnostic;
+        }
+    }
+
+    fn recheck_properties(&mut self, token: u32, field: usize, cx: &mut Context<Self>) {
+        let Some(open) = self.graph_popups.open.as_mut() else {
+            return;
+        };
+        let Some(diagnostic) = &mut open.diagnostic else {
+            return;
+        };
+        let FormError::Properties {
+            field: affected, ..
+        } = diagnostic.error
+        else {
+            return;
+        };
+        if open.popup.id != token
+            || affected != field
+            || self
+                .edits
+                .stage(open.database)
+                .is_none_or(|stage| stage.revision() != diagnostic.revision)
+        {
+            return;
+        }
+        if let Err(error) = canvas::properties(field, open.fields[field].read(cx).text()) {
+            diagnostic.error = error;
+            open.popup.title = diagnostic.title();
+        } else {
+            open.popup.title = std::mem::take(&mut diagnostic.heading);
+            open.diagnostic = None;
+        }
+        cx.notify();
+    }
+
     pub(in crate::shell) fn show_graph_popup(
         &mut self,
         id: DatabaseId,
@@ -243,7 +315,7 @@ impl Shell {
                 ));
                 menu = Some(entity);
             } else {
-                for field in &popup.fields {
+                for (index, field) in popup.fields.iter().enumerate() {
                     let input = cx.new(|cx| {
                         TextInput::new(cx)
                             .placeholder(field.label.clone())
@@ -252,10 +324,9 @@ impl Shell {
                     subscriptions.push(cx.subscribe_in(
                         &input,
                         window,
-                        move |shell, _, event, window, cx| {
-                            if matches!(event, InputEvent::Submitted) {
-                                shell.submit_popup(token, 0, window, cx);
-                            }
+                        move |shell, _, event, window, cx| match event {
+                            InputEvent::Changed => shell.recheck_properties(token, index, cx),
+                            InputEvent::Submitted => shell.submit_popup(token, 0, window, cx),
                         },
                     ));
                     fields.push(input);
@@ -287,6 +358,7 @@ impl Shell {
             popup,
             menu,
             fields,
+            diagnostic: None,
             _subscriptions: subscriptions,
             request: self.surfaces.get(id).map(|s| s.read(cx).graph_request()),
         });
