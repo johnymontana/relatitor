@@ -99,6 +99,8 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
             cx.listener(|s, _: &ReviewMeaning, _, cx| s.check_search(SearchRequest::Review, cx)),
         )
         .on_action(cx.listener(|s, _: &Clarify, _, cx| s.start_clarification(cx)))
+        .on_action(cx.listener(|s, _: &clarification::UseSelection, _, cx| s.use_selection(cx)))
+        .on_action(cx.listener(|s, _: &clarification::RestoreSource, _, cx| s.restore_source(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 

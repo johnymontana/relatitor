@@ -434,10 +434,7 @@ impl RecordRef {
             return None;
         };
         let excerpt = original.get(bytes)?;
-        if reference.trim().is_empty()
-            || excerpt.trim().is_empty()
-            || excerpt.chars().count() > MAX_EXCERPT
-        {
+        if reference.trim().is_empty() || check_excerpt(excerpt).is_err() {
             return None;
         }
         Some(Citation {
@@ -450,6 +447,35 @@ impl RecordRef {
 
 /// Unicode scalar values. Reject oversize selections without clipping.
 pub const MAX_EXCERPT: usize = 512;
+
+fn check_excerpt(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        Err("Select a passage containing text.")
+    } else if text.chars().count() > MAX_EXCERPT {
+        Err("Select a shorter passage.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Keep the chosen occurrence when the source repeats itself. A manual
+/// edit must still match a contiguous passage in this same property.
+pub fn exact_excerpt(
+    source: &str,
+    chosen: Range<usize>,
+    quote: &str,
+) -> Result<Range<usize>, &'static str> {
+    check_excerpt(quote)?;
+    let passage = source
+        .get(chosen.clone())
+        .ok_or("Select a passage again.")?;
+    passage
+        .find(quote)
+        .map(|offset| chosen.start + offset)
+        .or_else(|| source.find(quote))
+        .map(|start| start..start + quote.len())
+        .ok_or("The excerpt differs from the source. Select the exact words or restore the source.")
+}
 
 /// No path, element, key, neighbouring text or lookup state is serialized.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -565,6 +591,38 @@ impl TaskRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_excerpt_keeps_the_selected_occurrence_and_checks_unicode_boundaries() {
+        let phrase = "é🍎\r\n保留";
+        let text = format!("{phrase} · {phrase}");
+        let second = text.len() - phrase.len()..text.len();
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), phrase),
+            Ok(second.clone())
+        );
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), "é🍎"),
+            Ok(second.start..second.start + "é🍎".len())
+        );
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), " · "),
+            Ok(phrase.len()..second.start)
+        );
+        for invalid in [1..text.len(), 0..4, 0..usize::MAX] {
+            assert!(exact_excerpt(&text, invalid, phrase).is_err());
+        }
+        for altered in ["é🍎\n保留", "é🍎 · 保留", "", " "] {
+            assert!(exact_excerpt(&text, second.clone(), altered).is_err());
+        }
+        let limit = "🍎".repeat(512);
+        let long = format!("{limit}é");
+        assert_eq!(
+            exact_excerpt(&long, 0..limit.len(), &limit),
+            Ok(0..limit.len())
+        );
+        assert!(exact_excerpt(&long, 0..long.len(), &long).is_err());
+    }
 
     #[test]
     fn evidence_routes_require_the_same_read_and_node() {

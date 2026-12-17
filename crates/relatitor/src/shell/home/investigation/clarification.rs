@@ -10,13 +10,30 @@ use relatitor_core::{
     explore::lines::{CandidatePath, PathStep},
     fleet::{
         clarification::{Draft, Mapping as NoteMapping, Preview, Role, Vocabulary},
-        references::MAX_EXCERPT,
+        references::{MAX_EXCERPT, exact_excerpt},
     },
     result::{Value, table::cell_text},
     session::Pending,
     shell::Mode,
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
+
+actions!(fleet, [UseSelection, RestoreSource]);
+
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<UseSelection>(
+        "fleet.use_selection",
+        "Use selection as the clarification excerpt",
+        ActionScope::Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<RestoreSource>(
+        "fleet.restore_source",
+        "Restore the clarification excerpt from the source",
+        ActionScope::Fleet,
+        MapsTo::AppOnly,
+    ))
+}
 
 pub(in crate::shell) fn problem(issue: Issue) -> &'static str {
     match issue {
@@ -39,6 +56,8 @@ pub(super) struct Form {
     route: String,
     task: RecordRef,
     field: String,
+    source_text: Entity<TextInput>,
+    chosen: Range<usize>,
     reference: Entity<TextInput>,
     excerpt: Entity<TextInput>,
     wording: Entity<TextInput>,
@@ -120,13 +139,6 @@ impl Step {
     }
 }
 
-fn first_excerpt(text: &str) -> String {
-    text.chars()
-        .skip_while(|c| c.is_whitespace())
-        .take(MAX_EXCERPT)
-        .collect()
-}
-
 impl Investigation {
     pub(super) fn compose(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
         let (Some((source, record)), Some(route), Some(task)) = (
@@ -159,22 +171,40 @@ impl Investigation {
             .as_deref()
             .map(|key| format!("{context} · {} {key}", source.owner().name()))
             .unwrap_or_default();
+        let source_text = cx.new(|cx| {
+            TextInput::new(cx)
+                .multiline()
+                .read_only()
+                .placeholder("Source text")
+        });
+        let excerpt = cx.new(|cx| {
+            TextInput::new(cx)
+                .multiline()
+                .placeholder("Excerpt to copy")
+        });
+        for field in [&source_text, &excerpt] {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
+        }
         let mut input = |text: &str| cx.new(|cx| TextInput::new(cx).text_value(text));
-        self.page = Page::Clarification(Box::new(Form {
+        let mut form = Form {
             id,
             source,
             route,
             task,
             field: field.into(),
             reference: input(&reference),
-            excerpt: input(&first_excerpt(record.text(field).unwrap())),
+            source_text,
+            chosen: 0..0,
+            excerpt,
             wording: input(""),
             step: Step::Draft,
             label: input("Clarification"),
             kind: input("CLARIFIES"),
             forward: false,
             properties: ["text", "citation", "excerpt"].map(input),
-        }));
+        };
+        form.restore_source(cx);
+        self.page = Page::Clarification(Box::new(form));
     }
 }
 
@@ -219,20 +249,57 @@ impl Form {
         value
     }
 
+    fn restore_source(&mut self, cx: &mut Context<Shell>) {
+        let text = self.original();
+        let first = text.trim_start();
+        let start = text.len() - first.len();
+        let end = first
+            .char_indices()
+            .nth(MAX_EXCERPT)
+            .map_or(text.len(), |(i, _)| start + i);
+        self.source_text
+            .update(cx, |input, cx| input.set_verbatim(text, start..end, cx));
+        self.use_selection(cx);
+    }
+
+    fn selection(&self, cx: &App) -> Result<Range<usize>, &'static str> {
+        let input = self.source_text.read(cx);
+        let bytes = input.selection();
+        let selected = input
+            .text()
+            .get(bytes.clone())
+            .ok_or("Select a passage again.")?;
+        exact_excerpt(self.original(), bytes, selected)
+    }
+
+    fn use_selection(&mut self, cx: &mut Context<Shell>) {
+        if let Ok(bytes) = self.selection(cx) {
+            let text = &self.original()[bytes.clone()];
+            self.excerpt.update(cx, |input, cx| {
+                input.set_verbatim(text, text.len()..text.len(), cx)
+            });
+            self.chosen = bytes;
+        }
+    }
+
+    fn excerpt_bytes(&self, cx: &App) -> Result<Range<usize>, &'static str> {
+        exact_excerpt(
+            self.original(),
+            self.chosen.clone(),
+            self.excerpt.read(cx).text(),
+        )
+    }
+
     fn draft(&self, cx: &App) -> Result<Draft, String> {
         let wording = self.wording.read(cx).text();
         let reference = self.reference.read(cx).text();
-        let quote = self.excerpt.read(cx).text();
+        let bytes = self.excerpt_bytes(cx)?;
         if wording.trim().is_empty() || reference.trim().is_empty() {
             return Err("Enter both a clarification and a source reference.".into());
         }
         let citation = self
-            .original()
-            .find(quote)
-            .and_then(|start| {
-                self.source
-                    .citation(reference, &self.field, start..start + quote.len())
-            })
+            .source
+            .citation(reference, &self.field, bytes)
             .ok_or_else(|| {
                 format!(
                     "Keep one exact excerpt of 1–{MAX_EXCERPT} characters from the source field."
@@ -272,6 +339,22 @@ impl Form {
 }
 
 impl Shell {
+    pub(super) fn use_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && matches!(form.step, Step::Draft | Step::Destination)
+        {
+            form.use_selection(cx);
+        }
+    }
+
+    pub(super) fn restore_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && matches!(form.step, Step::Draft | Step::Destination)
+        {
+            form.restore_source(cx);
+        }
+    }
+
     fn set_clarification_picker(&mut self, role: Option<Role>, cx: &mut Context<Self>) {
         if let Some(form) = self.form()
             && let Step::Mapping {

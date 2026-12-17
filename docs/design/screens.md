@@ -221,7 +221,9 @@ Compare counts records and occurrences separately (#666). Select the Docs decisi
 
 ### Add a linked clarification
 
-In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference and excerpt. The excerpt must be one exact passage of up to 512 characters. The draft stays in memory.
+In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference. The draft stays in memory.
+
+Drag across the read-only source or use Shift and the arrow keys. Check the highlighted range and character count, then choose **Use selection**. The excerpt must be one exact passage of up to 512 characters. If you change the words, **Choose destination mapping** returns focus to the excerpt and explains the problem below it. **Restore source** returns to the first 512 characters after leading whitespace, or the whole passage if shorter. Choosing a different property resets the selection and excerpt and keeps your guidance and reference (#678).
 
 **Choose destination mapping** lists directed links and the number of string properties on each. Each picker shows the property and a sample of the wording, reference or excerpt. Search the selected link’s properties by name. Fields assigned to another role show which one. **Clear selection** frees a property for another role. Changing the link refreshes all three choices. **Back to wording** keeps the draft. Preview requires three distinct string properties (#679).
 

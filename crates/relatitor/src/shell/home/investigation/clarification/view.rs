@@ -6,6 +6,7 @@ use crate::ui::{
     pill::Pill,
     popover::{Popover, popover_panel},
 };
+use gpui::Focusable;
 
 fn field(selector: &'static str, title: &'static str, input: &Entity<TextInput>) -> Div {
     column()
@@ -70,7 +71,7 @@ impl Form {
         let (selector, action) = match &self.step {
             Step::Pending(_) => ("clarification-wait", "Review in progress…"),
             Step::Destination => {
-                content = content.child(self.compose_view(shell));
+                content = content.child(self.compose_view(shell, cx));
                 ("clarification-reselect", "Select destination task again")
             }
             Step::Preview {
@@ -158,17 +159,29 @@ impl Form {
                 }
             }
             Step::Draft => {
-                content = content.child(self.compose_view(shell));
+                content = content.child(self.compose_view(shell, cx));
                 ("clarification-map", "Choose destination mapping")
             }
         };
-        actions = actions.child(div().flex_1()).child(control(
-            shell,
-            selector,
-            action,
-            self.step.blocked(),
-            Shell::advance_clarification,
-        ));
+        actions = actions.child(div().flex_1()).child(
+            div().debug_selector(move || selector.into()).child(
+                Button::new(selector, action)
+                    .disabled(self.step.blocked())
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if let Some(tab) = s.fleet.investigation_mut()
+                            && let Page::Clarification(form) = &tab.page
+                            && matches!(form.step, Step::Draft)
+                            && form.excerpt_bytes(cx).is_err()
+                        {
+                            tab.notice = None;
+                            window.focus(&form.excerpt.focus_handle(cx), cx);
+                        } else {
+                            s.advance_clarification(cx);
+                        }
+                        cx.notify();
+                    })),
+            ),
+        );
         column()
             .flex_1()
             .min_h_0()
@@ -193,7 +206,7 @@ impl Form {
             .child(actions)
     }
 
-    fn compose_view(&self, shell: &Entity<Shell>) -> Div {
+    fn compose_view(&self, shell: &Entity<Shell>, cx: &App) -> Div {
         let Value::Node(record) = self.source.value() else {
             unreachable!()
         };
@@ -202,49 +215,135 @@ impl Form {
             if let Value::String(text) = value
                 && !text.trim().is_empty()
             {
+                if self.field == *key {
+                    fields = fields.child(
+                        Pill::new(("source-property", i), format!("Selected · {key}"))
+                            .tone(crate::ui::pill::PillTone::Accent),
+                    );
+                    continue;
+                }
                 let name = key.clone();
                 fields = fields.child(control(
                     shell,
                     format!("clarification-field-{i}"),
                     key.clone(),
-                    self.field == *key,
+                    false,
                     move |s, cx| {
                         if let Some(form) = s.form()
                             && matches!(form.step, Step::Draft | Step::Destination)
                         {
                             form.field = name.clone();
-                            let excerpt = first_excerpt(form.original());
-                            form.excerpt
-                                .update(cx, |input, cx| input.set_text(&excerpt, cx));
+                            form.restore_source(cx);
                         }
                     },
                 ));
             }
         }
-        let guidance = format!(
-            "Keep one exact passage of up to {MAX_EXCERPT} characters. Commit copies only these three fields."
-        );
+        fields =
+            fields.child(SMALL.text("Drag or use Shift and the arrow keys to select a passage."));
+        let input = self.source_text.read(cx);
+        let selected = input.selection();
+        let count = input.text()[selected.clone()].chars().count();
+        let selection = self.selection(cx);
+        let range = if selected.is_empty() {
+            format!("0/{MAX_EXCERPT} selected")
+        } else {
+            let start = input.text()[..selected.start].chars().count();
+            let mut label = format!(
+                "Characters {}–{} · {count}/{MAX_EXCERPT} selected",
+                start + 1,
+                start + count
+            );
+            if let Err(problem) = &selection {
+                label.push_str(" · ");
+                label.push_str(problem);
+            }
+            label
+        };
+        let excerpt = self.excerpt.read(cx).text();
+        let count = excerpt.chars().count();
+        let checked = self.excerpt_bytes(cx);
+        let hint = match &checked {
+            Ok(bytes) => {
+                let start = self.original()[..bytes.start].chars().count();
+                format!(
+                    "Source characters {}–{} · Commit copies only these three fields.",
+                    start + 1,
+                    start + count
+                )
+            }
+            Err(problem) => problem.to_string(),
+        };
+        let counter = format!("{count}/{MAX_EXCERPT} characters · {hint}");
         column()
             .child(HEADING.text("Evidence · local draft"))
             .child(SMALL.text(self.source.origin().path().display().to_string()))
             .child(fields)
-            .child(self.original().to_owned())
-            .child(field(
-                "clarification-wording",
-                "Clarification",
-                &self.wording,
-            ))
-            .child(field(
-                "clarification-reference",
-                "Reference to copy",
-                &self.reference,
-            ))
+            .child(
+                div()
+                    .debug_selector(|| "clarification-source".into())
+                    .child(self.source_text.clone()),
+            )
+            .child(
+                row()
+                    .child(control(
+                        shell,
+                        "clarification-use-selection",
+                        "Use selection",
+                        selection.is_err(),
+                        Shell::use_selection,
+                    ))
+                    .child(control(
+                        shell,
+                        "clarification-restore",
+                        "Restore source",
+                        false,
+                        Shell::restore_source,
+                    ))
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .id("clarification-selection")
+                            .role(gpui::Role::Status)
+                            .aria_label(range.clone())
+                            .debug_selector(|| "clarification-selection".into())
+                            .when(selection.is_err() && !selected.is_empty(), |d| {
+                                d.text_color(cx.theme().warn)
+                            })
+                            .child(range),
+                    ),
+            )
+            .child(
+                row()
+                    .child(field(
+                        "clarification-wording",
+                        "Clarification",
+                        &self.wording,
+                    ))
+                    .child(field(
+                        "clarification-reference",
+                        "Reference to copy",
+                        &self.reference,
+                    )),
+            )
             .child(field(
                 "clarification-excerpt",
                 "Excerpt to copy",
                 &self.excerpt,
             ))
-            .child(SMALL.text(guidance))
+            .child(
+                SMALL
+                    .apply(div())
+                    .id("clarification-counter")
+                    .role(gpui::Role::Status)
+                    .aria_label(counter.clone())
+                    .debug_selector(|| "clarification-counter".into())
+                    .when(checked.is_err(), |d| {
+                        d.debug_selector(|| "clarification-excerpt-error".into())
+                            .text_color(cx.theme().warn)
+                    })
+                    .child(counter),
+            )
     }
 
     fn mapping_view(
