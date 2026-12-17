@@ -417,16 +417,12 @@ fn one_record_keeps_each_models_own_rank_and_score_in_discovery_order() {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/store.rs"]
-mod store;
-
-#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
 
     use super::*;
     use crate::{
-        engine::{RelateEngine, recording},
+        engine::{RelateEngine, recording, seed},
         fleet::{Registry, Sources},
         model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage},
         session::Location,
@@ -445,7 +441,7 @@ mod tests {
 
     fn write(path: &Path, script: &str) {
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
-        store::run_script(&mut db.connect().unwrap(), script).unwrap();
+        seed::run_script(&mut db.connect().unwrap(), script).unwrap();
         db.checkpoint().unwrap();
     }
 
@@ -506,11 +502,14 @@ mod tests {
     ) -> (Report, Vec<String>) {
         let temp = tempfile::tempdir().unwrap();
         let docs = temp.path().join("docs");
-        store::build_store(
-            &store::repository_root().join("fixtures/src"),
-            "agent-context/docs.cypher",
-            Some("agent-context/docs.yaml"),
+        seed::build(
             &docs,
+            "agent-context/docs.cypher",
+            include_str!("../../../../../fixtures/src/agent-context/docs.cypher"),
+            Some((
+                "agent-context/docs.yaml",
+                include_str!("../../../../../fixtures/src/agent-context/docs.yaml"),
+            )),
         )
         .unwrap();
         let docs = docs.canonicalize().unwrap();
@@ -562,7 +561,7 @@ mod tests {
                 1,
             );
             let client = RecordedClient::new([RecordedReply::Embedding(Embedding {
-                vector: store::AGENT_VECTOR.to_vec(),
+                vector: vec![0.5, 1., 0.5, -0.5],
                 usage: Usage::default(),
             })]);
             let scan = plan

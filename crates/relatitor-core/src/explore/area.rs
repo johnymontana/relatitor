@@ -83,8 +83,10 @@ impl MapTool {
             }
             (Self::Polygon, pairs) if pairs.len().is_multiple_of(2) => {
                 let ring: Vec<_> = pairs
-                    .chunks_exact(2)
-                    .map(|point| (point[0], point[1]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[lon, lat]| (lon, lat))
                     .collect();
                 Ring::new(&ring).map_err(|why| format!("Cannot apply this area because {why}."))?;
                 Ok(Shape::Polygon(
