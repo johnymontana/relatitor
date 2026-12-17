@@ -13,7 +13,7 @@ use crate::ui::pill::{Pill, PillTone};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::fleet::content::{self, NORMALIZATION};
+use relatitor_core::fleet::content::{self, Coverage, NORMALIZATION};
 
 impl ContentTab {
     pub(in crate::shell::home) fn render(
@@ -187,7 +187,8 @@ impl ContentTab {
     fn results(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let (left, right) = self.rows.pair;
-        let available = report.columns.iter().filter(|c| c.facts.is_ok()).count();
+        let coverage = report.coverage(left, right);
+        let title = pair_title(report, left, right, &coverage.label());
         let mut result = div()
             .flex()
             .flex_col()
@@ -195,8 +196,15 @@ impl ContentTab {
             .min_h_0()
             .gap(px(8.))
             .child(self.matrix(report, cx));
+        let summary = SMALL
+            .apply(div().id("content-summary"))
+            .debug_selector(|| "content-summary".into())
+            .role(gpui::Role::Heading)
+            .aria_label(title.clone())
+            .child(title);
+        let available = report.columns.iter().filter(|c| c.facts.is_ok()).count();
         if available < 2 {
-            return result.child(recovery(cx)).into_any_element();
+            return result.child(summary).child(recovery(cx)).into_any_element();
         }
         let group = [
             None,
@@ -209,11 +217,7 @@ impl ContentTab {
             .items_center()
             .flex_wrap()
             .gap(px(8.))
-            .child(SMALL.text(format!(
-                "{} and {}",
-                identity(left, &report.columns[left].name),
-                identity(right, &report.columns[right].name)
-            )))
+            .child(summary)
             .children(group.into_iter().enumerate().map(|(i, g)| {
                 let title = format!("{} · {}", g.map_or("All", Group::label), self.count(g));
                 div()
@@ -234,6 +238,39 @@ impl ContentTab {
                     )
             }));
         result = result.child(header);
+        let reason = match coverage {
+            Coverage::BothEmpty if self.mode == Mode::Relationships => {
+                "Neither database has a relationship with two named endpoints of the selected label."
+            }
+            Coverage::BothEmpty => "Neither database has entries matching the selected fields.",
+            Coverage::LeftEmpty => {
+                "Only the right database has entries matching the selected fields."
+            }
+            Coverage::RightEmpty => {
+                "Only the left database has entries matching the selected fields."
+            }
+            Coverage::NoEligibleVectors => "No unique name has a nonzero vector in this database.",
+            Coverage::NoComparablePairs if self.rows.shared.is_empty() => {
+                "The selected fields have no names in common."
+            }
+            Coverage::NoComparablePairs => {
+                "Each pair needs a name that occurs once in each database and two nonzero vectors of equal length."
+            }
+            Coverage::Unavailable | Coverage::Measured(_) => "",
+        };
+        if !reason.is_empty() {
+            let message = format!("{reason} Use Change fields to check the mapping.");
+            result = result.child(
+                SMALL
+                    .apply(div().id("content-reason"))
+                    .role(gpui::Role::Status)
+                    .aria_label(message.clone())
+                    .child(message),
+            );
+        }
+        if self.rows.all.is_empty() {
+            return result.into_any_element();
+        }
         if self.count(self.filter) == 0 {
             return result
                 .child(SMALL.text("No matching rows."))
@@ -342,16 +379,11 @@ impl ContentTab {
                             .gap(px(6.))
                             .items_center()
                             .child(label(i, true))
-                            .children(report.matrix[i].iter().enumerate().map(|(j, score)| {
-                                let unavailable = c.facts.is_err() || columns[j].facts.is_err();
-                                let text = if unavailable {
-                                    "Unavailable".into()
-                                } else {
-                                    score.map_or_else(
-                                        || "No pairs".into(),
-                                        |v| format!("{} · {:.1}%", v.shared, v.percent),
-                                    )
-                                };
+                            .children((0..columns.len()).map(|j| {
+                                let coverage = report.coverage(i, j);
+                                let unavailable = coverage == Coverage::Unavailable;
+                                let text = coverage.label();
+                                let title = pair_title(report, i, j, &text);
                                 cell().child(
                                     div()
                                         .debug_selector(move || format!("content-pair-{i}-{j}"))
@@ -360,6 +392,7 @@ impl ContentTab {
                                                 ("content-pair", i * columns.len() + j),
                                                 text,
                                             )
+                                            .aria_label(title)
                                             .disabled(unavailable)
                                             .kind(if self.rows.pair == (i, j) && !unavailable {
                                                 ButtonKind::Primary
@@ -395,6 +428,14 @@ impl ContentTab {
             }))
             .into_any_element()
     }
+}
+
+fn pair_title(report: &Report, left: usize, right: usize, label: &str) -> String {
+    format!(
+        "{} and {} · {label}",
+        identity(left, &report.columns[left].name),
+        identity(right, &report.columns[right].name)
+    )
 }
 
 #[derive(IntoElement)]

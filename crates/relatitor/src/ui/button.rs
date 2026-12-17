@@ -114,6 +114,7 @@ pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    aria_label: Option<SharedString>,
     kind: ButtonKind,
     icon: Option<Icon>,
     disabled: bool,
@@ -127,6 +128,7 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            aria_label: None,
             kind: ButtonKind::Default,
             icon: None,
             disabled: false,
@@ -138,6 +140,12 @@ impl Button {
     /// A square button that shows only `icon`. `label` is its tooltip.
     pub fn icon_only(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Self {
         Self::new(id, label).kind(ButtonKind::IconOnly).icon(icon)
+    }
+
+    /// Include context for controls whose visible label is repeated, e.g. a table cell.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -180,7 +188,7 @@ impl RenderOnce for Button {
         let element = BODY
             .apply(div().id(self.id))
             .role(gpui::Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(self.aria_label.unwrap_or_else(|| self.label.clone()))
             .when(self.disabled, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })

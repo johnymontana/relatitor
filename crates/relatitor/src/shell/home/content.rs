@@ -2,6 +2,9 @@
 //! supplies defaults. Changing a pair only rearranges in-memory results.
 
 #[cfg(test)]
+#[path = "tests/comparison_coverage.rs"]
+mod comparison_coverage;
+#[cfg(test)]
 mod tests;
 mod view;
 
