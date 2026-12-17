@@ -279,6 +279,10 @@ fn not_built(tab: DatabaseTab) -> AnyElement {
 /// for the frame, so that the shell can hide the ones it leaves out
 /// ([`super::GraphSurfaces::end_frame`]).
 fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement) -> AnyElement {
+    // Child windows on Windows and Linux would cover the quit dialog.
+    if !cfg!(target_os = "macos") && shell.quit.is_some() {
+        return empty();
+    }
     let surface = shell.route().workspace().active().and_then(|db| {
         let has_nodes = db.graph(tab).is_some_and(|model| !model.nodes().is_empty());
         let surface = shell.surfaces.get(db.id())?;

@@ -65,7 +65,7 @@ fn cmd(keys: &str) -> &'static str {
     Box::leak(format!("{CMD}-{keys}").into_boxed_str())
 }
 
-fn press(keys: &'static str, cx: &mut VisualTestContext) {
+pub(super) fn press(keys: &'static str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(keys);
     // GPUI clicks a focused element on key-up.
     if let Some(last) = keys.split(' ').next_back() {

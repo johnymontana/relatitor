@@ -343,6 +343,7 @@ impl Shell {
                 if let Some(owner) = owner {
                     s.clarification_staged(owner);
                 }
+                s.resume_quit(cx);
                 cx.notify();
             })
             .ok();
@@ -412,6 +413,7 @@ impl Shell {
                         lease.review.error = Some(error);
                     }
                 }
+                s.resume_quit(cx);
                 cx.notify();
             })
             .ok();

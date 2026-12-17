@@ -118,6 +118,7 @@ pub struct Button {
     icon: Option<Icon>,
     disabled: bool,
     preview: Option<Interaction>,
+    focus: Option<gpui::FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -131,6 +132,7 @@ impl Button {
             icon: None,
             disabled: false,
             preview: None,
+            focus: None,
             on_click: None,
         }
     }
@@ -142,6 +144,12 @@ impl Button {
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Let a dialog place keyboard focus on a particular button.
+    pub fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.focus = Some(handle.clone().tab_stop(true));
         self
     }
 
@@ -179,6 +187,7 @@ impl RenderOnce for Button {
         let icon_only = kind == ButtonKind::IconOnly;
         let element = BODY
             .apply(div().id(self.id))
+            .when_some(self.focus, |el, focus| el.track_focus(&focus))
             .role(gpui::Role::Button)
             .aria_label(self.label.clone())
             .when(self.disabled, |el| {

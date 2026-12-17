@@ -125,7 +125,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.theme_dark` | Use the dark theme | none |
 | `app.theme_light` | Use the light theme | none |
 | `app.show_shortcuts` | Show the keyboard shortcuts: the settings page, scrolled to its list of every registered shortcut | none |
-| `app.quit` | Quit Relatitor | ⌘Q on macOS; none on Windows and Linux |
+| `app.quit` | Wait for pending edits and check every database for staged changes before quitting (#683) | ⌘Q on macOS; none on Windows and Linux |
 | `shell.toggle_ask` | Open or close the global Ask panel | none |
 | `shell.toggle_sidebar` | Collapse or restore the left sidebar (Query tab only) | ⌘B |
 | `shell.toggle_inspector` | Collapse or restore the inspector (database tabs only) | ⌥⌘B |
