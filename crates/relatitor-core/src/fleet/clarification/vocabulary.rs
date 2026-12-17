@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use super::{Mapping, PathStep, unsupported};
+use super::{Mapping, PathStep, Role, unsupported};
 use crate::catalog::{self, SchemaPattern};
 use crate::engine::EngineSession;
 use crate::fleet::evidence::mapping::endpoint;
@@ -112,6 +112,43 @@ impl Vocabulary {
             .map(|yaml| Sha256::digest(yaml.as_bytes()).into())
     }
 
+    /// Start each direction with just the conventional names present on that link.
+    pub fn suggested(&self, link: &PathStep) -> Mapping {
+        let fields = self.links.get(link);
+        let eligible = |name: &str| {
+            fields
+                .and_then(|set| set.get(name))
+                .cloned()
+                .unwrap_or_default()
+        };
+        Mapping {
+            link: link.clone(),
+            text: eligible("text"),
+            citation: eligible("citation"),
+            excerpt: eligible("excerpt"),
+        }
+    }
+
+    /// An empty name releases the property so another role can take it.
+    pub fn assign(&self, mapping: &mut Mapping, role: Role, name: &str) -> bool {
+        let Some(fields) = self.links.get(&mapping.link) else {
+            return false;
+        };
+        if !name.is_empty()
+            && (!fields.contains(name)
+                || mapping.assigned_to(name).is_some_and(|owner| owner != role))
+        {
+            return false;
+        }
+        let slot = match role {
+            Role::Wording => &mut mapping.text,
+            Role::Reference => &mut mapping.citation,
+            Role::Excerpt => &mut mapping.excerpt,
+        };
+        *slot = name.into();
+        true
+    }
+
     pub fn validate(&self, mapping: &Mapping) -> Result<(), String> {
         mapping.check_names()?;
         let names = self
@@ -213,5 +250,50 @@ impl Vocabulary {
                 kind: link.rel_type.clone(),
             })
             .map(|(draft, _)| draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_fields_depend_on_the_link_and_each_property_has_one_role() {
+        let link = PathStep {
+            to: "Note".into(),
+            rel_type: "ABOUT".into(),
+            forward: false,
+        };
+        let other = PathStep {
+            to: "Memo".into(),
+            rel_type: "HAS".into(),
+            forward: true,
+        };
+        let vocabulary = Vocabulary {
+            task_label: "Task".into(),
+            links: BTreeMap::from([
+                (
+                    link.clone(),
+                    ["text", "citation", "excerpt"].map(String::from).into(),
+                ),
+                (other.clone(), ["body", "citation"].map(String::from).into()),
+            ]),
+            stored: None,
+        };
+        let mut map = vocabulary.suggested(&link);
+        vocabulary.validate(&map).unwrap();
+        assert!(!vocabulary.assign(&mut map, Role::Wording, "body"));
+        assert!(!vocabulary.assign(&mut map, Role::Wording, "citation"));
+        assert_eq!(map.field(Role::Wording), "text");
+        assert!(vocabulary.assign(&mut map, Role::Reference, ""));
+        assert!(vocabulary.validate(&map).is_err());
+        assert!(vocabulary.assign(&mut map, Role::Wording, "citation"));
+        assert!(vocabulary.assign(&mut map, Role::Reference, "text"));
+        vocabulary.validate(&map).unwrap();
+        let mut map = vocabulary.suggested(&other);
+        assert_eq!(map.fields(), ["", "citation", ""]);
+        assert!(vocabulary.assign(&mut map, Role::Wording, "body"));
+        assert!(!vocabulary.assign(&mut map, Role::Excerpt, "excerpt"));
+        assert!(vocabulary.validate(&map).is_err());
     }
 }
