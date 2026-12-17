@@ -354,6 +354,181 @@ fn chunk_total_uses_singular_and_groups_thousands() {
 }
 
 #[gpui::test]
+fn reader_pending(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+    use gpui::{VisualTestContext, px, size};
+    use relatitor_core::session::SessionKind;
+
+    let tree = |cx: &mut VisualTestContext| cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_one, path, _)) = copy_of("document.rl") else {
+            return;
+        };
+        let Some((_two, other, _)) = copy_of("document.rl") else {
+            return;
+        };
+        // A homonym on the intervening chunk has its own node id.
+        {
+            let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+            db.connect().unwrap().query("MATCH (c:Chunk {index:3}) CREATE (:Entity {name:'mill',type:'Place'})-[:FROM_CHUNK]->(c)").unwrap();
+            db.checkpoint().unwrap();
+        }
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.simulate_accessibility_activation();
+        open_explore(&shell, &other, cx);
+        let id = open_explore(&shell, &path, cx);
+        let ready = |s: &Shell, _: &gpui::App| s.reader(id).is_some_and(Reader::settled);
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Reader, cx)));
+        settle(&shell, cx, "Reader", ready);
+        click("reader-chunk-2", cx);
+        click("reader-by-text", cx);
+        settle(&shell, cx, "comparison", ready);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        settle(&shell, cx, "writer Reader", |s, cx| {
+            ready(s, cx)
+                && s.reader(id).unwrap().request.as_ref().unwrap().key.kind == SessionKind::Writer
+        });
+        assert!(tree(cx).contains("By text, active"));
+        let stage_rename = |cx: &mut VisualTestContext| {
+            assert_eq!(focused_label(cx), "Entity name");
+            press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                cx,
+            );
+            cx.simulate_input("Old Mill");
+            press("tab", cx);
+            assert_eq!(focused_label(cx), "Stage rename");
+            press("enter", cx);
+            settle(&shell, cx, "validation", |s, _| {
+                s.edits.validation(id).is_some()
+            });
+        };
+        click("reader-by-text", cx);
+        press("tab tab", cx);
+        assert!(focused_label(cx).starts_with("Correct mill · Place"));
+        press("enter", cx);
+        stage_rename(cx);
+        let check_pending = |cx: &mut VisualTestContext| {
+            let labels = tree(cx);
+            assert!(labels.contains("Review mill → Old Mill · Pending"));
+            assert!(labels.contains("Stored baseline · document.rl · Located · mill (Place)"));
+            assert!(!labels.contains("Added · Old Mill"));
+            assert!(cx.debug_bounds("reader-pending-0").unwrap().bottom() < px(780.));
+            assert!(drawn("reader-chunk-pending-2", cx));
+            assert!(drawn("reader-chunk-pending-4", cx));
+            assert!(!drawn("reader-chunk-pending-3", cx));
+            shell.read_with(cx, |s, _| {
+                let chunk = s.reader(id).unwrap().page().unwrap().1;
+                assert!(chunk.text.contains("the mill") && !chunk.text.contains("Old Mill"));
+                assert_eq!(chunk.entities[0].name, "mill");
+            });
+        };
+        check_pending(cx);
+        click("reader-next", cx);
+        settle(&shell, cx, "homonym", ready);
+        assert!(tree(cx).contains("Correct mill · Place"));
+        assert!(!tree(cx).contains("Correct Old Mill"));
+        press("shift-tab enter", cx);
+        settle(&shell, cx, "previous", ready);
+        check_pending(cx);
+        press("tab tab enter", cx);
+        settle(&shell, cx, "by position", ready);
+        assert!(tree(cx).contains("By position, active"));
+        check_pending(cx);
+        click("reader-chunk-4", cx);
+        settle(&shell, cx, "second mention", ready);
+        check_pending(cx);
+        click("reader-entity-0", cx);
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(
+                s.reader(id)
+                    .unwrap()
+                    .edit
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .read(cx)
+                    .text(),
+                "Old Mill"
+            )
+        });
+        assert!(!drawn("reader-merge", cx));
+        cx.dispatch_action(MergeEntities);
+        cx.run_until_parked();
+        assert!(!drawn("reader-target-0", cx));
+        press("tab tab tab tab", cx);
+        assert!(focused_label(cx).starts_with("Review mill → Old Mill"));
+        press("space", cx);
+        assert!(drawn("review-close", cx));
+        press("escape", cx);
+        assert!(focused_label(cx).starts_with("Review mill → Old Mill"));
+        click("review-undo", cx);
+        assert!(!drawn("reader-rename", cx) && !drawn("reader-pending-0", cx));
+        assert!(!drawn("reader-chunk-pending-2", cx));
+        click("review-redo", cx);
+        check_pending(cx);
+        click("review-open", cx);
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(!drawn("reader-chunk-pending-4", cx));
+        assert!(tree(cx).contains("Correct mill · Place"));
+        click("reader-entity-0", cx);
+        click("reader-unlink", cx);
+        assert!(tree(cx).contains("Pending · Link removal"));
+        assert!(!drawn("reader-chunk-pending-2", cx));
+        click("reader-entity-0", cx);
+        assert!(!drawn("reader-rename", cx));
+        click("review-undo", cx);
+        click("reader-entity-0", cx);
+        click("reader-merge", cx);
+        click("reader-target-0", cx);
+        settle(&shell, cx, "merge", ready);
+        assert!(tree(cx).contains("Pending · Entity deletion"));
+        click("reader-entity-1", cx);
+        click("reader-merge", cx);
+        assert!(drawn("reader-target-0", cx));
+        assert!(!tree(cx).contains("ferry landing · #"));
+        click("reader-chunk-5", cx);
+        settle(&shell, cx, "merge survivor", ready);
+        assert!(tree(cx).contains("Review ferry landing · Pending · Links changing"));
+        click("reader-entity-0", cx);
+        assert!(!drawn("reader-unlink", cx));
+        click("review-undo", cx);
+        click("reader-chunk-2", cx);
+        settle(&shell, cx, "back to the mill", ready);
+        click("reader-entity-0", cx);
+        stage_rename(cx);
+        click("review-open", cx);
+        click("review-commit", cx);
+        settle(&shell, cx, "committed Reader", |s, cx| {
+            s.edits.stage(id).unwrap().is_empty() && ready(s, cx)
+        });
+        shell.read_with(cx, |s, _| {
+            let doc = s.reader(id).unwrap().page().unwrap().0;
+            for pos in [2, 4] {
+                let chunk = &doc.chunks[pos];
+                assert!(chunk.entities.iter().any(|e| e.name == "Old Mill"));
+                assert!(chunk.text.contains("the mill"));
+            }
+            assert!(doc.chunks[3].entities.iter().any(|e| e.name == "mill"));
+        });
+        assert!(!drawn("reader-chunk-pending-2", cx));
+        assert!(!drawn("reader-chunk-pending-4", cx));
+        for chunk in ["reader-chunk-2", "reader-chunk-4"] {
+            click(chunk, cx);
+            assert!(tree(cx).contains("Correct Old Mill · Place"));
+            assert!(!drawn("reader-pending-0", cx));
+        }
+    }
+}
+
+#[gpui::test]
 fn reader_comparison(cx: &mut TestAppContext) {
     use crate::shell::tests::{focused_label, press};
     use gpui::{VisualTestContext, px, size};

@@ -4,7 +4,7 @@ mod comparison;
 mod corrections;
 mod text;
 pub use comparison::Extraction;
-pub use corrections::{Merge, merge, rename, unlink};
+pub use corrections::{Corrections, Merge, PendingCorrection, merge, rename, unlink};
 pub use text::{Highlight, highlights};
 
 use super::{
