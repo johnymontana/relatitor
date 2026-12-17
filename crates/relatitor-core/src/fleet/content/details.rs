@@ -13,6 +13,32 @@ pub struct Score {
     pub percent: f64,
 }
 
+/// Evidence behind one oriented cell of a content comparison.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Coverage {
+    Unavailable,
+    BothEmpty,
+    LeftEmpty,
+    RightEmpty,
+    NoEligibleVectors,
+    NoComparablePairs,
+    Measured(Score),
+}
+
+impl Coverage {
+    pub fn label(self) -> String {
+        match self {
+            Self::Unavailable => "Unavailable".into(),
+            Self::BothEmpty => "Both empty".into(),
+            Self::LeftEmpty => "Left empty".into(),
+            Self::RightEmpty => "Right empty".into(),
+            Self::NoEligibleVectors => "No eligible vectors".into(),
+            Self::NoComparablePairs => "No comparable pairs".into(),
+            Self::Measured(score) => format!("{} · {:.1}%", score.shared, score.percent),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Shared,
@@ -151,11 +177,38 @@ fn pair<K: Ord, V>(
 }
 
 impl Report {
+    fn pair_facts(&self, left: usize, right: usize) -> Option<(&Facts, &Facts)> {
+        let read = |i: usize| self.columns.get(i)?.facts.as_ref().ok();
+        Some((read(left)?, read(right)?))
+    }
+
+    /// Classify a cell without rebuilding its detail rows or rescanning vectors.
+    pub fn coverage(&self, left: usize, right: usize) -> Coverage {
+        let Some((a, b)) = self.pair_facts(left, right) else {
+            return Coverage::Unavailable;
+        };
+        let Some(score) = self.matrix[left][right] else {
+            return Coverage::NoComparablePairs;
+        };
+        let (left_empty, right_empty) = match self.mode {
+            Mode::Names => (a.names.is_empty(), b.names.is_empty()),
+            Mode::Relationships => (a.edges.is_empty(), b.edges.is_empty()),
+            Mode::Values => (a.values.is_empty(), b.values.is_empty()),
+            Mode::Vectors if score.shared == 0 => return Coverage::NoEligibleVectors,
+            Mode::Vectors => return Coverage::Measured(score),
+        };
+        match (left_empty, right_empty) {
+            (true, true) => Coverage::BothEmpty,
+            (true, false) => Coverage::LeftEmpty,
+            (false, true) => Coverage::RightEmpty,
+            (false, false) => Coverage::Measured(score),
+        }
+    }
+
     /// Shared and unique lists for either direction of a matrix cell.
     /// Make the list off the UI thread, then draw only visible rows.
     pub fn details(&self, left: usize, right: usize) -> Vec<Detail> {
-        let read = |i: usize| self.columns.get(i)?.facts.as_ref().ok();
-        let (Some(a), Some(b)) = (read(left), read(right)) else {
+        let Some((a, b)) = self.pair_facts(left, right) else {
             return vec![];
         };
         match self.mode {
@@ -196,10 +249,11 @@ impl Report {
                     if entry.count > 1 {
                         return format!("{} · duplicate", entry.count);
                     }
-                    entry
-                        .vector
-                        .as_ref()
-                        .map_or_else(|| "No vector".into(), |v| format!("{} dimensions", v.len()))
+                    match &entry.vector {
+                        None => "No vector".into(),
+                        Some(v) if v.iter().all(|&x| x == 0.) => "Zero vector".into(),
+                        Some(v) => format!("{} dimensions", v.len()),
+                    }
                 });
                 for row in &mut rows {
                     if let (Some(x), Some(y)) = (a.names.get(&row.key), b.names.get(&row.key)) {
@@ -216,4 +270,44 @@ impl Report {
             }
         }
     }
+}
+
+#[test]
+fn comparison_coverage_uses_the_mapped_set_on_each_side() {
+    use crate::result::Value;
+
+    let columns = ["Ada", "Ben", "Ada", ""]
+        .into_iter()
+        .map(|name| {
+            let mut facts = Facts::default();
+            facts
+                .add(Mode::Names, false, &[Value::String(name.into())])
+                .unwrap();
+            Column {
+                name: name.into(),
+                path: Default::default(),
+                queries: vec![],
+                facts: Ok(facts),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mode = Mode::Names;
+    let mut report = Report {
+        mode,
+        matrix: matrix(&columns, mode, &CancelToken::new()).unwrap(),
+        columns,
+    };
+    assert_eq!(report.coverage(0, 3), Coverage::RightEmpty);
+    assert_eq!(report.coverage(3, 0), Coverage::LeftEmpty);
+    assert_eq!(report.coverage(3, 3), Coverage::BothEmpty);
+    assert_eq!(report.coverage(0, 1).label(), "0 · 0.0%");
+    assert_eq!(report.coverage(0, 2).label(), "1 · 100.0%");
+
+    // Populated names do not imply a populated relationship set.
+    report.mode = Mode::Relationships;
+    report.matrix = matrix(&report.columns, report.mode, &CancelToken::new()).unwrap();
+    assert_eq!(report.matrix[0][1].unwrap().percent, 100.);
+    assert_eq!(report.coverage(0, 1), Coverage::BothEmpty);
+    assert_eq!(report.coverage(0, 1).label(), "Both empty");
+    assert!(report.details(0, 1).is_empty());
 }

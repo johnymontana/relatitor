@@ -3,7 +3,7 @@
 //! the selected fields, in pages of a single stable snapshot.
 
 mod details;
-pub use details::{Detail, Group, Score};
+pub use details::{Coverage, Detail, Group, Score};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -124,6 +124,8 @@ pub struct Column {
 pub struct Report {
     pub mode: Mode,
     pub columns: Vec<Column>,
+    /// Numeric scores retain the empty-set and diagonal identity conventions.
+    /// Use [`Report::coverage`] to tell a measured score from an empty comparison.
     pub matrix: Vec<Vec<Option<Score>>>,
 }
 

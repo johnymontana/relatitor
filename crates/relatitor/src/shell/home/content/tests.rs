@@ -1,5 +1,5 @@
 //! Release example for #668. Keyboard activation at 1280 × 800 in each theme.
-use super::super::tests::{Temp, click, wait_for_schemas, window};
+use super::super::tests::{Temp, click, open_contents, wait_for_schemas, window};
 use super::*;
 use crate::shell::{store, tests::press};
 use gpui::{Focusable, TestAppContext};
@@ -28,17 +28,7 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
         let (shell, cx) = window(choice, None, &mut app);
         shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
         cx.run_until_parked();
-        for id in [
-            "fleet-check-0",
-            "fleet-check-1",
-            "fleet-check-2",
-            "fleet-compare",
-            "fleet-review-start",
-        ] {
-            click(cx, id, false);
-        }
-        wait_for_schemas(&shell, cx);
-        click(cx, "compare-content", false);
+        open_contents(&shell, cx);
         assert!(cx.debug_bounds("content-label-1").is_none());
         let source = cx.debug_bounds("content-source-1").unwrap();
         let reason = cx.debug_bounds("content-unavailable-1").unwrap();
@@ -102,6 +92,10 @@ fn readable_stores_compare_with_defaults_and_retry_requires_review(cx: &mut Test
         let _a = relate::Database::open(stores.docs.to_str().unwrap()).unwrap();
         let _c = relate::Database::open(stores.compatibility.to_str().unwrap()).unwrap();
         click(cx, "content-run", false);
+        assert!(cx.debug_bounds("content-recovery").is_some());
+        // Selecting the lone readable diagonal must keep the recovery advice.
+        click(cx, "content-pair-1-1", false);
+        assert!(cx.debug_bounds("content-summary").is_some());
         assert!(cx.debug_bounds("content-recovery").is_some());
         shell.read_with(cx, |s, _| {
             let report = current(s).unwrap().report.as_ref().unwrap();

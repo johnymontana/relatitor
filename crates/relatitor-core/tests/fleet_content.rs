@@ -4,7 +4,7 @@
 use relate::Database;
 use relatitor_core::fleet::{
     Registry, Row, Sources, Status,
-    content::{self, Group, Mapping, Mode, Report},
+    content::{self, Coverage, Group, Mapping, Mode, Report},
 };
 use relatitor_core::session::{CancelToken, SessionError};
 use std::path::Path;
@@ -141,7 +141,10 @@ fn vectors_compare_unambiguous_names_and_report_dimension_and_sparsity() {
     assert_eq!(profile.dimensions[&2], 4);
     assert_eq!(profile.sparsity(), Some(3. / 8.));
     assert_eq!(report.matrix[0][1].unwrap().percent, 50.);
+    assert_eq!(report.matrix[0][1].unwrap().shared, 1);
+    assert_eq!(report.coverage(0, 1).label(), "1 · 50.0%");
     assert!(report.matrix[0][2].is_none());
+    assert_eq!(report.coverage(0, 2), Coverage::NoComparablePairs);
     let details = report.details(0, 1);
     assert_eq!(details[0].similarity, Some(0.5));
     assert_eq!(details[1].note, "Duplicate name");
@@ -182,7 +185,11 @@ fn zero_direction_has_identity_and_no_cross_store_vector_score() {
         (100., 0, 1)
     );
     assert!(report.matrix[0][1].is_none());
-    assert_eq!(report.details(0, 1)[0].note, "No direction");
+    assert_eq!(report.coverage(0, 0), Coverage::NoEligibleVectors);
+    assert_eq!(report.coverage(0, 1), Coverage::NoComparablePairs);
+    let details = report.details(0, 1);
+    assert_eq!(details[0].left, "Zero vector");
+    assert_eq!(details[0].note, "No direction");
 }
 
 #[test]
@@ -258,4 +265,6 @@ fn paging_and_unavailable_columns() {
     assert_eq!(report.matrix[0][0].unwrap().shared, 620);
     assert!(report.columns[1].queries.is_empty());
     assert!(report.matrix[1][0].is_none());
+    assert_eq!(report.coverage(1, 0), Coverage::Unavailable);
+    assert_eq!(report.coverage(1, 1), Coverage::Unavailable);
 }

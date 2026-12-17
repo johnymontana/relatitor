@@ -738,6 +738,16 @@ fn checkpoint_preview_waits_for_confirmation_in_both_themes(cx: &mut TestAppCont
     }
 }
 
+pub(super) fn open_contents(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    click(cx, "fleet-check-0", false);
+    click(cx, "fleet-check-1", false);
+    click(cx, "fleet-check-2", false);
+    click(cx, "fleet-compare", false);
+    click(cx, "fleet-review-start", false);
+    wait_for_schemas(shell, cx);
+    click(cx, "compare-content", false);
+}
+
 pub(super) fn wait_for_schemas(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..300 {
         cx.executor().advance_clock(Duration::from_millis(80));
@@ -778,13 +788,7 @@ fn compare_contents_pair_lists_and_traces_in_both_themes(cx: &mut TestAppContext
         let (shell, cx) = window(choice, None, &mut app);
         shell.update(cx, |s, cx| s.fleet.replace(discovered.clone(), cx));
         cx.run_until_parked();
-        click(cx, "fleet-check-0", false);
-        click(cx, "fleet-check-1", false);
-        click(cx, "fleet-check-2", false);
-        click(cx, "fleet-compare", false);
-        click(cx, "fleet-review-start", false);
-        wait_for_schemas(&shell, cx);
-        click(cx, "compare-content", false);
+        open_contents(&shell, cx);
         click(cx, "content-run", false);
         assert!(cx.debug_bounds("content-row-0-0").is_some());
         assert!(cx.debug_bounds("content-pair-2-1").is_some());
