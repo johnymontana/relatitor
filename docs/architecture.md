@@ -197,7 +197,9 @@ The Extensions panel (#87) runs the installed CLI through `CliRunner`. Relate 1.
 
 ### File import
 
-Operate imports local files into a new store (#85). The UI collects labels, relationship types and typed headers. The core streams each comma-separated CSV with its new header into a private temporary folder. It copies Parquet files alongside two-record mapping files. Only a successful `relate import --check --json` creates a preview. Confirmation consumes it, rechecks the CLI, prepared files and destination, and compares final counts and schema with the preview. All file work and CLI calls run off the UI thread. Save mappings exports only headers and source-column mappings.
+Operate imports local files into a new store (#85, #703). The core’s `Source::inspect` retains at most three sample rows with 40 characters per cell. The table and advanced header share ordered `ColumnSpec` values. The core flags role conflicts and sample errors by column. Check files validates all rows through the CLI and shows a named conversion failure beside its column when the JSON message identifies it.
+
+The core streams each comma-separated CSV with its new header into a private temporary folder. It copies Parquet files alongside two-record mapping files. Only a successful `relate import --check --json` creates a preview. Editing discards it. Confirmation consumes it, rechecks the CLI, prepared files and destination, and compares final counts and schema with the preview. All file work and CLI calls run off the UI thread. Save mappings exports only headers and source-column mappings.
 
 ### Reading fleet rows without opening databases
 

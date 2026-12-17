@@ -16,20 +16,17 @@ use gpui::{
 };
 use relatitor_core::{
     cli::SystemCli,
-    operate::import::{Checked, Mapping, Plan, Report, Source},
+    operate::import::{Checked, Plan, Report, Source},
     shell::{DatabaseId, DatabaseTab},
 };
 use std::path::PathBuf;
 
-pub(super) struct FileRow {
-    source: Source,
-    relationships: bool,
-    tag: Entity<TextInput>,
-    header: Entity<TextInput>,
-}
+mod columns;
+use columns::{FileEvent, FileRow};
+
 pub(super) struct Panel {
     target: Entity<TextInput>,
-    files: Vec<FileRow>,
+    files: Vec<Entity<FileRow>>,
     state: State,
     notice: Option<String>,
 }
@@ -46,38 +43,32 @@ impl Panel {
     fn plan(&self, cx: &App) -> Plan {
         Plan {
             target: PathBuf::from(self.target.read(cx).text().trim()),
-            files: self
-                .files
-                .iter()
-                .map(|f| Mapping {
-                    source: f.source.clone(),
-                    tag: f.tag.read(cx).text().trim().into(),
-                    relationships: f.relationships,
-                    header: f.header.read(cx).text().into(),
-                })
-                .collect(),
+            files: self.files.iter().map(|f| f.read(cx).mapping(cx)).collect(),
         }
     }
-    fn add(&mut self, source: Source, cx: &mut Context<Shell>) {
-        let relationships = source
-            .columns()
-            .iter()
-            .any(|n| n.to_ascii_uppercase().contains(":START_ID"));
-        let tag = input(
-            source
-                .path()
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default(),
-            cx,
-        );
-        let header = input(&source.suggest(relationships), cx);
-        self.files.push(FileRow {
-            source,
-            relationships,
-            tag,
-            header,
-        });
+
+    fn add(&mut self, id: DatabaseId, source: Source, cx: &mut Context<Shell>) {
+        let file = cx.new(|cx| FileRow::new(source, cx));
+        cx.subscribe(&file, move |shell, file, event: &FileEvent, cx| {
+            let Some(panel) = shell.operate.imports.get_mut(&id) else {
+                return;
+            };
+            if matches!(panel.state, State::Busy(_) | State::Imported(..)) {
+                return;
+            }
+            if matches!(event, FileEvent::Remove) {
+                panel.files.retain(|row| row != &file);
+            }
+            panel.state = State::Mapping;
+            if panel.notice.take().is_some() {
+                for (index, row) in panel.files.iter().enumerate() {
+                    row.update(cx, |row, cx| row.check_result(index, None, cx));
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.files.push(file);
     }
 }
 
@@ -134,10 +125,15 @@ fn finish(
         return;
     };
     p.state = State::Mapping;
+    for (index, row) in p.files.iter().enumerate() {
+        row.update(cx, |row, cx| {
+            row.check_result(index, result.as_ref().err().map(String::as_str), cx)
+        });
+    }
     match result {
         Ok(Done::Sources(sources)) => {
             for source in sources {
-                p.add(source, cx);
+                p.add(id, source, cx);
             }
         }
         Ok(Done::Saved(path)) => {
@@ -165,7 +161,7 @@ fn choose(shell: &mut Shell, id: DatabaseId, save: bool, cx: &mut Context<Shell>
         if save {
             "Saving mappings…"
         } else {
-            "Reading column names…"
+            "Reading columns and samples…"
         }
         .into(),
     );
@@ -297,79 +293,28 @@ pub(super) fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> A
         }));
     match &p.state {
         State::Mapping => {
-            content=content.child("Choose local files and a new destination. The check prepares temporary copies and runs relate import --check --json. Allow enough free space for the copies.")
-       .child(row().child(Button::new("import-files","Add files…").on_click(cx.listener(move|s,_,_,cx|choose(s,id,false,cx))))
-       .child(Button::new("import-save","Save mappings…").disabled(p.files.is_empty()).on_click(cx.listener(move|s,_,_,cx|choose(s,id,true,cx)))));
-            if !p.files.is_empty() {
-                content=content.child(div().text_color(theme.muted).child("Enter one header per column in order. Use id:ID(Person),name,age:int for nodes and :START_ID(Person),:END_ID(Person),since:date for relationships. Leave property types blank to infer them."));
-            }
-            for (i, file) in p.files.iter().enumerate() {
-                let selector = if file.relationships {
-                    "Relationships"
-                } else {
-                    "Nodes"
-                };
-                let field = if file.relationships { "Type" } else { "Label" };
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .p(px(10.))
-                        .bg(theme.deep)
-                        .child(format!("{} · {}", i + 1, file.source.path().display()))
-                        .child(
-                            row()
-                                .child(
-                                    Button::new(("import-kind", i), format!("{selector} ⇄"))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if let Some(file) = s
-                                                .operate
-                                                .imports
-                                                .get_mut(&id)
-                                                .and_then(|p| p.files.get_mut(i))
-                                            {
-                                                let default =
-                                                    file.source.suggest(file.relationships);
-                                                file.relationships = !file.relationships;
-                                                if file.header.read(cx).text() == default {
-                                                    file.header = input(
-                                                        &file.source.suggest(file.relationships),
-                                                        cx,
-                                                    )
-                                                }
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(field)
-                                .child(div().flex_1().min_w(px(130.)).child(file.tag.clone()))
-                                .child(Button::new(("import-remove", i), "Remove").on_click(
-                                    cx.listener(move |s, _, _, cx| {
-                                        if let Some(p) = s.operate.imports.get_mut(&id)
-                                            && i < p.files.len()
-                                        {
-                                            p.files.remove(i);
-                                            cx.notify();
-                                        }
-                                    }),
-                                )),
-                        )
-                        .child(format!(
-                            "Source columns · {}",
-                            file.source.columns().join(", ")
-                        ))
-                        .child(file.header.clone()),
+            let blocked = p.files.is_empty() || p.files.iter().any(|f| !f.read(cx).valid());
+            let buttons = row()
+                .child(
+                    Button::new("import-files", "Add files…")
+                        .on_click(cx.listener(move |s, _, _, cx| choose(s, id, false, cx))),
+                )
+                .child(
+                    Button::new("import-save", "Save mappings…")
+                        .disabled(blocked)
+                        .on_click(cx.listener(move |s, _, _, cx| choose(s, id, true, cx))),
                 );
-            }
             content = content
+                .child("Choose local files and a new destination. Allow space for temporary copies. Check files runs relate import --check --json on those copies.")
+                .child(buttons)
+                .children(p.files.iter().cloned())
                 .child("New database path")
                 .child(p.target.clone())
                 .child(
                     row().child(
                         div().debug_selector(|| "import-check".into()).child(
                             Button::new("import-check", "Check files")
-                                .disabled(p.files.is_empty())
+                                .disabled(blocked)
                                 .on_click(cx.listener(move |s, _, _, cx| start(s, id, false, cx))),
                         ),
                     ),
@@ -408,7 +353,7 @@ pub(super) fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> A
                                         ),
                                 ),
                             )
-                            .child(back),
+                            .child(div().debug_selector(|| "import-edit".into()).child(back)),
                     );
         }
         State::Imported(path, report) => {
@@ -446,8 +391,15 @@ pub(super) fn add_for_test(
     cx: &mut Context<Shell>,
 ) {
     let p = shell.operate.imports.get_mut(&id).unwrap();
-    p.add(source, cx);
+    p.add(id, source, cx);
     cx.notify();
+}
+#[cfg(test)]
+pub(super) fn header_for_test(shell: &Shell, id: DatabaseId, cx: &App) -> String {
+    shell.operate.imports[&id].files[0]
+        .read(cx)
+        .mapping(cx)
+        .header
 }
 #[cfg(test)]
 pub(super) fn stage(shell: &Shell, id: DatabaseId) -> &'static str {
