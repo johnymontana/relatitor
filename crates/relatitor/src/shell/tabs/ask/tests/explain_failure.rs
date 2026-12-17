@@ -1,10 +1,9 @@
 use super::*;
-use crate::shell::tabs::query::tests::{settle, settle_runner};
+use crate::shell::tabs::query::tests::settle_runner;
 use crate::shell::tests::{focused_label, press};
 use relatitor_core::model::{Message, RecordedRequest};
 use relatitor_core::query::RunKind;
 use relatitor_core::session::Params;
-use relatitor_core::settings::SettingsStore;
 use relatitor_core::shell::ResultSlot;
 
 const FAILED: &str = "MATCH (p:Person {name:$name, city:'private literal'} RETURN p LIMIT 8237";
@@ -57,8 +56,7 @@ fn review(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
             "{selector} {bounds:?} outside {body:?}"
         );
     }
-    let field = shell.read_with(cx, |s, _| s.ask.threads[&id].field.clone());
-    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    focus_composer(shell, id, cx);
 }
 
 #[gpui::test]
@@ -69,15 +67,11 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
         };
         let mut app = cx.new_app();
         let (shell, cx) = open(&mut app, theme);
-        cx.update(|_, cx| cx.bind_keys(crate::shell::key_bindings()));
         cx.simulate_accessibility_activation();
         let id = open_query(&shell, &path, cx);
-        let store = SettingsStore::at(path.parent().unwrap());
-        store.update_app(|app| app.model = Some(model()));
         let client = Arc::new(RecordedClient::new([FIX, FIX].map(RecordedReply::text)));
+        let store = configure_model(&shell, &path, client.clone(), cx);
         shell.update(cx, |s, cx| {
-            s.persist.store = Some(store.clone());
-            s.ask.client = Some(client.clone());
             s.select_tab(DatabaseTab::Ask, cx);
             s.change_preferences(
                 id,
@@ -235,16 +229,10 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
         return;
     };
     let (shell, cx) = open(cx, ThemeChoice::Dark);
-    cx.update(|_, cx| cx.bind_keys(crate::shell::key_bindings()));
     let other = open_query(&shell, &second, cx);
     let id = open_query(&shell, &path, cx);
-    let store = SettingsStore::at(path.parent().unwrap());
-    store.update_app(|app| app.model = Some(model()));
     let client = Arc::new(RecordedClient::new([FIX, WRITE].map(RecordedReply::text)));
-    shell.update(cx, |s, _| {
-        s.persist.store = Some(store.clone());
-        s.ask.client = Some(client.clone());
-    });
+    let store = configure_model(&shell, &path, client.clone(), cx);
     failed_query(&shell, id, cx);
     begin(cx);
     review(&shell, id, cx);
@@ -291,4 +279,43 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
         s.persist.store = None;
     });
     store.flush().unwrap();
+}
+
+#[gpui::test]
+fn explain_failure_edit_cancels_the_pending_correction_and_requires_a_new_review(
+    cx: &mut TestAppContext,
+) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open(&mut app, theme);
+        let id = open_query(&shell, &path, cx);
+        let (client, requests) = mpsc::channel();
+        let store = configure_model(&shell, &path, Arc::new(Delayed(client)), cx);
+        failed_query(&shell, id, cx);
+        begin(cx);
+        review(&shell, id, cx);
+        let pending = send_and_hold(&requests, cx);
+        cx.simulate_input(" Keep the filter.");
+        cx.run_until_parked();
+        assert!(pending.cancel.is_cancelled());
+        pending.reply.send(FIX).unwrap();
+        press(keys("cmd-enter", "ctrl-enter"), cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        shell.update(cx, |s, cx| {
+            let thread = &s.ask.threads[&id];
+            assert!(thread.running.is_none());
+            assert!(thread.review.is_none());
+            assert!(thread.answer.is_none());
+            assert!(thread.field.read(cx).text().contains("Keep the filter."));
+            assert!(s.checked_replacement(cx).is_none());
+            assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), EDITED);
+            s.persist.store = None;
+        });
+        assert!(requests.try_recv().is_err());
+        store.flush().unwrap();
+    }
 }
