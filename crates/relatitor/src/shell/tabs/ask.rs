@@ -18,8 +18,8 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState
 
 use super::query::views::table::ResultTable;
 use crate::services::AppSecrets;
-use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+use crate::shell::{Shell, keys};
 use crate::ui::text_input::{InputEvent, TextInput};
 
 actions!(ask, [NewQuestion, SendQuestion, StopAsk, ReviewWrite]);
@@ -43,18 +43,27 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryErr
         ActionScope::Database,
         MapsTo::AppOnly,
     ))?;
-    registry.register(ActionEntry::new::<SendQuestion>(
-        "ask.send",
-        "Send the question in Ask",
-        ActionScope::Database,
-        MapsTo::Relate("EXPLAIN"),
-    ))
+    registry.register(
+        ActionEntry::new::<SendQuestion>(
+            "ask.send",
+            "Send the question in Ask",
+            ActionScope::Database,
+            MapsTo::Relate("EXPLAIN"),
+        )
+        .shortcut(
+            keys("cmd-enter", "ctrl-enter"),
+            Some("AskComposer > TextInput"),
+            keys("⌘↵", "Ctrl+Enter"),
+        ),
+    )
 }
 
 #[derive(Default)]
 pub(in crate::shell) struct AskTabs {
     threads: HashMap<DatabaseId, Thread>,
     picking: bool,
+    #[cfg(test)]
+    client: Option<Arc<dyn ModelClient>>,
 }
 
 impl AskTabs {
@@ -91,12 +100,13 @@ struct Thread {
 
 impl Thread {
     fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
-        let field = cx.new(|cx| TextInput::new(cx).placeholder("Ask about this database…"));
-        cx.subscribe(&field, move |shell, _, event: &InputEvent, cx| {
+        let field = cx.new(|cx| {
+            TextInput::new(cx)
+                .multiline()
+                .placeholder("Ask about this database…")
+        });
+        cx.subscribe(&field, move |shell, _, _: &InputEvent, cx| {
             if shell.route.workspace().active_id() == Some(id) {
-                if matches!(event, InputEvent::Submitted) {
-                    shell.send_question(cx);
-                }
                 cx.notify();
             }
         })
@@ -115,6 +125,11 @@ impl Thread {
             controls_scroll: gpui::ScrollHandle::new(),
             notice: None,
         }
+    }
+
+    fn ready_text<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
+        let input = self.field.read(cx);
+        Question::ready_text(input.text(), input.composing())
     }
 
     fn stop(&mut self) {
@@ -216,6 +231,8 @@ impl Shell {
             return;
         };
         let client = Arc::new(ProviderClient::new(model.provider, secrets.secrets.clone()));
+        #[cfg(test)]
+        let client = self.ask.client.clone().unwrap_or(client);
         self.start_question(model, client, cx);
     }
 
@@ -238,10 +255,12 @@ impl Shell {
         let Some(thread) = self.ask.threads.get_mut(&id) else {
             return;
         };
-        let text = thread.field.read(cx).text().trim().to_string();
-        if thread.running.is_some() || text.is_empty() {
+        if thread.running.is_some() {
             return;
         }
+        let Some(text) = thread.ready_text(cx).map(str::to_owned) else {
+            return;
+        };
         if thread.choice.as_ref() != Some(&model) {
             // Never forward a conversation to a different model or provider.
             thread.conversation = Conversation::default();

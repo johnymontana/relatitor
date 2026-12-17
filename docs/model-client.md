@@ -49,6 +49,26 @@ The [Ask tour](tour.md#ask) uses recorded Cypher proposals. Relate checks the qu
 cargo test --locked -p relatitor-core --lib model::
 ```
 
+### Ask composer on macOS
+
+Build the [web bundle and fixtures](../AGENTS.md#commands) first. Use a copy of the synthetic database with fresh settings and in-memory secrets. Leave the model unconfigured for the native input pass.
+
+```sh
+check_dir="$(mktemp -d)" || exit 1
+cp fixtures/out/basic.rl "$check_dir/basic.rl"
+RELATITOR_SETTINGS_DIR="$check_dir/settings" RELATITOR_SECRETS=memory \
+  cargo run --locked -p relatitor -- --theme light "$check_dir/basic.rl"
+```
+
+Repeat at 1280 × 800 in both themes, changing `light` to `dark` for the second run.
+
+1. Open Ask with ⌘3. Type “Which people work in the same office as Alice, excluding interns hired before 2020? List their names and start dates.” Change a sharing switch and select the last word using Shift and the arrow keys.
+2. Press ⌘2 and click Ask in the rail. Check that the question wraps, the selection and switch remain, and the send shortcut appears below. Tab to **Expand to tab** and press Return. Type to replace the selection in the focused draft.
+3. Paste several copies of a multiline Cypher statement. Check that the field stops growing after six lines. Scroll with the trackpad and move the caret with Up and Down. Return should add a line. Repeat in the rail.
+4. With Pinyin or Japanese input active, confirm a candidate with Return. Check its position and that no question starts. Test a dead key such as Option-E followed by E on a US keyboard.
+
+Run `RELATITOR_REQUIRE_FIXTURES=1 cargo test --locked -p relatitor --bin relatitor ask_composer` for the configured case. It uses a recorded provider to check that ⌘Return during composition sends nothing and one press after composition sends exactly once.
+
 ### Optional live OpenAI check
 
 This check can incur charges. It sends the same synthetic counting prompt twice to `gpt-4.1-mini` on the v1 Responses API, with a limit of 64 output tokens per call and no database data. One request must finish with text and usage. The second stops at the first text delta. The test reads only the `OPENAI_API_KEY` entry from the ignored `.env` in this checkout's root into `MemorySecrets`. Use one plain or quoted value on a single line.

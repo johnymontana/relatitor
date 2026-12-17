@@ -4,6 +4,17 @@ use crate::engine::recording::assert_background_reads;
 use crate::session::Location;
 
 #[test]
+fn ask_composer_waits_for_a_nonblank_committed_question() {
+    assert_eq!(Question::ready_text(" \n\t\n ", false), None);
+    let draft = "  Show people\nMATCH (p:Person)\n  RETURN p.name\n你\n";
+    assert_eq!(Question::ready_text(draft, true), None);
+    assert_eq!(
+        Question::ready_text(draft, false),
+        Some("Show people\nMATCH (p:Person)\n  RETURN p.name\n你")
+    );
+}
+
+#[test]
 fn default_context_reads_only_metadata_under_background_guardrails() {
     assert_background_reads(
         &[
