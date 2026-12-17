@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Context, Entity, Subscription, px};
+use gpui::{AppContext as _, Context, Entity, Subscription};
 use relatitor_core::catalog::{
     Catalog, CatalogState, Count, EntityKind, Profile, PropertyRow, filter_rows, profile,
     profile_statements, property_rows,
@@ -29,8 +29,7 @@ use crate::ui::search_field::SearchField;
 use crate::ui::text_input::{InputEvent, TextInput};
 use crate::ui::virtual_list::VirtualListState;
 
-/// The height of one property row: room for a profile's two lines of SMALL
-/// text (issue #311).
+/// Minimum height of a property row. Long names and type lists wrap (#697).
 pub const ROW_HEIGHT: f32 = 40.;
 
 /// What a second Profile says while one runs: refused, not queued (#156).
@@ -152,7 +151,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
             rows: Rc::default(),
             built_from: None,
             visible: Rc::default(),
-            list: VirtualListState::fixed(0, px(ROW_HEIGHT)),
+            list: VirtualListState::measured(0),
             search,
             owner_filter: None,
             owner_open: false,
@@ -232,7 +231,8 @@ pub(super) fn refilter(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell
     let search = tab.search.read(cx).text().to_owned();
     let visible = filter_rows(&tab.rows.rows, tab.owner_filter.as_deref(), &search);
     tab.details = tab.details.filter(|at| visible.contains(at));
-    tab.list.set_count(visible.len());
+    // Filtering or reloading can put a different height at the same index.
+    tab.list = VirtualListState::measured(visible.len());
     tab.visible = Rc::new(visible);
     cx.notify();
 }

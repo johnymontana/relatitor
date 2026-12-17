@@ -417,11 +417,17 @@ fn a_profile_shows_the_text_date_and_can_be_stopped(cx: &mut TestAppContext) {
     redraw(&shell, cx);
 
     // Hold the session, so the next profile waits; Stop ends it.
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    shell.update(cx, |s, cx| {
+        s.set_panel_width(crate::shell::Side::Right, INSPECTOR.max, cx)
+    });
+    redraw(&shell, cx);
     let code = row_of(&shell, id, "Event", "code", cx);
     let blocker = block(&shell, id, cx);
     click(sel(format!("schema-profile-{code}")), cx);
     redraw(&shell, cx);
-    assert!(drawn(sel(format!("schema-stop-{code}")), cx), "Stop shows");
+    let stop = cx.debug_bounds(sel(format!("schema-stop-{code}"))).unwrap();
+    assert!(stop.right() <= cx.debug_bounds("right-panel").unwrap().left());
     assert!(shell.read_with(cx, |s, cx| {
         s.schema.get(id).unwrap().runner.read(cx).is_busy()
     }));
@@ -574,57 +580,107 @@ fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
     }
 }
 
-#[test]
-fn the_profile_column_takes_the_room_left() {
-    use super::table::{COLUMNS, PROFILE_MIN_WIDTH, column_widths};
-    /// The most the Profile button takes before a profile, with its word: an
-    /// estimate with a margin. The gpui test checks the drawn bounds too.
-    const PROFILE_BUTTON_ROOM: f32 = 100.;
-    use crate::ui::virtual_table::CELL_PADDING;
-    let fixed: f32 = COLUMNS[..5].iter().map(|(_, w)| w).sum();
-    assert_eq!(COLUMNS[5].1, PROFILE_MIN_WIDTH);
+#[gpui::test]
+fn schema_width_fits_ontology_and_wraps_long_cells(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use crate::typography::{MONO, SMALL};
 
-    let widths = column_widths(940.);
-    assert_eq!(widths.iter().sum::<f32>(), 940.);
-    assert!(widths[5] >= PROFILE_MIN_WIDTH);
-    for (each, (_, width)) in widths[..5].iter().zip(COLUMNS) {
-        assert_eq!(*each, width, "the first five keep their widths");
+    let Some((_dir, path)) = copy_of("ontology.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_on(&shell, &path, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        redraw(&shell, cx);
+
+        let table = cx.debug_bounds("schema-table").unwrap();
+        let inspector = cx.debug_bounds("right-panel").unwrap();
+        assert!(table.right() <= inspector.left());
+        let rows = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().rows().to_vec());
+        assert_eq!(rows.len(), 11);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        for (i, row) in rows.iter().enumerate() {
+            let types = cx.debug_bounds(sel(format!("schema-types-{i}"))).unwrap();
+            let button = cx.debug_bounds(sel(format!("schema-profile-{i}"))).unwrap();
+            assert!(button.right() <= inspector.left() && button.bottom() <= table.bottom());
+            assert!(row.types[0].ends_with(" NOT NULL"));
+            assert!(tree.contains(&format!(
+                "{}.{}, {}, mandatory yes",
+                row.owner.display(),
+                row.property,
+                row.types[0]
+            )));
+            assert!(
+                types.size.height < px(2. * SMALL.line_height_px()),
+                "{row:?} {types:?}"
+            );
+        }
+
+        let property = cx.debug_bounds("schema-property-0").unwrap();
+        let types = cx.debug_bounds("schema-types-0").unwrap();
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(crate::shell::Side::Right, INSPECTOR.max, cx)
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("schema-property-0").unwrap().size.width < property.size.width);
+        assert!(cx.debug_bounds("schema-types-0").unwrap().size.width < types.size.width);
+        let panel = cx.debug_bounds("right-panel").unwrap();
+        assert!(cx.debug_bounds("schema-profile-0").unwrap().right() <= panel.left());
+
+        // The search field precedes the list, then the first row's Profile.
+        click("schema-search", cx);
+        press("tab tab enter", cx);
+        settle(&shell, cx, "the profile", |s, _| s.schema_profile_ended(id));
+        redraw(&shell, cx);
+        assert!(drawn("schema-disclosure-0", cx));
+        assert!(cx.debug_bounds("schema-disclosure-0").unwrap().right() <= panel.left());
+        click("schema-disclosure-0", cx);
+
+        // A single long identifier and a type union wrap in the row.
+        let mut catalog = wide_catalog(2);
+        let first = &mut catalog.labels[0].properties[0];
+        first.name = "veryLongPropertyNameWithoutSpaces".repeat(2);
+        first.types = vec![
+            "BOOLEAN NOT NULL".into(),
+            "INTEGER NOT NULL".into(),
+            "LIST<STRING NOT NULL> NOT NULL".into(),
+            "STRING NOT NULL".into(),
+        ];
+        first.mandatory = Some(false);
+        let full = format!(
+            ":Wide.{}, {}, mandatory no",
+            first.name,
+            first.types.join(", ")
+        );
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .set_catalog(CatalogState::Loaded(Box::new(catalog)));
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains(&full));
+        let name = cx.debug_bounds("schema-property-0").unwrap();
+        let union = cx.debug_bounds("schema-types-0").unwrap();
+        let next = cx.debug_bounds("schema-property-1").unwrap();
+        assert!(
+            name.size.height >= px(4. * MONO.line_height_px()),
+            "{name:?}"
+        );
+        assert!(
+            union.size.height >= px(4. * SMALL.line_height_px()),
+            "{union:?}"
+        );
+        assert!(name.bottom() < next.top() && union.bottom() < next.top());
+        assert!(cx.debug_bounds("schema-profile-0").unwrap().right() <= panel.left());
     }
-
-    // Too little room: Profile keeps its least, and the table scrolls.
-    assert_eq!(column_widths(600.)[5], PROFILE_MIN_WIDTH);
-    assert_eq!(column_widths(0.)[5], PROFILE_MIN_WIDTH);
-    assert_eq!(
-        column_widths(fixed + PROFILE_MIN_WIDTH)[5],
-        PROFILE_MIN_WIDTH
-    );
-
-    // More room, a wider Profile column, and the total still fits.
-    let mut last = 0.;
-    for available in [1000., 1200., 1600., 2400.] {
-        let widths = column_widths(available);
-        assert!(widths[5] > last, "{available}: {widths:?}");
-        assert_eq!(widths.iter().sum::<f32>(), available);
-        last = widths[5];
-    }
-
-    // A 1280 window with the inspector at its default width (the Schema tab
-    // has no sidebar): the Profile button is in view without scrolling (#230).
-    let available = 1280. - RAIL_WIDTH - INSPECTOR.default;
-    let widths = column_widths(available);
-    let left: f32 = widths[..5].iter().sum();
-    assert!(
-        left + CELL_PADDING + PROFILE_BUTTON_ROOM <= available,
-        "the button ends at {} in {available}",
-        left + CELL_PADDING + PROFILE_BUTTON_ROOM
-    );
-    assert!(
-        widths.iter().sum::<f32>() <= available,
-        "no sideways scroll"
-    );
-    // At its least the column fits the initial button or four icon actions
-    // (profile, open, convert, details) and the gaps between them.
-    const { assert!(PROFILE_MIN_WIDTH - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.) };
 }
 
 /// A catalog with one label of `n` properties.
@@ -761,7 +817,10 @@ fn every_header_title_fits_its_column() {
     use crate::typography::CAPTION;
     use crate::ui::virtual_table::CELL_PADDING;
     const SLACK: f32 = 12.;
-    for (title, width) in super::table::COLUMNS {
+    let widths = relatitor_core::shell::schema_widths(0.);
+    // Four post-profile icon actions fit in Profile, with their gaps.
+    assert!(widths[5] - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.);
+    for (title, width) in super::table::COLUMNS.into_iter().zip(widths) {
         let text = title.chars().count() as f32 * CAPTION.size * (0.6 + CAPTION.tracking);
         assert!(
             text + 2. * CELL_PADDING + SLACK <= width,

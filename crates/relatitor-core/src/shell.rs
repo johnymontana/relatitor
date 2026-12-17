@@ -21,7 +21,7 @@ mod workspace;
 pub use layout::{
     DEFAULT_WINDOW, INSPECTOR, MIN_CENTRE_WIDTH, MIN_WINDOW, PanelLimits, PanelState, RAIL_WIDTH,
     Rect, SIDEBAR, STATUS_BAR_HEIGHT, ShellLayout, WindowPlacement, default_size, fit_panels,
-    initial_placement,
+    initial_placement, schema_widths,
 };
 pub use notices::{NoticeId, SessionNotices};
 pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};

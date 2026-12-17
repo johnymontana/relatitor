@@ -70,7 +70,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Schema**
 
-- The Schema tab lists every property of each label and relationship type, with its types and marks, and profiles one on request. A successful profile opens above the table. Use the row chevron to collapse or reopen it (#20, #548, #549).
+- The Schema tab lists every property of each label and relationship type, with its types and marks, and profiles one on request. Property names and observed types wrap in their columns as the inspector resizes (#697). A successful profile opens above the table. Use the row chevron to collapse or reopen it (#20, #548, #549).
 - After a profile, Open in Query loads its statement and parameters into the Query tab and runs nothing (#231). Zoned date-times in a profile show on the device's clock (#294). Profiles use the timeout of the default guardrails (#350, decided).
 
 **Query**
