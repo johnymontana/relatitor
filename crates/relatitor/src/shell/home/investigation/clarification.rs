@@ -148,7 +148,7 @@ impl Investigation {
         ) else {
             return;
         };
-        let field = results::wording_property(record).or_else(|| {
+        let field = record.wording_property(&[]).or_else(|| {
             record
                 .node
                 .properties

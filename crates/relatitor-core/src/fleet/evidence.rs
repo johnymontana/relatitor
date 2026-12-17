@@ -27,6 +27,7 @@ pub struct Record {
     pub project: Option<String>,
     pub release: Option<String>,
     pub date: Option<String>,
+    pub status: Option<String>,
     pub reference: Option<String>,
 }
 
@@ -42,11 +43,40 @@ impl Record {
             project: get("project"),
             release: get("release"),
             date: get("date"),
+            status: get("status"),
             reference: get("reference")
                 .or_else(|| get("citation"))
                 .or_else(|| get("id")),
             field,
             node,
+        }
+    }
+
+    /// Prefer the wording of this particular mapped occurrence. Search
+    /// may also supply the fields the user selected for a matching hit.
+    pub fn wording_property<'a>(&'a self, fields: &'a [Field]) -> Option<&'a str> {
+        self.field
+            .iter()
+            .chain(fields)
+            .filter(|field| self.node.labels.contains(&field.label))
+            .map(|field| field.property.as_str())
+            .chain(["text", "body", "content", "summary", "result"])
+            .chain(crate::search::NAME_LIKE)
+            .find(|key| self.text(key).is_some())
+    }
+
+    /// A citation may refer to another record. Identify this record by
+    /// its own stored id, keeping the snapshot number for keyless records
+    /// and for two records with the same stored id.
+    pub fn title(&self) -> String {
+        let label = self.node.labels.join(" · ");
+        let id = self.node.properties.get("id").map(cell_text);
+        let key = id.as_deref().filter(|s| !s.trim().is_empty());
+        let local = self.node.id;
+        match (key, &self.reference) {
+            (Some(id), _) => format!("{label} #{local} · {id}"),
+            (None, Some(reference)) => format!("{label} #{local} · No ID · Reference {reference}"),
+            (None, None) => format!("{label} #{local} · No ID"),
         }
     }
 
@@ -284,4 +314,39 @@ fn neighbours(
         });
     }
     Ok((links, rows.len() > limit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::Map;
+
+    #[test]
+    fn record_roles_distinguish_the_task_id_from_its_source_and_wording() {
+        let title = "Keep the API available ".repeat(100);
+        let mut node = Node {
+            id: 7,
+            labels: vec!["Task".into()],
+            properties: Map::from([
+                ("title".into(), Value::String(title.clone())),
+                ("id".into(), Value::String("T-42".into())),
+                ("reference".into(), Value::String("D-17".into())),
+                ("status".into(), Value::String("Open".into())),
+                ("detail".into(), Value::String("Mapped words".into())),
+            ]),
+        };
+        let mapped = Record::new(node.clone(), Some(Field::new("Task", "detail")));
+        assert_eq!(mapped.title(), "Task #7 · T-42");
+        assert_eq!(mapped.reference.as_deref(), Some("D-17"));
+        assert_eq!(mapped.status.as_deref(), Some("Open"));
+        assert_eq!(mapped.wording_property(&[]), Some("detail"));
+
+        node.properties
+            .insert("id".into(), Value::String(" ".into()));
+        let direct = Record::new(node, None);
+        assert_eq!(direct.title(), "Task #7 · No ID · Reference D-17");
+        assert_eq!(direct.reference.as_deref(), Some("D-17"));
+        assert_eq!(direct.wording_property(&[]), Some("title"));
+        assert_eq!(direct.text("title"), Some(title.as_str()));
+    }
 }

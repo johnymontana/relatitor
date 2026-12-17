@@ -3,7 +3,7 @@
 use super::view::{back, control};
 use super::*;
 use relatitor_core::{
-    fleet::references::compare_records,
+    fleet::references::{ComparedRecord, compare_records},
     inspect::similar::DEFAULT_NEIGHBOURS,
     result::Value,
     search::{self, SearchSource},
@@ -67,11 +67,30 @@ impl Pick {
             }
             Position::Neighbour(i) => ("Nearby record", &trace.neighbours[i..=i]),
         };
-        let mut route = format!("{kind} · {}", title(&trace.hit));
+        let mut route = format!("{kind} · {}", trace.hit.title());
         for link in links {
-            route.push_str(&format!(" {} {}", edge(link), title(&link.record)));
+            route.push_str(&format!(" {} {}", edge(link), link.record.title()));
         }
         route
+    }
+
+    fn source(self, tab: &Investigation) -> String {
+        let hit = self.hit(tab);
+        let mut lines = Vec::new();
+        if matches!(self.position, Position::Match) {
+            for path in &hit.trace.paths {
+                if path.outcome == Outcome::Source
+                    && let Some(link) = path.steps.last()
+                {
+                    lines.push(link.record.title());
+                }
+            }
+        }
+        if let Some(reference) = &self.record(tab).reference {
+            lines.push(reference.clone());
+        }
+        lines.push(hit.origin.path().display().to_string());
+        lines.join(" · ")
     }
 
     pub(super) fn reference(self, tab: &Investigation) -> Result<RecordRef, Issue> {
@@ -84,13 +103,6 @@ impl Pick {
     }
 }
 
-fn title(record: &Record) -> String {
-    let label = record.node.labels.join(" · ");
-    let id = record.node.id;
-    let reference = record.reference.as_deref().unwrap_or("No reference");
-    format!("{label} #{id} · {reference}")
-}
-
 fn comparison_status(
     id: impl Into<gpui::ElementId>,
     text: impl Into<gpui::SharedString>,
@@ -98,20 +110,11 @@ fn comparison_status(
     let text = text.into();
     div()
         .id(id)
+        .min_w_0()
+        .max_w_full()
         .role(gpui::Role::Status)
         .aria_label(text.clone())
         .child(text)
-}
-
-pub(super) fn wording_property(record: &Record) -> Option<&str> {
-    record
-        .field
-        .as_ref()
-        .map(|f| f.property.as_str())
-        .into_iter()
-        .chain(["text", "body", "content", "summary", "result"])
-        .chain(search::NAME_LIKE)
-        .find(|key| record.text(key).is_some())
 }
 
 pub(super) fn index_summary(index: &meaning::Index) -> String {
@@ -249,11 +252,13 @@ fn edge(link: &Link) -> String {
 }
 
 fn link_text(link: &Link) -> String {
-    let text = wording_property(&link.record)
+    let text = link
+        .record
+        .wording_property(&[])
         .and_then(|key| link.record.text(key))
         .map(|t| search::snippet(t, "", search::SNIPPET_WIDTH))
         .unwrap_or_default();
-    format!("{} {} · {text}", edge(link), title(&link.record))
+    format!("{} {} · {text}", edge(link), link.record.title())
 }
 
 impl Investigation {
@@ -476,7 +481,7 @@ impl Investigation {
             position: Position::Match,
         };
         let trace = &hit.trace;
-        let heading = format!("{} · {}", hit.context, title(&trace.hit));
+        let heading = format!("{} · {}", hit.context, trace.hit.title());
         let mut block = column()
             .id(gpui::ElementId::Name(format!("fleet-hit-{db}-{h}").into()))
             .w_full()
@@ -587,7 +592,7 @@ impl Investigation {
         self.citation.map(|pick| pick.route(self))
     }
 
-    pub(super) fn comparison(&self, shell: &Entity<Shell>, cx: &App) -> Div {
+    pub(super) fn comparison(&self, shell: &Entity<Shell>) -> Div {
         let groups = compare_records(self.selected.iter().map(|pick| {
             let node = pick.reference(self).ok().and_then(|r| r.snapshot_node());
             (node, pick.record(self).reference.as_deref())
@@ -599,30 +604,113 @@ impl Investigation {
             if count == 1 { "" } else { "s" },
             if total == 1 { "" } else { "s" }
         );
-        let mut records = column();
-        for (i, group) in groups.into_iter().enumerate() {
-            let pick = self.selected[group.occurrences[0]];
-            let hit = pick.hit(self);
-            let record = pick.record(self);
-            let mut item = column()
-                .gap_1()
-                .p_3()
-                .bg(cx.theme().raised)
-                .debug_selector(move || format!("fleet-comparison-{i}"))
-                .child(HEADING.text(format!("{} · {}", hit.context, title(record))))
-                .child(SMALL.text(hit.origin.path().display().to_string()))
-                .child(format!(
-                    "Date · {}     Project · {}     Release · {}     Reference · {}",
-                    record.date.as_deref().unwrap_or("—"),
-                    record.project.as_deref().unwrap_or("—"),
-                    record.release.as_deref().unwrap_or("—"),
-                    record.reference.as_deref().unwrap_or("—")
-                ));
-            for (name, value) in &record.node.properties {
-                if let Value::String(text) = value {
-                    item = item.child(format!("{name} · {text}"));
+        let heading = row()
+            .flex_none()
+            .child(back(shell))
+            .child(HEADING.text("Compare records"))
+            .child(comparison_status("fleet-record-count", summary));
+        // Keep the two choices beside the action, outside the scrolling records.
+        let mut roles = row().flex_none().debug_selector(|| "fleet-roles".into());
+        for (name, pick) in [("Citation", self.citation), ("Task", self.task)] {
+            let label = match pick {
+                Some(pick) => format!(
+                    "{name} · {} · {}",
+                    pick.hit(self).context,
+                    pick.record(self).title()
+                ),
+                None => format!("{name} · Choose a record"),
+            };
+            roles = roles.child(comparison_status(name, label));
+        }
+        roles = roles.child(control(
+            shell,
+            "fleet-clarify",
+            "Add clarification…",
+            self.busy() || self.stale || self.citation.is_none() || self.task.is_none(),
+            Shell::start_clarification,
+        ));
+        let shell = shell.clone();
+        let records = gpui::container_query(move |size, _, cx| {
+            let mut list = column()
+                .id("fleet-compare-records")
+                .debug_selector(|| "fleet-compare-records".into())
+                .size_full()
+                .overflow_y_scroll();
+            if let Some(tab) = shell.read(cx).fleet.investigation() {
+                // Reserve 88 px for labels. Stack one record at a time if
+                // the two sets of role controls would be cramped.
+                let width = f32::from(size.width);
+                let across = if width < 920. {
+                    1
+                } else {
+                    ((width - 88.) / 360.) as usize
+                };
+                for (i, chunk) in groups.chunks(across).enumerate() {
+                    list = list.child(tab.record_table(chunk, i * across, &shell, cx));
                 }
             }
+            list
+        });
+        column()
+            .flex_1()
+            .min_h_0()
+            .child(heading)
+            .child(roles)
+            .child(records.flex_1().min_h_0())
+    }
+
+    fn record_table(
+        &self,
+        groups: &[ComparedRecord],
+        start: usize,
+        shell: &Entity<Shell>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let row = |field: &'static str| {
+            div()
+                .id(field)
+                .role(gpui::Role::Row)
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .border_b_1()
+                .border_color(cx.theme().line)
+                .child(
+                    div()
+                        .id("field")
+                        .role(gpui::Role::RowHeader)
+                        .aria_label(field)
+                        .w(px(88.))
+                        .flex_none()
+                        .p_2()
+                        .text_color(cx.theme().muted)
+                        .child(field),
+                )
+        };
+        let mut header = row("Record");
+        let mut fields = ["Wording", "Project", "Release", "Status", "Date", "Source"].map(row);
+        for (offset, group) in groups.iter().enumerate() {
+            let i = start + offset;
+            // Mapped and direct occurrences of the same node can have
+            // different wording fields. Keep the user's exact route.
+            let pick = group
+                .occurrences
+                .iter()
+                .map(|&j| self.selected[j])
+                .find(|&p| self.citation == Some(p) || self.task == Some(p))
+                .unwrap_or(self.selected[group.occurrences[0]]);
+            let hit = pick.hit(self);
+            let record = pick.record(self);
+            let heading = format!("{} · {}", hit.context, record.title());
+            let mut item = column()
+                .id(("record", i))
+                .role(gpui::Role::ColumnHeader)
+                .aria_label(heading.clone())
+                .flex_1()
+                .gap_1()
+                .p_2()
+                .debug_selector(move || format!("fleet-comparison-{i}"))
+                .child(HEADING.text(heading));
             if group.occurrences.len() > 1 {
                 item = item.child(comparison_status(
                     ("fleet-same-node", i),
@@ -637,43 +725,51 @@ impl Investigation {
                     format!("Shared reference · Separate records name {reference}."),
                 ));
             }
-            for index in group.occurrences {
+            for &index in &group.occurrences {
                 item = item.child(self.occurrence(index, group.bound, shell, cx));
             }
-            records = records.child(item);
+            header = header.child(item);
+            let wording = record
+                .wording_property(&[])
+                .and_then(|key| record.text(key));
+            let source = pick.source(self);
+            let values = [
+                wording,
+                record.project.as_deref(),
+                record.release.as_deref(),
+                record.status.as_deref(),
+                record.date.as_deref(),
+                Some(source.as_str()),
+            ];
+            for (j, (field, value)) in fields.iter_mut().zip(values).enumerate() {
+                let value = value.unwrap_or("—").to_owned();
+                field.extend([div()
+                    .id(("value", i))
+                    .role(gpui::Role::Cell)
+                    .debug_selector(move || format!("fleet-field-{i}-{j}"))
+                    .aria_label(value.clone())
+                    .min_w_0()
+                    .flex_1()
+                    .p_2()
+                    .child(value)
+                    .into_any_element()]);
+            }
         }
-        let mut bar = row()
-            .child(back(shell))
-            .child(HEADING.text("Compare records"));
-        if let Some((_, record)) = self.citation_record() {
-            bar = bar.child(format!("Citation · {}", title(record)));
-        }
-        if let Some(task) = self.task_record() {
-            bar = bar.child(format!("Task · {}", task.owner().name()));
-        }
-        bar = bar.child(control(
-            shell,
-            "fleet-clarify",
-            "Add clarification…",
-            self.busy() || self.stale || self.citation.is_none() || self.task.is_none(),
-            Shell::start_clarification,
-        ));
-        let summary = comparison_status("fleet-record-count", summary);
-        column().flex_1().min_h_0().child(bar).child(summary).child(
-            div()
-                .id("fleet-compare-records")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(records),
-        )
+        column()
+            .id(("fleet-record-table", start))
+            .role(gpui::Role::Table)
+            .gap_0()
+            .flex_none()
+            .bg(cx.theme().raised)
+            .child(header)
+            .children(fields)
     }
 
     fn occurrence(&self, i: usize, bound: bool, shell: &Entity<Shell>, cx: &App) -> Div {
         let pick = self.selected[i];
         let hit = pick.hit(self);
         let route = pick.route(self);
-        let mut origin = column()
+        let origin = column()
             .debug_selector(move || format!("fleet-origin-{i}"))
             .gap_1()
             .border_t_1()
@@ -684,17 +780,8 @@ impl Investigation {
                     .id(("fleet-route", i))
                     .role(gpui::Role::Heading)
                     .aria_label(route.clone())
-                    .child(route),
+                    .child(route.clone()),
             );
-        if matches!(pick.position, Position::Match) {
-            for path in &hit.trace.paths {
-                if path.outcome == Outcome::Source
-                    && let Some(link) = path.steps.last()
-                {
-                    origin = origin.child(format!("Source · {}", title(&link.record)));
-                }
-            }
-        }
         let expanded = self.expanded_origins.contains(&pick);
         let cited = self.citation == Some(pick);
         let task = self.task == Some(pick);
@@ -719,37 +806,58 @@ impl Investigation {
                 },
             ))
             .child(self.inspect_button(pick, format!("fleet-compare-inspect-{i}"), shell))
-            .child(control(
+            .child(view::button(
                 shell,
                 format!("fleet-cite-{i}"),
-                if cited {
-                    "Clear citation"
-                } else {
-                    "Select for citation"
+                |id| {
+                    let label = if cited {
+                        "Clear citation"
+                    } else {
+                        "Select for citation"
+                    };
+                    Button::new(id, label)
+                        .aria_label(format!("{label} · {} · {route}", hit.context))
+                        .disabled(
+                            self.busy()
+                                || !bound
+                                || self.task.is_some_and(|task| task.db == pick.db),
+                        )
                 },
-                !bound || self.task.is_some_and(|task| task.db == pick.db),
-                move |s, _| {
+                move |s, _, _| {
                     if let Some(tab) = s.fleet.investigation_mut() {
                         tab.citation = (!cited).then_some(pick);
                     }
                 },
             ))
-            .child(control(
+            .child(view::button(
                 shell,
                 format!("fleet-task-{i}"),
-                if task { "Clear task" } else { "Select as task" },
-                !bound || self.citation.is_some_and(|source| source.db == pick.db),
-                move |s, _| {
+                |id| {
+                    let label = if task { "Clear task" } else { "Select as task" };
+                    Button::new(id, label)
+                        .aria_label(format!("{label} · {} · {route}", hit.context))
+                        .disabled(
+                            self.busy()
+                                || !bound
+                                || self.citation.is_some_and(|source| source.db == pick.db),
+                        )
+                },
+                move |s, _, _| {
                     if let Some(tab) = s.fleet.investigation_mut() {
                         tab.task = (!task).then_some(pick);
                     }
                 },
             ));
         origin.child(buttons).when(expanded, |d| {
-            let details = column()
+            let mut details = column()
                 .debug_selector(move || format!("fleet-origin-passage-{i}"))
                 .child(hit.passage.clone())
                 .children(hit.reasons.iter().map(|r| SMALL.text(reason(r))));
+            for (name, value) in &pick.record(self).node.properties {
+                if let Value::String(text) = value {
+                    details = details.child(format!("{name} · {text}"));
+                }
+            }
             d.child(if let Position::Path(path, step) = pick.position {
                 details.children(hit.trace.paths[path].steps[..=step].iter().map(link_text))
             } else {

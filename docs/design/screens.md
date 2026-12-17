@@ -226,6 +226,8 @@ For a missing identifier such as `T-42`, choose **Show coverage** in the Coding 
 
 Compare counts records and occurrences separately (#666). Select the Docs decision D-17 through S-1 and M-8 and again as a direct hit in the same snapshot. One record shows both routes. Use **Show details** on either occurrence to inspect the original match. **Shared reference** marks distinct records that name the same reference. **Select for citation** keeps the chosen route visible in the local clarification review. The route stays on this device. **Select as task** marks the destination in memory. Neither selection opens a writer.
 
+Read wording, project, release, status, date and source across the columns. Narrow panels stack the records. A record without a stored ID shows **No ID** beside its local node number. Check both choices beside **Add clarification…** before continuing. In the 2.4 example, look for D-17 in the Docs context and T-42 in the Coding context. Choosing another task keeps the selected citation route (#680).
+
 ### Add a linked clarification
 
 In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference. The draft stays in memory.
