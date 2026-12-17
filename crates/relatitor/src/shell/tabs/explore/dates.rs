@@ -35,7 +35,8 @@ use relatitor_core::explore::filter::Filter;
 use relatitor_core::explore::frame::CHECKING;
 use relatitor_core::explore::time::{DayCounts, TimeLensState, TimeProperty, time_properties};
 use relatitor_core::explore::{ProfileState, TypeProfile};
-use relatitor_core::result::Date;
+use relatitor_core::query::param_row;
+use relatitor_core::result::{Date, Value};
 use relatitor_core::session::RunOptions;
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
@@ -44,7 +45,7 @@ use super::date_counts::{CountReader, Demand};
 use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{CAPTION, MONO, SMALL};
 use crate::ui::date_picker::{DatePicker, DatePickerEvent};
 use crate::ui::section_caption::SectionCaption;
@@ -246,6 +247,21 @@ pub(super) fn date_control(
     }
 }
 
+/// The picker describes the filter. Show Cypher describes the actual query,
+/// which on Time can count a whole year independently of that selection.
+pub(super) fn exclusive_end(to: &Value, theme: &Theme) -> AnyElement {
+    let text = format!("Exclusive end ($to) · {}", param_row("to", to).text);
+    SMALL
+        .apply(div())
+        .id("explore-exclusive-end")
+        .role(gpui::Role::Status)
+        .aria_label(text.clone())
+        .text_color(theme.muted)
+        .child(text.clone())
+        .debug_selector(move || text)
+        .into_any_element()
+}
+
 /// The popover's body: the property, the picker and the summary.
 fn popover_body(
     shell: &Shell,
@@ -296,6 +312,10 @@ fn popover_body(
                         .text_color(theme.muted)
                         .child(CAPTION.text(property.kind_words())),
                 ),
+        )
+        .when_some(
+            frame_filter(shell, id).and_then(|f| f.dates.as_ref()),
+            |this, range| this.child(exclusive_end(&range.to(), &theme)),
         )
         .child(tab.dates.picker.clone())
         .children(failure)

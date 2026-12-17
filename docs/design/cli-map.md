@@ -209,7 +209,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 
 | Action id | Title | Shortcut |
 |---|---|---|
-| `explore.show_cypher` | Show the active lens's statement and parameters, with Copy and Open in Query. Open in Query loads the nodes statement by default (#42) or the counts on Time (#410). On Map it loads and runs the side panel's places statement (#417) | none |
+| `explore.show_cypher` | Show the active lens's statement and parameters, including the exclusive date bound `$to` when present (#718), with Copy and Open in Query. Open in Query loads the nodes statement by default (#42) or the counts on Time (#410). On Map it loads and runs the side panel's places statement (#417) | none |
 | `explore.clear_filter` | Remove every condition of the Explore filter; the label stays (issue #42) | none |
 | `explore.lens_graph` | Show the Graph lens of the Explore tab (issue #42) | none |
 | `explore.lens_table` | Show the Table lens of the Explore tab (issue #42) | none |
