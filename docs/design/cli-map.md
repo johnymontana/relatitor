@@ -90,6 +90,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 |---|---|---|
 | `database.next_edit_problem` | Show the next constraint or ontology problem and reveal a missing required field when Review is open (#73, #684) | none |
 | `fleet.maintenance` | Review actions for selected Fleet databases (#82) | none |
+| `fleet.next_ontology_removal` | Jump to the next removal for the current Copy ontology destination (#711) | none |
+| `fleet.toggle_ontology_diff` | Switch between grouped changes and the YAML line diff for that destination (#711) | none |
 | `shell.show_overview` | Show the Overview tab | ⌘1 |
 | `shell.show_query` | Show the Query tab | ⌘2 |
 | `ask.new` | Clear the question, trace and follow-up context of the selected database | none |

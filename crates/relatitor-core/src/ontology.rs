@@ -10,7 +10,7 @@ pub mod drift;
 mod review;
 pub mod studio;
 pub mod yaml;
-pub use review::{Review, Revision, SaveError, history};
+pub use review::{ChangeGroups, Review, Revision, SaveError, history};
 
 use std::path::Path;
 
