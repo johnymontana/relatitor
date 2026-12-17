@@ -185,6 +185,15 @@ impl VirtualListState {
         Self::new(count, RowHeight::Measured)
     }
 
+    /// Use an existing measured list so the owner can observe its live
+    /// scrollbar geometry and give unmeasured rows a size hint.
+    pub fn from_measured(state: &ListState) -> Self {
+        Self {
+            count: state.item_count(),
+            scroll: Scroll::Measured(state.clone()),
+        }
+    }
+
     /// The number of rows.
     pub fn count(&self) -> usize {
         self.count

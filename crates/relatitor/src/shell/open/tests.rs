@@ -1169,6 +1169,95 @@ fn undo_off_query_drops_the_preview_before_another_writer_lease(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn review_list_traverses_group_resizes_and_restores_focus(cx: &mut TestAppContext) {
+    use crate::shell::{edit::review::Review, tests::press};
+    use relatitor_core::{
+        edit::{Change, ElementId, Target},
+        result::Value,
+    };
+    let dir = scratch("review-list");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        let before = shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.push_group((0..30).map(|i| Change::SetProperty {
+                target: Target::Node(ElementId::Stored(i)),
+                key: "score".into(),
+                value: if i == 0 {
+                    Value::String("very long block ".repeat(180))
+                } else {
+                    Value::Integer(i)
+                },
+            }));
+            cx.notify();
+            (stage.revision(), stage.group(0), stage.script())
+        });
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        redraw(&shell, cx);
+        let previous = cx.update(|w, cx| w.focused(cx).unwrap());
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        let compact = cx.debug_bounds("review-list").unwrap();
+        assert_eq!(
+            cx.debug_bounds("review-scroll").unwrap().size.height,
+            compact.size.height
+        );
+        click("review-checkpoint", cx);
+        click("review-details-0", cx);
+        let long = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(long.bottom() > compact.bottom());
+        press("pagedown", cx);
+        let shifted = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(shifted.top() < long.top() && shifted.bottom() > compact.top());
+        assert!(cx.debug_bounds("review-commit").unwrap().top() >= compact.bottom());
+        press("enter", cx);
+        assert!(drawn("review-current-0", cx));
+        press("pagedown", cx);
+        assert!(!drawn("review-description-0", cx));
+        press("end", cx);
+        assert!(drawn("review-current-29", cx));
+        press("up enter", cx);
+        assert!(drawn("review-statement-28", cx));
+        click("review-resize", cx);
+        let large = cx.debug_bounds("review-list").unwrap();
+        assert!(large.size.height > compact.size.height);
+        assert!(large.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        cx.simulate_resize(size(px(1200.), px(750.)));
+        cx.run_until_parked();
+        assert!(drawn("review-current-28", cx));
+        assert!(drawn("review-statement-28", cx));
+        click("review-resize", cx);
+        press("down enter", cx);
+        let last = cx.debug_bounds("review-statement-29").unwrap();
+        assert!(last.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        press("pageup", cx);
+        assert!(!drawn("review-current-29", cx) && !drawn("review-current-0", cx));
+        press("home", cx);
+        assert!(drawn("review-group-0", cx) && drawn("review-current-0", cx));
+        press("escape", cx);
+        assert!(!drawn("review-list", cx));
+        assert!(cx.update(|w, _| previous.is_focused(w)));
+        shell.update(cx, |s, cx| {
+            assert!(s.edits.checkpoint_for_test(id));
+            let stage = s.edits.stage_mut(id).unwrap();
+            assert_eq!((stage.revision(), stage.group(29), stage.script()), before);
+            stage.clear();
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
 fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
     cx: &mut TestAppContext,
 ) {

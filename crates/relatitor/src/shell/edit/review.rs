@@ -13,9 +13,12 @@ use crate::{
         registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
         tabs,
     },
-    ui::{pill::PillTone, virtual_list::VirtualListState},
+    ui::pill::PillTone,
 };
-use gpui::{AppContext as _, ClipboardItem, Context, actions};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, FocusHandle, ListAlignment, ListOffset, ListState,
+    Window, actions, px,
+};
 use relatitor_core::{
     ask::Draft,
     edit::{CommitFailure, Counts, GroupId, Stage},
@@ -29,6 +32,9 @@ actions!(
     edit,
     [
         Review,
+        ExpandReview,
+        ReviewStatement,
+        HideReview,
         UndoChange,
         RedoChange,
         CopyScript,
@@ -78,16 +84,62 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryErr
     ))
 }
 
+pub fn register_list_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ExpandReview>(
+        "edit.expand_review",
+        "Expand or restore staged review",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))?;
+    registry.register(
+        ActionEntry::new::<ReviewStatement>(
+            "edit.review_statement",
+            "Show or hide the selected staged statement",
+            ActionScope::Database,
+            MapsTo::AppOnly,
+        )
+        .shortcut("enter", Some("StagedReview > VirtualList"), "Enter"),
+    )?;
+    registry.register(
+        ActionEntry::new::<HideReview>(
+            "edit.hide_review",
+            "Hide staged review",
+            ActionScope::Database,
+            MapsTo::AppOnly,
+        )
+        .shortcut("escape", Some("StagedReview"), "Esc"),
+    )
+}
+
 pub(in crate::shell) fn on_actions<E: gpui::InteractiveElement>(
     this: E,
     cx: &mut Context<Shell>,
 ) -> E {
-    this.on_action(cx.listener(|s, _: &Review, _, cx| s.active_review(Op::Open, cx)))
-        .on_action(cx.listener(|s, _: &UndoChange, _, cx| s.active_review(Op::Undo, cx)))
-        .on_action(cx.listener(|s, _: &RedoChange, _, cx| s.active_review(Op::Redo, cx)))
-        .on_action(cx.listener(|s, _: &CopyScript, _, cx| s.active_review(Op::Copy, cx)))
-        .on_action(cx.listener(|s, _: &DiscardChanges, _, cx| s.active_review(Op::Discard, cx)))
-        .on_action(cx.listener(|s, _: &CommitChanges, _, cx| s.active_review(Op::Commit, cx)))
+    this.on_action(cx.listener(|s, _: &Review, w, cx| s.active_review(Op::Open, w, cx)))
+        .on_action(cx.listener(|s, _: &ExpandReview, w, cx| s.active_review(Op::Resize, w, cx)))
+        .on_action(cx.listener(|s, _: &HideReview, w, cx| s.active_review(Op::Close, w, cx)))
+        .on_action(cx.listener(|s, _: &ReviewStatement, w, cx| {
+            let Some(summary) = s
+                .workspace()
+                .active_id()
+                .and_then(|id| s.edits.0.get(&id))
+                .filter(|lease| lease.review.open && !lease.stage.is_empty())
+                .and_then(|lease| lease.review.summary.as_ref())
+            else {
+                return;
+            };
+            // Retain Enter's normal activation on a button within a row.
+            if summary.list_focus.contains_focused(w, cx) && !summary.list_focus.is_focused(w) {
+                cx.propagate();
+            } else {
+                s.active_review(Op::Details(summary.cursor), w, cx);
+            }
+        }))
+        .on_action(cx.listener(|s, _: &UndoChange, w, cx| s.active_review(Op::Undo, w, cx)))
+        .on_action(cx.listener(|s, _: &RedoChange, w, cx| s.active_review(Op::Redo, w, cx)))
+        .on_action(cx.listener(|s, _: &CopyScript, w, cx| s.active_review(Op::Copy, w, cx)))
+        .on_action(cx.listener(|s, _: &DiscardChanges, w, cx| s.active_review(Op::Discard, w, cx)))
+        .on_action(cx.listener(|s, _: &CommitChanges, w, cx| s.active_review(Op::Commit, w, cx)))
 }
 
 pub(in crate::shell) enum Proposal {
@@ -114,9 +166,43 @@ pub(super) struct State {
 struct Summary {
     revision: u64,
     counts: Counts,
-    rows: VirtualListState,
+    rows: ListState,
+    cursor: usize,
+    expanded: Option<usize>,
+    large: bool,
+    list_focus: FocusHandle,
+    open_focus: FocusHandle,
+    previous: Option<FocusHandle>,
     checkpoint: bool,
     impact: Option<Impact>,
+}
+
+const LARGE_HEIGHT: f32 = 380.;
+
+impl Summary {
+    /// Navigation only changes the review of this revision. GPUI anchors
+    /// the viewport to a row index, including across changes of width.
+    fn reveal(&mut self, index: usize) {
+        self.cursor = index.min(self.rows.item_count().saturating_sub(1));
+        self.rows.scroll_to(ListOffset {
+            item_ix: self.cursor,
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn page(&mut self, direction: f32) {
+        // Leave one line of overlap for a wrapped parameter block taller
+        // than the viewport.
+        let height = self.rows.viewport_bounds().size.height;
+        self.rows
+            .scroll_by((height - px(20.)).max(px(1.)) * direction);
+        self.follow_scroll();
+    }
+
+    fn follow_scroll(&mut self) {
+        let top = self.rows.logical_scroll_top();
+        self.cursor = top.item_ix.min(self.rows.item_count().saturating_sub(1));
+    }
 }
 
 impl Lease {
@@ -150,14 +236,16 @@ impl EditModes {
             .is_some_and(|v| !v.blocked() && (v.problems().is_empty() || self.approved(id)))
     }
 
-    pub(super) fn reveal_missing_field(&self, id: DatabaseId) {
-        if let Some(problem) = self.selected_problem(id)
-            && problem.missing_property.is_some()
-            && let Some(lease) = self.0.get(&id)
+    pub(super) fn reveal_missing_field(&mut self, id: DatabaseId) {
+        if let Some(index) = self
+            .selected_problem(id)
+            .filter(|p| p.missing_property.is_some())
+            .map(|p| p.index)
+            && let Some(lease) = self.0.get_mut(&id)
             && lease.review.open
-            && let Some(summary) = &lease.review.summary
+            && let Some(summary) = &mut lease.review.summary
         {
-            summary.rows.scroll_to(problem.index);
+            summary.reveal(index);
         }
     }
 }
@@ -182,10 +270,35 @@ pub(super) fn prepare(
         review.error = None;
     }
     review.discarding = false;
+    // Measure a page on either side as well. Page Up after End otherwise
+    // has no height information for the preceding rows in a fresh list.
+    let rows = ListState::new(stage.len(), ListAlignment::Top, px(LARGE_HEIGHT));
+    let id = db.id();
+    rows.set_scroll_handler(cx.listener(move |_, _, window, cx| {
+        // The list holds its mutable borrow during the wheel handler.
+        cx.defer_in(window, move |s, _, cx| {
+            if let Some(summary) = s
+                .edits
+                .0
+                .get_mut(&id)
+                .and_then(|lease| lease.review.summary.as_mut())
+                .filter(|summary| summary.revision == revision)
+            {
+                summary.follow_scroll();
+                cx.notify();
+            }
+        });
+    }));
     review.summary = Some(Summary {
         revision,
         counts: stage.counts(),
-        rows: VirtualListState::measured(stage.len()),
+        rows,
+        cursor: 0,
+        expanded: None,
+        large: false,
+        list_focus: cx.focus_handle(),
+        open_focus: cx.focus_handle(),
+        previous: None,
         checkpoint: stage.checkpoint_by_default(),
         impact: Impact::start(
             db,
@@ -202,6 +315,10 @@ pub(super) fn prepare(
 enum Op {
     Open,
     Close,
+    Resize,
+    Select(usize),
+    Page(f32),
+    Details(usize),
     Copy,
     Undo,
     Redo,
@@ -215,12 +332,12 @@ enum Op {
 }
 
 impl Shell {
-    fn active_review(&mut self, op: Op, cx: &mut Context<Self>) {
+    fn active_review(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.route.workspace().active_id() else {
             return;
         };
         if let Some(stage) = self.edits.stage(id) {
-            self.review_action(id, stage.revision(), op, cx);
+            self.review_action(id, stage.revision(), op, window, cx);
         } else {
             self.edit_warning("Enter edit mode to review staged changes.", cx);
         }
@@ -234,7 +351,14 @@ impl Shell {
         }
     }
 
-    fn review_action(&mut self, id: DatabaseId, revision: u64, op: Op, cx: &mut Context<Self>) {
+    fn review_action(
+        &mut self,
+        id: DatabaseId,
+        revision: u64,
+        op: Op,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.route.workspace().active_id() != Some(id) {
             return;
         }
@@ -250,10 +374,50 @@ impl Shell {
         };
         cx.notify();
         match op {
-            Op::Open => self.open_review(id, cx),
-            Op::Close => {
+            Op::Open | Op::Resize if !lease.stage.is_empty() => {
+                if !review.open {
+                    summary.previous = window.focused(cx);
+                }
+                if matches!(op, Op::Resize) {
+                    summary.large = !summary.large;
+                    summary.reveal(summary.cursor);
+                }
+                window.focus(&summary.list_focus, cx);
+                if !review.open {
+                    self.open_review(id, cx);
+                }
+            }
+            Op::Close if review.open => {
+                window.focus(
+                    summary
+                        .previous
+                        .take()
+                        .as_ref()
+                        .unwrap_or(&summary.open_focus),
+                    cx,
+                );
+                summary.large = false;
                 review.open = false;
                 review.discarding = false;
+            }
+            Op::Select(index) | Op::Details(index) => {
+                if matches!(op, Op::Details(_)) {
+                    summary.expanded = (summary.expanded != Some(index)).then_some(index);
+                }
+                if matches!(op, Op::Select(_))
+                    && let Some(bounds) = summary.rows.bounds_for_item(index)
+                    && bounds.top() >= summary.rows.viewport_bounds().top()
+                    && bounds.bottom() <= summary.rows.viewport_bounds().bottom()
+                {
+                    summary.cursor = index;
+                } else {
+                    summary.reveal(index);
+                }
+                window.focus(&summary.list_focus, cx);
+            }
+            Op::Page(direction) => {
+                summary.page(direction);
+                window.focus(&summary.list_focus, cx);
             }
             Op::Copy => {
                 if !lease.stage.is_empty() {
@@ -436,8 +600,7 @@ impl Shell {
                         if let (Some(index), Some(summary)) =
                             (error.index, lease.review.summary.as_mut())
                         {
-                            summary.rows = VirtualListState::measured(lease.stage.len());
-                            summary.rows.scroll_to(index);
+                            summary.reveal(index);
                         }
                         lease.review.error = Some(error);
                     }

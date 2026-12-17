@@ -119,6 +119,17 @@ impl Stage {
         self.entries.get(index).map(|entry| &entry.change)
     }
 
+    /// A group keeps its number when a preceding change is removed. Change
+    /// numbers always refer to the current revision's clipboard script.
+    pub fn review_position(&self, index: usize) -> Option<String> {
+        let entry = self.entries.get(index)?;
+        let change = format!("Change {} of {}", index + 1, self.len());
+        Some(match entry.group_id() {
+            Some(group) => format!("Group {} · {change}", group.0 + 1),
+            None => change,
+        })
+    }
+
     /// Only the first row of a surviving group shows its heading. Removing
     /// one member or reverting a field does not split a group.
     pub fn group_heading(&self, index: usize) -> Option<(GroupId, usize)> {
@@ -152,6 +163,41 @@ impl Stage {
 mod tests {
     use super::*;
     use crate::result::{Date, Map, Value};
+
+    #[test]
+    fn review_list_group_numbers_survive_removal_and_positions_follow_the_script() {
+        let mut stage = Stage::new();
+        let remove = |n| Change::DeleteRelationship {
+            id: ElementId::Stored(n),
+        };
+        stage.push(remove(10));
+        let first = stage.push_group([remove(11), remove(12)]).unwrap();
+        stage.push_group((13..43).map(remove));
+        let script = stage.script();
+        let revision = stage.revision();
+        assert_eq!(stage.review_position(0).unwrap(), "Change 1 of 33");
+        assert_eq!(
+            stage.review_position(2).unwrap(),
+            "Group 1 · Change 3 of 33"
+        );
+        assert_eq!(
+            stage.review_position(32).unwrap(),
+            "Group 2 · Change 33 of 33"
+        );
+        assert_eq!(stage.review_position(33), None);
+        assert_eq!(stage.revision(), revision);
+        assert_eq!(stage.script(), script);
+        stage.remove_group(first);
+        assert_eq!(
+            stage.review_position(1).unwrap(),
+            "Group 2 · Change 2 of 31"
+        );
+        stage.undo();
+        assert_eq!(
+            stage.review_position(3).unwrap(),
+            "Group 2 · Change 4 of 33"
+        );
+    }
 
     #[test]
     fn review_is_the_compiled_batch_with_typed_bindings_and_no_value_interpolation() {
