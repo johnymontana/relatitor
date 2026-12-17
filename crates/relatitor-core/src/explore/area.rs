@@ -19,7 +19,8 @@
 //! two. A box is never wider than the world: a drag across a whole world or
 //! more gives the full width, -180 to 180.
 
-use super::filter::AreaFilter;
+use super::filter::{self, AreaFilter};
+use super::polygon::Ring;
 use crate::basemap::projection::{GeoBox, LonLat, circle_ring, distance_m, wrap_lon};
 use crate::basemap::viewport::{ScreenPoint, Viewport};
 
@@ -39,6 +40,63 @@ pub enum Shape {
         metres: f64,
     },
     Polygon(Vec<LonLat>),
+}
+
+/// The active map tool for drawing or entering a search area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapTool {
+    /// Pans; a click selects. The area's corner, edge and radius handles
+    /// still resize it.
+    #[default]
+    Select,
+    /// Draws a box from corner to corner.
+    Box,
+    /// Draws a circle from its centre.
+    Circle,
+    Polygon,
+}
+
+impl MapTool {
+    /// Parse comma-separated WGS-84 coordinates in longitude, latitude order.
+    /// Validate before replacing an existing filter. West greater than east
+    /// specifies a box across the antimeridian, just like a drag across it.
+    pub fn coordinates(self, text: &str) -> Result<Shape, String> {
+        let values = text
+            .split(',')
+            .map(|n| n.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Enter numbers separated by commas.")?;
+        match (self, values.as_slice()) {
+            (Self::Box, &[west, south, east, north]) => {
+                filter::check_box(west, south, east, north)
+                    .map_err(|_| "Check the coordinates. South cannot exceed north.")?;
+                Ok(Shape::Box(GeoBox::new(west, south, east, north)))
+            }
+            (Self::Circle, &[lon, lat, metres]) => {
+                filter::check_radius(lon, lat, metres).map_err(
+                    |_| "Check the coordinates and enter a nonnegative radius in metres.",
+                )?;
+                Ok(Shape::Circle {
+                    centre: LonLat::new(lon, lat),
+                    metres,
+                })
+            }
+            (Self::Polygon, pairs) if pairs.len().is_multiple_of(2) => {
+                let ring: Vec<_> = pairs
+                    .chunks_exact(2)
+                    .map(|point| (point[0], point[1]))
+                    .collect();
+                Ring::new(&ring).map_err(|why| format!("Cannot apply this area because {why}."))?;
+                Ok(Shape::Polygon(
+                    ring.into_iter().map(|(x, y)| LonLat::new(x, y)).collect(),
+                ))
+            }
+            (Self::Box, _) => Err("Enter west, south, east and north.".into()),
+            (Self::Circle, _) => Err("Enter longitude, latitude and radius in metres.".into()),
+            (Self::Polygon, _) => Err("Enter a longitude and latitude for each vertex.".into()),
+            (Self::Select, _) => Err("Choose Box, Circle or Polygon.".into()),
+        }
+    }
 }
 
 /// A handle of a shape on the map.

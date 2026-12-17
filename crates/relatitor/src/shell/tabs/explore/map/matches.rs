@@ -12,7 +12,7 @@ use crate::{
         switch::Switch,
     },
 };
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use gpui::{AnyElement, Context, ScrollHandle, Window, div, prelude::*, px};
 use relatitor_core::{
     basemap::{
         names::{AreaMatch, AreaMatches},
@@ -32,6 +32,7 @@ pub(super) struct Matches {
     // A different point or candidate for the same node needs its own review.
     previews: HashMap<String, (Level, usize, LonLat)>,
     pub page: Option<usize>,
+    pub scroll: ScrollHandle,
 }
 
 impl Matches {
@@ -47,7 +48,45 @@ impl Matches {
         self.enabled(id, hit).then_some(hit.label)
     }
 
-    pub fn panel(&self, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
+    // Only reveal on focus entry, leaving manual scrolling free afterwards.
+    fn switch_box(
+        &self,
+        key: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> gpui::Div {
+        let state = window.use_keyed_state(key.to_owned(), cx, |_, cx| {
+            (cx.focus_handle(), std::cell::Cell::new(false))
+        });
+        let (focus, was_focused) = state.read(cx);
+        let focused = focus.contains_focused(window, cx);
+        let reveal = !was_focused.replace(focused) && focused;
+        div()
+            .track_focus(focus)
+            .debug_selector(move || format!("explore-area-switch-{index}"))
+            .when(reveal, |d| {
+                let scroll = self.scroll.clone();
+                d.on_children_prepainted(move |children, window, cx| {
+                    let row = children[0];
+                    let panel = scroll.bounds();
+                    let dy = (panel.top() + px(5.) - row.top()).max(px(0.))
+                        + (panel.bottom() - px(5.) - row.bottom()).min(px(0.));
+                    if dy != px(0.) {
+                        scroll.set_offset(scroll.offset() + gpui::point(px(0.), dy));
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                })
+            })
+    }
+
+    pub fn panel(
+        &self,
+        id: DatabaseId,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let mut countries = 0;
         let mut states = 0;
         let mut conflicts = 0;
@@ -74,6 +113,12 @@ impl Matches {
             (false, 1) => "Review matches · 1 conflict".to_owned(),
             (false, n) => format!("Review matches · {n} conflicts"),
         };
+        let trigger = window
+            .use_keyed_state(("match-trigger", id.get()), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
         let mut body = div()
             .flex()
             .flex_col()
@@ -90,14 +135,23 @@ impl Matches {
                 div()
                     .debug_selector(|| "explore-area-matches".into())
                     .child(
-                        Button::new("explore-area-matches", review).on_click(cx.listener(
-                            move |shell, _, _, cx| {
+                        Button::new("explore-area-matches", review)
+                            .track_focus(&trigger)
+                            .on_click(cx.listener(move |shell, _, _, cx| {
                                 shell.match_page(id, (!expanded).then_some(0), cx)
-                            },
-                        )),
+                            })),
                     ),
             );
         if expanded {
+            body = body.on_key_down(cx.listener(
+                move |shell, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        shell.match_page(id, None, cx);
+                        window.focus(&trigger, cx);
+                        cx.stop_propagation();
+                    }
+                },
+            ));
             let rules = "Exact names come first, then alternatives. Countries take priority over states. The nearest label breaks ties. Only regions containing the stored point appear automatically. Preview changes this map only. Filters always use stored points.";
             body = body.child(SMALL.apply(div()).text_color(theme.muted).child(rules));
             if self.hits.is_empty() {
@@ -110,7 +164,9 @@ impl Matches {
                 .filter(|(_, hit)| hit.conflict.is_some())
                 .chain(self.hits.iter().filter(|(_, hit)| hit.conflict.is_none()));
             for (i, (node, hit)) in rows.enumerate().skip(page * PAGE).take(PAGE) {
-                let enabled = self.enabled(node, hit);
+                let key = format!("explore-area-match-{node}");
+                let wrapper = self.switch_box(&key, i, window, cx);
+                let toggle = Switch::new(key.clone(), self.enabled(node, hit));
                 if let Some(conflict) = &hit.conflict {
                     let region = match &conflict.country {
                         Some(country) => format!("{}, {country}", hit.name),
@@ -120,8 +176,10 @@ impl Matches {
                     let stored = conflict.stored;
                     let candidate = (hit.level, hit.feature, stored);
                     let node = node.clone();
-                    let toggle = Switch::new(("explore-area-preview", i), enabled)
-                        .label("Preview region on this map")
+                    let action = "Preview region on this map";
+                    let toggle = toggle
+                        .label(action)
+                        .accessible(key, format!("{description} · {action}"))
                         .on_change(cx.listener(move |s, enabled: &bool, _, cx| {
                             let Some(lens) = s.map_lens_mut(id) else {
                                 return;
@@ -157,11 +215,7 @@ impl Matches {
                                 "Stored · lat {:.4}, lon {:.4}",
                                 stored.lat, stored.lon
                             )))
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("explore-area-switch-{i}"))
-                                    .child(toggle),
-                            ),
+                            .child(wrapper.child(toggle)),
                     );
                     continue;
                 }
@@ -175,8 +229,9 @@ impl Matches {
                     hit.caption, node, hit.name, level, rule
                 );
                 let node = node.clone();
-                let toggle = Switch::new(("explore-area-switch", i), enabled).on_change(
-                    cx.listener(move |s, enabled: &bool, _, cx| {
+                let toggle = toggle
+                    .accessible(key, description.clone())
+                    .on_change(cx.listener(move |s, enabled: &bool, _, cx| {
                         s.change_preferences(
                             id,
                             |prefs| {
@@ -188,19 +243,14 @@ impl Matches {
                             },
                             cx,
                         );
-                    }),
-                );
+                    }));
                 body = body.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(5.))
                         .child(SMALL.apply(div()).flex_1().min_w_0().child(description))
-                        .child(
-                            div()
-                                .debug_selector(move || format!("explore-area-switch-{i}"))
-                                .child(toggle),
-                        ),
+                        .child(wrapper.child(toggle)),
                 );
             }
             if last > 0 {
@@ -240,6 +290,7 @@ impl Shell {
     ) {
         if let Some(lens) = self.map_lens_mut(id) {
             lens.matches.page = page;
+            lens.matches.scroll.scroll_to_item(0);
             cx.notify();
         }
     }

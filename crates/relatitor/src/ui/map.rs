@@ -57,6 +57,7 @@ use relatitor_core::basemap::projection::{
 };
 use relatitor_core::basemap::scale::ScaleUnits;
 use relatitor_core::basemap::viewport::{MAX_ZOOM, ScreenPoint, Viewport};
+pub use relatitor_core::explore::area::MapTool;
 use relatitor_core::explore::area::{
     self, HANDLE_SIZE, Handle, Shape, box_from_drag, circle_from, drag_handle, hit_handle,
 };
@@ -105,20 +106,6 @@ actions!(
 /// Escape, in the map's context (ADR-0010).
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new("escape", CancelDrawing, Some(CONTEXT))]
-}
-
-/// What a press-drag on the map does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MapTool {
-    /// Pans; a click selects. The area's corner, edge and radius handles
-    /// still resize it.
-    #[default]
-    Select,
-    /// Draws a box from corner to corner.
-    Box,
-    /// Draws a circle from its centre.
-    Circle,
-    Polygon,
 }
 
 /// A shape being drawn or dragged, until the button comes up.

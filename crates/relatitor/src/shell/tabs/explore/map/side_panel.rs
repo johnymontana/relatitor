@@ -29,6 +29,7 @@ pub fn side_panel(
     selected: Option<&str>,
     area: Option<&AreaFilter>,
     theme: &Theme,
+    window: &mut gpui::Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let mut panel = div()
@@ -38,6 +39,7 @@ pub fn side_panel(
         .flex_none()
         .h_full()
         .overflow_y_scroll()
+        .track_scroll(&lens.matches.scroll)
         .flex()
         .flex_col()
         .gap(px(10.))
@@ -155,7 +157,7 @@ pub fn side_panel(
                     .child("Click a region to filter all lenses."),
             )
         })
-        .child(lens.matches.panel(id, theme, cx))
+        .child(lens.matches.panel(id, theme, window, cx))
         .child(
             SectionCaption::new("Statement").end(
                 div().debug_selector(|| "explore-map-copy".into()).child(
