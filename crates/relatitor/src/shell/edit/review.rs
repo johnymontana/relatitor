@@ -170,6 +170,7 @@ struct Summary {
     rows: ListState,
     cursor: usize,
     expanded: Option<usize>,
+    expanded_values: Option<usize>,
     large: bool,
     list_focus: FocusHandle,
     open_focus: FocusHandle,
@@ -296,6 +297,7 @@ pub(super) fn prepare(
         rows,
         cursor: 0,
         expanded: None,
+        expanded_values: None,
         large: false,
         list_focus: cx.focus_handle(),
         open_focus: cx.focus_handle(),
@@ -320,6 +322,7 @@ enum Op {
     Select(usize),
     Page(f32),
     Details(usize),
+    Values(usize),
     Copy,
     Undo,
     Redo,
@@ -401,9 +404,13 @@ impl Shell {
                 review.open = false;
                 review.discarding = false;
             }
-            Op::Select(index) | Op::Details(index) => {
+            Op::Select(index) | Op::Details(index) | Op::Values(index) => {
                 if matches!(op, Op::Details(_)) {
                     summary.expanded = (summary.expanded != Some(index)).then_some(index);
+                }
+                if matches!(op, Op::Values(_)) {
+                    summary.expanded_values =
+                        (summary.expanded_values != Some(index)).then_some(index);
                 }
                 if matches!(op, Op::Select(_))
                     && let Some(bounds) = summary.rows.bounds_for_item(index)

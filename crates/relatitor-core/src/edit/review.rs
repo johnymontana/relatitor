@@ -2,7 +2,10 @@
 //! Values stay typed, separate from the statement, including references
 //! to ids the transaction has not allocated yet (#72).
 
-use super::{Change, ChangeResult, ElementId, GroupId, Stage, Target, bulk::DetachImpact};
+use super::{
+    Change, ChangeResult, ElementId, GroupId, PropertyDiff, Stage, Target, bulk::DetachImpact,
+};
+use crate::result::{Value, fold_text, table::cell_text};
 use crate::shell::Selected;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -31,6 +34,52 @@ pub(super) fn target(t: Target) -> String {
     match t {
         Target::Node(n) => format!("node {}", element(n)),
         Target::Relationship(r) => format!("relationship {}", element(r)),
+    }
+}
+
+impl PropertyDiff<'_> {
+    /// Keep the type visible even when the value is folded. The flag
+    /// indicates whether this row offers a local disclosure.
+    pub fn review_text(&self, expanded: bool) -> (String, bool) {
+        let mut long = false;
+        let mut typed = |value: Option<&Value>| {
+            let Some(value) = value else {
+                return "absent".to_owned();
+            };
+            if value == &Value::Null {
+                return "NULL".to_owned();
+            }
+            let text;
+            let raw = match value {
+                Value::String(s) => s.as_str(),
+                _ => {
+                    text = cell_text(value);
+                    &text
+                }
+            };
+            let folded = fold_text(raw, 1, 40);
+            long |= folded.is_folded();
+            let shown = if expanded { raw } else { folded.shown };
+            let suffix = if !expanded && folded.is_folded() {
+                "…"
+            } else {
+                ""
+            };
+            if matches!(value, Value::String(_)) {
+                format!("STRING {shown:?}{suffix}")
+            } else {
+                format!("{} {shown}{suffix}", value.type_name())
+            }
+        };
+        let before = typed(self.before);
+        let after = if self.deleted {
+            "target deleted".to_owned()
+        } else if self.after == Some(&Value::Null) {
+            "NULL (removes property)".to_owned()
+        } else {
+            typed(self.after)
+        };
+        (format!("Net · {before} → {after}"), long)
     }
 }
 

@@ -1,6 +1,6 @@
 use super::super::{Change, ElementId, Target};
 use super::Problem;
-use crate::result::{Map, ResultSet, Value};
+use crate::result::{Map, ResultSet, Value, node_caption, relationship_caption};
 use crate::session::{Params, SessionError};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,8 @@ pub(super) type Overlay = BTreeMap<Target, Entity>;
 
 #[derive(Default)]
 pub(super) struct Entity {
+    pub caption: String,
+    pub original: Map,
     pub owners: Vec<String>,
     pub properties: Map,
     pub ends: Option<(ElementId, ElementId)>,
@@ -119,6 +121,7 @@ pub(super) fn overlay(
                         graph.insert(
                             Target::Node(ElementId::Stored(n.id)),
                             Entity {
+                                caption: node_caption(&n),
                                 owners: n.labels,
                                 properties: n.properties,
                                 ..Default::default()
@@ -131,6 +134,7 @@ pub(super) fn overlay(
                         graph.insert(
                             Target::Relationship(ElementId::Stored(r.id)),
                             Entity {
+                                caption: relationship_caption(&r),
                                 owners: vec![r.rel_type],
                                 properties: r.properties,
                                 ends: Some(ends),
@@ -156,6 +160,7 @@ pub(super) fn overlay(
                 graph.insert(
                     at,
                     Entity {
+                        caption: labels.join(", "),
                         owners: labels.clone(),
                         added: labels.iter().map(|l| (l.clone(), i)).collect(),
                         properties: properties.clone(),
@@ -175,6 +180,7 @@ pub(super) fn overlay(
                 graph.insert(
                     at,
                     Entity {
+                        caption: kind.clone(),
                         owners: vec![kind.clone()],
                         properties: properties.clone(),
                         ends: Some((*start, *end)),
@@ -197,13 +203,25 @@ pub(super) fn overlay(
             continue;
         };
         match change {
-            Change::SetProperty { key, value, .. } if value != &Value::Null => {
-                entity.properties.insert(key.clone(), value.clone());
-                entity.changed.insert(key.clone(), i);
-            }
             Change::SetProperty { key, .. } | Change::RemoveProperty { key, .. } => {
-                entity.properties.remove(key);
-                entity.changed.insert(key.clone(), i);
+                let prior = match change {
+                    Change::SetProperty { value, .. } if value != &Value::Null => {
+                        entity.properties.insert(key.clone(), value.clone())
+                    }
+                    _ => entity.properties.remove(key),
+                };
+                // Keep just the first displaced value, never an intermediate
+                // edit or an initializer from a pending CREATE.
+                if entity.changed.insert(key.clone(), i).is_none()
+                    && matches!(
+                        at,
+                        Target::Node(ElementId::Stored(_))
+                            | Target::Relationship(ElementId::Stored(_))
+                    )
+                    && let Some(value) = prior
+                {
+                    entity.original.insert(key.clone(), value);
+                }
             }
             Change::AddLabel { label, .. } => {
                 if !entity.owners.contains(label) {

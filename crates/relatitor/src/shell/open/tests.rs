@@ -1185,6 +1185,109 @@ fn undo_off_query_drops_the_preview_before_another_writer_lease(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn typed_diff_reviews_person_fields_and_replaces_stale_values(cx: &mut TestAppContext) {
+    use crate::shell::{edit::review::Review, tests::press};
+    use relatitor_core::{
+        edit::{Change, ElementId, Target},
+        result::Value,
+    };
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("typed-diff");
+    let file = dir.join("edits.rl");
+    copy_store(&source, &file);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = edit_copy(&shell, &file, cx);
+        let checked = |cx: &mut VisualTestContext| {
+            wait_until(&shell, cx, "property values", |s| {
+                s.edits.validation(id).is_some()
+            });
+            redraw(&shell, cx);
+        };
+        // Person 00 in the release capture and the synthetic ontology fixture.
+        let target = Target::Node(ElementId::Stored(20));
+        let age = |value| Change::SetProperty {
+            target,
+            key: "age".into(),
+            value,
+        };
+        let script = shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.push(age(Value::String("22".into())));
+            cx.notify();
+            stage.script()
+        });
+        checked(cx);
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            let diff = s.edits.validation(id).unwrap().property_diff(0).unwrap();
+            assert!(diff.caption.contains("Person 00"));
+            assert_eq!(
+                diff.review_text(false).0,
+                r#"Net · INTEGER 22 → STRING "22""#
+            );
+        });
+        press("enter", cx);
+        let list = cx.debug_bounds("review-list").unwrap();
+        let values = cx.debug_bounds("review-diff-0").unwrap();
+        let statement = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(list.top() <= values.top() && values.bottom() <= statement.top());
+        assert!(values.right() <= list.right() && list.right() <= px(1280.));
+        assert!(list.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        assert!(cx.debug_bounds("review-commit").unwrap().bottom() < px(800.));
+        click("review-copy", cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), script);
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push_group([
+                age(Value::String("long value ".repeat(200))),
+                Change::RemoveProperty {
+                    target,
+                    key: "name".into(),
+                },
+            ]);
+            assert!(s.edits.validation(id).is_none());
+            cx.notify();
+        });
+        checked(cx);
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        press("home", cx);
+        assert!(drawn("review-values-0", cx));
+        press("tab tab enter", cx);
+        assert!(cx.debug_bounds("review-diff-0").unwrap().bottom() > list.bottom());
+        assert!(!drawn("review-statement-0", cx));
+        press("pagedown", cx);
+        assert!(cx.debug_bounds("review-diff-0").unwrap().top() < list.top());
+        press("end enter", cx);
+        assert!(drawn("review-diff-2", cx) && drawn("review-statement-2", cx));
+        shell.read_with(cx, |s, _| {
+            let diff = s.edits.validation(id).unwrap().property_diff(2).unwrap();
+            assert_eq!(
+                diff.review_text(false).0,
+                r#"Net · STRING "Person 00" → absent"#
+            );
+        });
+        click("review-undo", cx);
+        checked(cx);
+        assert!(drawn("review-diff-0", cx) && !drawn("review-values-0", cx));
+        assert!(!drawn("review-diff-2", cx));
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(!drawn("review-diff-0", cx));
+        shell.update(cx, |s, cx| {
+            assert!(s.edits.validation(id).is_none());
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
 fn review_list_traverses_group_resizes_and_restores_focus(cx: &mut TestAppContext) {
     use crate::shell::{edit::review::Review, tests::press};
     use relatitor_core::{
