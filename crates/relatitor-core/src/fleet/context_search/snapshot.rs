@@ -142,16 +142,9 @@ pub(super) fn read(
 }
 
 fn passage(record: &Record, target: &Target, text: &str) -> String {
-    let chosen = record
-        .field
-        .iter()
-        .chain(&target.fields)
-        .filter(|f| record.node.labels.contains(&f.label))
-        .map(|f| f.property.as_str());
-    chosen
-        .chain(["text", "body", "content", "summary", "result"])
-        .chain(search::NAME_LIKE)
-        .find_map(|key| record.text(key))
+    record
+        .wording_property(&target.fields)
+        .and_then(|key| record.text(key))
         .map(|s| search::snippet(s, text, search::SNIPPET_WIDTH))
         .unwrap_or_else(|| format!("#{}", record.node.id))
 }

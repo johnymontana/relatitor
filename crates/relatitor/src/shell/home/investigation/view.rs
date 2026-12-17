@@ -71,7 +71,7 @@ impl Investigation {
             Page::Clarification(form) => {
                 return body.child(form.render(&shell, cx)).into_any_element();
             }
-            Page::Compare => return body.child(self.comparison(&shell, cx)).into_any_element(),
+            Page::Compare => return body.child(self.comparison(&shell)).into_any_element(),
             Page::Results => {}
         }
         let bar = row()
