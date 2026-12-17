@@ -264,7 +264,7 @@ impl MappingSetup {
     }
 }
 
-fn name(field: &Field) -> String {
+pub(in crate::shell::home) fn name(field: &Field) -> String {
     format!("{}.{}", field.label, field.property)
 }
 

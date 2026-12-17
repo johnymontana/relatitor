@@ -14,6 +14,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
 | `relate query --read-only` | Check the selected destination task and compose a linked clarification (`fleet.clarify`). The destination's Edit and Review controls handle the separate write. | Fleet |
 | `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). | Fleet |
+| `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |
 | `db.ontology.set` | `fleet.ontology` shows a separate diff before confirming one document for several stores (#82). | M5 |

@@ -29,6 +29,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Actions menu previews timestamped backups, checkpoints or a YAML ontology diff for each target. Confirmation rechecks each target and processes them one at a time. Close a database before a checkpoint or ontology replacement. Backups can use an open reader (#82).
 - Fleet supports [agent contexts](docs/design/agent-context-fleet/design.md) from 0.3.0 (PR #625). Context names can be corrected locally. Group by filename or cached, case-sensitive ontology name. Checking ontology names requires an explicit read. Compare and Query across preview the selected paths before continuing.
 - Search contexts reads text and graph evidence locally. Review mappings per database, compare records or open a verified hit in Explore. [Search by meaning](docs/model-client.md#setting-up-fleet-context-search) requires review and sends the search text once per distinct approved OpenAI model.
+- **Text not covered** lets you filter and search omitted fields such as `Task.id` locally for one database. Earlier matches stay available (#670).
 - [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. The destination ontology has its own review and save. Commit applies the two staged statements together.
 
 **Shell and windows**

@@ -21,13 +21,19 @@ use crate::{
     session::{CancelToken, RunOptions, Session, SessionError},
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Initial(Option<(&'a meaning::Scan, usize)>),
+    SelectedFields,
+}
+
 pub(super) fn read(
     session: &Session,
     cancel: &CancelToken,
     target: &Target,
     text: &str,
     settings: Option<&Path>,
-    scan: Option<(&meaning::Scan, usize)>,
+    scope: Scope<'_>,
 ) -> Result<Report, SessionError> {
     let origin = Origin::capture(session, settings).map_err(|_| SessionError::Unsupported {
         message: "The selected database cannot be verified.".into(),
@@ -50,9 +56,11 @@ pub(super) fn read(
             .err()
     });
     let valid = target.mapping.as_ref().filter(|_| mapping_issue.is_none());
-    let meaning = match scan {
-        Some((scan, i)) => scan.in_snapshot(i, session, &origin, &catalog, document, cancel),
-        None => Err(meaning::Issue::NotRequested),
+    let meaning = match scope {
+        Scope::Initial(Some((scan, i))) => {
+            scan.in_snapshot(i, session, &origin, &catalog, document, cancel)
+        }
+        _ => Err(meaning::Issue::NotRequested),
     };
     let mut report = Report {
         origin,
@@ -60,12 +68,29 @@ pub(super) fn read(
         text: Vec::new(),
         omitted: Vec::new(),
         meaning,
-        partial: mapping.is_err() || mapping_issue.is_some(),
+        limited: mapping.is_err() || mapping_issue.is_some(),
+        partial: false,
+        applied_mapping: valid.cloned(),
         mapping,
         mapping_issue,
     };
 
-    let mut found = report.text_matches(session, cancel, &catalog, target, valid, text)?;
+    let fields = catalog
+        .labels
+        .iter()
+        .flat_map(|label| {
+            label
+                .properties
+                .iter()
+                .filter(|p| base_types(&p.types).contains(&"STRING"))
+                .map(|p| Field::new(&label.name, &p.name))
+        })
+        .collect::<Vec<_>>();
+    let sources = match scope {
+        Scope::Initial(_) => sources(&catalog, &target.fields, valid, &fields),
+        Scope::SelectedFields => target.fields.iter().map(scan).collect(),
+    };
+    let mut found = report.text_matches(session, cancel, &fields, sources, text)?;
     report.semantic_matches(&mut found);
     for candidate in found {
         if cancel.is_cancelled() {
@@ -98,7 +123,7 @@ pub(super) fn read(
                 Some(e.to_string()),
             ),
         };
-        report.partial |= trace.truncated || trace.neighbours_truncated || graph_error.is_some();
+        report.limited |= trace.truncated || trace.neighbours_truncated || graph_error.is_some();
         report.hits.push(Hit {
             context: target.row.context_name(),
             origin: report.origin.clone(),
@@ -110,6 +135,8 @@ pub(super) fn read(
             graph_error,
         });
     }
+    report.omitted = fields;
+    report.update_coverage();
     Ok(report)
 }
 
@@ -147,21 +174,59 @@ fn add(found: &mut Vec<Candidate>, node: Node, reason: Reason, passage: Option<S
 }
 
 impl Report {
+    fn update_coverage(&mut self) {
+        self.omitted.retain(|field| {
+            !self
+                .text
+                .iter()
+                .any(|r| r.matches.is_ok() && covers(&r.source, field))
+        });
+        self.partial = self.limited
+            || !self.omitted.is_empty()
+            || self.text.is_empty()
+            || self
+                .text
+                .iter()
+                .any(|read| read.matches.is_err() || read.capped);
+    }
+
+    /// Never reorder earlier hits. Selection and citation positions refer
+    /// to them. Across snapshots the whole record must agree, not just its id.
+    pub(super) fn extend_fields(&mut self, more: Report) {
+        for hit in more.hits {
+            if let Some(old) = self
+                .hits
+                .iter_mut()
+                .find(|old| old.trace.hit.node == hit.trace.hit.node)
+            {
+                old.reasons.extend(hit.reasons);
+            } else {
+                self.hits.push(hit);
+            }
+        }
+        for read in more.text {
+            self.text.retain(|old| old.source != read.source);
+            self.text.push(read);
+        }
+        self.limited |= more.limited;
+        self.update_coverage();
+    }
+
     fn semantic_matches(&mut self, found: &mut Vec<Candidate>) {
         let indexes = match &self.meaning {
             Ok(indexes) => indexes,
             Err(issue) => {
-                self.partial |= *issue != meaning::Issue::NotRequested;
+                self.limited |= *issue != meaning::Issue::NotRequested;
                 return;
             }
         };
         for index in indexes {
             let (Some(model), meaning::State::Complete(hits)) = (index.model(), &index.state)
             else {
-                self.partial = true;
+                self.limited = true;
                 continue;
             };
-            self.partial |= hits.len() >= DEFAULT_NEIGHBOURS;
+            self.limited |= hits.len() >= DEFAULT_NEIGHBOURS;
             for (i, hit) in hits.iter().enumerate() {
                 add(
                     found,
@@ -182,25 +247,12 @@ impl Report {
         &mut self,
         session: &Session,
         cancel: &CancelToken,
-        catalog: &Catalog,
-        target: &Target,
-        valid: Option<&Mapping>,
+        fields: &[Field],
+        sources: Vec<SearchSource>,
         text: &str,
     ) -> Result<Vec<Candidate>, SessionError> {
         let mut found = Vec::new();
-        let fields = catalog
-            .labels
-            .iter()
-            .flat_map(|label| {
-                label
-                    .properties
-                    .iter()
-                    .filter(|p| base_types(&p.types).contains(&"STRING"))
-                    .map(|p| Field::new(&label.name, &p.name))
-            })
-            .collect::<Vec<_>>();
-        let sources = sources(catalog, &target.fields, valid, &fields);
-        self.partial |= sources.len() > MAX_TEXT_READS;
+        self.limited |= sources.len() > MAX_TEXT_READS;
         for source in sources.into_iter().take(MAX_TEXT_READS) {
             if cancel.is_cancelled() {
                 return Err(SessionError::Cancelled);
@@ -244,7 +296,7 @@ impl Report {
                                 hit.node.properties.get(&hit.property),
                                 Some(Value::String(_))
                             ) {
-                                self.partial = true;
+                                self.limited = true;
                                 continue;
                             }
                             count += 1;
@@ -263,19 +315,8 @@ impl Report {
                     }
                 }
             }
-            self.partial |= read.matches.is_err() || read.capped;
             self.text.push(read);
         }
-        self.omitted = fields
-            .into_iter()
-            .filter(|field| {
-                !self
-                    .text
-                    .iter()
-                    .any(|r| r.matches.is_ok() && covers(&r.source, field))
-            })
-            .collect();
-        self.partial |= !self.omitted.is_empty() || self.text.is_empty();
         Ok(found)
     }
 }
@@ -414,6 +455,56 @@ mod tests {
         db.checkpoint().unwrap();
     }
 
+    #[test]
+    fn identifier_search_reads_only_the_requested_fields_and_reports_a_disappeared_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("coding.rl");
+        write(&path, "CREATE (:Task {title:'T-42', id:'T-42'})");
+        let row = Registry::default()
+            .scan(&Sources {
+                recents: vec![path],
+                ..Default::default()
+            })
+            .rows
+            .remove(0);
+        let (tx, calls) = mpsc::channel();
+        let session = Session::open_snapshot(
+            &recording::RecordingEngine(tx, None),
+            &Location::path(&row.path),
+        )
+        .unwrap();
+        let target = Target {
+            row,
+            mapping: None,
+            fields: vec![Field::new("Task", "id"), Field::new("Task", "gone")],
+        };
+        let report = read(
+            &session,
+            &CancelToken::new(),
+            &target,
+            "T-42",
+            None,
+            Scope::SelectedFields,
+        )
+        .unwrap();
+        assert_eq!(report.text.len(), 2);
+        assert_eq!(report.text[0].matches, Ok(1));
+        assert_eq!(report.text[0].limit, FALLBACK_HITS);
+        assert!(report.text[1].matches.is_err());
+        assert!(report.partial);
+        assert!(
+            matches!(&report.hits[0].reasons[..], [Reason::Text {field, ..}] if *field == target.fields[0])
+        );
+        let scans = calls
+            .try_iter()
+            .filter(|(s, _)| s.contains("CONTAINS"))
+            .collect::<Vec<_>>();
+        assert_eq!(scans.len(), 1);
+        assert!(!scans[0].0.contains("T-42"));
+        assert!(scans[0].0.contains('$'));
+        assert!(scans[0].1.timeout.is_some());
+    }
+
     fn recorded_search(
         fail: Option<&'static str>,
         semantic: bool,
@@ -505,7 +596,7 @@ mod tests {
             &target,
             EXCERPT,
             None,
-            scan.as_ref().map(|scan| (scan, 0)),
+            Scope::Initial(scan.as_ref().map(|scan| (scan, 0))),
         )
         .unwrap();
         (

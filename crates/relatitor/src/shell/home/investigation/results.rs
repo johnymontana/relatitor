@@ -128,14 +128,6 @@ fn coverage_lines(report: &Report) -> Vec<String> {
     if report.text.is_empty() {
         lines.push("Text unavailable · No matching search fields".into());
     }
-    if !report.omitted.is_empty() {
-        let fields = report
-            .omitted
-            .iter()
-            .map(|f| format!("{}.{}", f.label, f.property))
-            .collect::<Vec<_>>();
-        lines.push(format!("Text not covered · {}", fields.join(", ")));
-    }
     match &report.meaning {
         Err(meaning::Issue::NotRequested) => lines.push("Search by meaning not requested".into()),
         Err(issue) => lines.push(format!(
@@ -204,6 +196,10 @@ fn link_text(link: &Link) -> String {
 impl Investigation {
     pub(super) fn coverage(&self, i: usize, db: &Database, shell: &Entity<Shell>, cx: &App) -> Div {
         let state = match &db.state {
+            State::Waiting | State::Reading if db.report.is_some() => "Searching selected fields…",
+            State::Busy if db.report.is_some() => "Selected fields busy · Active writer",
+            State::Stopped if db.report.is_some() => "Selected fields stopped",
+            State::Failed(_) if db.report.is_some() => "Selected fields unavailable",
             State::Waiting => "Waiting",
             State::Reading => "Reading",
             State::Busy => "Busy · Active writer",
@@ -250,6 +246,9 @@ impl Investigation {
                     .into_iter()
                     .map(|line| SMALL.text(line)),
             )
+            .when(!report.omitted.is_empty(), |d| {
+                d.child(self.field_picker(i, db, report, shell, cx))
+            })
     }
 
     fn controls(&self, pick: Pick, shell: &Entity<Shell>) -> Div {

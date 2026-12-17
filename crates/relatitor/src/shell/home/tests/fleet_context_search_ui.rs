@@ -149,6 +149,92 @@ impl Example<'_> {
 }
 
 #[gpui::test]
+fn identifier_search_uses_keys_in_one_context_without_sending_text(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-2");
+        demo.click("fleet-search");
+        let recorded = demo.record();
+        demo.click("fleet-search-text");
+        demo.ui.simulate_input("T-42");
+        press("enter", demo.ui);
+        demo.wait();
+        demo.read(|tab| {
+            let db = &tab.run.as_ref().unwrap().databases()[0];
+            assert_eq!(db.state, State::Empty);
+            assert!(
+                db.report
+                    .as_ref()
+                    .unwrap()
+                    .omitted
+                    .contains(&evidence::Field::new("Task", "id"))
+            );
+        });
+        // Search locally, review, list, evidence, meaning, uncovered fields.
+        press("tab tab tab tab tab tab enter", demo.ui);
+        let panel = demo
+            .ui
+            .debug_bounds("fleet-fields-panel")
+            .expect("field picker");
+        assert!(panel.left() >= px(0.) && panel.right() <= px(1280.));
+        assert!(panel.top() >= px(0.) && panel.bottom() <= px(800.));
+        press("escape", demo.ui);
+        assert!(demo.ui.debug_bounds("fleet-fields-panel").is_none());
+        press("enter", demo.ui);
+        assert!(demo.ui.debug_bounds("fleet-fields-panel").is_some());
+        press("tab", demo.ui);
+        demo.ui.simulate_input("task.ID");
+        demo.ui.run_until_parked();
+        press("tab space", demo.ui);
+        press("tab enter", demo.ui);
+        demo.wait();
+        assert!(demo.ui.debug_bounds("fleet-fields-panel").is_none());
+        assert!(demo.ui.debug_bounds("fleet-hit-0-0").is_some());
+        demo.read(|tab| {
+            let db = &tab.run.as_ref().unwrap().databases()[0];
+            let report = db.report.as_ref().unwrap();
+            assert_eq!(db.state, State::Partial);
+            assert_eq!(report.hits[0].passage, "T-42");
+            assert!(matches!(
+                &report.hits[0].reasons[..],
+                [Reason::Text {field, ..}] if *field == evidence::Field::new("Task", "id")
+            ));
+            assert_eq!(
+                report.text.last().unwrap().limit,
+                relatitor_core::search::FALLBACK_HITS
+            );
+            assert!(tab.overrides.is_empty());
+            assert!(tab.pending_send.is_none());
+        });
+        // A second scan's queued reply cannot attach to changed text.
+        demo.click("fleet-fields-0");
+        press("tab", demo.ui);
+        demo.ui.simulate_input("status");
+        demo.ui.run_until_parked();
+        press("tab space", demo.ui);
+        press("tab enter", demo.ui);
+        assert!(demo.read(Investigation::busy));
+        demo.click("fleet-search-text");
+        demo.ui.simulate_input("x");
+        demo.wait();
+        demo.read(|tab| {
+            let db = &tab.run.as_ref().unwrap().databases()[0];
+            assert_eq!(db.state, State::Stopped);
+            let report = db.report.as_ref().unwrap();
+            assert!(
+                report
+                    .omitted
+                    .contains(&evidence::Field::new("Task", "status"))
+            );
+            assert_eq!(report.hits[0].passage, "T-42");
+        });
+        assert!(recorded.take_requests().is_empty());
+    }
+}
+
+#[gpui::test]
 fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();

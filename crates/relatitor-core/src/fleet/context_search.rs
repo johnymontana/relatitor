@@ -29,7 +29,7 @@ use crate::{
     settings::{SettingsStore, StoreIdentity},
 };
 
-/// Max text statements per store. Confirmed roles and explicit fields
+/// Max text statements per store per request. Confirmed roles and explicit fields
 /// come first, followed by fulltext indexes or generic fallback scans.
 pub const MAX_TEXT_READS: usize = crate::search::FALLBACK_LABELS;
 
@@ -184,6 +184,11 @@ pub struct Report {
     /// Suggestions for review only. A search never assigns roles on its own.
     pub mapping: Result<Arc<evidence::Report>, String>,
     pub mapping_issue: Option<String>,
+    /// Keep subsequent reads on the roles used for these results, even if
+    /// the user has since reviewed a mapping for the next search.
+    applied_mapping: Option<Mapping>,
+    /// Limits other than omitted fields survive a successful follow-up.
+    limited: bool,
     /// A limit was reached or a requested method was unavailable.
     pub partial: bool,
 }
@@ -228,6 +233,7 @@ pub struct Database {
 
 pub struct Run {
     started_at: SystemTime,
+    text: String,
     databases: Vec<Database>,
     pending: usize,
     cancel: CancelToken,
@@ -341,13 +347,14 @@ impl Run {
             })
             .collect::<Vec<_>>();
         let stop = cancel.clone();
+        let query = text.clone();
         let (tx, rx) = mpsc::channel();
         let path = settings.map(Path::to_owned);
         thread::Builder::new()
             .name("relatitor-context-search".into())
             .spawn(move || {
                 let scan = approved
-                    .map(|(verified, client)| verified.prepare(&text, client.as_ref(), &stop));
+                    .map(|(verified, client)| verified.prepare(&query, client.as_ref(), &stop));
                 if stop.is_cancelled() {
                     return;
                 }
@@ -364,9 +371,9 @@ impl Run {
                             session,
                             cancel,
                             &targets[i],
-                            &text,
+                            &query,
                             path_for_read.as_deref(),
-                            scan.as_ref().map(|s| (s, i)),
+                            snapshot::Scope::Initial(scan.as_ref().map(|s| (s, i))),
                         )
                     },
                 );
@@ -375,6 +382,7 @@ impl Run {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             started_at,
+            text,
             pending: databases.len(),
             databases,
             cancel,
@@ -387,6 +395,69 @@ impl Run {
     }
     pub fn pending(&self) -> usize {
         self.pending
+    }
+
+    /// Extend just one completed result. The original row, query and
+    /// confirmed roles belong to this run. No provider is involved.
+    pub fn search_fields(
+        &mut self,
+        index: usize,
+        fields: Vec<Field>,
+        settings: Option<&Path>,
+    ) -> Result<(), String> {
+        let Some(db) = self.databases.get_mut(index).filter(|_| self.pending == 0) else {
+            return Err("Wait for the current search to finish.".into());
+        };
+        let Some(report) = &db.report else {
+            return Err("Search this database again first.".into());
+        };
+        if fields.is_empty()
+            || fields.len() > MAX_TEXT_READS
+            || fields
+                .iter()
+                .enumerate()
+                .any(|(i, field)| !report.omitted.contains(field) || fields[..i].contains(field))
+        {
+            return Err(format!("Choose 1 to {MAX_TEXT_READS} uncovered fields."));
+        }
+        let target = Target {
+            row: db.row.clone(),
+            mapping: report.applied_mapping.clone(),
+            fields,
+        };
+        let expected = db.row.clone();
+        let path = settings.map(Path::to_owned);
+        let check_path = path.clone();
+        let text = self.text.clone();
+        let started_at = SystemTime::now();
+        let pool = Reads::start_rows(
+            [(index, &db.row)],
+            settings,
+            move |_| context::verify(&expected, check_path.clone()),
+            move |_, session, cancel| {
+                snapshot::read(
+                    session,
+                    cancel,
+                    &target,
+                    &text,
+                    path.as_deref(),
+                    snapshot::Scope::SelectedFields,
+                )
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        self.started_at = started_at;
+        self.stage = Stage::Reading(pool);
+        self.pending = 1;
+        db.state = State::Waiting;
+        Ok(())
+    }
+
+    pub fn searching_fields(&self) -> bool {
+        self.pending != 0
+            && self.databases.iter().any(|db| {
+                db.report.is_some() && matches!(db.state, State::Waiting | State::Reading)
+            })
     }
 
     /// Nonblocking. Completed stores remain visible when another one fails.
@@ -451,9 +522,14 @@ impl Run {
         }
         db.state = match result {
             Ok(report) => {
-                let state = report.state();
-                db.report = Some(report);
-                state
+                if let Some(previous) = &mut db.report {
+                    previous.extend_fields(report);
+                    previous.state()
+                } else {
+                    let state = report.state();
+                    db.report = Some(report);
+                    state
+                }
             }
             Err(SessionError::Locked { .. }) => State::Busy,
             Err(SessionError::Cancelled) => State::Stopped,
@@ -480,7 +556,11 @@ impl Run {
     }
 
     pub fn stop(&mut self) {
-        self.poll();
+        // The original report is already complete. A cancelled field
+        // request must not add queued hits to it after the query changed.
+        if !self.searching_fields() {
+            self.poll();
+        }
         self.cancel.cancel();
         self.end(State::Stopped);
     }
@@ -527,7 +607,7 @@ mod tests {
             &target,
             "export API",
             None,
-            None,
+            snapshot::Scope::Initial(None),
         )
         .unwrap();
         let expected = report.state();
@@ -554,6 +634,7 @@ mod tests {
 
         let mut run = Run {
             started_at: SystemTime::now(),
+            text: "export API".into(),
             databases: rows
                 .into_iter()
                 .map(|row| Database {
