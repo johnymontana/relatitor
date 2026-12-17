@@ -868,3 +868,61 @@ fn read_write_serving_cannot_bootstrap_a_note_folder(cx: &mut TestAppContext) {
     assert!(reason.contains("unbootstrapped"), "{reason}");
     assert!(fake.child_args().is_empty());
 }
+#[gpui::test]
+fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAppContext) {
+    use super::super::tests::{heading_visible, jump_to};
+    use crate::shell::Side;
+    use relatitor_core::shell::INSPECTOR;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_scratch, store)) = copy_of("basic") else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let fake = Arc::new(Fake::default());
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_operate(&shell, &store, cx);
+        let port = free_port(9);
+        let field = shell.update(cx, |s, cx| {
+            s.set_serve_port(id, Surface::Bolt, port, cx);
+            super::set_mode(s, id, ServeMode::ReadWrite, cx);
+            s.serve.get(id).unwrap().ports[0].clone()
+        });
+        cx.run_until_parked();
+        click("serve-start", cx);
+        heading_visible("serve-panel", cx);
+        assert!(drawn("tab-Serve · Review", cx));
+        jump_to("limits", cx);
+        heading_visible("limits-panel", cx);
+        assert!(drawn("tab-Serve · Review", cx));
+        jump_to("serve", cx);
+        heading_visible("serve-panel", cx);
+        assert!(drawn("serve-confirm", cx) && fake.child_args().is_empty());
+        click("serve-confirm-cancel", cx);
+
+        shell
+            .update(cx, |s, cx| s.start_serving(id, ServeMode::ReadOnly, cx))
+            .unwrap();
+        jump_to("import", cx);
+        running(&shell, id, cx);
+        heading_visible("import-panel", cx);
+        assert!(drawn("tab-Serve · Running", cx));
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(Side::Right, INSPECTOR.max, cx)
+        });
+        cx.run_until_parked();
+        heading_visible("import-panel", cx);
+        jump_to("serve", cx);
+        heading_visible("serve-panel", cx);
+        assert!(drawn("serve-running", cx));
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.serve.get(id).unwrap().ports[0], field);
+            assert_eq!(field.read(cx).text(), port.to_string());
+        });
+        assert_eq!(fake.running(), 1);
+        assert_eq!(fake.child_args().len(), 1);
+        shell.update(cx, |s, cx| s.stop_serving(id, cx));
+        settle(&shell, cx, "the stop", |s, _| s.serve_settled(id));
+    }
+}

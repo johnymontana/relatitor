@@ -42,6 +42,10 @@ pub(super) struct Editors {
 }
 
 impl Editors {
+    pub(super) fn applying(&self, id: DatabaseId) -> bool {
+        self.forms.get(&Some(id)).is_some_and(|form| form.applying)
+    }
+
     pub fn drop_for(&mut self, id: DatabaseId) {
         self.forms.remove(&Some(id));
         self.messages.remove(&Some(id));
@@ -160,7 +164,7 @@ impl Shell {
         if self.route.mode() == Mode::Remote {
             return;
         }
-        self.request_limits_panel();
+        self.request_limits_panel(id, cx);
         self.edit_limits(Some(id), window, cx);
     }
 

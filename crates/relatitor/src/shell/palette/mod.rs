@@ -349,6 +349,11 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
                 }
             }),
         )
+        .on_action(
+            cx.listener(|shell, _: &super::tabs::JumpToSection, window, cx| {
+                shell.pick_operate_section(window, cx)
+            }),
+        )
         // Shows the Operate tab's Back up and convert panel from anywhere (#56).
         .on_action(
             cx.listener(|shell, _: &super::tabs::OperateBackUp, window, cx| {

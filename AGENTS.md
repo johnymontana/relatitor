@@ -148,6 +148,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Operate**
 
+- Jump between six sections using the fixed row or its compact picker. ⇧⌘O (Ctrl+Shift+O on Windows and Linux) searches sections. Each open database keeps its position, drafts and reviews, and the row marks jobs in progress (#720).
 - Serve runs the installed `relate serve` over Bolt, HTTP and MCP on 127.0.0.1 only. It shows the command, status, log and connection snippets. The app stores a generated credential in the system keychain and passes it to the child only through its environment. Stop, closing the database, quitting the app or a crash ends the child (#332, #358, #375).
 - Serve defaults to read-only. Read-write requires a directory store, matching CLI version and confirmation. The child takes the writer lease and the app follows the store live with “Served read-write” in the header (ADR-0054).
 - The app finds the installed `relate` CLI on `PATH`, then in the usual install folders (`~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, or `%LOCALAPPDATA%\Programs\relate` on Windows, a provisional order), so the Serve panel works in an app opened from Finder, and the panel's command shows the full path of the CLI found (#460).

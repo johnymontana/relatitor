@@ -23,7 +23,7 @@ mod table;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::catalog::{CatalogState, Owner, owners};
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, RAIL_WIDTH, Scope};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, Scope};
 
 pub use state::SchemaTabs;
 
@@ -178,15 +178,6 @@ pub fn count_line(shown: usize, total: usize) -> String {
     } else {
         format!("{shown} of {total} {noun}")
     }
-}
-
-/// The width of the space between the rail and the panels, where the tab
-/// draws, from the shell's own panel widths. The panels' borders are inside
-/// their widths. The table is laid out to it (issues #311, #230).
-fn centre_width(shell: &Shell, window: &Window) -> f32 {
-    let (sidebar, right) = shell.panel_widths(f32::from(window.viewport_size().width));
-    let panels = sidebar.unwrap_or(0.) + right.map_or(0., |(_, width)| width);
-    (f32::from(window.viewport_size().width) - RAIL_WIDTH - panels).max(0.)
 }
 
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
@@ -350,7 +341,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
                 .into_any_element(),
         )
     } else {
-        table::table(id, tab, centre_width(shell, window), cx)
+        table::table(id, tab, super::centre_width(shell, window), cx)
     };
     // Keep the full result outside the scrolling table. A long range can
     // wrap without changing the height of any virtualized row (#549).

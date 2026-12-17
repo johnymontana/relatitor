@@ -905,6 +905,7 @@ impl Shell {
             .is_some_and(|db| db.state() == &OpenState::Open)
         {
             ensure(self, id, cx);
+            self.operate.jump(id, super::Section::Serve, cx);
         }
     }
 

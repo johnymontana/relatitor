@@ -50,6 +50,17 @@ enum State {
     Pushed(PushReport),
     Removing(Connection),
 }
+
+impl Panel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        match self.state {
+            State::Busy(_) => Some("Running"),
+            State::Push(_) | State::Pull(_) | State::Removing(_) => Some("Review"),
+            _ => None,
+        }
+    }
+}
+
 fn field(value: &str, placeholder: &str, cx: &mut Context<Shell>) -> Entity<TextInput> {
     let hint = placeholder.to_owned();
     cx.new(|cx| TextInput::new(cx).text_value(value).placeholder(hint))
@@ -99,7 +110,7 @@ impl Shell {
             return;
         }
         ensure(self, id, cx);
-        self.operate.scroll.requested_panel.set(Some("sync-panel"));
+        self.operate.jump(id, super::Section::Sync, cx);
         cx.notify();
     }
 }

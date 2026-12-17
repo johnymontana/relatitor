@@ -14,19 +14,16 @@ mod backup;
 mod engine_settings;
 mod extensions;
 mod import;
+mod navigation;
 mod serve;
 mod sync;
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
-use gpui::{
-    AnyElement, Bounds, Context, Focusable as _, Pixels, ScrollHandle, Window, actions, div, point,
-    prelude::*, px,
-};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
+use gpui::{AnyElement, Context, Focusable as _, Window, actions, div, prelude::*, px};
+use relatitor_core::operate::navigation::Section;
+use relatitor_core::shell::{DatabaseId, DatabaseTab, Mode, OpenState, Scope};
 
 pub use backup::OperateTabs;
+pub use navigation::{JumpToSection, register_navigation};
 pub use serve::ServePanels;
 
 use crate::shell::Shell;
@@ -101,6 +98,7 @@ impl Shell {
         {
             return;
         }
+        self.operate.jump(id, Section::BackUp, cx);
         backup::ensure(self, id, cx);
         if let Some(panel) = self.operate.get(id) {
             let focus = panel.path.read(cx).focus_handle(cx);
@@ -167,44 +165,9 @@ pub(crate) fn operate_panel_index(name: &str) -> Option<usize> {
         .position(|panel| panel.eq_ignore_ascii_case(name))
 }
 
-/// The Operate tab's scroll position, and where its panels were last drawn,
-/// so a debug run can scroll to one (issue #392). One for the tab, as the
-/// scroll position was before: it is not kept per database.
-#[derive(Default)]
-pub struct OperateScroll {
-    handle: ScrollHandle,
-    /// The panels' bounds on the last frame, top to bottom, as drawn there
-    /// (moved by the scroll position).
-    panels: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    requested_panel: Rc<Cell<Option<&'static str>>>,
-    /// How many frames have drawn the panels.
-    frames: Rc<Cell<u64>>,
-}
-
-impl OperateScroll {
-    /// Sets the scroll position so panel `index` is at the top, where the
-    /// first panel is when the tab is not scrolled; the end of the content
-    /// limits it, so a short last panel ends at the bottom. False if the
-    /// panels have not been drawn.
-    fn scroll_to(&self, index: usize) -> bool {
-        let panels = self.panels.borrow();
-        let (Some(first), Some(panel)) = (panels.first(), panels.get(index)) else {
-            return false;
-        };
-        // Both are moved by the same scroll position, so their distance
-        // does not depend on it.
-        let x = self.handle.offset().x;
-        self.handle.set_offset(point(x, first.top() - panel.top()));
-        true
-    }
-}
-
 impl Shell {
-    pub(crate) fn request_limits_panel(&self) {
-        self.operate
-            .scroll
-            .requested_panel
-            .set(Some("limits-panel"));
+    pub(crate) fn request_limits_panel(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        self.operate.jump(id, Section::Limits, cx);
     }
 
     /// Debug aid for the start word `scroll:` (issue #392): scrolls the
@@ -223,10 +186,14 @@ impl Shell {
                 OPERATE_PANELS.join(", ")
             )
         })?;
-        if !self.operate.scroll.scroll_to(index) {
+        let Some(id) = self
+            .workspace()
+            .active_id()
+            .filter(|_| self.operate_frames() > 0)
+        else {
             return Err("the Operate tab has not drawn its panels".to_owned());
-        }
-        cx.notify();
+        };
+        self.operate.jump(id, Section::ALL[index], cx);
         Ok(())
     }
 
@@ -234,7 +201,10 @@ impl Shell {
     /// can wait for the next one.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn operate_frames(&self) -> u64 {
-        self.operate.scroll.frames.get()
+        self.workspace()
+            .active_id()
+            .and_then(|id| self.operate.navigation.get(&id))
+            .map_or(0, |navigation| navigation.frames.get())
     }
 
     /// Whether the Operate panels of database `id` that can change height
@@ -252,6 +222,37 @@ impl Shell {
     }
 }
 
+/// Keep the forms and scroll handle until the database closes. The picker
+/// itself belongs only to the current view.
+pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let active = shell
+        .workspace()
+        .active()
+        .filter(|db| {
+            shell.route().scope() == Scope::Database
+                && db.tab() == DatabaseTab::Operate
+                && db.state() == &OpenState::Open
+                && db.mode() != Mode::Remote
+        })
+        .map(|db| db.id());
+    if shell
+        .operate
+        .picker
+        .as_ref()
+        .is_some_and(|picker| Some(picker.id) != active)
+    {
+        shell.operate.picker = None;
+    }
+    if let Some(id) = active {
+        shell.operate.navigation(id, cx);
+        backup::ensure(shell, id, cx);
+        serve::ensure(shell, id, cx);
+        import::ensure(shell, id, cx);
+        sync::ensure(shell, id, cx);
+        extensions::ensure(shell, id, cx);
+    }
+}
+
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route().workspace().active() else {
         return super::not_built(DatabaseTab::Operate);
@@ -262,63 +263,29 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             .child("Operate needs a local database. Close the remote connection and reopen locally after the writer exits.")
             .into_any_element();
     }
-    // The panel is made on the first frame that shows it, outside the draw.
-    if shell.operate.get(id).is_none()
-        || shell.serve.get(id).is_none()
-        || !shell.operate.imports.contains_key(&id)
-        || !shell.operate.sync.panels.contains_key(&id)
-        || !shell.operate.extensions.contains_key(&id)
-    {
-        let entity = cx.entity();
-        window.defer(cx, move |_, cx| {
-            entity.update(cx, |shell, cx| {
-                backup::ensure(shell, id, cx);
-                serve::ensure(shell, id, cx);
-                import::ensure(shell, id, cx);
-                sync::ensure(shell, id, cx);
-                extensions::ensure(shell, id, cx);
-                cx.notify();
-            });
-        });
-    }
-    let scroll = &shell.operate.scroll;
-    let requested_panel = scroll.requested_panel.clone();
-    let entity = cx.weak_entity();
-    let (panels, frames) = (scroll.panels.clone(), scroll.frames.clone());
+    let navigation = &shell.operate.navigation[&id];
+    let sections = navigation.bar(shell, id, window, cx);
+    // Direct children let GPUI align the selected heading using this
+    // frame's bounds, even as a panel above it changes height.
+    let panels = [
+        serve::panel(shell, id, cx),
+        backup::panel(shell, id, cx),
+        sync::panel(shell, id, cx),
+        import::panel(shell, id, cx),
+        extensions::panel(shell, id, cx),
+        engine_settings::panel(shell, id, window, cx),
+    ];
     div()
-        .id("operate")
-        .debug_selector(|| "operate".into())
         .size_full()
-        .overflow_y_scroll()
-        .track_scroll(&scroll.handle)
+        .flex()
+        .flex_col()
+        .child(sections)
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .p(px(16.))
-                .max_w(px(960.))
-                // Where each panel is, for the start word `scroll:`.
-                .on_children_prepainted(move |bounds, window, cx| {
-                    *panels.borrow_mut() = bounds;
-                    if let Some(name) = requested_panel.take() {
-                        let entity = entity.clone();
-                        window.defer(cx, move |_, cx| {
-                            entity
-                                .update(cx, |shell, cx| {
-                                    let _ = shell.scroll_operate_to(name, cx);
-                                })
-                                .ok();
-                        });
-                    }
-                    frames.set(frames.get().wrapping_add(1));
-                })
-                .child(serve::panel(shell, id, cx))
-                .child(backup::panel(shell, id, cx))
-                .child(sync::panel(shell, id, cx))
-                .child(import::panel(shell, id, cx))
-                .child(extensions::panel(shell, id, cx))
-                .child(engine_settings::panel(shell, id, window, cx)),
+            navigation.viewport().children(
+                panels
+                    .into_iter()
+                    .map(|panel| div().flex_none().max_w(px(928.)).child(panel)),
+            ),
         )
         .into_any_element()
 }
