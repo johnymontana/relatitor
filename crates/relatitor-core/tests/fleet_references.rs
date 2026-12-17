@@ -62,6 +62,12 @@ fn local_numbers_belong_to_one_store_element_kind_and_read() {
     let statement = node(&docs, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
     let task = review(&coding);
     assert_eq!(id(&statement), id(task.record()));
+    assert_ne!(statement.snapshot_node(), task.record().snapshot_node());
+    let same = node(&docs, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
+    assert_eq!(
+        statement.snapshot_node().unwrap(),
+        same.snapshot_node().unwrap()
+    );
     assert_eq!(
         statement.resolve(&coding).wait().unwrap(),
         Err(Issue::Unverifiable)
@@ -80,9 +86,12 @@ fn local_numbers_belong_to_one_store_element_kind_and_read() {
         .origin()
         .record(Owner::RelationshipType(r.rel_type.clone()), link, &[])
         .unwrap();
+    assert_eq!(source.snapshot_node(), None);
     assert_eq!(source.resolve(&docs).wait().unwrap(), Ok(()));
     drop(docs);
     let fresh = open(&stores.docs);
+    let reopened = node(&fresh, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
+    assert_ne!(statement.snapshot_node(), reopened.snapshot_node());
     assert_eq!(
         source.resolve(&fresh).wait().unwrap(),
         Err(Issue::Unverifiable)

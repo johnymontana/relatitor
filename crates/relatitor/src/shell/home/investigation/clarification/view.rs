@@ -52,6 +52,15 @@ impl Form {
                 .debug_selector(|| "clarification-task".into())
                 .child(format!("Original task · {}", cell_text(self.task.value()))),
         );
+        let route = format!("Citation route · {} · Local only", self.route);
+        content = content.child(
+            div()
+                .id("clarification-route")
+                .role(gpui::Role::Heading)
+                .aria_label(route.clone())
+                .debug_selector(|| "clarification-route".into())
+                .child(route),
+        );
         let mut actions = row();
         let (selector, action) = match &self.step {
             Step::Pending(_) => ("clarification-wait", "Review in progress…"),

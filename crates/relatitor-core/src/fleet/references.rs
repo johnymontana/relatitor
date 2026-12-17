@@ -2,6 +2,7 @@
 //! A reference lives with a search. Only a reviewed citation can travel.
 //! All reads use the data namespace of a supplied snapshot or editor.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,7 +188,64 @@ pub struct RecordRef {
     key: Map,
 }
 
+/// One session worker owns exactly one store. Its load time changes on
+/// refresh. Neither a stored key nor a local number identifies another read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SnapshotNode {
+    worker: ThreadId,
+    loaded: SystemTime,
+    id: i64,
+}
+
+/// Positions in the selection, in original order. A missing binding stays
+/// separate, even if its displayed reference occurs elsewhere.
+pub struct ComparedRecord {
+    pub occurrences: Vec<usize>,
+    pub bound: bool,
+    pub shared_reference: bool,
+}
+
+pub fn compare_records<'a>(
+    selected: impl IntoIterator<Item = (Option<SnapshotNode>, Option<&'a str>)>,
+) -> Vec<ComparedRecord> {
+    let mut records = Vec::<ComparedRecord>::new();
+    let mut nodes = HashMap::<SnapshotNode, usize>::new();
+    let mut references = HashMap::new();
+    for (i, (node, reference)) in selected.into_iter().enumerate() {
+        if let Some(key) = node {
+            let at = *nodes.entry(key).or_insert(records.len());
+            if let Some(record) = records.get_mut(at) {
+                record.occurrences.push(i);
+                continue;
+            }
+        }
+        let shared = reference.and_then(|text| references.insert(text, records.len()));
+        if let Some(at) = shared {
+            records[at].shared_reference = true;
+        }
+        records.push(ComparedRecord {
+            occurrences: vec![i],
+            bound: node.is_some(),
+            shared_reference: shared.is_some(),
+        });
+    }
+    records
+}
+
 impl RecordRef {
+    /// Compare nodes within a frozen Fleet search. Reopening or editing
+    /// still requires the full checks in `resolve`.
+    pub fn snapshot_node(&self) -> Option<SnapshotNode> {
+        let Value::Node(node) = &self.value else {
+            return None;
+        };
+        Some(SnapshotNode {
+            worker: self.origin.worker,
+            loaded: self.origin.loaded,
+            id: node.id,
+        })
+    }
+
     pub fn origin(&self) -> &Origin {
         &self.origin
     }
@@ -501,5 +559,44 @@ impl TaskRef {
             link,
             notes,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_routes_require_the_same_read_and_node() {
+        let decision = SnapshotNode {
+            worker: std::thread::current().id(),
+            loaded: SystemTime::UNIX_EPOCH,
+            id: 2,
+        };
+        let other = SnapshotNode { id: 3, ..decision };
+        let refreshed = SnapshotNode {
+            loaded: decision.loaded + std::time::Duration::from_secs(1),
+            ..decision
+        };
+        let route = (Some(decision), Some("D-17"));
+        let records = compare_records([route, route]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].occurrences, [0, 1]);
+        assert!(!records[0].shared_reference);
+
+        let records = compare_records([
+            route,
+            (Some(other), Some("D-17")),
+            route,
+            (Some(refreshed), Some("D-17")),
+            (None, None),
+            (None, None),
+            (Some(SnapshotNode { id: 4, ..decision }), Some("S-1")),
+        ]);
+        assert_eq!(records.len(), 6);
+        assert_eq!(records[0].occurrences, [0, 2]);
+        assert!(records[..3].iter().all(|r| r.shared_reference && r.bound));
+        assert!(records[3..].iter().all(|r| !r.shared_reference));
+        assert!(!records[3].bound && !records[4].bound);
     }
 }

@@ -36,6 +36,7 @@ pub(in crate::shell) fn problem(issue: Issue) -> &'static str {
 pub(super) struct Form {
     id: DatabaseId,
     source: RecordRef,
+    route: String,
     task: RecordRef,
     field: String,
     reference: Entity<TextInput>,
@@ -96,8 +97,11 @@ fn first_excerpt(text: &str) -> String {
 
 impl Investigation {
     pub(super) fn compose(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        let (Some((source, record)), Some(task)) = (self.citation_record(), self.task_record())
-        else {
+        let (Some((source, record)), Some(route), Some(task)) = (
+            self.citation_record(),
+            self.citation_route(),
+            self.task_record(),
+        ) else {
             return;
         };
         let field = results::wording_property(record).or_else(|| {
@@ -127,6 +131,7 @@ impl Investigation {
         self.page = Page::Clarification(Box::new(Form {
             id,
             source,
+            route,
             task,
             field: field.into(),
             reference: input(&reference),

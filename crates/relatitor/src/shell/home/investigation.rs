@@ -138,6 +138,7 @@ pub(super) struct Investigation {
     list: VirtualListState,
     entries: Vec<(usize, Option<usize>)>,
     selected: Vec<Pick>,
+    expanded_origins: Vec<Pick>,
     citation: Option<Pick>,
     task: Option<Pick>,
     graph: Option<DatabaseId>,
@@ -221,6 +222,7 @@ impl Fleet {
                 entries: vec![],
                 list: VirtualListState::measured(0),
                 selected: vec![],
+                expanded_origins: vec![],
                 citation: None,
                 task: None,
                 graph: None,
@@ -345,6 +347,7 @@ impl Investigation {
             }
         };
         self.selected.clear();
+        self.expanded_origins.clear();
         self.citation = None;
         self.task = None;
         self.graph = None;

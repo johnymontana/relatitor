@@ -231,6 +231,8 @@ The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0
 
 For one completed context, `fleet::context_search::Run::search_fields` rechecks the frozen store and searches only the selected omitted fields with the same text and roles (#670). The reader checks the file and checkpoint before and after the snapshot. It uses local parameterized scans without a provider. New hits append in order so existing selections stay valid. Matching records gain the additional field provenance.
 
+Compare records (#666) uses `fleet::references::SnapshotNode` to group bound nodes by session worker, load time and local node ID. Shared reference text is a separate annotation. Each occurrence keeps its original `Pick` for inspection and citation. The route appears only in local review.
+
 A clarification carries a citation and excerpt from a source record to a destination task. The destination ontology review can save new types independently. The staged note and relationship share a single commit or discard in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
 
 ### Settings in a Relate store (ADR-0051)
