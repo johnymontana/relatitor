@@ -3,7 +3,7 @@
 //! no join and node identities never cross a store boundary.
 
 mod stack;
-pub use stack::{Entry, Progress, Stack, Target};
+pub use stack::{Entry, Progress, Stack, Target, Totals};
 
 use std::path::Path;
 use std::sync::mpsc::TryRecvError;

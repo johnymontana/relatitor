@@ -483,6 +483,104 @@ fn schema_counts_and_words_in_both_themes(cx: &mut TestAppContext) {
     }
 }
 
+fn wait_for_across(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> gpui::Bounds<gpui::Pixels> {
+    for _ in 0..300 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if let Some(bounds) = cx.debug_bounds(selector) {
+            return bounds;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("Query across did not show {selector}");
+}
+
+#[gpui::test]
+fn across_counts_data_separately_from_locked_and_failed_stores(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::Registry;
+
+    let dir = std::env::temp_dir().join(format!(
+        "relatitor-across-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let stores = store::agent_context(&dir).unwrap();
+    let _dir = Temp(dir);
+    let _writer = relate::Database::open(stores.coding.to_str().unwrap()).unwrap();
+    let snapshot = Registry::default().scan(&Sources {
+        recents: vec![stores.docs, stores.coding, stores.compatibility],
+        ..Default::default()
+    });
+    assert_eq!(snapshot.rows[1].status, Status::WriterActive);
+    let run = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot.clone(), cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-check-2", true);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+
+        for (statement, expected, grouped) in [
+            (
+                None,
+                "Last run · 3 of 3 databases finished · 2 rows · 2 succeeded · 1 locked",
+                true,
+            ),
+            (
+                Some("MATCH ("),
+                "Last run · 3 of 3 databases finished · 0 rows · 0 succeeded · 2 errors · 1 locked",
+                false,
+            ),
+            (
+                Some("UNWIND [] AS v RETURN v"),
+                "Last run · 3 of 3 databases finished · 0 rows · 2 succeeded · 1 locked",
+                true,
+            ),
+            (
+                Some("UNWIND range(1, 1001) AS v RETURN null AS value"),
+                "Last run · 3 of 3 databases finished · 2,000 of 2,002 rows shown · 2 succeeded · 1 locked",
+                false,
+            ),
+        ] {
+            shell.update_in(cx, |s, window, cx| {
+                let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                    panic!("expected query tool");
+                };
+                if let Some(text) = statement {
+                    tab.editor
+                        .update(cx, |editor, cx| editor.set_text(text, cx));
+                }
+                window.focus(&tab.editor.focus_handle(cx), cx);
+            });
+            press(run, cx);
+            let summary = wait_for_across(cx, expected);
+            assert!(summary.left() >= px(0.) && summary.right() <= px(1280.));
+            assert!(summary.top() >= px(0.) && summary.bottom() <= px(800.));
+            assert!(summary.bottom() <= cx.debug_bounds("across-cell-0-0").unwrap().top());
+            // Leave the editor, then go back through Targets and Run to Group.
+            press("escape shift-tab shift-tab shift-tab space", cx);
+            shell.read_with(cx, |s, _| {
+                let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                    panic!("not in query")
+                };
+                assert_eq!(tab.grouped, grouped, "grouping {choice:?} {statement:?}");
+            });
+            assert!(cx.debug_bounds(expected).is_some(), "{expected}");
+        }
+    }
+}
+
 #[gpui::test]
 fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
     use relatitor_core::fleet::across::Progress;
@@ -522,15 +620,7 @@ fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
             tab.params.update(cx, |p, cx| p.set_text(r#"{"n":42}"#, cx));
         });
         click(cx, "across-run", false);
-        for _ in 0..300 {
-            cx.executor().advance_clock(Duration::from_millis(100));
-            cx.run_until_parked();
-            if cx.debug_bounds("across-cell-1-1").is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(cx.debug_bounds("across-cell-1-1").is_some());
+        wait_for_across(cx, "across-cell-1-1");
         click(cx, "across-group", false);
         assert!(cx.debug_bounds("across-cell-3-1").is_some());
         shell.update(cx, |s, cx| {
@@ -553,6 +643,12 @@ fn query_targets_results_groups_and_stop(cx: &mut TestAppContext) {
         });
         click(cx, "across-run", false);
         click(cx, "across-stop", false);
+        assert!(
+            cx.debug_bounds(
+                "Last run · 2 of 2 databases finished · 0 rows · 0 succeeded · 2 stopped"
+            )
+            .is_some()
+        );
         shell.read_with(cx, |s, _| {
             let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
                 panic!("expected query tool");

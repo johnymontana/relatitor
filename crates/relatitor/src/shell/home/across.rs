@@ -22,10 +22,55 @@ use relatitor_core::fleet::{
     across::{Across, Entry, Progress, parameters},
     table::Table,
 };
-use relatitor_core::result::{Value, table::cell_text};
+use relatitor_core::result::{Value, group_thousands, table::cell_text};
 use relatitor_core::settings::Guardrails;
 
 actions!(fleet, [RunAcross, StopAcross, GroupAcross]);
+
+fn summary(run: &Across) -> String {
+    let targets = run.stack().targets().len();
+    let databases = if targets == 1 {
+        "database"
+    } else {
+        "databases"
+    };
+    let counts = run.stack().totals();
+    let shown = group_thousands(counts.shown);
+    let rows = if (counts.shown as u64) < counts.total {
+        format!(
+            "{shown} of {} rows shown",
+            super::table::number(Some(counts.total))
+        )
+    } else if counts.shown == 1 {
+        "1 row".into()
+    } else {
+        format!("{shown} rows")
+    };
+    let mut parts = vec![
+        format!(
+            "Last run · {} of {targets} {databases} finished",
+            targets - run.pending()
+        ),
+        rows,
+        format!("{} succeeded", counts.succeeded),
+    ];
+    let errors = if counts.failed == 1 {
+        "error"
+    } else {
+        "errors"
+    };
+    for (count, label) in [
+        (counts.failed, errors),
+        (counts.locked, "locked"),
+        (counts.timed_out, "timed out"),
+        (counts.stopped, "stopped"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    parts.join(" · ")
+}
 
 pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     use ActionScope::Fleet;
@@ -272,14 +317,7 @@ impl QueryTab {
                         .on_click(cx.listener(|s, _, _, cx| s.run_across(cx))),
                 ),
             );
-        let summary = self.run.as_ref().map(|run| {
-            let total = run.stack().targets().len();
-            let shown = run.stack().len(false);
-            format!(
-                "Last run · {} of {total} databases finished · {shown} rows",
-                total - run.pending()
-            )
-        });
+        let summary = self.run.as_ref().map(summary);
         let rows = if limits.row_limit == 0 {
             "Show all rows".to_owned()
         } else {
@@ -338,7 +376,14 @@ impl QueryTab {
                                 d.child(div().text_color(theme.warn).child(e.clone()))
                             })
                             .when_some(summary, |d, msg| {
-                                d.child(SMALL.apply(div()).text_color(theme.muted).child(msg))
+                                d.child(
+                                    SMALL
+                                        .apply(div())
+                                        .flex_none()
+                                        .text_color(theme.muted)
+                                        .child(msg.clone())
+                                        .debug_selector(move || msg.clone()),
+                                )
                             })
                             .child(
                                 div()

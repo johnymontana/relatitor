@@ -8,7 +8,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 |---|---|---|
 | `db.schema.* · SHOW INDEXES · SHOW CONSTRAINTS · MATCH` | Fleet Compare (`fleet.compare`, #79). Load read-only snapshots of two to eight databases, compare counts, labels and types, properties, indexes and constraints. A locked or failed column keeps available checkpoint facts. | M5 |
 | `relate query --read-only` | Compare contents (`fleet.run_comparison`, #80). Read chosen fields in independent snapshots, with the statements and parameters available for each database. | M5 |
-| `relate query --read-only` | Query across (`fleet.run_across`, #81). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. | M5 |
+| `relate query --read-only` | Query across (`fleet.run_across`, #81, #665). Run one parameterized statement on checked stores under the default guardrails in independent snapshots. Stack the typed results with a leading database column. Count data rows separately from per-store outcomes. | M5 |
 | `relate clone` | Preview and confirm timestamped backups from Fleet with `fleet.backup` (#82) | M5 |
 | `.checkpoint` | Preview and confirm one writer lease at a time with `fleet.checkpoint` (#82) | M5 |
 | `relate query --read-only` | Check the selected destination task and compose a linked clarification (`fleet.clarify`). The destination's Edit and Review controls handle the separate write. | Fleet |
