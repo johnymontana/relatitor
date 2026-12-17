@@ -29,7 +29,7 @@ impl Stack {
     }
 
     fn data_columns(&self) -> &[String] {
-        &self.columns()[1..self.status_column().unwrap_or(self.columns().len())]
+        &self.columns()[1..]
     }
 
     fn data_rows(&self) -> impl Iterator<Item = (Entry, &Target)> {

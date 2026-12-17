@@ -189,9 +189,8 @@ fn across_sources_keep_names_and_keyboard_paths_when_the_next_selection_changes(
             "across-source-0-A · Docs agent",
             "across-source-1-A · Docs agent",
             "across-source-2-B · Coding agent",
-            "across-source-3-B · Coding agent",
+            "across-source-3-C · Docs agent",
             "across-source-4-C · Docs agent",
-            "across-source-5-C · Docs agent",
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{choice:?} {selector}");
         }
@@ -228,10 +227,10 @@ fn across_sources_keep_names_and_keyboard_paths_when_the_next_selection_changes(
             "Last run · 2 of 2 databases finished · 0 rows · 0 succeeded · 1 error · 1 locked",
         );
         assert!(
-            cx.debug_bounds("across-source-1-A · Coding agent")
+            cx.debug_bounds("across-source-0-A · Coding agent")
                 .is_some()
         );
-        assert!(cx.debug_bounds("across-source-3-B · Docs agent").is_some());
+        assert!(cx.debug_bounds("across-source-1-B · Docs agent").is_some());
     }
 }
 

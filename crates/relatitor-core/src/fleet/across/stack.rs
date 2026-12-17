@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::fleet::{Row, context::source_label};
 use crate::result::{ResultSet, Value};
@@ -66,8 +67,9 @@ pub struct Target {
     pub path: PathBuf,
     pub progress: Progress,
     name: Value,
-    status: Value,
-    result: Option<ResultSet>,
+    // A group can fold while a background export still shares this stack.
+    result: Option<Arc<ResultSet>>,
+    collapsed: bool,
     /// From a column in the union to a column in this store.
     columns: BTreeMap<usize, usize>,
     start: usize,
@@ -103,25 +105,27 @@ impl Target {
         Some(format!("{}\n{reason}", self.name()))
     }
 
-    fn len(&self) -> usize {
-        self.result.as_ref().map_or_else(
-            || usize::from(self.progress.problem()),
-            |result| result.rows.len(),
-        )
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Entry {
+    /// One heading per completed target. Problems keep this single
+    /// status line in flat view as well. Only Row has query cells.
     Group(usize),
-    Row { target: usize, row: usize },
+    Row {
+        target: usize,
+        row: usize,
+    },
 }
 
 #[derive(Clone)]
 pub struct Stack {
     targets: Vec<Target>,
     columns: Vec<String>,
-    status: Option<usize>,
+    group_len: usize,
     len: usize,
 }
 
@@ -144,7 +148,7 @@ impl Stack {
                 path: row.path.clone(),
                 name: Value::String(source_label(i, &row.context_name())),
                 progress: Progress::Waiting,
-                status: Value::Null,
+                collapsed: false,
                 result: None,
                 columns: BTreeMap::new(),
                 start: 0,
@@ -154,7 +158,7 @@ impl Stack {
         Self {
             targets,
             columns: vec!["database".into()],
-            status: None,
+            group_len: 0,
             len: 0,
         }
     }
@@ -171,7 +175,7 @@ impl Stack {
                     shown: data.rows.len(),
                     total: data.total_rows,
                 };
-                target.result = Some(data);
+                target.result = Some(Arc::new(data));
                 state
             }
             Err(SessionError::Locked { .. }) => Progress::Locked,
@@ -179,9 +183,6 @@ impl Stack {
             Err(SessionError::TimedOut { .. }) => Progress::TimedOut,
             Err(e) => Progress::Failed(e),
         };
-        if target.progress.problem() {
-            target.status = Value::String(target.progress.label());
-        }
     }
 
     pub(super) fn end_pending(&mut self, error: SessionError) {
@@ -195,20 +196,11 @@ impl Stack {
     /// Deterministic target order, including when a slow store finishes
     /// last. Preserve duplicate names by matching each occurrence in turn.
     pub(super) fn align(&mut self) {
-        self.len = 0;
+        self.offsets();
         self.columns.truncate(1);
         let mut used = BTreeSet::from(["database".to_owned(), "status".to_owned()]);
         let mut union = BTreeMap::new();
-        let mut groups = 0;
-        let mut errors = false;
         for target in &mut self.targets {
-            target.start = self.len;
-            target.group_start = self.len + groups;
-            self.len += target.len();
-            if !target.progress.pending() {
-                groups += 1;
-            }
-            errors |= target.progress.problem();
             let Some(result) = &target.result else {
                 continue;
             };
@@ -224,10 +216,38 @@ impl Stack {
                 target.columns.insert(*index, source);
             }
         }
-        self.status = errors.then(|| {
-            self.columns.push("status".into());
-            self.columns.len() - 1
-        });
+    }
+
+    /// Pending targets have no entry yet. A problem uses its heading
+    /// instead of a data row. Even an empty success has a grouped heading.
+    fn offsets(&mut self) {
+        self.len = 0;
+        self.group_len = 0;
+        for target in &mut self.targets {
+            target.start = self.len;
+            target.group_start = self.group_len;
+            if target.progress.pending() {
+                continue;
+            }
+            self.group_len += 1;
+            if let Progress::Done { shown, .. } = target.progress {
+                self.len += shown;
+                if !target.collapsed {
+                    self.group_len += shown;
+                }
+            } else {
+                self.len += 1;
+            }
+        }
+    }
+
+    pub(super) fn toggle_group(&mut self, index: usize) {
+        if let Some(target) = self.targets.get_mut(index)
+            && matches!(target.progress, Progress::Done { shown: 1.., .. })
+        {
+            target.collapsed = !target.collapsed;
+            self.offsets();
+        }
     }
 
     pub fn targets(&self) -> &[Target] {
@@ -254,41 +274,32 @@ impl Stack {
     pub fn columns(&self) -> &[String] {
         &self.columns
     }
-    pub fn status_column(&self) -> Option<usize> {
-        self.status
-    }
     /// Virtual table entries, including status rows and any group headings.
     pub fn len(&self, grouped: bool) -> usize {
-        self.len
-            + if grouped {
-                self.targets
-                    .iter()
-                    .filter(|t| !t.progress.pending())
-                    .count()
-            } else {
-                0
-            }
+        if grouped { self.group_len } else { self.len }
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     pub fn entry(&self, index: usize, grouped: bool) -> Option<Entry> {
+        if index >= self.len(grouped) {
+            return None;
+        }
         let start = |t: &Target| if grouped { t.group_start } else { t.start };
         let i = self
             .targets
             .partition_point(|t| start(t) <= index)
             .checked_sub(1)?;
         let target = &self.targets[i];
-        if target.progress.pending() {
-            return None;
-        }
         let offset = index - start(target);
-        if grouped && offset == 0 {
+        if offset == 0 && (grouped || target.progress.problem()) {
             return Some(Entry::Group(i));
         }
-        let row = offset - usize::from(grouped);
-        (row < target.len()).then_some(Entry::Row { target: i, row })
+        Some(Entry::Row {
+            target: i,
+            row: offset - usize::from(grouped),
+        })
     }
 
     /// The virtual header of a group has no data cells. Missing fields
@@ -298,21 +309,18 @@ impl Stack {
             return None;
         };
         let target = self.targets.get(target)?;
-        if col >= self.columns.len() || row >= target.len() {
+        let data = target.result.as_ref()?.rows.get(row)?;
+        if col >= self.columns.len() {
             return None;
         }
         if col == 0 {
             return Some(&target.name);
         }
-        if self.status == Some(col) {
-            return Some(&target.status);
-        }
-        let data = target.result.as_ref().and_then(|r| r.rows.get(row));
         Some(
             target
                 .columns
                 .get(&col)
-                .and_then(|&i| data?.get(i))
+                .and_then(|&i| data.get(i))
                 .unwrap_or(&Value::Null),
         )
     }
@@ -395,10 +403,8 @@ mod tests {
         );
         let detail = refused.failure_detail().unwrap();
         assert!(detail.contains("LIMIT 5") && !detail.contains("syntax error"));
-        assert_eq!(
-            stack.cell(stack.entry(0, false).unwrap(), 1),
-            Some(&Value::String("Safe mode · add LIMIT".into()))
-        );
+        assert_eq!(refused.progress.label(), "Safe mode · add LIMIT");
+        assert_eq!(stack.entry(0, false), Some(Entry::Group(0)));
         assert!(matches!(
             invalid.progress,
             Progress::Failed(SessionError::Rejected {
@@ -440,7 +446,7 @@ mod tests {
         stack.end_pending(SessionError::Cancelled);
         stack.align();
         assert_eq!(stack.len(false), 3);
-        assert_eq!(stack.len(true), 7);
+        assert_eq!(stack.len(true), 5);
         assert_eq!(
             stack.totals(),
             Totals {
@@ -479,14 +485,87 @@ mod tests {
             let target = &stack.targets()[i];
             assert_eq!(target.name(), name);
             assert_eq!(target.path, PathBuf::from(path));
-            assert_eq!(stack.entry(2 * i, true), Some(Entry::Group(i)));
-            for entry in [stack.entry(i, false), stack.entry(2 * i + 1, true)] {
+            let heading = Entry::Group(i);
+            assert_eq!(stack.entry(i + usize::from(i > 0), true), Some(heading));
+            if i == 0 {
+                assert_eq!(stack.entry(0, false), stack.entry(1, true));
                 assert_eq!(
-                    stack.cell(entry.unwrap(), 0),
+                    stack.cell(stack.entry(0, false).unwrap(), 0),
                     Some(&Value::String(name.into()))
                 );
+            } else {
+                assert_eq!(stack.entry(i, false), Some(heading));
             }
         }
+    }
+
+    #[test]
+    fn across_groups_offset_only_visible_rows_as_targets_finish() {
+        use Entry::{Group, Row};
+        let mut stack = Stack::new(&[row("a"), row("b"), row("c"), row("d"), row("e")]);
+        let entries = |stack: &Stack, grouped| {
+            let count = stack.len(grouped);
+            assert_eq!(stack.entry(count, grouped), None);
+            (0..count)
+                .map(|i| stack.entry(i, grouped).unwrap())
+                .collect::<Vec<_>>()
+        };
+        stack.reading(0);
+        stack.finish(3, Err(SessionError::Locked { path: "d".into() }));
+        let mut data = result(&["v"], &[5]);
+        data.rows.push(vec![Value::Integer(6)]);
+        data.kept_rows = 2;
+        data.total_rows = 4;
+        data.truncated = true;
+        stack.finish(2, Ok(data));
+        stack.align();
+        let first = Row { target: 2, row: 0 };
+        let second = Row { target: 2, row: 1 };
+        assert_eq!(entries(&stack, true), [Group(2), first, second, Group(3)]);
+        stack.toggle_group(2);
+        assert_eq!(entries(&stack, true), [Group(2), Group(3)]);
+        assert_eq!(entries(&stack, false), [first, second, Group(3)]);
+
+        let mut empty = result(&["v"], &[]);
+        empty.rows.clear();
+        empty.kept_rows = 0;
+        empty.total_rows = 0;
+        stack.finish(0, Ok(empty));
+        stack.finish(1, Err(SessionError::Closed));
+        stack.finish(4, Ok(result(&["v"], &[8])));
+        stack.align();
+        let last = Row { target: 4, row: 0 };
+        assert_eq!(
+            entries(&stack, true),
+            [Group(0), Group(1), Group(2), Group(3), Group(4), last]
+        );
+        assert_eq!(
+            entries(&stack, false),
+            [Group(1), first, second, Group(3), last]
+        );
+        for i in 0..5 {
+            assert_eq!(stack.cell(Group(i), 1), None);
+        }
+        assert_eq!(stack.targets()[2].progress.label(), "First 2 of 4 rows");
+        let export = stack.export_csv(false);
+        let counts = stack.totals();
+        assert_eq!(stack.cell(second, 1), Some(&Value::Integer(6)));
+        stack.toggle_group(2);
+        assert_eq!(
+            entries(&stack, true),
+            [
+                Group(0),
+                Group(1),
+                Group(2),
+                first,
+                second,
+                Group(3),
+                Group(4),
+                last
+            ]
+        );
+        assert_eq!(stack.totals(), counts);
+        assert_eq!(stack.export_csv(false), export);
     }
 
     #[test]
@@ -605,15 +684,7 @@ mod tests {
         stack.align();
         assert_eq!(
             stack.columns(),
-            [
-                "database",
-                "a",
-                "a (2)",
-                "status (2)",
-                "b",
-                "database (2)",
-                "status"
-            ]
+            ["database", "a", "a (2)", "status (2)", "b", "database (2)"]
         );
         let cell = |i, j| stack.cell(stack.entry(i, false).unwrap(), j).unwrap();
         assert_eq!(cell(0, 0), &Value::String("A · a · store".into()));
@@ -622,11 +693,11 @@ mod tests {
         assert_eq!(cell(1, 1), &Value::Integer(3));
         assert_eq!(cell(1, 2), &Value::Null);
         assert_eq!(cell(1, 5), &Value::Integer(7));
-        assert_eq!(cell(1, 6), &Value::Null);
-        assert_eq!(cell(2, 1), &Value::Null);
-        assert_eq!(cell(2, 6), &Value::String("Timed out".into()));
+        assert_eq!(stack.targets()[2].progress.label(), "Timed out");
+        assert_eq!(stack.entry(2, false), Some(Entry::Group(2)));
+        assert_eq!(stack.cell(Entry::Group(2), 1), None);
         assert_eq!(stack.entry(2, true), Some(Entry::Group(1)));
-        assert_eq!(stack.entry(5, true), Some(Entry::Row { target: 2, row: 0 }));
-        assert_eq!(stack.entry(6, true), None);
+        assert_eq!(stack.entry(4, true), Some(Entry::Group(2)));
+        assert_eq!(stack.entry(5, true), None);
     }
 }

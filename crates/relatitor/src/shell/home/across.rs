@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::{Shell, Tool, showing, table::checkmark};
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
@@ -442,17 +442,12 @@ impl QueryTab {
             .iter()
             .enumerate()
             .map(|(i, name)| {
-                let width = if Some(i) == stack.status_column() {
-                    330.
-                } else if i == 0 {
-                    220.
-                } else {
-                    168.
-                };
+                let width = if i == 0 { 220. } else { 168. };
                 Column::new(name.clone(), px(width))
             })
             .collect::<Vec<_>>();
         let scope = cx.entity().downgrade();
+        let headings = scope.clone();
         VirtualTable::new(
             "across-results",
             &self.results,
@@ -464,16 +459,116 @@ impl QueryTab {
                 div().into_any_element()
             },
         )
+        .full_width_rows(move |row, window, cx| {
+            Self::heading(&headings.upgrade()?, row, window, cx)
+        })
         .into_any_element()
     }
 
-    fn failure_status(
+    fn heading(
+        shell: &Entity<Shell>,
+        row: usize,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let tab = shell.read(cx).across()?;
+        let stack = tab.run.as_ref()?.stack();
+        let Entry::Group(i) = stack.entry(row, tab.grouped)? else {
+            return None;
+        };
+        let target = &stack.targets()[i];
+        let theme = cx.theme();
+        let name = target.name().to_owned();
+        let detail = format!("{name}\n{}", target.path.display());
+        let problem = target.progress.problem();
+        let status = target.progress.label();
+        let expanded = !target.collapsed();
+        let ring = focus_ring(theme);
+        let source = div()
+            .id(("across-heading", i))
+            .role(gpui::Role::RowHeader)
+            .aria_label(format!("{name} · {status}"))
+            .focus_visible(move |s| s.shadow(ring))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .flex_1()
+            .when(
+                matches!(target.progress, Progress::Done { shown: 1.., .. }),
+                |d| {
+                    let owner = shell.downgrade();
+                    d.role(gpui::Role::Button)
+                        .aria_expanded(expanded)
+                        .cursor_pointer()
+                        .child(
+                            icon(if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            })
+                            .size(px(14.)),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                if let Some(tab) = s.across_mut()
+                                    && let Some(run) = &mut tab.run
+                                {
+                                    run.toggle_group(i);
+                                    tab.sync();
+                                    cx.notify();
+                                }
+                            });
+                        })
+                },
+            )
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .max_w(px(360.))
+                    .truncate()
+                    .child(name.clone())
+                    .debug_selector(move || format!("across-source-{row}-{name}")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if problem { theme.warn } else { theme.muted })
+                    .child(status.clone())
+                    .debug_selector(move || format!("across-outcome-{i}-{status}")),
+            );
+        let details = matches!(target.progress, Progress::Failed(_))
+            .then(|| tab.failure_details(i, target, shell, cx));
+        let heading = div()
+            .debug_selector(move || format!("across-heading-{row}"))
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .bg(theme.raised)
+            .border_b_1()
+            .border_color(theme.line)
+            .child(Tooltip::on_focus_and_hover(
+                source,
+                format!("across-source-{row}"),
+                detail,
+                24.,
+                window,
+                cx,
+            ))
+            .children(details);
+        Some(heading.into_any_element())
+    }
+
+    fn failure_details(
         &self,
         index: usize,
         target: &Target,
         shell: &Entity<Shell>,
         cx: &App,
-    ) -> AnyElement {
+    ) -> Popover {
         let open = self.detail == Some(index);
         let owner = shell.downgrade();
         let set_detail = move |detail, cx: &mut App| {
@@ -514,20 +609,7 @@ impl QueryTab {
                     ),
             );
         }
-        div()
-            .flex()
-            .w_full()
-            .gap(px(8.))
-            .items_center()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().warn)
-                    .child(target.progress.label()),
-            )
-            .child(popover)
-            .into_any_element()
+        popover
     }
 
     fn cell(
@@ -543,64 +625,50 @@ impl QueryTab {
         let Some(stack) = tab.run.as_ref().map(Across::stack) else {
             return div().into_any_element();
         };
-        let Some(entry) = stack.entry(row, tab.grouped) else {
+        let Some(entry @ Entry::Row { target: i, .. }) = stack.entry(row, tab.grouped) else {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let i = match entry {
-            Entry::Group(i) | Entry::Row { target: i, .. } => i,
-        };
         let target = &stack.targets()[i];
         let cell = MONO
             .apply(div())
             .id(("across-cell", row * stack.columns().len() + col))
             .debug_selector(move || format!("across-cell-{row}-{col}"));
         if col == 0 {
-            let colour = match entry {
-                Entry::Group(_) => theme.accent_strong,
-                _ if target.progress.problem() => theme.warn,
-                _ => theme.text,
-            };
             let name = target.name().to_owned();
             let detail = format!("{name}\n{}", target.path.display());
             let ring = focus_ring(theme);
-            let selectable = matches!(entry, Entry::Row { .. })
-                && matches!(target.progress, Progress::Done { .. });
+            let state = if tab.selected.contains(&entry) {
+                Toggled::True
+            } else {
+                Toggled::False
+            };
+            let owner = shell.downgrade();
             let source = cell
-                .role(gpui::Role::RowHeader)
-                .aria_label(name.clone())
-                .when(selectable, |d| {
-                    let state = if tab.selected.contains(&entry) {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    };
-                    let owner = shell.downgrade();
-                    d.role(gpui::Role::CheckBox)
-                        .aria_label(format!(
-                            "Select result row {} from {name} for copying",
-                            row + 1
-                        ))
-                        .aria_toggled(state)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(checkmark(state, cx).flex_none())
-                        .on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |s, cx| {
-                                if let Some(tab) = s.across_mut() {
-                                    if !tab.selected.remove(&entry) {
-                                        tab.selected.insert(entry);
-                                    }
-                                    cx.notify();
-                                }
-                            });
-                        })
+                .role(gpui::Role::CheckBox)
+                .aria_label(format!(
+                    "Select result row {} from {name} for copying",
+                    row + 1
+                ))
+                .aria_toggled(state)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(checkmark(state, cx).flex_none())
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        if let Some(tab) = s.across_mut() {
+                            if !tab.selected.remove(&entry) {
+                                tab.selected.insert(entry);
+                            }
+                            cx.notify();
+                        }
+                    });
                 })
                 .focus_visible(move |s| s.shadow(ring))
                 .min_w_0()
-                .text_color(colour)
+                .text_color(theme.text)
                 .child(
                     div()
                         .truncate()
@@ -617,28 +685,13 @@ impl QueryTab {
             )
             .into_any_element();
         }
-        let (text, colour) = match entry {
-            Entry::Group(_) if col == 1 => (target.progress.label(), theme.muted),
-            Entry::Group(_) => return div().into_any_element(),
-            Entry::Row { .. } => {
-                let Some(value) = stack.cell(entry, col) else {
-                    return div().into_any_element();
-                };
-                if Some(col) == stack.status_column()
-                    && matches!(target.progress, Progress::Failed(_))
-                {
-                    return tab.failure_status(i, target, shell, cx);
-                }
-                let problem = target.progress.problem();
-                if matches!(value, Value::Null) {
-                    ("null".into(), theme.muted)
-                } else {
-                    (
-                        cell_text(value),
-                        if problem { theme.warn } else { theme.text },
-                    )
-                }
-            }
+        let Some(value) = stack.cell(entry, col) else {
+            return div().into_any_element();
+        };
+        let (text, colour) = if matches!(value, Value::Null) {
+            ("null".into(), theme.muted)
+        } else {
+            (cell_text(value), theme.text)
         };
         cell.text_color(colour)
             .truncate()
@@ -742,6 +795,7 @@ impl Shell {
     fn group_across(&mut self, cx: &mut Context<Shell>) {
         if let Some(tab) = self.across_mut() {
             tab.grouped = !tab.grouped;
+            tab.detail = None;
             tab.sync();
             cx.notify();
         }

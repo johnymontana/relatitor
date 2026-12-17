@@ -95,6 +95,13 @@ impl Across {
     pub fn stack(&self) -> &Stack {
         &self.stack
     }
+
+    /// Change the visible rows only. The selected data and any export
+    /// keep using the same target and data row indices.
+    pub fn toggle_group(&mut self, index: usize) {
+        Arc::make_mut(&mut self.stack).toggle_group(index);
+    }
+
     /// Keep a completed run alive through the save dialog, even if the
     /// editor has already started a new run. Never clone its typed rows.
     pub fn completed(&self) -> Option<Arc<Stack>> {
