@@ -207,6 +207,112 @@ impl Demo<'_> {
 }
 
 #[gpui::test]
+fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(
+            theme,
+            &mut app,
+            "MATCH (t:Task) CREATE (t)-[:HAS]->(:Memo {body:'memo', rank:1});",
+        );
+        let ontology = |d: &mut Demo<'_>| {
+            d.shell.read_with(d.ui, |s, _| {
+                let db = s.workspace().active().unwrap();
+                assert_eq!(db.mode(), Mode::ReadOnlySnapshot);
+                assert!(s.edits.stage(db.id()).is_none());
+                relatitor_core::ontology::get(db.session().unwrap(), RunOptions::background())
+                    .wait()
+                    .unwrap()
+            })
+        };
+        let before = ontology(&mut d);
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        d.map(WORDING);
+        for selector in [
+            "clarification-sample-Wording",
+            "clarification-sample-Reference",
+            "clarification-sample-Excerpt",
+            "clarification-preview",
+        ] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(bounds.top() > px(0.) && bounds.bottom() < px(800.));
+            assert!(bounds.left() > px(0.) && bounds.right() < px(1280.));
+        }
+        assert!(d.ui.debug_bounds("clarification-text-key").is_none());
+        d.click("clarification-link-1");
+        assert!(d.ui.debug_bounds("clarification-missing-fields").is_some());
+        d.click("clarification-preview");
+        d.shell.update(d.ui, |s, _| {
+            let form = s.form().unwrap();
+            assert!(form.step.blocked());
+            let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, .. },
+            } = &form.step
+            else {
+                panic!()
+            };
+            assert!(mapping.link.forward);
+            assert_eq!(vocabulary.links[&mapping.link], ["body".to_owned()].into());
+            assert!(Role::ALL.iter().all(|&role| mapping.field(role).is_empty()));
+        });
+        d.click("clarification-propose");
+        assert!(d.ui.debug_bounds("clarification-text-key").is_some());
+        d.click("clarification-link-0");
+        d.click("clarification-back");
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.wording.read(cx).text(), WORDING);
+            assert_eq!(form.excerpt.read(cx).text(), EXCERPT);
+            assert!(form.reference.read(cx).text().ends_with("Decision D-17"));
+        });
+        d.click("clarification-map");
+        d.wait("clarification-preview");
+        d.click("clarification-pick-Wording");
+        let bounds = d.ui.debug_bounds("clarification-field-picker").unwrap();
+        assert!(bounds.top() > px(0.) && bounds.bottom() < px(800.));
+        assert!(bounds.left() > px(0.) && bounds.right() < px(1280.));
+        // Citation belongs to Reference. It is visible but cannot be picked.
+        d.click("clarification-option-0");
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_some());
+        press("tab tab enter", d.ui); // Search, then Clear selection.
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        d.shell
+            .update(d.ui, |s, _| assert!(s.form().unwrap().step.blocked()));
+        press("enter", d.ui);
+        press("escape", d.ui);
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        // Give Reference the released text property, then use citation for Wording.
+        press("tab enter", d.ui);
+        press("tab", d.ui);
+        d.ui.simulate_input("TeX");
+        d.ui.run_until_parked();
+        assert!(d.ui.debug_bounds("clarification-option-0").is_none());
+        assert!(d.ui.debug_bounds("clarification-option-2").is_some());
+        press("tab enter", d.ui);
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        press("shift-tab enter", d.ui);
+        press("tab tab enter", d.ui);
+        d.shell
+            .update(d.ui, |s, _| assert!(!s.form().unwrap().step.blocked()));
+        d.preview();
+        d.shell.update(d.ui, |s, _| {
+            let Step::Preview { preview, .. } = &s.form().unwrap().step else {
+                panic!()
+            };
+            let mapping = preview.mapping();
+            assert_eq!(mapping.text, "citation");
+            assert_eq!(mapping.citation, "text");
+            assert_eq!(mapping.excerpt, "excerpt");
+        });
+        assert_eq!(ontology(&mut d), before);
+    }
+}
+
+#[gpui::test]
 fn review_list_shows_both_clarification_changes_above_commit(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
 

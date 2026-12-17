@@ -17,6 +17,26 @@ use crate::result::{Map, Value};
 use crate::session::{CancelToken, Pending, RunOptions, Session, SessionError};
 use crate::settings::{SettingsStore, StoreIdentity};
 
+/// The three approved values copied onto the new note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Wording,
+    Reference,
+    Excerpt,
+}
+
+impl Role {
+    pub const ALL: [Self; 3] = [Self::Wording, Self::Reference, Self::Excerpt];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Wording => "Wording",
+            Self::Reference => "Reference",
+            Self::Excerpt => "Excerpt",
+        }
+    }
+}
+
 /// The step starts at the task. For (Note)-[:ABOUT]->(Task), forward is false.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mapping {
@@ -27,8 +47,22 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    pub fn field(&self, role: Role) -> &str {
+        match role {
+            Role::Wording => &self.text,
+            Role::Reference => &self.citation,
+            Role::Excerpt => &self.excerpt,
+        }
+    }
+
+    pub fn assigned_to(&self, name: &str) -> Option<Role> {
+        Role::ALL
+            .into_iter()
+            .find(|&role| !name.is_empty() && self.field(role) == name)
+    }
+
     fn fields(&self) -> [&str; 3] {
-        [&self.text, &self.citation, &self.excerpt]
+        Role::ALL.map(|role| self.field(role))
     }
 
     fn check_names(&self) -> Result<(), String> {
@@ -36,7 +70,7 @@ impl Mapping {
         for (i, name) in fields.iter().enumerate() {
             if name.trim().is_empty() || fields[..i].contains(name) {
                 return Err(
-                    "Choose three distinct properties for wording, citation and excerpt.".into(),
+                    "Choose three distinct properties for wording, reference and excerpt.".into(),
                 );
             }
         }

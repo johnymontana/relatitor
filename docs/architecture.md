@@ -238,7 +238,7 @@ For one completed context, `fleet::context_search::Run::search_fields` rechecks 
 
 Compare records (#666) uses `fleet::references::SnapshotNode` to group bound nodes by session worker, load time and local node ID. Shared reference text is a separate annotation. Each occurrence keeps its original `Pick` for inspection and citation. The route appears only in local review.
 
-A clarification carries a citation and excerpt from a source record to a destination task. The destination ontology review can save new types independently. The staged note and relationship share a single commit or discard in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
+A clarification carries a citation and excerpt from a source record to a destination task. For an existing directed link, the three property pickers use the string fields from `fleet::clarification::Vocabulary`. Changing the link refreshes the suggestions. The form uses the same validation as preview and the writer recheck (#679). Only an explicit proposal accepts new names. The destination ontology review can save new types independently. The staged note and relationship share a single commit or discard in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
 
 ### Settings in a Relate store (ADR-0051)
 

@@ -32,7 +32,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - Search contexts reads text and graph evidence locally. Review mappings per database, compare records or open a verified hit in Explore. [Search by meaning](docs/model-client.md#setting-up-fleet-context-search) requires review and sends the search text once per distinct approved OpenAI model.
 - Compare records groups selected routes to the same node in one snapshot. Inspect each occurrence and choose one for citation. Separate records can share a reference (#666).
 - **Text not covered** lets you filter and search omitted fields such as `Task.id` locally for one database. Earlier matches stay available (#670).
-- [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. The destination ontology has its own review and save. Commit applies the two staged statements together.
+- [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. For an existing link, search the destination’s string properties and assign each to one role. Proposing new types opens a separate ontology review and save (#679). Commit applies the two staged statements together.
 
 **Shell and windows**
 

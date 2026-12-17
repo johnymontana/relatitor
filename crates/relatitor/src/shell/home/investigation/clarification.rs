@@ -9,7 +9,7 @@ use crate::shell::{edit::review::Proposal, tabs::ontology::TypeReview};
 use relatitor_core::{
     explore::lines::{CandidatePath, PathStep},
     fleet::{
-        clarification::{Draft, Mapping as NoteMapping, Preview, Vocabulary},
+        clarification::{Draft, Mapping as NoteMapping, Preview, Role, Vocabulary},
         references::MAX_EXCERPT,
     },
     result::{Value, table::cell_text},
@@ -54,13 +54,37 @@ enum Step {
     Draft,
     Mapping {
         vocabulary: Box<Vocabulary>,
-        link: Option<PathStep>,
+        destination: Destination,
     },
     Pending(Rc<Request>),
     Preview {
         preview: Box<Preview>,
         acknowledged: bool,
     },
+}
+
+enum Destination {
+    Unavailable,
+    Existing {
+        mapping: NoteMapping,
+        picker: Option<Picker>,
+    },
+    Proposal,
+}
+
+struct Picker {
+    role: Role,
+    filter: Entity<TextInput>,
+    _input: Subscription,
+}
+
+impl Destination {
+    fn existing(vocab: &Vocabulary, step: &PathStep) -> Self {
+        Self::Existing {
+            mapping: vocab.suggested(step),
+            picker: None,
+        }
+    }
 }
 
 enum Work {
@@ -79,6 +103,14 @@ impl Step {
     fn blocked(&self) -> bool {
         match self {
             Self::Pending(_) => true,
+            Self::Mapping {
+                vocabulary,
+                destination,
+            } => match destination {
+                Destination::Unavailable => true,
+                Destination::Existing { mapping, .. } => vocabulary.validate(mapping).is_err(),
+                Destination::Proposal => false,
+            },
             Self::Preview {
                 preview,
                 acknowledged,
@@ -213,17 +245,17 @@ impl Form {
         })
     }
 
-    fn mapping(&self, link: Option<PathStep>, cx: &App) -> NoteMapping {
+    fn proposal(&self, cx: &App) -> NoteMapping {
         let [text, citation, excerpt] = self
             .properties
             .each_ref()
             .map(|input| input.read(cx).text().to_owned());
         NoteMapping {
-            link: link.unwrap_or_else(|| PathStep {
+            link: PathStep {
                 to: self.label.read(cx).text().into(),
                 rel_type: self.kind.read(cx).text().into(),
                 forward: self.forward,
-            }),
+            },
             text,
             citation,
             excerpt,
@@ -240,6 +272,40 @@ impl Form {
 }
 
 impl Shell {
+    fn set_clarification_picker(&mut self, role: Option<Role>, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && let Step::Mapping {
+                destination: Destination::Existing { picker, .. },
+                ..
+            } = &mut form.step
+        {
+            *picker = role.map(|role| {
+                let filter =
+                    cx.new(|cx| TextInput::new(cx).placeholder("Search string properties"));
+                let input = cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify());
+                Picker {
+                    role,
+                    filter,
+                    _input: input,
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    fn choose_clarification_property(&mut self, role: Role, name: &str) {
+        if let Some(form) = self.form()
+            && let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, picker },
+            } = &mut form.step
+            && picker.as_ref().is_some_and(|p| p.role == role)
+            && vocabulary.assign(mapping, role, name)
+        {
+            *picker = None;
+        }
+    }
+
     pub(super) fn start_clarification(&mut self, cx: &mut Context<Self>) {
         if !showing(&self.route) {
             return;
@@ -377,31 +443,41 @@ impl Shell {
                         Work::Inspect,
                         read,
                         |f, vocab| {
-                            let link = vocab
+                            let destination = vocab
                                 .links
                                 .iter()
                                 .find(|(_, properties)| properties.len() >= 3)
-                                .map(|(step, _)| step.clone());
+                                .or_else(|| vocab.links.first_key_value())
+                                .map_or(Destination::Unavailable, |(step, _)| {
+                                    Destination::existing(&vocab, step)
+                                });
                             f.step = Step::Mapping {
                                 vocabulary: Box::new(vocab),
-                                link,
+                                destination,
                             };
                         },
                         cx,
                     );
                 } else if let Step::Mapping {
-                    link: Some(link), ..
+                    destination: Destination::Existing { mapping, .. },
+                    ..
                 } = &form.step
                 {
-                    let read = draft.preview(session, form.mapping(Some(link.clone()), cx));
+                    let read = draft.preview(session, mapping.clone());
                     self.read_clarification(
                         Work::Preview,
                         read,
                         |f, preview| f.show_preview(Box::new(preview)),
                         cx,
                     );
-                } else {
-                    let mapping = form.mapping(None, cx);
+                } else if matches!(
+                    form.step,
+                    Step::Mapping {
+                        destination: Destination::Proposal,
+                        ..
+                    }
+                ) {
+                    let mapping = form.proposal(cx);
                     let (request, previous) = form.begin(Work::Types);
                     self.review_clarification_types(
                         id,
