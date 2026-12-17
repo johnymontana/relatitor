@@ -9,13 +9,12 @@ pub(super) use view::{button, render};
 
 use std::sync::Arc;
 
-use gpui::{Context, Window, prelude::*};
+use gpui::{Context, ScrollHandle, Window, prelude::*};
 use relatitor_core::{
     engine::RelateEngine,
-    ontology::{Document, Review, SaveError},
+    ontology::{self, Document, Review, Revision, SaveError},
     query::history::store_identity,
     session::RunOptions,
-    settings::OntologyVersion,
     shell::{DatabaseId, Mode, open_session_with_limits},
 };
 
@@ -47,14 +46,15 @@ impl SaveOutcome {
 pub(super) struct Panel {
     studio: Option<Box<Studio>>,
     page: Page,
+    scroll: ScrollHandle,
     proposal: Option<Box<Proposal>>,
 }
 
 enum Page {
     Loading,
     Versions {
-        entries: Vec<OntologyVersion>,
-        selected: usize,
+        entries: Vec<Revision>,
+        selected: Option<usize>,
     },
     Compare {
         review: Arc<Review>,
@@ -105,21 +105,49 @@ impl Shell {
         };
         let identity = store_identity(db.database());
         let settings = self.persist.store.clone();
+        let (studio, previous) = match self.ontology.0.get(&id) {
+            Some(Slot::Panel(Panel {
+                page: Page::Versions { entries, selected },
+                studio,
+                ..
+            })) => (
+                studio.as_deref(),
+                Some(selected.map(|i| entries[i].id.clone())),
+            ),
+            _ => (self.ontology.get(id), None),
+        };
+        let original = studio.and_then(|s| s.original.clone());
         self.open_ontology_panel(
             id,
             None,
             move || {
                 let settings = settings.ok_or("Local settings are unavailable.")?;
-                let entries = settings
-                    .ontology_versions(&identity)
+                let entries = ontology::history(&settings, &identity, original.as_deref())
                     .map_err(|err| err.to_string())?;
-                Ok(Page::Versions {
-                    entries,
-                    selected: 0,
-                })
+                // Only opening the list selects the newest by default. Never
+                // transfer an evicted selection to a different document.
+                let selected = match previous {
+                    None => (!entries.is_empty()).then_some(0),
+                    Some(key) => key.and_then(|key| entries.iter().position(|e| e.id == key)),
+                };
+                Ok(Page::Versions { entries, selected })
             },
             cx,
         );
+    }
+
+    fn select_revision(&mut self, id: DatabaseId, index: usize, cx: &mut Context<Self>) {
+        if let Some(Slot::Panel(Panel {
+            page: Page::Versions { entries, selected },
+            scroll,
+            ..
+        })) = self.ontology.0.get_mut(&id)
+            && index < entries.len()
+        {
+            *selected = Some(index);
+            scroll.scroll_to_item(index);
+            cx.notify();
+        }
     }
 
     pub(super) fn review_ontology(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
@@ -141,7 +169,10 @@ impl Shell {
         let Page::Versions { entries, selected } = &panel.page else {
             return;
         };
-        let Some(entry) = entries.get(*selected) else {
+        let Some(entry) = selected
+            .and_then(|i| entries.get(i))
+            .filter(|e| e.summary.is_some())
+        else {
             return;
         };
         let source = entry.document.clone();
@@ -181,6 +212,7 @@ impl Shell {
         *slot = Slot::Panel(Panel {
             studio,
             page: Page::Loading,
+            scroll: ScrollHandle::new(),
             proposal,
         });
         cx.notify();
@@ -189,6 +221,13 @@ impl Shell {
             let page = pending.await.unwrap_or_else(Page::Error);
             let _ = this.update(cx, |shell, cx| {
                 if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
+                    if let Page::Versions {
+                        selected: Some(index),
+                        ..
+                    } = &page
+                    {
+                        panel.scroll.scroll_to_item(*index);
+                    }
                     panel.page = page;
                     cx.notify();
                 }

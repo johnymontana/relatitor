@@ -1124,7 +1124,7 @@ pub(super) fn read_history(
 // --- Local ontology versions (issue #64) ------------------------------------
 
 const READ_VERSIONS: &str = "MATCH (d:Database {key: $key})-[:HAS_ONTOLOGY_VERSION]->\
-     (v:OntologyVersion) RETURN d.path, d.store_id, v.at_ms, v.document \
+     (v:OntologyVersion) RETURN d.path, d.store_id, v.seq, v.at_ms, v.document \
      ORDER BY v.seq DESC LIMIT $keep";
 const LAST_VERSION_SEQ: &str = "MATCH (:Database {key: $key})-[:HAS_ONTOLOGY_VERSION]->\
      (v:OntologyVersion) RETURN max(v.seq)";
@@ -1136,23 +1136,29 @@ const TRIM_VERSIONS: &str = "MATCH (:Database {key: $key})-[:HAS_ONTOLOGY_VERSIO
 pub(super) fn read_versions(
     session: &dyn Rows,
     id: &StoreIdentity,
-) -> Result<Vec<OntologyVersion>, SessionError> {
+) -> Result<Vec<(String, OntologyVersion)>, SessionError> {
     let mut params = key_params(id);
     params.insert("keep".into(), Value::Integer(MAX_ONTOLOGY_VERSIONS as i64));
     let rows = session.rows(READ_VERSIONS, params)?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
-            let [path, store_id, at, document] = row.as_slice() else {
+            let [path, store_id, seq, at, document] = row.as_slice() else {
                 return None;
             };
             if !same_store(id, path, store_id) {
                 return None;
             }
-            Some(OntologyVersion {
-                at: time_from_millis(int(at)?),
-                document: text(document)?,
-            })
+            // Sequence numbers are local to a settings key. A history can
+            // include rows from both a store id and its path-only predecessor.
+            let key = format!("{}-{}", id.key(), int(seq)?);
+            Some((
+                key,
+                OntologyVersion {
+                    at: time_from_millis(int(at)?),
+                    document: text(document)?,
+                },
+            ))
         })
         .collect())
 }
