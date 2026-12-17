@@ -15,6 +15,14 @@ The desktop app uses the provider key configured in Settings → AI provider. Th
 
 Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
 
+## Review the next Ask request
+
+After selecting a model and typing a question, choose **Review context** in Ask. You can inspect the request without an API key. The preview reads the selected database, keeps the draft in memory and makes no provider call. Expand a section to read the outgoing text. Keyboard users can move between sections with Tab, open a section with Return, then Tab into its text and use Page Up or Page Down.
+
+**Thread** includes previous questions and eligible statements. A statement generated using samples or answer rows stays out of later requests. The two sharing switches rebuild the preview independently. The database context has a 16 KiB limit. The counts and truncation notice describe what fits.
+
+**Ask** or **Follow up** sends the reviewed content while the preview is open. **Close preview** keeps the question and drops the local copy. A later send builds a fresh request. A proposed write still requires review and a separate commit.
+
 ## Setting up Fleet context search
 
 Choose **Evidence mapping** on a database’s results to compare the stored ontology with the observed text fields and directed relationships. Review the proposed claim or observation, choose a different text field, or remove the last link and choose another source and its wording. **Confirm and save** stores these roles in local settings for that database. It leaves the agent’s ontology and records unchanged. Reuse checks the fields, direction, endpoints and stored document again. A changed mapping opens for correction. **Browse without mapping** keeps the saved roles for later and treats nearby records as context.

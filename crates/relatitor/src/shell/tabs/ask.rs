@@ -1,5 +1,6 @@
 //! A thread belongs to an open database. Its tab and the global panel share
 //! that thread, never the Query editor or its results (#61, ADR-0032).
+mod preview;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -22,9 +23,24 @@ use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, R
 use crate::shell::{Shell, keys};
 use crate::ui::text_input::{InputEvent, TextInput};
 
-actions!(ask, [NewQuestion, SendQuestion, StopAsk, ReviewWrite]);
+actions!(
+    ask,
+    [
+        NewQuestion,
+        SendQuestion,
+        StopAsk,
+        ReviewContext,
+        ReviewWrite
+    ]
+);
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+    registry.register(ActionEntry::new::<ReviewContext>(
+        "ask.review_context",
+        "Review Ask context",
+        ActionScope::Database,
+        MapsTo::Relate("db.ontology.get · db.schema.* · SHOW INDEXES · MATCH"),
+    ))?;
     registry.register(ActionEntry::new::<ReviewWrite>(
         "ask.review_write",
         "Review the generated write in edit mode",
@@ -89,6 +105,7 @@ struct Thread {
     choice: Option<ModelChoice>,
     questions: Vec<String>,
     running: Option<Running>,
+    review: Option<preview::Review>,
     answer: Option<Answer>,
     table: Option<Entity<ResultTable>>,
     graph: bool,
@@ -107,6 +124,9 @@ impl Thread {
         });
         cx.subscribe(&field, move |shell, _, _: &InputEvent, cx| {
             if shell.route.workspace().active_id() == Some(id) {
+                if let Some(thread) = shell.ask.threads.get_mut(&id) {
+                    thread.stop();
+                }
                 cx.notify();
             }
         })
@@ -117,6 +137,7 @@ impl Thread {
             choice: None,
             questions: Vec::new(),
             running: None,
+            review: None,
             answer: None,
             table: None,
             graph: false,
@@ -133,6 +154,7 @@ impl Thread {
     }
 
     fn stop(&mut self) {
+        self.review = None;
         if let Some(running) = self.running.take() {
             running.turn.cancel();
             self.notice = Some("Stopped.".into());
@@ -158,12 +180,15 @@ fn visible(shell: &Shell) -> bool {
 
 pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let id = shell.route.workspace().active_id();
+    let showing = visible(shell);
     for (key, thread) in &mut shell.ask.threads {
         if id != Some(*key) {
             thread.stop();
+        } else if !showing {
+            thread.review = None;
         }
     }
-    if !visible(shell) {
+    if !showing {
         return;
     }
     let Some(db) = shell
@@ -193,6 +218,9 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         .or_insert_with(|| Thread::new(id, cx));
     if replaced {
         thread.notice = Some("The database session changed. Start a new question.".to_owned());
+    }
+    if thread.review.is_some() {
+        preview::refresh(shell, id, cx);
     }
 }
 
@@ -261,22 +289,36 @@ impl Shell {
         let Some(text) = thread.ready_text(cx).map(str::to_owned) else {
             return;
         };
+        let reviewed = if let Some(review) = thread.review.as_ref() {
+            if !review.matches(session, &model, &text, switches, options) || !review.preview.ready()
+            {
+                cx.notify();
+                return;
+            }
+            thread.review.take()
+        } else {
+            None
+        };
         if thread.choice.as_ref() != Some(&model) {
             // Never forward a conversation to a different model or provider.
             thread.conversation = Conversation::default();
             thread.questions.clear();
         }
         thread.choice = Some(model.clone());
-        let turn = thread.conversation.start(
-            session,
-            client,
-            Question {
-                text: text.clone(),
-                model: model.model,
-                switches,
-                options,
-            },
-        );
+        let turn = if let Some(review) = reviewed {
+            review.preview.start(client)
+        } else {
+            thread.conversation.start(
+                session,
+                client,
+                Question {
+                    text: text.clone(),
+                    model: model.model,
+                    switches,
+                    options,
+                },
+            )
+        };
         thread.field.update(cx, |input, cx| input.set_text("", cx));
         thread.questions.push(text);
         thread.expanded = None;

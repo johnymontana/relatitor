@@ -526,3 +526,109 @@ fn repeated_title_substitution_stops_at_the_repair_limit_without_running() {
     assert!(answer.trace.attempts.iter().all(|a| a.explain.is_none()));
     assert!(answer.trace.run_time.is_none());
 }
+
+#[test]
+fn ask_preview_matches_recorded_initial_follow_up_and_truncated_prompts() {
+    use relatitor_core::ask::{ContextSource, DEFAULT_CONTEXT_BYTES, Request};
+
+    let (Some(session), Some(other)) = (open("typed"), open("ontology")) else {
+        return;
+    };
+    let send = |db: &Session,
+                thread: &Conversation,
+                question: Question,
+                reply: &str,
+                check: &dyn Fn(&Request<'_>)| {
+        let recorded = client(&[reply]);
+        let mut preview = thread.preview(db, question);
+        let started = Instant::now();
+        while !preview.poll() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let request = preview.request().unwrap().unwrap();
+        check(&request);
+        let expected = request.prompt();
+        assert!(recorded.take_requests().is_empty());
+        let answer = finish(db, &mut preview.start(recorded.clone()));
+        assert!(answer.outcome.is_ok());
+        let requests = recorded.take_requests();
+        assert!(matches!(&requests[..], [RecordedRequest::Prompt(actual)] if *actual == expected));
+        answer.conversation
+    };
+
+    let first = send(
+        &session,
+        &Conversation::default(),
+        question("List places"),
+        PLACE,
+        &|r| {
+            assert_eq!(r.question, "List places");
+            assert_eq!(r.thread, "[]");
+            assert_eq!(r.context.source(), ContextSource::Schema);
+            let parts = r.context.sections();
+            assert!(parts.graph.iter().any(|line| line.contains("HELD_IN")));
+            assert!(parts.indexes[0].contains("place_location"));
+            assert!(parts.samples.is_empty() && parts.rows.is_empty());
+        },
+    );
+    for sample_values in [false, true] {
+        for result_rows in [false, true] {
+            let mut q = question("Count them");
+            q.switches = AiDataSwitches {
+                sample_values,
+                result_rows,
+            };
+            send(&session, &first, q, COUNT, &|r| {
+                assert_eq!(r.exchanges, 1);
+                assert!(r.thread.contains("List places") && r.thread.contains("MATCH (n:Place)"));
+                let parts = r.context.sections();
+                assert_eq!(!parts.samples.is_empty(), sample_values);
+                assert_eq!(!parts.rows.is_empty(), result_rows);
+                assert_eq!(r.context.as_str().contains("example.org"), sample_values);
+                assert_eq!(r.context.as_str().contains("\"row\":"), result_rows);
+                assert!(!r.context.as_str().contains("company_name"));
+            });
+        }
+    }
+    let mut other_question = question("Another database");
+    other_question.switches.result_rows = true;
+    send(
+        &other,
+        &first,
+        other_question,
+        r#"{"statement":"RETURN $n","params":{"n":1}}"#,
+        &|r| {
+            assert_eq!(r.thread, "[]");
+            assert_eq!(r.context.source(), ContextSource::Ontology);
+            let parts = r.context.sections();
+            assert!(parts.graph[0].contains("relatitor-basic"));
+            assert!(
+                parts
+                    .indexes
+                    .iter()
+                    .any(|line| line.contains("company_name"))
+            );
+            assert!(parts.rows.is_empty());
+            assert!(!r.context.as_str().contains("place_location"));
+        },
+    );
+    let oversized = serde_json::json!({
+        "statement": "RETURN $value",
+        "params": {"value": "x".repeat(DEFAULT_CONTEXT_BYTES)}
+    })
+    .to_string();
+    let mut with_samples = question("Long answer");
+    with_samples.switches.sample_values = true;
+    let previous = send(&session, &first, with_samples, &oversized, &|_| {});
+    let mut follow_up = question("Count");
+    follow_up.switches.result_rows = true;
+    send(&session, &previous, follow_up, COUNT, &|r| {
+        assert!(r.context.truncated());
+        assert!(r.context.as_str().len() <= DEFAULT_CONTEXT_BYTES);
+        assert!(r.context.sections().rows.is_empty());
+        assert!(r.thread.contains("Long answer"));
+        assert!(!r.thread.contains("RETURN $value"));
+        assert!(!r.context.as_str().contains("example.org"));
+    });
+}

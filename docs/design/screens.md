@@ -160,6 +160,7 @@ ADR-0032, ADR-0033, ADR-0034.
 
 - A question field, one target database and the model in use. The Ask panel and tab share a thread for that database (#61). Use Query across for a Cypher read against several databases (#81).
 - The question wraps to the available width and grows from one to six lines before scrolling. Enter adds a line. Use **Ask** or **Follow up** below the field, or press ⌘Enter (Ctrl+Enter on Windows and Linux) with the field focused. Finish composing with an input method first. **Expand to tab** in the rail keeps the draft, selection and sharing choices for the target database (#700).
+- Choose a model, enter a question and select **Review context** in the tab or rail. The local preview names the provider, model and database. Expand a section to inspect the question, permitted thread, stored ontology or inferred schema, indexes, instructions and any opted-in values. Counts cover the records that fit. A message identifies truncated context. **Close preview** leaves the draft in place (#701).
 - Expand a trace step to inspect the context, a prior attempt or the engine plan. A skipped draft explains why and offers separate details and repair instructions. The checked Cypher appears once, with its parameters (#560, #573).
 - Both views show rows and offer Open in Query. The tab can also show a graph. The view switch stays above the scrolling result (#558, #572).
 - A statement that writes stops with an approval prompt that shows the statement.

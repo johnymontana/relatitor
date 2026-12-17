@@ -17,11 +17,11 @@ use crate::ui::button::{Button, ButtonKind, button_look};
 use crate::ui::interaction::Interactive;
 use crate::ui::tooltip::Tooltip;
 
-fn row() -> gpui::Div {
+pub(super) fn row() -> gpui::Div {
     div().flex().items_center().flex_wrap().gap(px(8.))
 }
 
-fn column() -> gpui::Div {
+pub(super) fn column() -> gpui::Div {
     div().flex().flex_col().gap(px(8.)).min_w_0()
 }
 
@@ -226,9 +226,12 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
-    let disabled = thread.ready_text(cx).is_none()
-        || switches.is_none()
-        || model.is_none()
+    let cannot_review = thread.ready_text(cx).is_none() || switches.is_none() || model.is_none();
+    let disabled = cannot_review
+        || thread
+            .review
+            .as_ref()
+            .is_some_and(|review| !review.preview.ready())
         || cx.try_global::<AppSecrets>().is_none();
     let mut controls = column()
         .id("ask-controls")
@@ -247,13 +250,35 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         .child(
             row()
                 .when(!panel, |r| r.child(HEADING.text("Ask")))
-                .child(SMALL.apply(div()).text_color(muted).child(name))
+                .child(SMALL.apply(div()).text_color(muted).child(name.clone()))
                 .child(provider_settings::setup_button(cx))
                 .child(
                     Button::new("ask-new", "New question")
                         .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
+                )
+                .child(
+                    div().debug_selector(|| "ask-review-context".into()).child(
+                        Button::new(
+                            "ask-review-context",
+                            if thread.review.is_some() {
+                                "Close preview"
+                            } else {
+                                "Review context"
+                            },
+                        )
+                        .disabled(cannot_review || running)
+                        .on_click(cx.listener(|s, _, _, cx| s.review_ask_context(cx))),
+                    ),
                 ),
         )
+        .when_some(thread.review.as_ref(), |v, review| {
+            v.child(super::preview::panel(
+                id,
+                &format!("{} · {name}", db.database().name),
+                review,
+                cx,
+            ))
+        })
         .child(
             div()
                 .flex_none()

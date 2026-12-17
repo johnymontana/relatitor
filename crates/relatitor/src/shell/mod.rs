@@ -839,6 +839,9 @@ impl Render for Shell {
         .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
         .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))
         .on_action(cx.listener(|this, _: &tabs::ask::SendQuestion, _, cx| this.send_question(cx)))
+        .on_action(
+            cx.listener(|this, _: &tabs::ask::ReviewContext, _, cx| this.review_ask_context(cx)),
+        )
         .on_action(cx.listener(|this, _: &tabs::ask::ReviewWrite, _, cx| this.review_ask_write(cx)))
         .on_action(cx.listener(|this, _: &ShowAsk, _, cx| this.select_tab(DatabaseTab::Ask, cx)))
         .on_action(
