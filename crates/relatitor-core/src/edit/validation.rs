@@ -19,8 +19,11 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub index: usize,
-    /// The key to mark in Review for a missing ontology property.
+    /// The key to mark in Review for a missing required property.
     pub missing_property: Option<String>,
+    // The final value can come from a CREATE map or a relabelled target.
+    // Keep the bounded display text rather than another copy of the value.
+    typed_property: Option<String>,
     pub blocking: bool,
     pub rule: String,
     pub message: String,
@@ -38,10 +41,28 @@ impl Problem {
         Self {
             index,
             missing_property: None,
+            typed_property: None,
             blocking,
             rule: rule.into(),
             message: message.into(),
             fix: fix.into(),
+        }
+    }
+
+    fn with_value(mut self, key: &str, value: &Value) -> Self {
+        let (typed, _) = super::review::typed_value(Some(value), false);
+        self.typed_property = Some(format!("{key} · {typed}"));
+        self
+    }
+
+    /// Distinguish individual issues even when they share one statement.
+    pub fn review_marker(&self) -> String {
+        if let Some(key) = &self.missing_property {
+            format!("Missing required property · {key}")
+        } else if let Some(field) = &self.typed_property {
+            format!("Check {field}")
+        } else {
+            self.message.clone()
         }
     }
 

@@ -239,15 +239,20 @@ impl EditModes {
             .is_some_and(|v| !v.blocked() && (v.problems().is_empty() || self.approved(id)))
     }
 
-    pub(super) fn reveal_missing_field(&mut self, id: DatabaseId) {
-        if let Some(index) = self
-            .selected_problem(id)
-            .filter(|p| p.missing_property.is_some())
-            .map(|p| p.index)
+    /// A fresh report positions an open list. Explicit issue navigation also
+    /// opens the affected statement without taking focus from the button.
+    pub(super) fn reveal_problem(&mut self, id: DatabaseId, expand: bool) {
+        if let Some(index) = self.selected_problem(id).map(|p| p.index)
             && let Some(lease) = self.0.get_mut(&id)
-            && lease.review.open
+            && (lease.review.open || expand)
             && let Some(summary) = &mut lease.review.summary
+            && summary.revision == lease.stage.revision()
+            && index < lease.stage.len()
         {
+            if expand {
+                lease.review.open = true;
+                summary.expanded = Some(index);
+            }
             summary.reveal(index);
         }
     }
@@ -356,7 +361,7 @@ impl Shell {
     pub(in crate::shell) fn open_review(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if let Some(lease) = self.edits.0.get_mut(&id) {
             lease.review.open = true;
-            self.edits.reveal_missing_field(id);
+            self.edits.reveal_problem(id, false);
             cx.notify();
         }
     }

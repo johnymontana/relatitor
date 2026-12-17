@@ -284,13 +284,7 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
             .edits
             .validation(id)
             .and_then(|report| report.property_diff(index));
-        let mut heading = format!("{}. {}", index + 1, change.description());
-        if let Some(diff) = &diff
-            && !diff.caption.is_empty()
-        {
-            heading.push_str(" · ");
-            heading.push_str(diff.caption);
-        }
+        let heading = format!("{}. {}", index + 1, change.review_target(diff.as_ref()));
         let mut description = row()
             .child(control(Op::Details(index), label, "review-details"))
             .child(
@@ -300,13 +294,21 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
             );
         if let Some(problem) = shell.read(cx).edits.selected_problem(id)
             && problem.index == index
-            && let Some(key) = &problem.missing_property
         {
+            let selector = if problem.missing_property.is_some() {
+                "review-missing"
+            } else {
+                "review-problem"
+            };
             description = description.child(
                 div()
-                    .text_color(theme.warn)
-                    .debug_selector(move || format!("review-missing-{index}"))
-                    .child(format!("Missing required property · {key}")),
+                    .text_color(if problem.blocking {
+                        theme.danger
+                    } else {
+                        theme.warn
+                    })
+                    .debug_selector(move || format!("{selector}-{index}"))
+                    .child(problem.review_marker()),
             );
         }
         if let Some(error) = lease

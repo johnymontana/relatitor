@@ -1,7 +1,7 @@
 //! Background checks belong to the writer lease and the exact stage revision.
 use super::{EditModes, Shell};
 use crate::{theme::ActiveTheme, typography::SMALL, ui::button::Button};
-use gpui::{AppContext as _, Context, Div, div, prelude::*, px};
+use gpui::{AppContext as _, Context, Div, FocusHandle, div, prelude::*, px};
 use relatitor_core::{
     edit::{Problem, Validation},
     session::{CancelToken, SessionError},
@@ -14,6 +14,7 @@ pub(super) struct Check {
     outcome: Option<Result<Validation, SessionError>>,
     approved: bool,
     selected: usize,
+    navigation: [FocusHandle; 3],
 }
 
 impl Drop for Check {
@@ -86,6 +87,12 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         outcome: None,
         approved: false,
         selected: 0,
+        // Keep the buttons' identities while a replacement report is pending.
+        navigation: lease
+            .check
+            .as_ref()
+            .map(|c| c.navigation.clone())
+            .unwrap_or_else(|| std::array::from_fn(|_| cx.focus_handle())),
     });
     let job = cx.background_spawn(async move { pending.wait() });
     cx.spawn(async move |this, cx| {
@@ -98,7 +105,7 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
                 && check.revision == revision
             {
                 check.outcome = Some(result);
-                s.edits.reveal_missing_field(id);
+                s.edits.reveal_problem(id, false);
                 cx.notify();
             }
         })
@@ -122,18 +129,19 @@ impl Shell {
         }
     }
 
-    pub(in crate::shell) fn next_edit_problem(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn move_edit_problem(&mut self, offset: isize, cx: &mut Context<Self>) {
         let Some(id) = self.route.workspace().active_id() else {
             return;
         };
         let Some(count) = self.edits.validation(id).map(|v| v.problems().len()) else {
             return;
         };
-        if count > 1
+        if count > 0
+            && !self.edits.busy(id)
             && let Some(check) = self.edits.0.get_mut(&id).and_then(|l| l.check.as_mut())
         {
-            check.selected = (check.selected + 1) % count;
-            self.edits.reveal_missing_field(id);
+            check.selected = (check.selected as isize + offset).rem_euclid(count as isize) as usize;
+            self.edits.reveal_problem(id, true);
             cx.notify();
         }
     }
@@ -190,33 +198,50 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<Di
                 check.selected + 1,
                 problem.description()
             );
-            let mut row = bar.child(
-                div()
-                    .debug_selector(|| "edit-problem".into())
-                    .flex_1()
-                    .min_w_0()
-                    .child(description),
-            );
-            if problem.missing_property.is_some() {
-                row = row.child(
-                    div().debug_selector(|| "edit-show-field".into()).child(
-                        Button::new("edit-show-field", "Show in Review")
+            let change = shell.edits.stage(id)?.at(problem.index)?;
+            let target = change.review_target(report.property_diff(problem.index).as_ref());
+            let announcement = format!("{description} · {target} · {}", problem.review_marker());
+            let [show, previous, next] = &check.navigation;
+            let navigate =
+                |selector: &'static str, label: &'static str, offset, focus: &FocusHandle| {
+                    div().debug_selector(move || selector.into()).child(
+                        Button::new(selector, label)
+                            .track_focus(focus)
                             .disabled(shell.edits.busy(id))
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if s.route.workspace().active_id() == Some(id)
                                     && s.edits.check(id).is_some_and(|c| c.revision == revision)
                                 {
-                                    s.open_review(id, cx);
+                                    s.move_edit_problem(offset, cx);
                                 }
                             })),
-                    ),
-                );
-            }
+                    )
+                };
+            let mut row = bar
+                .child(
+                    div()
+                        .id("edit-problem")
+                        .debug_selector(|| "edit-problem".into())
+                        .role(gpui::Role::Status)
+                        .aria_label("Staged edit issue")
+                        .aria_value(announcement)
+                        .a11y_synthetic_children(|tree| {
+                            tree.parent_node().set_live(accesskit::Live::Polite)
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .child(description),
+                )
+                .child(navigate("edit-show-field", "Show in Review", 0, show));
             if count > 1 {
-                row = row.child(
-                    Button::new("edit-next-problem", "Next issue")
-                        .on_click(cx.listener(|s, _, _, cx| s.next_edit_problem(cx))),
-                );
+                row = row
+                    .child(navigate(
+                        "edit-previous-problem",
+                        "Previous issue",
+                        -1,
+                        previous,
+                    ))
+                    .child(navigate("edit-next-problem", "Next issue", 1, next));
             }
             if !report.blocked() {
                 let label = if check.approved {

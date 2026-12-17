@@ -833,8 +833,11 @@ impl Render for Shell {
         .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
         .on_scroll(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
         .on_action(
-            cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.next_edit_problem(cx)),
+            cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.move_edit_problem(1, cx)),
         )
+        .on_action(cx.listener(|shell, _: &edit::PreviousEditProblem, _, cx| {
+            shell.move_edit_problem(-1, cx)
+        }))
         .on_action(
             cx.listener(|shell, _: &edit::convert::ConvertDates, _, cx| {
                 shell.convert_time_dates(cx)

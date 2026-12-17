@@ -23,15 +23,24 @@ use crate::typography::SMALL;
 use crate::ui::button::Button;
 use crate::ui::popover::{Popover, popover_panel};
 
-actions!(database, [ToggleEdit, NextEditProblem]);
+actions!(database, [ToggleEdit, NextEditProblem, PreviousEditProblem]);
 
-pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+pub fn register_problem_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<NextEditProblem>(
         "database.next_edit_problem",
         "Show the next staged edit problem",
         ActionScope::Database,
         MapsTo::AppOnly,
     ))?;
+    registry.register(ActionEntry::new::<PreviousEditProblem>(
+        "database.previous_edit_problem",
+        "Show the previous staged edit problem",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))
+}
+
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<ToggleEdit>(
         "database.toggle_edit",
         "Enter or leave edit mode",
