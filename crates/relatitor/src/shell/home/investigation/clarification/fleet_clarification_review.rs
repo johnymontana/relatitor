@@ -90,14 +90,7 @@ fn demo<'a>(theme: ThemeChoice, app: &'a mut TestAppContext, script: &str) -> De
     };
     demo.wait("fleet-select-0-0");
     demo.click("fleet-select-0-0");
-    // Coverage can push the task behind the status bar, even when the
-    // virtual list has already laid out its Select button.
-    demo.shell.update(demo.ui, |s, cx| {
-        let tab = s.fleet.investigation().unwrap();
-        let task = tab.entries.iter().position(|e| *e == (1, Some(0))).unwrap();
-        tab.list.scroll_to(task);
-        cx.notify();
-    });
+    demo.click("fleet-jump-1");
     demo.wait("fleet-select-1-0");
     for selector in [
         "fleet-select-1-0",

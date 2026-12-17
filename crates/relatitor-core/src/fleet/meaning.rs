@@ -391,6 +391,17 @@ fn inspect(
     Ok(Report { origin, indexes })
 }
 
+pub(super) fn declared_indexes(catalog: &Catalog) -> Vec<VectorIndexChoice> {
+    // Include declared indexes even when their label has no nodes.
+    let labels: Vec<_> = catalog
+        .indexes
+        .iter()
+        .flat_map(|i| &i.labels_or_types)
+        .cloned()
+        .collect();
+    vector_indexes_for(catalog, &labels)
+}
+
 fn inspect_indexes(
     session: &Session,
     settings: Option<&SettingsStore>,
@@ -399,14 +410,7 @@ fn inspect_indexes(
     document: Option<Result<Arc<StoredDocument>, SessionError>>,
     cancel: &CancelToken,
 ) -> Result<Vec<Index>, SessionError> {
-    // Include declared indexes even when their label has no nodes.
-    let labels: Vec<_> = catalog
-        .indexes
-        .iter()
-        .flat_map(|i| &i.labels_or_types)
-        .cloned()
-        .collect();
-    let choices = vector_indexes_for(catalog, &labels);
+    let choices = declared_indexes(catalog);
     if choices.is_empty() {
         return Ok(Vec::new());
     }

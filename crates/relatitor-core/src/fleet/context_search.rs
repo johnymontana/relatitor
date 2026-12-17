@@ -180,6 +180,8 @@ pub struct Report {
     /// Observed string fields outside successful text reads, including
     /// fields omitted by the fallback and the statement cap.
     pub omitted: Vec<Field>,
+    /// Node vector indexes declared in this snapshot. This says nothing about readiness.
+    pub vector_indexes: usize,
     pub meaning: Result<Vec<meaning::Index>, meaning::Issue>,
     /// Suggestions for review only. A search never assigns roles on its own.
     pub mapping: Result<Arc<evidence::Report>, String>,

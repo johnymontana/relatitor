@@ -117,6 +117,9 @@ pub(super) fn wording_property(record: &Record) -> Option<&str> {
 pub(super) fn index_summary(index: &meaning::Index) -> String {
     let summary = match &index.state {
         meaning::State::Ready => "Ready".into(),
+        meaning::State::Unavailable(meaning::Issue::Unchecked(reason)) => {
+            format!("Unchecked · {reason}")
+        }
         meaning::State::Unavailable(issue) => format!("Unavailable · {}", issue.reason()),
         meaning::State::Complete(hits) => format!(
             "{} leads · limit {DEFAULT_NEIGHBOURS}{}",
@@ -166,7 +169,17 @@ fn coverage_lines(report: &Report) -> Vec<String> {
         lines.push("Text unavailable · No matching search fields".into());
     }
     match &report.meaning {
-        Err(meaning::Issue::NotRequested) => lines.push("Search by meaning not requested".into()),
+        Err(meaning::Issue::NotRequested) => {
+            lines.push("Search by meaning not requested · Readiness unchecked".into());
+            lines.push(match report.vector_indexes {
+                0 => "No vector index".into(),
+                1 => "1 vector index".into(),
+                n => format!("{n} vector indexes"),
+            });
+        }
+        Err(meaning::Issue::Unchecked(reason)) => {
+            lines.push(format!("Search by meaning unchecked · {reason}"))
+        }
         Err(issue) => lines.push(format!(
             "Search by meaning unavailable · {}",
             issue.reason()
@@ -244,7 +257,13 @@ fn link_text(link: &Link) -> String {
 }
 
 impl Investigation {
-    pub(super) fn coverage(&self, i: usize, db: &Database, shell: &Entity<Shell>, cx: &App) -> Div {
+    pub(super) fn coverage(
+        &self,
+        i: usize,
+        db: &Database,
+        shell: &Entity<Shell>,
+        cx: &App,
+    ) -> impl IntoElement {
         let state = match &db.state {
             State::Waiting | State::Reading if db.report.is_some() => "Searching selected fields…",
             State::Busy if db.report.is_some() => "Selected fields busy · Active writer",
@@ -255,17 +274,77 @@ impl Investigation {
             State::Busy => "Busy · Active writer",
             State::Failed(_) => "Failed",
             State::Stopped => "Stopped",
-            State::Empty if db.report.as_ref().is_some_and(|r| r.partial) => "0 matches · Partial",
-            State::Empty => "0 matches",
-            State::Partial => "Partial",
+            State::Empty | State::Partial => "",
             State::Complete => "Complete",
         };
+        let name = db.row.context_name();
+        let mut summary = Vec::new();
+        let count = db.report.as_ref().map_or(0, |r| r.hits.len());
+        if let Some(report) = &db.report {
+            summary.push(if count == 1 {
+                "1 match".into()
+            } else {
+                format!("{count} matches")
+            });
+            if report.partial {
+                summary.push("Partial".into());
+            }
+        }
+        if !state.is_empty() {
+            summary.push(state.into());
+        }
+        let summary = summary.join(" · ");
+        let expanded = self.expanded_coverage.contains(&i);
+        let toggle = if expanded {
+            "Hide coverage"
+        } else {
+            "Show coverage"
+        };
+        let buttons = row()
+            .child(view::button(
+                shell,
+                format!("fleet-coverage-toggle-{i}"),
+                |id| Button::new(id, toggle).aria_label(format!("{toggle} for {name}")),
+                move |s, _, _| {
+                    if let Some(tab) = s.fleet.investigation_mut() {
+                        if expanded {
+                            tab.expanded_coverage.retain(|db| *db != i);
+                        } else {
+                            tab.expanded_coverage.push(i);
+                        }
+                    }
+                },
+            ))
+            .when(count > 0, |d| d.child(Self::jump(i, &name, shell)));
         let mut block = column()
+            .id(("fleet-coverage", i))
             .debug_selector(move || format!("fleet-coverage-{i}"))
+            .w_full()
+            .gap_1()
             .bg(cx.theme().raised)
-            .p_3()
-            .child(HEADING.text(format!("{} · {state}", db.row.context_name())))
-            .child(SMALL.text(db.row.path.display().to_string()));
+            .border_b_1()
+            .border_color(cx.theme().line)
+            .p_2()
+            .child(
+                HEADING
+                    .apply(div().id("title"))
+                    .role(gpui::Role::Heading)
+                    .aria_label(format!("{name} · {summary}"))
+                    .truncate()
+                    .child(name),
+            )
+            .child(SMALL.text(summary))
+            .child(buttons);
+        if !expanded {
+            return block;
+        }
+        block = block.child(
+            SMALL
+                .apply(div().id("path"))
+                .whitespace_nowrap()
+                .overflow_x_scroll()
+                .child(db.row.path.display().to_string()),
+        );
         if let State::Failed(message) = &db.state {
             block = block.child(message.clone());
         }
@@ -294,24 +373,70 @@ impl Investigation {
             .children(
                 coverage_lines(report)
                     .into_iter()
-                    .map(|line| SMALL.text(line)),
+                    .enumerate()
+                    .map(|(j, line)| {
+                        SMALL
+                            .apply(div().id(("line", j)))
+                            .role(gpui::Role::Label)
+                            .aria_label(line.clone())
+                            .child(line)
+                    }),
             )
             .when(!report.omitted.is_empty(), |d| {
                 d.child(self.field_picker(i, db, report, shell, cx))
             })
     }
 
+    fn jump(db: usize, name: &str, shell: &Entity<Shell>) -> Div {
+        let first = Pick {
+            db,
+            hit: 0,
+            position: Position::Match,
+        };
+        view::button(
+            shell,
+            format!("fleet-jump-{db}"),
+            |id| {
+                Button::new(id, "Jump to match")
+                    .aria_label(format!("Jump to first match in {name}"))
+            },
+            move |s, window, cx| {
+                if let Some(tab) = s.fleet.investigation_mut() {
+                    tab.scroll_to_matches(db);
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    tab.inspect_focus = Some((first, focus));
+                }
+            },
+        )
+    }
+
+    // A virtual row's implicit handle goes away while Explore is mounted.
+    // Retain only the invoking control, including for a connected record.
+    fn inspect_button(&self, pick: Pick, selector: String, shell: &Entity<Shell>) -> Div {
+        let focus = self.inspect_focus.as_ref().filter(|(p, _)| *p == pick);
+        view::button(
+            shell,
+            selector,
+            |id| {
+                Button::new(id, "Show in graph")
+                    .disabled(self.busy() || self.unavailable.contains_key(&pick.db))
+                    .when_some(focus, |b, (_, focus)| b.track_focus(focus))
+            },
+            move |s, window, cx| {
+                if let Some(tab) = s.fleet.investigation_mut() {
+                    tab.inspect_focus = window.focused(cx).map(|focus| (pick, focus));
+                }
+                s.open_record(pick, false, cx);
+            },
+        )
+    }
+
     fn controls(&self, pick: Pick, shell: &Entity<Shell>) -> Div {
         let selected = self.selected.contains(&pick);
         let suffix = pick.suffix();
         row()
-            .child(control(
-                shell,
-                format!("fleet-inspect-{suffix}"),
-                "Show in graph",
-                self.busy() || self.unavailable.contains_key(&pick.db),
-                move |s, cx| s.inspect_evidence(pick, cx),
-            ))
+            .child(self.inspect_button(pick, format!("fleet-inspect-{suffix}"), shell))
             .child(control(
                 shell,
                 format!("fleet-select-{suffix}"),
@@ -344,21 +469,30 @@ impl Investigation {
         hit: &Hit,
         shell: &Entity<Shell>,
         cx: &App,
-    ) -> Div {
+    ) -> impl IntoElement {
         let pick = Pick {
             db,
             hit: h,
             position: Position::Match,
         };
         let trace = &hit.trace;
+        let heading = format!("{} · {}", hit.context, title(&trace.hit));
         let mut block = column()
+            .id(gpui::ElementId::Name(format!("fleet-hit-{db}-{h}").into()))
+            .w_full()
             .p_3()
             .border_b_1()
             .border_color(cx.theme().line)
             .debug_selector(move || format!("fleet-hit-{db}-{h}"))
             .child(
                 row()
-                    .child(HEADING.text(format!("{} · {}", hit.context, title(&trace.hit))))
+                    .child(
+                        HEADING
+                            .apply(div().id("title"))
+                            .role(gpui::Role::Heading)
+                            .aria_label(heading.clone())
+                            .child(heading),
+                    )
                     .child(div().flex_1())
                     .child(self.controls(pick, shell)),
             )
@@ -368,12 +502,23 @@ impl Investigation {
                     .text_color(cx.theme().muted)
                     .child(hit.origin.path().display().to_string()),
             )
-            .child(hit.passage.clone())
-            .children(hit.reasons.iter().map(|r| {
+            .child(
+                div()
+                    .id("passage")
+                    .debug_selector(move || format!("fleet-passage-{db}-{h}"))
+                    .role(gpui::Role::Label)
+                    .aria_label(hit.passage.clone())
+                    .child(hit.passage.clone()),
+            )
+            .children(hit.reasons.iter().enumerate().map(|(j, r)| {
+                let method = reason(r);
                 SMALL
-                    .apply(div())
+                    .apply(div().id(("method", j)))
+                    .role(gpui::Role::Label)
+                    .aria_label(method.clone())
+                    .debug_selector(move || format!("fleet-method-{db}-{h}-{j}"))
                     .text_color(cx.theme().accent)
-                    .child(reason(r))
+                    .child(method)
             }));
         if let Some(error) = &hit.graph_error {
             return block.child(format!("Graph read failed · {error}"));
@@ -573,13 +718,7 @@ impl Investigation {
                     }
                 },
             ))
-            .child(control(
-                shell,
-                format!("fleet-compare-inspect-{i}"),
-                "Show in graph",
-                self.unavailable.contains_key(&pick.db) || self.busy(),
-                move |s, cx| s.inspect_evidence(pick, cx),
-            ))
+            .child(self.inspect_button(pick, format!("fleet-compare-inspect-{i}"), shell))
             .child(control(
                 shell,
                 format!("fleet-cite-{i}"),

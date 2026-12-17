@@ -134,11 +134,13 @@ impl Demo<'_> {
             assert_eq!(test.paths[0].outcome, Outcome::UnknownRoles);
         });
         assert!(client.take_requests().is_empty());
+        self.click("fleet-coverage-toggle-0");
         self.click("fleet-search-map-0");
         self.wait("fleet-reason-0-0");
         self.click("fleet-suggestion-0");
         self.click("fleet-mapping-save");
-        self.wait("fleet-search-map-2");
+        self.wait("fleet-coverage-toggle-2");
+        self.click("fleet-coverage-toggle-2");
         // Correct a saved choice of TestResult.id to TestResult.result.
         self.click("fleet-search-map-2");
         self.wait("fleet-claim-0");
@@ -229,6 +231,7 @@ impl Demo<'_> {
             );
             assert_eq!(hit.trace.paths[0].outcome, Outcome::UnknownRoles);
         });
+        self.click("fleet-coverage-toggle-2");
         self.click("fleet-search-setup-2");
         self.wait("fleet-meaning-issue");
         self.click("fleet-setup-close");

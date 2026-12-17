@@ -249,6 +249,8 @@ From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::
 
 The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
 
+Search contexts keeps separate measured lists for passages and coverage (#671). A passage keeps its database and hit indices when coverage opens. The investigation holds the originating record’s focus handle across Explore visits. Local results count declared node vector indexes from the existing catalog. Checking semantic readiness remains a separate request.
+
 For one completed context, `fleet::context_search::Run::search_fields` rechecks the frozen store and searches only the selected omitted fields with the same text and roles (#670). The reader checks the file and checkpoint before and after the snapshot. It uses local parameterized scans without a provider. New hits append in order so existing selections stay valid. Matching records gain the additional field provenance.
 
 Compare records (#666) uses `fleet::references::SnapshotNode` to group bound nodes by session worker, load time and local node ID. Shared reference text is a separate annotation. Each occurrence keeps its original `Pick` for inspection and citation. The route appears only in local review.
