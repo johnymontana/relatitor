@@ -139,6 +139,17 @@ impl EditModes {
         self.validation(id)
             .is_some_and(|v| !v.blocked() && (v.problems().is_empty() || self.approved(id)))
     }
+
+    pub(super) fn reveal_missing_field(&self, id: DatabaseId) {
+        if let Some(problem) = self.selected_problem(id)
+            && problem.missing_property.is_some()
+            && let Some(lease) = self.0.get(&id)
+            && lease.review.open
+            && let Some(summary) = &lease.review.summary
+        {
+            summary.rows.scroll_to(problem.index);
+        }
+    }
 }
 
 pub(in crate::shell) fn prepare(shell: &mut Shell) {
@@ -201,6 +212,7 @@ impl Shell {
     pub(in crate::shell) fn open_review(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if let Some(lease) = self.edits.0.get_mut(&id) {
             lease.review.open = true;
+            self.edits.reveal_missing_field(id);
             cx.notify();
         }
     }

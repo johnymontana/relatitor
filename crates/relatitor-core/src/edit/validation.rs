@@ -17,6 +17,8 @@ use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionE
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub index: usize,
+    /// The key to mark in Review for a missing ontology property.
+    pub missing_property: Option<String>,
     pub blocking: bool,
     pub rule: String,
     pub message: String,
@@ -33,6 +35,7 @@ impl Problem {
     ) -> Self {
         Self {
             index,
+            missing_property: None,
             blocking,
             rule: rule.into(),
             message: message.into(),

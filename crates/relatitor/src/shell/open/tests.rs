@@ -760,12 +760,13 @@ fn edit_leases_on_a_folder_and_bundle_end_on_quit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
+fn required_properties_link_to_review_and_reset_the_override_when_the_stage_changes(
     cx: &mut TestAppContext,
 ) {
     use relatitor_core::{
-        edit::Validation,
+        edit::{Change, ElementId, Target, Validation},
         result::{Map, Value},
+        session::{Params, RunOptions},
     };
     let dir = scratch("validation");
     let Some(source) = fixture("ontology.rl") else {
@@ -781,9 +782,33 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         redraw(&shell, cx);
         click("edit-toggle", cx);
         wait_until(&shell, cx, "editing", editing);
+        let rows = shell
+            .read_with(cx, |s, _| {
+                s.workspace().get(id).unwrap().session().unwrap().run(
+                    "MATCH (p:Person) RETURN id(p) ORDER BY p.id LIMIT 1",
+                    Params::new(),
+                    RunOptions::default(),
+                )
+            })
+            .wait()
+            .unwrap();
+        let Value::Integer(person) = rows.rows[0][0] else {
+            panic!("person id")
+        };
+        let target = Target::Node(ElementId::Stored(person));
         shell.update(cx, |s, cx| {
             let stage = s.edits.stage_mut(id).unwrap();
-            stage.create_node(vec!["Unknown".into()], Map::new());
+            // Keep the offending row below the first screen of statements.
+            for _ in 0..5 {
+                stage.create_node(
+                    vec!["City".into()],
+                    Map::from([("name".into(), Value::String("Lisbon".into()))]),
+                );
+            }
+            stage.push(Change::RemoveProperty {
+                target,
+                key: "name".into(),
+            });
             stage.create_node(
                 vec!["Person".into()],
                 Map::from([("id".into(), Value::Integer(7))]),
@@ -796,8 +821,13 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         redraw(&shell, cx);
         assert!(drawn("edit-problem", cx));
         assert!(!drawn("edit-override", cx));
+        // Inspecting a warning while another change blocks never offers an override.
+        cx.dispatch_action(crate::shell::edit::NextEditProblem);
+        cx.run_until_parked();
+        assert!(drawn("edit-show-field", cx));
+        assert!(!drawn("edit-override", cx));
         shell.update(cx, |s, cx| {
-            s.edits.stage_mut(id).unwrap().remove(1);
+            s.edits.stage_mut(id).unwrap().remove(6);
             assert!(s.edits.validation(id).is_none());
             cx.notify();
         });
@@ -807,13 +837,47 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
                 .is_some_and(|v| !v.blocked() && v.problems().len() == 1)
         });
         redraw(&shell, cx);
-        click("edit-override", cx);
+        shell.read_with(cx, |s, _| {
+            let report = s.edits.validation(id).unwrap();
+            let problem = &report.problems()[0];
+            assert_eq!(problem.index, 5);
+            assert_eq!(problem.missing_property.as_deref(), Some("name"));
+        });
+        let bar = cx.debug_bounds("edit-checks").unwrap();
+        let link = cx.debug_bounds("edit-show-field").unwrap();
+        let button = cx.debug_bounds("edit-override").unwrap();
+        assert!(cx.debug_bounds("edit-problem").unwrap().right() <= link.left());
+        assert!(link.right() <= button.left() && button.right() <= bar.right());
+        click("edit-show-field", cx);
+        let marker = cx.debug_bounds("review-missing-5").unwrap();
+        let panel = cx.debug_bounds("review-panel").unwrap();
+        assert!(panel.top() <= marker.top() && marker.bottom() <= panel.bottom());
+        // Tab from Show in Review to the override, then activate on key-up.
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.edits.approval(id).is_some()));
         shell.update(cx, |s, cx| {
-            let stage = s.edits.stage_mut(id).unwrap();
-            stage.clear();
-            stage.create_node(vec!["Company".into()], Map::new());
+            s.edits.stage_mut(id).unwrap().push(Change::RemoveProperty {
+                target,
+                key: "age".into(),
+            });
             assert!(s.edits.approval(id).is_none());
+            cx.notify();
+        });
+        wait_until(&shell, cx, "fresh warning", |s| {
+            s.edits.validation(id).is_some()
+        });
+        assert!(shell.read_with(cx, |s, _| s.edits.approval(id).is_none()));
+        assert!(drawn("edit-override", cx));
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push(Change::SetProperty {
+                target,
+                key: "name".into(),
+                value: Value::String("Restored".into()),
+            });
             cx.notify();
         });
         wait_until(&shell, cx, "clean", |s| {
@@ -823,6 +887,7 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         });
         redraw(&shell, cx);
         assert!(!drawn("edit-problem", cx));
+        assert!(!drawn("review-missing-5", cx));
         shell.update(cx, |s, cx| {
             s.edits.stage_mut(id).unwrap().clear();
             s.close_database(id, cx);

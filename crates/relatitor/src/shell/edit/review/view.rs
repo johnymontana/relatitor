@@ -146,6 +146,17 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
             );
         }
         let mut description = row().child(format!("{}. {}", index + 1, change.description()));
+        if let Some(problem) = shell.read(cx).edits.selected_problem(id)
+            && problem.index == index
+            && let Some(key) = &problem.missing_property
+        {
+            description = description.child(
+                div()
+                    .text_color(theme.warn)
+                    .debug_selector(move || format!("review-missing-{index}"))
+                    .child(format!("Missing required property · {key}")),
+            );
+        }
         if let Some(error) = lease
             .review
             .error
