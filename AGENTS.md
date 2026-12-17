@@ -52,7 +52,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Opening databases**
 
-- A folder of Markdown notes or a committed vault ontology opens as a graph. An unbootstrapped vault stays read-only in memory. Fleet shows whether the vault is bootstrapped, and the inspector displays each note’s full body (#84).
+- A folder of Markdown notes or a committed vault ontology opens as a graph. An unbootstrapped vault stays read-only in memory. On every tab, Why read-only? explains the restriction and opens Back up and convert for a separate editable copy (#715). Fleet shows whether the vault is bootstrapped, and the inspector displays each note’s full body (#84).
 - A Relate database opens read-only, as a snapshot: by the open dialog (⌘O, or the Open… button on the home screen), by dropping a folder or a `.rl` file on the window, from a path on the command line, and from the recents on the home screen (#17).
 - Opening a snapshot shows elapsed time. Cancel closes the pending tab and discards a late result. A long name leaves the mode visible (#565, #578).
 - Recents are kept in the settings store; those whose path is gone are dropped when the list loads.

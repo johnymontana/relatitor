@@ -13,14 +13,15 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task, actions, div, prelude::*, px};
 use relatitor_core::edit::Stage;
-use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseId, Mode, OpenState, Scope};
+use relatitor_core::session::{SessionError, Store};
+use relatitor_core::shell::{DatabaseId, Mode, OpenDatabase, OpenState, Scope};
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use super::{Shell, StatusMessage};
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
+use crate::ui::popover::{Popover, popover_panel};
 
 actions!(database, [ToggleEdit, NextEditProblem]);
 
@@ -58,6 +59,9 @@ struct Lease {
 }
 
 pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    if shell.route.scope() != Scope::Database || shell.vault_help != shell.workspace().active_id() {
+        shell.vault_help = None;
+    }
     let Some(db) = shell.route.workspace().active() else {
         return;
     };
@@ -140,6 +144,13 @@ impl Shell {
                 "Editing requires a local writer lease. This remote connection is read-only.",
                 cx,
             );
+            return;
+        }
+        // The palette and write proposals share the header's restriction.
+        // Keep this reader in place without starting a writer handoff.
+        if unbootstrapped_vault(db) {
+            self.vault_help = Some(id);
+            self.edit_warning(id, Store::VAULT_READ_ONLY, cx);
             return;
         }
         let entering = db.mode().is_read_only();
@@ -258,6 +269,59 @@ impl Shell {
     }
 }
 
+fn unbootstrapped_vault(db: &OpenDatabase) -> bool {
+    db.session()
+        .is_some_and(|session| session.store().unbootstrapped_vault())
+}
+
+fn vault_help(id: DatabaseId, open: bool, cx: &mut Context<Shell>) -> gpui::Div {
+    let weak = cx.weak_entity();
+    let trigger =
+        Button::new("vault-why", "Why read-only?").on_click(cx.listener(move |shell, _, _, cx| {
+            shell.vault_help = (!open).then_some(id);
+            cx.notify();
+        }));
+    let mut help = Popover::new("vault-help", open)
+        .trigger(trigger)
+        .on_dismiss(move |_, cx| {
+            weak.update(cx, |shell, cx| {
+                shell.vault_help = None;
+                cx.notify();
+            })
+            .ok();
+        });
+    if open {
+        let reason = format!(
+            "{} To edit a copy, choose .rl file and Parquet, back up outside the notes folder, then open the new file.",
+            Store::VAULT_READ_ONLY
+        );
+        help = help.content(
+            popover_panel(cx.theme())
+                .w(px(340.))
+                .debug_selector(|| "vault-explanation".into())
+                .child(
+                    div()
+                        .id("vault-reason")
+                        .role(gpui::Role::Status)
+                        .aria_label(reason.clone())
+                        .child(reason),
+                )
+                .child(
+                    Button::new("vault-backup", "Back up and convert…").on_click(cx.listener(
+                        |shell, _, window, cx| {
+                            shell.vault_help = None;
+                            shell.show_back_up(window, cx);
+                        },
+                    )),
+                ),
+        );
+    }
+    div()
+        .flex_none()
+        .debug_selector(|| "vault-why".into())
+        .child(help)
+}
+
 pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
     let db = shell.route.workspace().active()?;
     if db.mode() == Mode::Remote {
@@ -268,6 +332,9 @@ pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Di
                     .on_click(cx.listener(move |s, _, _, cx| s.close_database(id, cx))),
             ),
         );
+    }
+    if unbootstrapped_vault(db) {
+        return Some(vault_help(db.id(), shell.vault_help == Some(db.id()), cx));
     }
     let editing = db.mode() == Mode::Editing;
     let label = if editing { "Leave edit mode" } else { "Edit" };
