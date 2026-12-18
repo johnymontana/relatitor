@@ -1,6 +1,6 @@
 # Graph composition across Fleet stores
 
-**Status: in design.** Started 18 December 2026 with `/gbuild:design`. Not yet approved.
+**Status: in design.** Started 18 December 2026 with `/gbuild:design`. Not yet approved. The [user stories](user-stories.md) cover 14 stories in scope (GC1–GC14).
 
 ## Destination
 
@@ -36,6 +36,21 @@ Fleet can group stores by ontology name, compare their contents and run one stat
 In scope: in Fleet, choosing an ontology-name group or part of one; matching nodes; classifying every node, relationship and property value as agreed, added or contradicted; opening the result as a composed database with the existing tabs, Ask included; a stale banner and Recompose; optionally saving it as `.rl`.
 
 Out of scope for v1: stores that don't share an ontology name, user-defined conflict rules, resolving contradictions or writing anything back to a source store, and recomposing automatically while sources change.
+
+## A worked example
+
+Three agents keep memories that name their ontology "Agent Memory": the planner (A, version 1.3), the researcher (B, 1.2) and the coder (C, 1.2). In Fleet I select the group and choose **Compose**. The preview lists all three stores and their versions, notes that the minor version difference changes no keys, and shows that nothing will be sent until I review semantic matches.
+
+| Element | A | B | C | Composed result (quorum 3) |
+|---|---|---|---|---|
+| `Person {id: 7, name: "Ada"}` | yes | yes | yes | **agreed**, `rt_sources = [A, B, C]` |
+| `Release {version: "2.4"}` | yes | yes | yes | **agreed** |
+| `Concept "export API"` / `"legacy download endpoint"` | "export API" | "legacy download endpoint" | — | semantic suggestion scored 0.86. Once I accept it: one node, **added by A, B** |
+| `Decision D-17`, `status` | `"approved"` | — | `"superseded"` | **contradicted**. `rt_conflicts.status` holds both values with their stores |
+| `Task T-42 -ASSIGNED_TO-> Person` (`max_count: 1`) | → Ada | — | → Bob | both relationships kept, both **contradicted** |
+| `Source` nodes | — | 12 | — | **added by B**. Quorum counts 1 of 1 stores with `Source` |
+
+The tab opens as `Composed · 3 stores`, coloured by status. The base is Ada, release 2.4 and everything else all three agree on. The researcher's sources and the shared export concept are additions. D-17 and T-42's assignee stand out as the two places where the agents disagree, which is exactly what I need to settle before the 2.4 release. `MATCH (n) WHERE n.rt_status = 'contradicted' RETURN n` lists them, and Ask answers "what do all agents agree about 2.4?" with Cypher on `rt_status`.
 
 ## What exists
 
