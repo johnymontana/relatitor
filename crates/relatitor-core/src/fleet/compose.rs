@@ -8,9 +8,14 @@
 //! Relate stores no maps as property values.
 
 mod merge;
+mod semantic;
 mod write;
 
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
+pub use semantic::{
+    Approval, Candidate, Disclosed, Disclosure, Endpoint, StoreCandidates, Suggestion,
+    accept_above, candidates, disclose, relocate,
+};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

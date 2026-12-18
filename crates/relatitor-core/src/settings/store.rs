@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, FleetEdit, FleetPreferences, HistoryEntry,
-    MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery, StoreIdentity,
+    Composition, DatabaseGuardrails, DatabasePreferences, FleetEdit, FleetPreferences,
+    HistoryEntry, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery,
+    StoreIdentity,
 };
 use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
@@ -632,6 +633,29 @@ impl SettingsStore {
         &self,
     ) -> Result<std::collections::HashMap<StoreIdentity, FleetPreferences>, SettingsError> {
         self.fleet_snapshot(|session| model::read_fleet(session, None))
+    }
+
+    /// The saved composition of one ontology-name group, or `None`. Call off
+    /// the UI thread.
+    pub fn composition(&self, ontology_name: &str) -> Result<Option<Composition>, SettingsError> {
+        self.fleet_snapshot(|session| model::read_composition(session, ontology_name))
+    }
+
+    /// Replace the group's sources and accepted matches, and wait for the
+    /// settings transaction. Call off the UI thread.
+    pub fn save_composition(&self, composition: &Composition) -> Result<(), SettingsError> {
+        self.ensure_loaded();
+        {
+            let mut state = lock(&self.inner.shared.state);
+            if state.saves_allowed() {
+                state.pending.compositions.insert(
+                    Composition::key(&composition.ontology_name),
+                    composition.clone(),
+                );
+                self.queue(state);
+            }
+        }
+        self.flush()
     }
 
     fn fleet_snapshot<T: Default>(

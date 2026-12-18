@@ -64,7 +64,7 @@ fn unsupported(message: &str) -> SessionError {
     }
 }
 
-fn model_in_document(
+pub(crate) fn model_in_document(
     doc: &Document,
     choice: &VectorIndexChoice,
 ) -> Result<Option<String>, SessionError> {

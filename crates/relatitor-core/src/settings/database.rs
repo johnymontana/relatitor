@@ -144,6 +144,58 @@ impl FleetPreferences {
     }
 }
 
+/// The reviewed semantic matches of one ontology-name group, kept for
+/// Recompose (docs/design/graph-composition). Matches are found again by
+/// label and compared text, never by node id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composition {
+    /// Case-sensitive, as Fleet groups it.
+    pub ontology_name: String,
+    pub updated_at: SystemTime,
+    pub sources: Vec<CompositionSource>,
+    pub matches: Vec<AcceptedMatch>,
+}
+
+impl Composition {
+    /// 16 hex digits of FNV-1a over the name, the hash of [`StoreIdentity::key`].
+    pub fn key(ontology_name: &str) -> String {
+        let mut hash = Fnv1a::new();
+        hash.write(ontology_name.as_bytes());
+        hash.write(&[0]);
+        format!("{:016x}", hash.0)
+    }
+}
+
+/// One composed store: its canonical path and checkpoint when composed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompositionSource {
+    pub path: PathBuf,
+    pub checkpoint_lsn: Option<u64>,
+    pub composed_at: SystemTime,
+}
+
+/// A semantic suggestion the user accepted. Ends are ordered so that
+/// `left.path < right.path`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcceptedMatch {
+    pub label: String,
+    pub left: MatchEnd,
+    pub right: MatchEnd,
+    pub score: f64,
+    /// The embedding model id that scored it.
+    pub model: String,
+    pub accepted_at: SystemTime,
+}
+
+/// One end of an accepted match: its canonical store path, the compared text
+/// from the Contents field mapping, and its unique-key values when known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchEnd {
+    pub path: PathBuf,
+    pub text: String,
+    pub keys_json: Option<String>,
+}
+
 /// 64-bit FNV-1a.
 struct Fnv1a(u64);
 
