@@ -24,6 +24,7 @@ use super::super::ResultView;
 use super::legend::chip_count;
 use super::tools::matches_text;
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::edit::canvas::Command;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -2314,7 +2315,9 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
         cx.run_until_parked();
     };
     let draw = |to: Option<String>, cx: &mut VisualTestContext| {
-        cx.update(|window, cx| shell.update(cx, |s, cx| s.canvas_action("graph.draw", window, cx)));
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.canvas_action(Command::Draw, window, cx))
+        });
         cx.run_until_parked();
         send(
             FromPage::DrawEnded {
@@ -2507,7 +2510,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
         let draw = |to: Option<String>, cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 shell.update(cx, |s, cx| {
-                    s.canvas_action("graph.draw", window, cx);
+                    s.canvas_action(Command::Draw, window, cx);
                     s.canvas_event(
                         id,
                         &FromPage::DrawEnded {
@@ -2522,6 +2525,66 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
             });
             cx.run_until_parked();
         };
+        // The action id is opaque. Only a choice offered on this exact
+        // menu may replace the type. Keep the draft weight across the menu.
+        let knows = shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            db.catalog()
+                .catalog()
+                .unwrap()
+                .relationship_types
+                .iter()
+                .position(|t| t.name == "KNOWS")
+                .unwrap()
+        });
+        let action = format!("graph.type.{knows}");
+        let picker = |cx: &mut VisualTestContext| {
+            draw(Some(b.clone()), cx);
+            press(select_all, cx);
+            cx.simulate_input("OTHER");
+            press("tab", cx);
+            press(select_all, cx);
+            cx.simulate_input(r#"{"weight":2.5}"#);
+            press("tab tab tab enter", cx);
+            assert!(cx.debug_bounds("graph-menu-graph.type.0").is_some());
+            shell.update(cx, |s, cx| s.graph_popup_id(cx).unwrap())
+        };
+        let reply = |token, key: &str, values: &[String], cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                shell.update(cx, |s, cx| s.answer_popup(token, Some(key), values, w, cx))
+            });
+            cx.run_until_parked();
+        };
+        let stale = picker(cx);
+        press("escape", cx);
+        for (key, values) in [
+            ("graph.type.9999999", vec![]),
+            ("graph.stage", vec![]),
+            (action.as_str(), vec!["extra".into()]),
+        ] {
+            let token = picker(cx);
+            reply(token, key, &values, cx);
+            assert!(shell.read_with(cx, |s, _| !s.graph_menu_open()
+                && !s.canvas_checking(id)
+                && s.edits.stage(id).unwrap().is_empty()));
+        }
+        let token = picker(cx);
+        reply(stale, &action, &[], cx);
+        assert_eq!(shell.update(cx, |s, cx| s.graph_popup_id(cx)), Some(token));
+        reply(token, &action, &[], cx);
+        assert!(title(cx).starts_with("Connect nodes"));
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            let plan = stage.compile();
+            assert!(plan[0].statement.contains("KNOWS"));
+            assert_eq!(plan[0].params["p0"], Value::Float(2.5));
+            assert!(stage.undo() && stage.is_empty());
+            cx.notify();
+        });
+        redraw(&shell, cx);
+
         draw(Some(node("Birch Works")), cx);
         press(select_all, cx);
         cx.simulate_input("WORKS_AT");
@@ -2659,7 +2722,7 @@ fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
         let to = graph.nodes()[1].id.clone();
         cx.update(|window, cx| {
             shell.update(cx, |s, cx| {
-                s.canvas_action("graph.draw", window, cx);
+                s.canvas_action(Command::Draw, window, cx);
                 s.canvas_event(
                     id,
                     &FromPage::DrawEnded {
@@ -2713,7 +2776,7 @@ fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
         "ctrl-a"
     };
     let create = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| shell.update(cx, |s, cx| s.canvas_action("graph.create", w, cx)));
+        cx.update(|w, cx| shell.update(cx, |s, cx| s.canvas_action(Command::Create, w, cx)));
         cx.run_until_parked();
         cx.simulate_input("Person");
         cx.run_until_parked();
@@ -2845,5 +2908,18 @@ fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
         press("shift-tab enter", cx);
         press("tab enter", cx);
         check(true, cx);
+
+        // Even after Undo restores the same visible graph, the original
+        // editor cannot stage against another revision.
+        create(cx);
+        shell.update(cx, |s, _| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.create_node(vec!["Draft".into()], Default::default());
+            assert!(stage.undo() && stage.is_empty());
+        });
+        press("enter", cx);
+        assert!(shell.read_with(cx, |s, _| !s.graph_menu_open()
+            && !s.canvas_checking(id)
+            && s.edits.stage(id).unwrap().is_empty()));
     }
 }

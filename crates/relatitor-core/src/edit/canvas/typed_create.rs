@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::{FormError, Json, name, parse_json, property};
+use super::{FormError, Json, Properties, name, parse_json, property};
 use crate::catalog::{Catalog, EntityKind, base_types};
 use crate::ontology::{Document, drift, required_keys};
 use crate::query::{ParamKind, ParamRow, param_row, parse_param, to_json};
-use crate::result::Map;
+use crate::result::{Map, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyKey {
@@ -79,8 +79,9 @@ pub fn node_keys(
 }
 
 /// Only values already accepted by the canvas parser reach this conversion.
-pub fn property_rows(properties: &Map) -> Vec<ParamRow> {
+pub fn property_rows(properties: &Properties) -> Vec<ParamRow> {
     properties
+        .0
         .iter()
         .map(|(key, value)| {
             let mut row = param_row(key, value);
@@ -98,25 +99,31 @@ pub fn property_rows(properties: &Map) -> Vec<ParamRow> {
 /// a list or an escaped multiline string) must pass the canvas checks too.
 pub fn typed_properties<'a>(
     rows: impl IntoIterator<Item = (&'a str, ParamKind, &'a str)>,
-) -> Result<String, String> {
-    let mut object = serde_json::Map::new();
+) -> Result<Properties, String> {
+    let mut properties = Properties(Map::new());
     for (key, kind, text) in rows {
         let key = name(key, "property name")?;
-        let json = if kind == ParamKind::Json {
-            let value = parse_json::<Json>(text).map_err(|e| format!("{key} · {e}"))?;
-            property(&value).map_err(|e| format!("{key} · {e}"))?;
-            value
-        } else {
-            let value = parse_param(kind, text).map_err(|e| format!("{key} {e}"))?;
-            to_json(&value)
-                .filter(|j| !j.is_null())
-                .ok_or_else(|| format!("Choose a JSON value for {key}."))?
+        let value = match kind {
+            ParamKind::Json => {
+                let json = parse_json::<Json>(text).map_err(|e| format!("{key} · {e}"))?;
+                property(&json).map_err(|e| format!("{key} · {e}"))?
+            }
+            ParamKind::String | ParamKind::Integer | ParamKind::Float | ParamKind::Boolean => {
+                parse_param(kind, text).map_err(|e| format!("{key} {e}"))?
+            }
+            _ => return Err(format!("Choose a JSON value for {key}.")),
         };
-        if object.insert(key, json).is_some() {
-            return Err("Give each property only once.".into());
-        }
+        properties.insert(key, value)?;
     }
-    serde_json::to_string_pretty(&object).map_err(|e| e.to_string())
+    Ok(properties)
+}
+
+impl Properties {
+    /// Only the switch to Advanced JSON needs a textual representation.
+    pub fn into_json(self) -> String {
+        let object = to_json(&Value::Map(self.0)).expect("validated canvas properties are JSON");
+        serde_json::to_string_pretty(&object).expect("a JSON object always serializes")
+    }
 }
 
 impl FormError {
@@ -146,7 +153,7 @@ impl FormError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::properties;
+    use super::super::{Gesture, GraphModel, NewNode, Stage, properties, propose, propose_node};
     use super::*;
 
     #[test]
@@ -155,13 +162,35 @@ mod tests {
         let props = properties(1, json).unwrap();
         let rows = property_rows(&props);
         assert!(rows.iter().all(|r| !r.text.contains(['\n', '\r'])));
-        let text = typed_properties(
+        let typed = typed_properties(
             rows.iter()
                 .map(|r| (r.name.as_str(), r.kind, r.text.as_str())),
         )
         .unwrap();
-        assert_eq!(properties(1, &text).unwrap(), props);
-        for bad in ["null", "[null]", "[{}]", "[9223372036854775808]"] {
+        assert_eq!(typed, props);
+        assert_eq!(properties(1, &props.into_json()).unwrap(), typed);
+        let stage = Stage::new();
+        let direct = propose_node(&stage, NewNode::new("Item", typed).unwrap());
+        let mut from_page = propose(
+            &stage,
+            &GraphModel::new(),
+            &Gesture::CreateNode,
+            &["Item".into(), json.into()],
+        )
+        .unwrap();
+        assert_eq!(direct.compile(), from_page.compile());
+        assert!(from_page.undo() && from_page.is_empty() && stage.is_empty());
+        for bad in [
+            "null",
+            "[null]",
+            "[{}]",
+            "[[1]]",
+            "[9223372036854775808]",
+            "-9223372036854775809",
+            "18446744073709551616",
+            "[1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0]",
+        ] {
+            assert!(properties(1, &format!(r#"{{"x":{bad}}}"#)).is_err());
             assert!(typed_properties([("x", ParamKind::Json, bad)]).is_err());
         }
         assert!(typed_properties([("x", ParamKind::Integer, "1.2")]).is_err());

@@ -120,10 +120,22 @@ fn property(json: &Json) -> Result<Value, String> {
     Ok(value)
 }
 
+/// Property names and values checked by the canvas editors. Only the
+/// object parser and the typed rows can construct this map.
+#[derive(Debug, PartialEq)]
+pub struct Properties(Map);
+
+impl Properties {
+    fn insert(&mut self, key: String, value: Value) -> Result<(), &'static str> {
+        if self.0.insert(key, value).is_some() {
+            return Err("Give each property only once.");
+        }
+        Ok(())
+    }
+}
+
 // Deserialize entries in order so duplicate property names cannot silently
 // replace each other before the user sees the candidate.
-struct Properties(Map);
-
 impl<'de> Deserialize<'de> for Properties {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Object;
@@ -133,15 +145,13 @@ impl<'de> Deserialize<'de> for Properties {
                 f.write_str("a JSON object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<Properties, A::Error> {
-                let mut map = Map::new();
+                let mut map = Properties(Map::new());
                 while let Some((key, json)) = pairs.next_entry::<String, Json>()? {
                     let key = name(&key, "property name").map_err(de::Error::custom)?;
                     let value = property(&json).map_err(de::Error::custom)?;
-                    if map.insert(key, value).is_some() {
-                        return Err(de::Error::custom("Give each property only once."));
-                    }
+                    map.insert(key, value).map_err(de::Error::custom)?;
                 }
-                Ok(Properties(map))
+                Ok(map)
             }
         }
         d.deserialize_map(Object)
@@ -175,37 +185,46 @@ impl fmt::Display for FormError {
 }
 
 /// Recheck only the edited field, without building another candidate stage.
-pub fn properties(field: usize, text: &str) -> Result<Map, FormError> {
+pub fn properties(field: usize, text: &str) -> Result<Properties, FormError> {
     if text.trim().is_empty() {
-        return Ok(Map::new());
+        return Ok(Properties(Map::new()));
     }
-    parse_json::<Properties>(text)
-        .map(|p| p.0)
-        .map_err(|error| FormError::Properties { field, error })
+    parse_json::<Properties>(text).map_err(|error| FormError::Properties { field, error })
 }
 
-fn create_node(
-    temporary: TempId,
-    labels: &str,
-    props: &str,
-    field: usize,
-) -> Result<Change, FormError> {
-    let mut names = Vec::new();
-    if !labels.trim().is_empty() {
-        let mut seen = BTreeSet::new();
-        for label in labels.split(',') {
-            let label = name(label, "label")?;
-            if !seen.insert(label.clone()) {
-                return Err(FormError::Message("Give each label only once.".into()));
+/// A creation payload independent of both the popup and the writer lease.
+#[derive(Debug)]
+pub struct NewNode {
+    labels: Vec<String>,
+    properties: Properties,
+}
+
+impl NewNode {
+    pub fn new(labels: &str, properties: Properties) -> Result<Self, FormError> {
+        let mut names = Vec::new();
+        if !labels.trim().is_empty() {
+            let mut seen = BTreeSet::new();
+            for label in labels.split(',') {
+                let label = name(label, "label")?;
+                if !seen.insert(label.clone()) {
+                    return Err(FormError::Message("Give each label only once.".into()));
+                }
+                names.push(label);
             }
-            names.push(label);
+        }
+        Ok(Self {
+            labels: names,
+            properties,
+        })
+    }
+
+    fn change(self, temporary: TempId) -> Change {
+        Change::CreateNode {
+            temporary,
+            labels: self.labels,
+            properties: self.properties.0,
         }
     }
-    Ok(Change::CreateNode {
-        temporary,
-        labels: names,
-        properties: properties(field, props)?,
-    })
 }
 
 /// Keep the two id spaces distinct even if a relationship and a node have
@@ -433,6 +452,14 @@ pub fn direction(
     ))
 }
 
+/// Stage the validated map directly, regardless of which editor supplied it.
+pub fn propose_node(stage: &Stage, node: NewNode) -> Stage {
+    let mut candidate = stage.clone();
+    let temporary = candidate.temporary_id();
+    candidate.push(node.change(temporary));
+    candidate
+}
+
 /// Return a new candidate, preserving the caller's stage, identifiers and
 /// undo history on any error. A new end node and its edge are one undo step.
 pub fn propose(
@@ -441,16 +468,18 @@ pub fn propose(
     gesture: &Gesture,
     values: &[String],
 ) -> Result<Stage, FormError> {
+    if let (Gesture::CreateNode, [labels, props]) = (gesture, values) {
+        return Ok(propose_node(
+            stage,
+            NewNode::new(labels, properties(1, props)?)?,
+        ));
+    }
     let current = Current::new(stage, graph);
     let mut candidate = stage.clone();
     match (gesture, values) {
-        (Gesture::CreateNode, [labels, props]) => {
-            let node = create_node(candidate.temporary_id(), labels, props, 1)?;
-            candidate.push(node);
-        }
         (Gesture::Connect { from, to }, [kind, props, more @ ..]) => {
             let kind = name(kind, "relationship type")?;
-            let properties = properties(1, props)?;
+            let edge_properties = properties(1, props)?;
             let mut changes = Vec::new();
             let (start, end) = match (from, to, more) {
                 (Some(a), Some(b), []) => (current.node(a)?, current.node(b)?),
@@ -458,7 +487,7 @@ pub fn propose(
                 | (None, Some(existing), [labels, props]) => {
                     let existing = current.node(existing)?;
                     let id = candidate.temporary_id();
-                    changes.push(create_node(id, labels, props, 3)?);
+                    changes.push(NewNode::new(labels, properties(3, props)?)?.change(id));
                     let new = ElementId::Temporary(id);
                     if from.is_some() {
                         (existing, new)
@@ -477,7 +506,7 @@ pub fn propose(
                 start,
                 end,
                 kind,
-                properties,
+                properties: edge_properties.0,
             });
             candidate.push_group(changes);
         }
@@ -739,7 +768,7 @@ mod tests {
             assert!(fields::Kind::Integer.parse(number, "").is_err());
         }
 
-        let map = properties(
+        let Properties(map) = properties(
             1,
             r#"{
             " low ": -9223372036854775808,

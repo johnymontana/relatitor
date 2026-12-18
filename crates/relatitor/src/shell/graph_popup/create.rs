@@ -2,13 +2,14 @@
 //! label changes only the hints, never an entered key, value or type.
 use std::collections::BTreeMap;
 
-use super::Shell;
+use super::{GestureReply, Native, Open, Shell};
+use crate::shell::edit::canvas::{field, item};
 use crate::{
     icons::Icon,
     theme::ActiveTheme,
     typography::SMALL,
     ui::{
-        button::Button,
+        button::{Button, ButtonKind},
         code_editor::{CodeEditor, EditorEvent, Language},
         segmented::{Segment, SegmentedControl},
         text_input::{InputEvent, TextInput},
@@ -18,7 +19,11 @@ use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px,
 };
 use relatitor_core::{
-    edit::canvas::{self, PropertyKey},
+    edit::canvas::{self, FormError, Properties, PropertyKey},
+    graph::{
+        Point,
+        bridge::{Popup, PopupField, PopupKind},
+    },
     ontology::{self, Document},
     query::{ParamKind, ParamRow},
     shell::DatabaseId,
@@ -32,14 +37,43 @@ const TYPES: [ParamKind; 5] = [
     ParamKind::Json,
 ];
 
+const LABELS: &str = "Labels, separated by commas";
+const JSON: &str = "Properties (JSON object)";
+
+pub(in crate::shell) struct CreateInputs {
+    pub(in crate::shell) revision: u64,
+    pub(in crate::shell) at: Point,
+    pub(in crate::shell) labels: String,
+    pub(in crate::shell) properties: String,
+}
+
+pub(in crate::shell) fn node_fields(labels: &str, properties: &str) -> [PopupField; 2] {
+    [field(LABELS, labels), field(JSON, properties)]
+}
+
+impl CreateInputs {
+    /// The child page still receives the original pair of wire fields.
+    pub(super) fn popup(&self) -> Popup {
+        Popup {
+            id: 0,
+            at: self.at,
+            title: "Create node".into(),
+            kind: PopupKind::Editor,
+            fields: node_fields(&self.labels, &self.properties).into(),
+            items: vec![item("graph.stage", "Stage"), item("graph.cancel", "Cancel")],
+        }
+    }
+}
+
 pub(super) struct Create {
-    pub(super) revision: u64,
-    pub(super) stored: Option<Document>,
+    revision: u64,
+    labels: Entity<TextInput>,
+    stored: Option<Document>,
     search: Entity<TextInput>,
     rows: Vec<Row>,
-    pub(super) editor: Entity<CodeEditor>,
-    pub(super) advanced: bool,
-    _subscriptions: [Subscription; 2],
+    editor: Entity<CodeEditor>,
+    advanced: bool,
+    _subscriptions: [Subscription; 3],
 }
 
 struct Row {
@@ -51,21 +85,85 @@ struct Row {
 }
 
 impl Shell {
-    pub(super) fn creation(&mut self, token: u32) -> Option<&mut Create> {
+    fn creation(&mut self, token: u32) -> Option<&mut Create> {
         let open = self
             .graph_popups
             .open
             .as_mut()
             .filter(|o| o.popup.id == token)?;
-        open.create.as_mut()
+        let Native::Create(create) = &mut open.native else {
+            return None;
+        };
+        Some(create)
     }
 
-    pub(super) fn load_creation_ontology(
-        &self,
-        id: DatabaseId,
-        token: u32,
-        cx: &mut Context<Self>,
-    ) {
+    fn recheck_creation(&mut self, token: u32, cx: &mut Context<Self>) {
+        let Some(open) = self
+            .graph_popups
+            .open
+            .as_mut()
+            .filter(|o| o.popup.id == token)
+        else {
+            return;
+        };
+        let Native::Create(create) = &open.native else {
+            return;
+        };
+        if !create.advanced
+            || self
+                .edits
+                .stage(open.database)
+                .is_none_or(|s| s.revision() != create.revision)
+        {
+            return;
+        }
+        let text = create.editor.read(cx).text();
+        let error = canvas::properties(1, text).err();
+        if let Some(range) = error.as_ref().and_then(|e| e.property_range(text))
+            // Keep typing a new entry after a comma possible.
+            && create.editor.read(cx).cursor() != range.end
+        {
+            create.editor.update(cx, |e, cx| e.reveal(range, cx));
+        }
+        open.set_error(create.revision, error);
+        cx.notify();
+    }
+
+    fn submit_creation(&mut self, token: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.graph_popups.open.as_ref() else {
+            return;
+        };
+        let id = open.database;
+        if self.graph_popup_id(cx) != Some(token)
+            || !self.canvas_live(id)
+            || open.popup.accepted_item(token, "graph.stage", 2).is_none()
+        {
+            return;
+        }
+        let Native::Create(create) = &open.native else {
+            return;
+        };
+        let Ok(properties) = create.properties(cx) else {
+            return;
+        };
+        let revision = create.revision;
+        match canvas::NewNode::new(create.labels.read(cx).text(), properties) {
+            Ok(node) => {
+                self.dismiss_popup(token, window, cx);
+                self.answer_gesture(id, GestureReply::Create(node), window, cx);
+            }
+            Err(error) => {
+                self.graph_popups
+                    .open
+                    .as_mut()
+                    .unwrap()
+                    .set_error(revision, Some(error));
+                cx.notify();
+            }
+        }
+    }
+
+    fn load_creation_ontology(&self, id: DatabaseId, token: u32, cx: &mut Context<Self>) {
         let Some(session) = self
             .workspace()
             .get(id)
@@ -105,17 +203,11 @@ impl Shell {
         else {
             return;
         };
-        let Some(create) = &open.create else { return };
+        let Native::Create(create) = &open.native else {
+            return;
+        };
         let key = key.unwrap_or_else(|| create.search.read(cx).text().trim().to_owned());
-        let catalog = self
-            .workspace()
-            .get(open.database)
-            .and_then(|db| db.catalog().catalog());
-        let hints = canvas::node_keys(
-            open.fields[0].read(cx).text(),
-            catalog,
-            create.stored.as_ref(),
-        );
+        let hints = create.keys(self, open.database, cx);
         let kind = hints.get(&key).copied().unwrap_or_default().kind;
         let Some(create) = self.creation(token) else {
             return;
@@ -147,24 +239,40 @@ impl Shell {
 
 impl Create {
     pub(super) fn new(
+        shell: &Shell,
+        id: DatabaseId,
         token: u32,
-        revision: u64,
-        text: &str,
+        inputs: CreateInputs,
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
+        shell.load_creation_ontology(id, token, cx);
+        let labels = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder(LABELS)
+                .text_value(&inputs.labels)
+        });
+        window.focus(&labels.focus_handle(cx), cx);
         let search =
             cx.new(|cx| TextInput::new(cx).placeholder("Search schema or enter a new key"));
         let editor = cx.new(|cx| {
             CodeEditor::new(cx)
                 .language(Language::Json)
-                .aria_label("Properties (JSON object)")
+                .aria_label(JSON)
                 .tab_traversal()
                 .soft_wrap()
                 .max_lines(12)
-                .with_text(text)
+                .with_text(&inputs.properties)
         });
         let _subscriptions = [
+            cx.subscribe_in(
+                &labels,
+                window,
+                move |shell, _, event, window, cx| match event {
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Submitted => shell.submit_creation(token, window, cx),
+                },
+            ),
             cx.subscribe_in(
                 &search,
                 window,
@@ -177,33 +285,40 @@ impl Create {
                 &editor,
                 window,
                 move |shell, _, event, window, cx| match event {
-                    EditorEvent::Changed => shell.recheck_properties(token, 1, cx),
-                    EditorEvent::Run => shell.submit_popup(token, 0, window, cx),
+                    EditorEvent::Changed => shell.recheck_creation(token, cx),
+                    EditorEvent::Run => shell.submit_creation(token, window, cx),
                 },
             ),
         ];
         Self {
-            revision,
+            revision: inputs.revision,
+            labels,
             stored: None,
             search,
             rows: Vec::new(),
             editor,
-            advanced: text != "{}",
+            advanced: inputs.properties != "{}",
             _subscriptions,
         }
     }
 
-    pub(super) fn properties(&self, cx: &App) -> Result<String, String> {
+    fn keys(&self, shell: &Shell, id: DatabaseId, cx: &App) -> BTreeMap<String, PropertyKey> {
+        let catalog = shell
+            .workspace()
+            .get(id)
+            .and_then(|db| db.catalog().catalog());
+        canvas::node_keys(self.labels.read(cx).text(), catalog, self.stored.as_ref())
+    }
+
+    fn properties(&self, cx: &App) -> Result<Properties, String> {
         if self.advanced {
-            let text = self.editor.read(cx).text();
-            canvas::properties(1, text).map_err(|e| e.to_string())?;
-            Ok(text.to_owned())
+            canvas::properties(1, self.editor.read(cx).text()).map_err(|e| e.to_string())
         } else {
             self.typed_properties(cx)
         }
     }
 
-    pub(super) fn typed_properties(&self, cx: &App) -> Result<String, String> {
+    fn typed_properties(&self, cx: &App) -> Result<Properties, String> {
         canvas::typed_properties(
             self.rows
                 .iter()
@@ -215,12 +330,12 @@ impl Create {
         let Ok(props) = canvas::properties(1, self.editor.read(cx).text()) else {
             return;
         };
-        let Ok(text) = self.typed_properties(cx) else {
+        let Ok(typed) = self.typed_properties(cx) else {
             return;
         };
         // Keep the exact pasted formatting and the user's row order when
         // switching back without an intervening edit.
-        let changed = canvas::properties(1, &text).ok().as_ref() != Some(&props);
+        let changed = typed != props;
         if self.advanced {
             if changed {
                 self.rows = canvas::property_rows(&props)
@@ -232,7 +347,7 @@ impl Create {
         } else {
             if changed {
                 self.editor
-                    .update(cx, |e, cx| e.set_text_at_start(&text, cx));
+                    .update(cx, |e, cx| e.set_text_at_start(&typed.into_json(), cx));
             }
             window.focus(&self.editor.focus_handle(cx), cx);
         }
@@ -241,6 +356,50 @@ impl Create {
     }
 
     pub(super) fn render(
+        &self,
+        shell: &Shell,
+        open: &Open,
+        cx: &mut Context<Shell>,
+    ) -> gpui::Stateful<Div> {
+        let token = open.popup.id;
+        let keys = self.keys(shell, open.database, cx);
+        let error = if self.advanced {
+            open.diagnostic
+                .as_ref()
+                .filter(|d| matches!(d.error, FormError::Properties { .. }))
+                .map(|d| d.error.to_string())
+        } else {
+            self.typed_properties(cx).err()
+        };
+        let invalid = error.is_some();
+        open.panel(760., cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(LABELS)
+                    .child(self.labels.clone()),
+            )
+            .child(self.render_properties(token, &keys, error, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("create-stage", "Stage")
+                            .kind(ButtonKind::Primary)
+                            .disabled(invalid)
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.submit_creation(token, w, cx)),
+                            ),
+                    )
+                    .child(Button::new("create-cancel", "Cancel").on_click(
+                        cx.listener(move |s, _, w, cx| s.answer_popup(token, None, &[], w, cx)),
+                    )),
+            )
+    }
+
+    fn render_properties(
         &self,
         token: u32,
         keys: &BTreeMap<String, PropertyKey>,
@@ -258,11 +417,7 @@ impl Create {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(if self.advanced {
-                    "Properties (JSON object)"
-                } else {
-                    "Properties"
-                })
+                .child(if self.advanced { JSON } else { "Properties" })
                 .child(
                     Button::new("create-mode", mode)
                         .disabled(error.is_some())
@@ -399,8 +554,10 @@ impl Row {
             })
             .selected(kind)
             .on_select(cx.listener(move |s, at: &usize, w, cx| {
-                if let Some(row) = s.creation(token).and_then(|c| c.rows.get_mut(i)) {
-                    row.kind = TYPES[*at];
+                if let Some(&kind) = TYPES.get(*at)
+                    && let Some(row) = s.creation(token).and_then(|c| c.rows.get_mut(i))
+                {
+                    row.kind = kind;
                     if row.kind == ParamKind::Boolean
                         && row.value.read(cx).text().parse::<bool>().is_err()
                     {
