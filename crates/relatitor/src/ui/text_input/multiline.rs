@@ -121,7 +121,9 @@ impl Wrapped {
                             window.paint_quad(fill(caret, cx.theme().accent));
                         }
                         field.update(cx, |input, _| {
-                            let wrapped = input.wrapped.as_mut().unwrap();
+                            let Mode::Multiline(wrapped) = &mut input.mode else {
+                                return;
+                            };
                             let old = wrapped.layout.replace(layout);
                             // Only reveal after reflow, a move or an edit. Scrolling
                             // by hand must not snap back to the insertion point.
@@ -147,7 +149,7 @@ impl Wrapped {
 
 impl TextInput {
     pub(super) fn invalidate_wrap(&mut self) {
-        if let Some(wrapped) = &mut self.wrapped {
+        if let Mode::Multiline(wrapped) = &mut self.mode {
             wrapped.layout = None;
         }
     }
@@ -159,7 +161,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(wrapped) = &self.wrapped else { return };
+        let Mode::Multiline(wrapped) = &self.mode else {
+            return;
+        };
         let cursor = self.buffer.cursor();
         let Some(caret) = wrapped.bounds(cursor..cursor) else {
             return;
