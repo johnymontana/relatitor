@@ -85,7 +85,7 @@ fn typed_create_and_validation_agree_on_required_catalog_keys() {
     let hints = node_keys("Book, Edition", Some(&catalog), None);
     assert!(hints["title"].required && hints["isbn"].required);
     assert!(!hints["code"].required && !hints["year"].required);
-    assert_eq!(hints["code"].kind, ParamKind::Integer);
+    assert_eq!(hints["code"].kind, Ok(ParamKind::Integer));
 
     let mut stage = Stage::new();
     let id = stage.create_node(vec!["Book".into(), "Edition".into()], Map::new());
@@ -359,7 +359,7 @@ relationships:
     assert!(!hints.contains_key("display"));
     assert!(hints["name"].required && hints["number"].required);
     assert!(!hints["age"].required && !hints["email"].required);
-    assert_eq!(hints["number"].kind, ParamKind::Integer);
+    assert_eq!(hints["number"].kind, Ok(ParamKind::Integer));
 
     let check = |stage: &Stage| ontology_problems(stage, &doc);
     let mut stage = Stage::new();

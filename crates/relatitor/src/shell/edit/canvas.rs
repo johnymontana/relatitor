@@ -5,7 +5,7 @@ use crate::{
     icons::Icon,
     shell::{
         StatusMessage,
-        graph_popup::{CanvasEditor, CreateInputs, node_fields},
+        graph_popup::{CanvasEditor, CreateInputs, field, item, node_fields},
         inspector::fields::PropertyCheck,
         tabs::query::ResultView,
     },
@@ -19,7 +19,7 @@ use relatitor_core::{
     },
     graph::{
         GraphModel, Point, Selection,
-        bridge::{FromPage, Popup, PopupField, PopupItem, PopupKind, Target},
+        bridge::{FromPage, Popup, PopupKind, Target},
     },
     session::SessionError,
     shell::{DatabaseId, DatabaseTab, NoticeId, Scope},
@@ -140,20 +140,6 @@ pub(in crate::shell) enum StageCompletion {
 
 const QUERY: DatabaseTab = DatabaseTab::Query;
 const DEFAULT_ANCHOR: Point = Point { x: 48., y: 48. };
-
-pub(in crate::shell) fn item(action: &str, label: &str) -> PopupItem {
-    PopupItem {
-        action: action.into(),
-        label: label.into(),
-        enabled: true,
-    }
-}
-pub(in crate::shell) fn field(label: &str, value: &str) -> PopupField {
-    PopupField {
-        label: label.into(),
-        value: value.into(),
-    }
-}
 
 impl Form {
     fn editor(&self, values: &[String], direction: Option<String>) -> CanvasEditor {
@@ -600,22 +586,11 @@ impl Shell {
                 }
             }
             GestureReply::ChooseType(values) => {
-                let menu = Popup {
-                    id: 0,
-                    at: form.at,
-                    title: "Connect nodes".into(),
-                    kind: PopupKind::Menu,
-                    fields: Vec::new(),
-                    items: form
-                        .types
-                        .iter()
-                        .enumerate()
-                        .map(|(i, name)| item(&format!("graph.type.{i}"), name))
-                        .collect(),
-                };
+                let at = form.at;
+                let names = form.types.clone();
                 canvas.saved = values.to_vec();
                 canvas.form = Some(form);
-                self.show_type_choices(id, menu, window, cx);
+                self.show_type_choices(id, at, names, window, cx);
             }
             GestureReply::Type(name) => {
                 let mut values = std::mem::take(&mut canvas.saved);
