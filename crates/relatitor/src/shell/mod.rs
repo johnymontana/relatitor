@@ -403,25 +403,24 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let (session, remembered) = opening.await;
             let mut result = Some(session);
-            let unwanted = this
-                .update(cx, |this, cx| {
-                    cx.notify();
-                    let result = result.take().expect("taken once");
-                    this.snapshot_starts.remove(&id);
-                    let unwanted = this.route.workspace_mut().finish_open(id, result);
-                    let opened = this.route.workspace().get(id).map(|db| db.state());
-                    if opened == Some(&OpenState::Open) {
-                        this.record_recent(path);
-                        if let Some(remembered) = remembered {
-                            this.query.remember(id, remembered);
-                        }
+            let handoff = this.update(cx, |this, cx| {
+                cx.notify();
+                let result = result.take()?;
+                this.snapshot_starts.remove(&id);
+                let unwanted = this.route.workspace_mut().finish_open(id, result);
+                let opened = this.route.workspace().get(id).map(|db| db.state());
+                if opened == Some(&OpenState::Open) {
+                    this.record_recent(path);
+                    if let Some(remembered) = remembered {
+                        this.query.remember(id, remembered);
                     }
-                    unwanted
-                })
-                .ok()
-                .flatten()
-                // The shell is gone: nobody wants the session.
-                .or_else(|| result.take().and_then(Result::ok));
+                }
+                unwanted
+            });
+            let unwanted = match handoff {
+                Ok(unwanted) => unwanted,
+                Err(_) => result.and_then(Result::ok),
+            };
             if let Some(session) = unwanted {
                 // Dropping a session waits for its thread: not on the UI thread.
                 cx.background_spawn(async move { drop::<Session>(session) })
@@ -753,7 +752,7 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         // Which graph surfaces this frame draws; the rest are told after the
         // frame is built (`end_frame` below).
-        self.surfaces.begin_frame();
+        self.surfaces.begin_frame(self.quit.is_some());
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
         tabs::prepare_operate(self, window, cx);
@@ -827,52 +826,14 @@ impl Render for Shell {
         )
         .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
         .on_scroll(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
-        .on_action(
-            cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.move_edit_problem(1, cx)),
-        )
-        .on_action(cx.listener(|shell, _: &edit::PreviousEditProblem, _, cx| {
-            shell.move_edit_problem(-1, cx)
-        }))
-        .on_action(
-            cx.listener(|shell, _: &edit::convert::ConvertDates, _, cx| {
-                shell.convert_time_dates(cx)
-            }),
-        )
-        .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
-        .on_action(
-            cx.listener(|shell, _: &edit::bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)),
-        )
-        .on_action(
-            cx.listener(|shell, _: &edit::bulk::BulkFilter, _, cx| shell.open_bulk(true, cx)),
-        )
+        .map(|this| edit::on_actions(this, self, cx))
         .on_action(
             cx.listener(|this, _: &ShowOverview, _, cx| this.select_tab(DatabaseTab::Overview, cx)),
         )
         .on_action(
             cx.listener(|this, _: &ShowQuery, _, cx| this.select_tab(DatabaseTab::Query, cx)),
         )
-        .on_action(
-            cx.listener(|this, _: &tabs::ask::ExplainFailure, window, cx| {
-                this.explain_failure(window, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|this, _: &tabs::ask::CancelCorrection, window, cx| {
-                this.cancel_correction(window, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|this, _: &tabs::ask::ReplaceInEditor, window, cx| {
-                this.replace_in_editor(window, cx)
-            }),
-        )
-        .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
-        .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))
-        .on_action(cx.listener(|this, _: &tabs::ask::SendQuestion, _, cx| this.send_question(cx)))
-        .on_action(
-            cx.listener(|this, _: &tabs::ask::ReviewContext, _, cx| this.review_ask_context(cx)),
-        )
-        .on_action(cx.listener(|this, _: &tabs::ask::ReviewWrite, _, cx| this.review_ask_write(cx)))
+        .map(|this| tabs::ask::on_actions(this, cx))
         .on_action(cx.listener(|this, _: &ShowAsk, _, cx| this.select_tab(DatabaseTab::Ask, cx)))
         .on_action(
             cx.listener(|this, _: &ShowExplore, _, cx| this.select_tab(DatabaseTab::Explore, cx)),
@@ -938,26 +899,6 @@ impl Render for Shell {
             }),
         )
         .map(|this| home::on_actions(this, cx))
-        .map(|this| edit::review::on_actions(this, cx))
-        .map(|this| edit::review::committed::on_actions(this, self, cx))
-        .map(|this| edit::review::recovery::on_actions(this, self, cx))
-        .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
-            s.canvas_action(edit::canvas::Command::Create, w, cx)
-        }))
-        .on_action(cx.listener(|s, _: &edit::canvas::DrawRelationship, w, cx| {
-            s.canvas_action(edit::canvas::Command::Draw, w, cx)
-        }))
-        .on_action(cx.listener(|s, _: &edit::canvas::ConnectNodes, w, cx| {
-            s.canvas_action(edit::canvas::Command::Connect, w, cx)
-        }))
-        .on_action(cx.listener(|s, _: &edit::canvas::EditGraphElement, w, cx| {
-            s.canvas_action(edit::canvas::Command::Edit, w, cx)
-        }))
-        .on_action(
-            cx.listener(|s, _: &edit::canvas::DeleteGraphElements, w, cx| {
-                s.canvas_action(edit::canvas::Command::Delete, w, cx)
-            }),
-        )
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).

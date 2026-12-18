@@ -200,7 +200,12 @@ impl CompareTab {
         }
         let latest = &shell.fleet.table.snapshot().rows;
         let row = latest.iter().find(|row| row.same_store(&self.targets[i]))?;
-        row.writer_owner(shell.workspace().iter())
+        let mut owners = shell.workspace().iter().filter(|db| {
+            db.session()
+                .is_some_and(|session| row.matches_writer(session))
+        });
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
     }
 
     pub fn render(&self, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {

@@ -11,7 +11,7 @@ pub(super) mod validation;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Task, actions, div, prelude::*, px};
+use gpui::{AppContext as _, Context, InteractiveElement, Task, actions, div, prelude::*, px};
 use relatitor_core::edit::Stage;
 use relatitor_core::session::{SessionError, Store};
 use relatitor_core::shell::{DatabaseId, Mode, OpenDatabase, OpenState, Scope};
@@ -24,6 +24,42 @@ use crate::ui::button::Button;
 use crate::ui::popover::{Popover, popover_panel};
 
 actions!(database, [ToggleEdit, NextEditProblem, PreviousEditProblem]);
+
+pub(super) fn on_actions<E: InteractiveElement>(
+    this: E,
+    shell: &Shell,
+    cx: &mut Context<Shell>,
+) -> E {
+    let this = this
+        .on_action(cx.listener(|shell, _: &NextEditProblem, _, cx| shell.move_edit_problem(1, cx)))
+        .on_action(
+            cx.listener(|shell, _: &PreviousEditProblem, _, cx| shell.move_edit_problem(-1, cx)),
+        )
+        .on_action(
+            cx.listener(|shell, _: &convert::ConvertDates, _, cx| shell.convert_time_dates(cx)),
+        )
+        .on_action(cx.listener(|shell, _: &ToggleEdit, _, cx| shell.toggle_edit(cx)))
+        .on_action(cx.listener(|shell, _: &bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)))
+        .on_action(cx.listener(|shell, _: &bulk::BulkFilter, _, cx| shell.open_bulk(true, cx)));
+    let this = review::on_actions(this, cx);
+    let this = review::committed::on_actions(this, shell, cx);
+    review::recovery::on_actions(this, shell, cx)
+        .on_action(cx.listener(|s, _: &canvas::CreateGraphNode, w, cx| {
+            s.canvas_action(canvas::Command::Create, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::DrawRelationship, w, cx| {
+            s.canvas_action(canvas::Command::Draw, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::ConnectNodes, w, cx| {
+            s.canvas_action(canvas::Command::Connect, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::EditGraphElement, w, cx| {
+            s.canvas_action(canvas::Command::Edit, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::DeleteGraphElements, w, cx| {
+            s.canvas_action(canvas::Command::Delete, w, cx)
+        }))
+}
 
 pub fn register_problem_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<NextEditProblem>(

@@ -75,6 +75,7 @@ pub struct GraphSurfaces {
     by_database: HashMap<DatabaseId, Held>,
     /// The databases whose surface the frame being built draws.
     drawn: RefCell<HashSet<DatabaseId>>,
+    child_hosts_suspended: bool,
 }
 
 impl GraphSurfaces {
@@ -83,17 +84,26 @@ impl GraphSurfaces {
             policy,
             by_database: HashMap::new(),
             drawn: RefCell::default(),
+            child_hosts_suspended: false,
         }
     }
 
-    /// The shell starts building a frame: no surface is drawn in it yet.
-    pub fn begin_frame(&self) {
+    /// An overlay cannot cover a native child window. Leave those surfaces
+    /// out for this frame so `end_frame` hides them until the overlay closes.
+    pub fn begin_frame(&mut self, overlay: bool) {
         self.drawn.borrow_mut().clear();
+        self.child_hosts_suspended =
+            overlay && cfg!(any(target_os = "windows", target_os = "linux"));
     }
 
-    /// The frame being built draws the surface of `id`.
-    pub fn mark_drawn(&self, id: DatabaseId) {
+    /// Mount a surface for this frame if its host can be shown.
+    pub(super) fn surface_for_frame(&self, id: DatabaseId) -> Option<Entity<GraphSurface>> {
+        if self.child_hosts_suspended {
+            return None;
+        }
+        let surface = self.get(id)?.clone();
         self.drawn.borrow_mut().insert(id);
+        Some(surface)
     }
 
     pub(super) fn drawn_this_frame(&self, id: DatabaseId) -> bool {
@@ -479,6 +489,18 @@ mod tests {
         };
         assert_eq!(sent, positions);
         assert_eq!(nodes, model.nodes());
+    }
+
+    #[test]
+    fn guard_quit_suspends_child_hosts_only_during_the_overlay() {
+        let mut surfaces = GraphSurfaces::new(SurfacePolicy::Never);
+        surfaces.begin_frame(true);
+        assert_eq!(
+            surfaces.child_hosts_suspended,
+            cfg!(any(target_os = "windows", target_os = "linux"))
+        );
+        surfaces.begin_frame(false);
+        assert!(!surfaces.child_hosts_suspended);
     }
 
     #[test]

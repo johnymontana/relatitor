@@ -2,9 +2,10 @@
 //! The shell handles Run and editor view changes from anywhere in Query.
 //! The other actions are handled inside the tab.
 
-use gpui::actions;
+use gpui::{Context, InteractiveElement, actions};
+use relatitor_core::{query::RunKind, shell::DatabaseTab};
 
-use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, keys};
+use crate::shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell, keys};
 
 actions!(
     query,
@@ -22,6 +23,30 @@ actions!(
         ToggleEditorSize,
     ]
 );
+
+pub(in crate::shell) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this
+        // Run's own handler is the editor's, which wins while the editor has the
+        // focus; from anywhere else on the Query tab this one runs it.
+        .on_action(
+            cx.listener(|shell, _: &crate::ui::code_editor::RunStatement, _, cx| {
+                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
+                    shell.run_query(id, RunKind::Run, cx);
+                }
+            }),
+        )
+        // Keep the editor controls available from the sidebar and inspector too.
+        .on_action(cx.listener(|shell, _: &ToggleEditorWrap, _, cx| {
+            if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
+                shell.toggle_query_wrap(id, cx);
+            }
+        }))
+        .on_action(cx.listener(|shell, _: &ToggleEditorSize, _, cx| {
+            if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
+                shell.toggle_editor_size(id, cx);
+            }
+        }))
+}
 
 /// Registers the Query tab's actions. Listed in `shell::registry::PROVIDERS`.
 pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {

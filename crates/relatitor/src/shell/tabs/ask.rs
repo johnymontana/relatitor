@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Context, Entity, EntityInputHandler, Focusable, Task, Window, actions,
+    AppContext as _, Context, Entity, EntityInputHandler, Focusable, InteractiveElement, Task,
+    Window, actions,
 };
 use relatitor_core::ask::{Answer, Conversation, Outcome, Turn};
 use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
@@ -42,6 +43,23 @@ actions!(
         ReviewWrite
     ]
 );
+
+pub(in crate::shell) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
+    this.on_action(
+        cx.listener(|this, _: &ExplainFailure, window, cx| this.explain_failure(window, cx)),
+    )
+    .on_action(
+        cx.listener(|this, _: &CancelCorrection, window, cx| this.cancel_correction(window, cx)),
+    )
+    .on_action(
+        cx.listener(|this, _: &ReplaceInEditor, window, cx| this.replace_in_editor(window, cx)),
+    )
+    .on_action(cx.listener(|this, _: &NewQuestion, _, cx| this.new_question(cx)))
+    .on_action(cx.listener(|this, _: &StopAsk, _, cx| this.stop_ask(cx)))
+    .on_action(cx.listener(|this, _: &SendQuestion, _, cx| this.send_question(cx)))
+    .on_action(cx.listener(|this, _: &ReviewContext, _, cx| this.review_ask_context(cx)))
+    .on_action(cx.listener(|this, _: &ReviewWrite, _, cx| this.review_ask_write(cx)))
+}
 
 pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<ExplainFailure>(

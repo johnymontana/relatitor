@@ -43,7 +43,6 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, KeyBinding,
     MouseButton, ScrollHandle, Window, actions, div, prelude::*, px,
 };
-use relatitor_core::query::RunKind;
 use relatitor_core::settings::{Lens, ThemeChoice};
 use relatitor_core::shell::palette::rank;
 use relatitor_core::shell::{DatabaseRef, DatabaseTab, OpenState, Route, Scope, Selected};
@@ -297,6 +296,7 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     let this = super::tabs::on_map_actions(this, cx);
     let this = super::tabs::reader::on_actions(this, cx);
     let this = super::tabs::vectors::on_actions(this, cx);
+    let this = super::tabs::query::on_actions(this, cx);
     let this = super::inspector::on_schema_link_actions(this, cx);
     let this = super::inspector::fields::on_actions(this, cx);
     this.on_action(cx.listener(|shell, _: &OpenPalette, window, cx| shell.open_palette(window, cx)))
@@ -304,30 +304,6 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
         .on_action(|_: &UseDarkTheme, _, cx| theme::set_choice(ThemeChoice::Dark, cx))
         .on_action(|_: &UseLightTheme, _, cx| theme::set_choice(ThemeChoice::Light, cx))
         .on_action(cx.listener(|shell, _: &ShowShortcuts, _, cx| shell.show_shortcuts(cx)))
-        // Run's own handler is the editor's, which wins while the editor has the
-        // focus; from anywhere else on the Query tab this one runs it.
-        .on_action(
-            cx.listener(|shell, _: &crate::ui::code_editor::RunStatement, _, cx| {
-                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
-                    shell.run_query(id, RunKind::Run, cx);
-                }
-            }),
-        )
-        // Keep the editor controls available from the sidebar and inspector too.
-        .on_action(
-            cx.listener(|shell, _: &super::tabs::query::ToggleEditorWrap, _, cx| {
-                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
-                    shell.toggle_query_wrap(id, cx);
-                }
-            }),
-        )
-        .on_action(
-            cx.listener(|shell, _: &super::tabs::query::ToggleEditorSize, _, cx| {
-                if let Some(id) = shell.showing_tab(DatabaseTab::Query) {
-                    shell.toggle_editor_size(id, cx);
-                }
-            }),
-        )
         // The Overview's own handler wins inside it; this one reloads it from
         // anywhere while a database shows (#198).
         .on_action(
@@ -617,7 +593,10 @@ impl Shell {
     }
 
     /// The open database showing `tab`, if one is.
-    fn showing_tab(&self, tab: DatabaseTab) -> Option<relatitor_core::shell::DatabaseId> {
+    pub(super) fn showing_tab(
+        &self,
+        tab: DatabaseTab,
+    ) -> Option<relatitor_core::shell::DatabaseId> {
         if self.route.scope() != Scope::Database {
             return None;
         }

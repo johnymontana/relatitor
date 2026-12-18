@@ -229,32 +229,32 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let mut result = Some(opening.await);
-            let unwanted = this
-                .update(cx, |this, cx| {
-                    cx.notify();
-                    match result.take().expect("taken once") {
-                        Ok(session) => {
-                            this.set_notice(op, None, cx);
-                            match this.route.workspace_mut().swap_session(id, session, mode) {
-                                Ok(old) => old,
-                                // Closed or closing meanwhile: nobody wants it.
-                                Err(session) => Some(*session),
-                            }
-                        }
-                        Err(err) => {
-                            let message = StatusMessage::warning(format!(
-                                "Could not switch to {}: {err}",
-                                mode.label()
-                            ));
-                            this.set_notice(op, Some(message), cx);
-                            None
+            let handoff = this.update(cx, |this, cx| {
+                cx.notify();
+                match result.take()? {
+                    Ok(session) => {
+                        this.set_notice(op, None, cx);
+                        match this.route.workspace_mut().swap_session(id, session, mode) {
+                            Ok(old) => old,
+                            // Closed or closing meanwhile: nobody wants it.
+                            Err(session) => Some(*session),
                         }
                     }
-                })
-                .ok()
-                .flatten()
-                // The shell is gone: nobody wants the session.
-                .or_else(|| result.take().and_then(Result::ok));
+                    Err(err) => {
+                        let message = StatusMessage::warning(format!(
+                            "Could not switch to {}: {err}",
+                            mode.label()
+                        ));
+                        this.set_notice(op, Some(message), cx);
+                        None
+                    }
+                }
+            });
+            let unwanted = match handoff {
+                Ok(unwanted) => unwanted,
+                // The closure did not run. Dispose of the new session here.
+                Err(_) => result.and_then(Result::ok),
+            };
             if let Some(session) = unwanted {
                 // Dropping a session waits for its thread: not on the UI thread.
                 cx.background_spawn(async move { drop::<Session>(session) })

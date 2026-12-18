@@ -52,15 +52,13 @@ impl Shell {
     /// A failed commit retains its stage. A successful one may have been
     /// the last dirty database. Never retry the commit itself.
     pub(super) fn resume_quit(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.quit.as_ref().map(|q| &q.check),
-            Some(QuitCheck::Waiting)
-        ) {
-            let check = self.quit_check();
-            if check == QuitCheck::Ready {
+        let check = self.quit_check();
+        let Some(dialog) = &mut self.quit else { return };
+        if dialog.check == QuitCheck::Waiting {
+            dialog.check = check;
+            if dialog.check == QuitCheck::Ready {
                 cx.quit();
             }
-            self.quit.as_mut().unwrap().check = check;
             cx.notify();
         }
     }
@@ -73,29 +71,36 @@ impl Shell {
     }
 
     fn review_before_quit(&mut self, id: DatabaseId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quit.is_none()
+            || !matches!(self.quit_check(), QuitCheck::Staged(dirty) if dirty.iter().any(|&(target, _)| target == id))
+        {
+            return;
+        }
         self.quit = None;
         window.focus(&self.focus_handle, cx);
         self.activate_database(id, cx);
         self.open_review(id, cx);
     }
 
-    fn discard_and_quit(&mut self, cx: &mut Context<Self>) {
+    fn discard_and_quit(&mut self, reviewed: &QuitCheck, cx: &mut Context<Self>) {
         let check = self.quit_check();
         let Some(dialog) = &mut self.quit else { return };
-        if matches!(check, QuitCheck::Staged(_)) && check == dialog.check {
+        if matches!(check, QuitCheck::Staged(_)) && &check == reviewed {
             // Only the regular app shutdown hook releases the editors.
             dialog.check = QuitCheck::Ready;
             cx.quit();
-        } else {
-            dialog.check = check;
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(super) fn quit_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.quit.as_ref()?;
+        if dialog.check == QuitCheck::Ready {
+            return None;
+        }
+        let check = self.quit_check();
         let theme = cx.theme().clone();
-        let waiting = dialog.check == QuitCheck::Waiting;
+        let has_rows = matches!(check, QuitCheck::Staged(_));
         let mut panel = popover_panel(&theme)
             .id("quit-dialog")
             .debug_selector(|| "quit-dialog".into())
@@ -106,39 +111,45 @@ impl Shell {
             .gap(px(14.))
             .child(HEADING.text("Quit Relatitor?"));
         let mut actions = div().flex().items_center().justify_end().gap(px(12.));
-        if let QuitCheck::Staged(dirty) = &dialog.check {
-            let rows = dirty.iter().enumerate().map(|(index, &(id, count))| {
-                let db = self.route.workspace().get(id).unwrap().database();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(theme.line)
-                    .debug_selector(move || format!("quit-row-{index}-{count}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(db.name.clone()))
-                            .child(
-                                SMALL
-                                    .apply(div())
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(db.path().display().to_string()),
-                            ),
-                    )
-                    .child(format!("{count} staged"))
-                    .child(
-                        Button::new(("quit-review", index), "Review changes")
-                            .when(index == 0, |b| b.track_focus(&dialog.first))
-                            .on_click(
-                                cx.listener(move |s, _, w, cx| s.review_before_quit(id, w, cx)),
-                            ),
-                    )
-            });
+        if let QuitCheck::Staged(dirty) = &check {
+            let rows = dirty
+                .iter()
+                .filter_map(|&(id, count)| {
+                    let db = self.route.workspace().get(id)?.database();
+                    Some((id, count, db))
+                })
+                .enumerate()
+                .map(|(index, (id, count, db))| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(theme.line)
+                        .debug_selector(move || format!("quit-row-{index}-{count}"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().child(db.name.clone()))
+                                .child(
+                                    SMALL
+                                        .apply(div())
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(db.path().display().to_string()),
+                                ),
+                        )
+                        .child(format!("{count} staged"))
+                        .child(
+                            Button::new(("quit-review", index), "Review changes")
+                                .when(index == 0, |b| b.track_focus(&dialog.first))
+                                .on_click(
+                                    cx.listener(move |s, _, w, cx| s.review_before_quit(id, w, cx)),
+                                ),
+                        )
+                });
             panel = panel
                 .child("Quitting will discard all staged changes in the databases below.")
                 .child(
@@ -153,17 +164,17 @@ impl Shell {
                 div().debug_selector(|| "quit-discard".into()).child(
                     Button::new("quit-discard", "Discard and quit")
                         .kind(ButtonKind::Danger)
-                        .on_click(cx.listener(|s, _, _, cx| s.discard_and_quit(cx))),
+                        .on_click(cx.listener(move |s, _, _, cx| s.discard_and_quit(&check, cx))),
                 ),
             );
-        } else if waiting {
+        } else if check == QuitCheck::Waiting {
             panel = panel.child(
                 div()
                     .debug_selector(|| "quit-waiting".into())
                     .child("Waiting for edits to finish before checking for staged changes…"),
             );
         } else {
-            return None;
+            panel = panel.child("No staged changes remain.");
         }
         let first = dialog.first.clone();
         let cancel = dialog.cancel.clone();
@@ -185,7 +196,7 @@ impl Shell {
             .justify_center()
             .key_context(ui::FOCUS_SCOPE_CONTEXT)
             .on_action(move |_: &ui::FocusNext, window, cx| {
-                if !waiting {
+                if has_rows {
                     if cancel.is_focused(window) {
                         window.focus(&first, cx)
                     } else {
@@ -193,9 +204,9 @@ impl Shell {
                     }
                 }
             })
-            .on_action(cx.listener(|s, _: &ui::FocusPrevious, w, cx| {
+            .on_action(cx.listener(move |s, _: &ui::FocusPrevious, w, cx| {
                 if let Some(q) = &s.quit
-                    && q.check != QuitCheck::Waiting
+                    && has_rows
                 {
                     if q.first.is_focused(w) {
                         w.focus(&q.cancel, cx)
