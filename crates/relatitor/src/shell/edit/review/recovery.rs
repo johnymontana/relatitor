@@ -2,11 +2,12 @@
 //! after cancellation, even after another attempt at the same revision.
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{AppContext as _, Context, InteractiveElement, actions};
+use gpui::{AppContext as _, Context, FocusHandle, InteractiveElement, actions};
 use relatitor_core::edit::recovery::{RecoveryCopy, RecoveryPlan};
 
 use super::{
-    ActionEntry, ActionRegistry, ActionScope, DatabaseId, MapsTo, Op, RegistryError, Shell,
+    ActionEntry, ActionRegistry, ActionScope, DatabaseId, Lease, MapsTo, Op, OpenDatabase,
+    RegistryError, Shell,
 };
 
 actions!(
@@ -70,37 +71,95 @@ pub(in crate::shell) fn on_actions<E: InteractiveElement>(
     {
         return this.on_action(cx.listener(move |s, _: &OpenBackup, _, cx| s.open_backup(id, cx)));
     }
-    let Some(lease) = shell.edits.0.get(&id).filter(|lease| {
-        lease.review.open
-            && !lease.review.busy
-            && !lease.review.discarding
-            && lease
-                .review
-                .summary
-                .as_ref()
-                .is_some_and(|summary| summary.counts.deletes > 0)
-            && db.session().is_some_and(RecoveryPlan::supported)
-    }) else {
+    let Some(lease) = shell.edits.0.get(&id) else {
         return this;
     };
-    let this = match lease.review.backup {
-        Backup::Optional | Backup::Failed(_) => this.on_action(
-            cx.listener(|s, _: &ReviewBackup, w, cx| s.active_review(Op::ReviewBackup, w, cx)),
-        ),
-        Backup::Review(_) => this.on_action(
-            cx.listener(|s, _: &CreateBackup, w, cx| s.active_review(Op::CreateBackup, w, cx)),
-        ),
-        Backup::Running { .. } => this.on_action(
-            cx.listener(|s, _: &CancelBackup, w, cx| s.active_review(Op::CancelBackup, w, cx)),
-        ),
-        Backup::Verified(_) => this,
-    };
-    if matches!(lease.review.backup, Backup::Review(_) | Backup::Failed(_)) {
-        this.on_action(
-            cx.listener(|s, _: &SkipBackup, w, cx| s.active_review(Op::SkipBackup, w, cx)),
-        )
-    } else {
-        this
+    let revision = lease.stage.revision();
+    lease.backup_actions(db).iter().fold(this, |this, &action| {
+        let op = Op::Backup(action);
+        match action {
+            BackupAction::Review => {
+                this.on_action(cx.listener(move |s, _: &ReviewBackup, w, cx| {
+                    s.review_action(id, revision, op, w, cx)
+                }))
+            }
+            BackupAction::Create => {
+                this.on_action(cx.listener(move |s, _: &CreateBackup, w, cx| {
+                    s.review_action(id, revision, op, w, cx)
+                }))
+            }
+            BackupAction::Cancel => {
+                this.on_action(cx.listener(move |s, _: &CancelBackup, w, cx| {
+                    s.review_action(id, revision, op, w, cx)
+                }))
+            }
+            BackupAction::Skip => this.on_action(cx.listener(move |s, _: &SkipBackup, w, cx| {
+                s.review_action(id, revision, op, w, cx)
+            })),
+        }
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackupAction {
+    Review,
+    Create,
+    Cancel,
+    Skip,
+}
+
+impl Lease {
+    /// Buttons, palette handlers and dispatch use the same transition table.
+    pub(super) fn backup_actions(&self, db: &OpenDatabase) -> &'static [BackupAction] {
+        use BackupAction::*;
+        let review = &self.review;
+        if !review.open
+            || review.busy()
+            || review.discarding
+            || !review
+                .summary
+                .as_ref()
+                .is_some_and(|s| s.revision == self.stage.revision() && s.counts.deletes > 0)
+            || !db.session().is_some_and(RecoveryPlan::supported)
+        {
+            return &[];
+        }
+        match review.backup {
+            Backup::Optional => &[Review],
+            Backup::Failed(_) => &[Review, Skip],
+            Backup::Review(_) => &[Create, Skip],
+            Backup::Running { .. } => &[Cancel],
+            Backup::Verified(_) => &[],
+        }
+    }
+
+    pub(super) fn backup_action(
+        &mut self,
+        db: &OpenDatabase,
+        action: BackupAction,
+        cx: &mut Context<Shell>,
+    ) -> Option<&FocusHandle> {
+        if !self.backup_actions(db).contains(&action) {
+            return None;
+        }
+        let summary = self.review.summary.as_ref()?;
+        let backup = &mut self.review.backup;
+        match action {
+            BackupAction::Review => {
+                *backup = match RecoveryPlan::review(db.session()?, summary.revision) {
+                    Ok(plan) => Backup::Review(plan),
+                    Err(reason) => Backup::Failed(reason),
+                };
+            }
+            BackupAction::Create => {
+                return backup
+                    .start(db.id(), summary.revision, cx)
+                    .then_some(&summary.list_focus);
+            }
+            BackupAction::Cancel => backup.cancel(),
+            BackupAction::Skip => *backup = Backup::Optional,
+        }
+        Some(&summary.backup_focus)
     }
 }
 
@@ -137,17 +196,24 @@ impl Backup {
         }
     }
 
-    pub(super) fn cancel(&mut self) {
+    pub(super) fn commit_failed(&mut self) {
+        if matches!(self, Self::Verified(_)) {
+            *self = Self::Failed("Commit failed. Review a fresh backup before retrying.".into());
+        }
+    }
+
+    fn cancel(&mut self) {
         *self =
             Self::Failed("Cancelled. The copy may still finish. It will stay unverified.".into());
     }
 
-    pub(super) fn start(&mut self, id: DatabaseId, revision: u64, cx: &mut Context<Shell>) {
-        if !matches!(self, Self::Review(_)) {
-            return;
-        }
-        let Self::Review(plan) = std::mem::take(self) else {
-            unreachable!()
+    fn start(&mut self, id: DatabaseId, revision: u64, cx: &mut Context<Shell>) -> bool {
+        let plan = match std::mem::take(self) {
+            Self::Review(plan) => plan,
+            other => {
+                *self = other;
+                return false;
+            }
         };
         let attempt = Arc::new(());
         *self = Self::Running {
@@ -168,6 +234,7 @@ impl Backup {
             .ok();
         })
         .detach();
+        true
     }
 
     fn finish(&mut self, token: &Arc<()>, result: Result<RecoveryCopy, String>) -> bool {

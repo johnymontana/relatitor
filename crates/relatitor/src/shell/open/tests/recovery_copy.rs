@@ -195,3 +195,42 @@ fn a_changed_stage_needs_new_verification_even_after_redo(cx: &mut TestAppContex
     wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn replaced_backup_holds_the_delete_until_explicit_skip(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = scratch("recovery-skip");
+        let path = example(&dir, "source");
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = stage(&shell, &path, cx);
+        click("backup-review", cx);
+        click("backup-create", cx);
+        visible("backup-verified", cx);
+        let backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "rl"))
+            .unwrap();
+        std::fs::rename(&backup, backup.with_extension("original")).unwrap();
+        std::fs::write(&backup, "replacement").unwrap();
+        click("review-commit", cx);
+        visible("backup-failed", cx);
+        assert!(drawn("review-error", cx));
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.edits.stage(id).unwrap().len(), 1);
+            assert_eq!(read(s, id, EDGES).len(), 2);
+        });
+        palette_action("Continue review without a backup", cx);
+        assert_eq!(focused_label(cx), "Review backup…");
+        click("review-commit", cx);
+        visible("commit-receipt", cx);
+        assert!(!drawn("receipt-backup", cx) && !drawn("receipt-inspect-0", cx));
+        shell.update(cx, |s, cx| {
+            assert!(read(s, id, EDGES).is_empty());
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

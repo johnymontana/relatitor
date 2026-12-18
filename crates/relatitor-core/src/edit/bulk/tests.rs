@@ -170,7 +170,10 @@ fn the_current_filter_reads_every_page_even_with_a_tiny_display_limit() {
             false,
         )
         .unwrap();
-    stage.commit(&session, false, options).wait().unwrap();
+    stage
+        .commit(&session, false, options, None, None)
+        .wait()
+        .unwrap();
     let result = session
         .run(
             "MATCH (n:Selected) RETURN n.rank LIMIT 2",

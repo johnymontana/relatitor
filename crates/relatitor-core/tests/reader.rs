@@ -149,7 +149,7 @@ fn chain_order_wins_over_ids_and_entity_relationships_are_kept() {
         .stage(&mut stage)
         .unwrap();
     stage
-        .commit(&editor, true, RunOptions::background())
+        .commit(&editor, true, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     let merged = reader::load(&editor, roles, None, RunOptions::background())

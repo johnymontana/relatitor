@@ -197,8 +197,22 @@ fn search_all_pages_and_omit_deleted_actions(cx: &mut TestAppContext) {
             assert_eq!(s.query.get(id).unwrap().history.entries.len(), 1);
         });
         assert!(drawn("receipt-row-2", cx) && !drawn("receipt-row-3", cx));
+        click("receipt-prev", cx);
+        assert!(drawn("receipt-row-0", cx));
         click("receipt-next", cx);
         assert!(!drawn("receipt-row-2", cx) && drawn("receipt-row-3", cx));
+        click("receipt-verify-3", cx);
+        assert!(drawn("receipt-replace-3", cx));
+        for _ in 1..10 {
+            click("receipt-next", cx);
+        }
+        click("receipt-next", cx);
+        assert!(drawn("receipt-row-30", cx) && !drawn("receipt-row-29", cx));
+        assert!(!drawn("receipt-inspect-30", cx));
+        for _ in 1..10 {
+            click("receipt-prev", cx);
+        }
+        assert!(drawn("receipt-verify-3", cx) && !drawn("receipt-replace-3", cx));
         click("receipt-search", cx);
         cx.simulate_input("DeLeTeD");
         cx.run_until_parked();
@@ -216,5 +230,57 @@ fn search_all_pages_and_omit_deleted_actions(cx: &mut TestAppContext) {
         wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
         assert!(shell.read_with(cx, |s, _| s.receipts.is_empty()));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[gpui::test]
+fn closed_writer_does_not_deliver_a_receipt_to_another_database(cx: &mut TestAppContext) {
+    use crate::shell::edit::review::CommitChanges;
+    let Some(source) = fixture("basic.rl") else {
+        return;
+    };
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = scratch("receipt-closed");
+        let first = dir.join("first.rl");
+        let second = dir.join("second.rl");
+        copy_store(&source, &first);
+        copy_store(&source, &second);
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let other = edit_copy(&shell, &second, cx);
+        let id = edit_copy(&shell, &first, cx);
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push(reviewed(20));
+            s.open_review(id, cx);
+            cx.notify();
+        });
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        redraw(&shell, cx);
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(CommitChanges), cx);
+        });
+        shell.update(cx, |s, cx| {
+            assert!(s.edits.busy(id));
+            // Simulate teardown before delivery, bypassing the normal busy veto.
+            s.edits.drop_for(id);
+            s.close_database(id, cx);
+            s.activate_database(other, cx);
+            s.edits.stage_mut(other).unwrap().push(reviewed(21));
+        });
+        wait_until(&shell, cx, "closed", |s| {
+            s.workspace().get(id).is_none() && s.edits.validation(other).is_some()
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("commit-receipt", cx));
+        shell.update(cx, |s, cx| {
+            assert!(s.receipts.is_empty());
+            assert!(s.begin_notice(id, cx).is_none());
+            assert_eq!(s.workspace().active_id(), Some(other));
+            assert_eq!(s.edits.stage(other).unwrap().at(0), Some(&reviewed(21)));
+            s.edits.stage_mut(other).unwrap().clear();
+            s.close_database(other, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -66,7 +66,7 @@ fn matches_stored_and_pending_keys_and_never_commits_a_blocker() {
             .all(|p| p.rule == "code_unique" && !p.fix.is_empty())
     );
     let err = stage
-        .commit_reviewed(&session, false, options, Some(report))
+        .commit(&session, false, options, Some(report), None)
         .wait()
         .unwrap_err();
     assert_eq!(err.index, Some(0));
@@ -217,7 +217,14 @@ fn a_stored_value_released_before_the_next_create_is_available() {
     });
     book(&mut stage, 7);
     assert!(!stage.validate(&session, opts).wait().unwrap().blocked());
-    assert_eq!(stage.commit(&session, false, opts).wait().unwrap().len(), 2);
+    assert_eq!(
+        stage
+            .commit(&session, false, opts, None, None)
+            .wait()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 fn ontology_problems(stage: &Stage, doc: &Document) -> Vec<Problem> {

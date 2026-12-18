@@ -174,7 +174,10 @@ fn typed_diff_uses_the_lease_baseline_for_ask_groups_and_history_without_rules()
         "KNOWS".into(),
         Map::from([("age".into(), Value::Integer(3))]),
     );
-    let ids = initial.commit(&editor, false, options).wait().unwrap();
+    let ids = initial
+        .commit(&editor, false, options, None, None)
+        .wait()
+        .unwrap();
     let target = Target::Node(ElementId::Stored(ids[0].id));
     let edge = Target::Relationship(ElementId::Stored(ids[2].id));
     let draft = crate::ask::Draft {
@@ -253,13 +256,13 @@ fn a_bundle_keeps_the_committed_stage_after_the_writer_releases_it() {
     let b = node(&mut stage);
     stage.create_relationship(a, b, "KNOWS".into(), Map::new());
     stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     stage.clear();
     node(&mut stage);
     stage
-        .commit(&editor, true, RunOptions::default())
+        .commit(&editor, true, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     let reader = editor.leave_edit().unwrap();
@@ -296,7 +299,7 @@ fn one_transaction_connects_new_nodes_and_changes_new_elements_by_id() {
         [[Value::Integer(0)]]
     );
     let result = stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     assert_eq!(result.len(), 6);
@@ -329,7 +332,7 @@ fn one_transaction_connects_new_nodes_and_changes_new_elements_by_id() {
     });
     let before = RelateEngine.checkpoint(&editor.store().location).unwrap();
     stage
-        .commit(&editor, true, RunOptions::default())
+        .commit(&editor, true, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     assert!(RelateEngine.checkpoint(&editor.store().location).unwrap() > before);
@@ -351,7 +354,7 @@ fn a_failure_marks_the_change_and_rolls_back_everything() {
         detach: false,
     });
     let failure = stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap_err();
     assert_eq!(failure.index, Some(3), "{failure}");
@@ -365,7 +368,7 @@ fn a_failure_marks_the_change_and_rolls_back_everything() {
         detach: true,
     });
     stage
-        .commit(&editor, true, RunOptions::default())
+        .commit(&editor, true, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     assert_eq!(
@@ -385,7 +388,7 @@ fn missing_targets_and_invalid_temporary_references_never_partially_commit() {
     });
     assert_eq!(
         stage
-            .commit(&editor, false, RunOptions::default())
+            .commit(&editor, false, RunOptions::default(), None, None)
             .wait()
             .unwrap_err()
             .index,
@@ -395,7 +398,7 @@ fn missing_targets_and_invalid_temporary_references_never_partially_commit() {
     stage.push(Change::DeleteRelationship { id: a });
     assert_eq!(
         stage
-            .commit(&editor, false, RunOptions::default())
+            .commit(&editor, false, RunOptions::default(), None, None)
             .wait()
             .unwrap_err()
             .index,
@@ -406,7 +409,7 @@ fn missing_targets_and_invalid_temporary_references_never_partially_commit() {
     assert!(stage.remove(0));
     assert_eq!(
         stage
-            .commit(&editor, false, RunOptions::default())
+            .commit(&editor, false, RunOptions::default(), None, None)
             .wait()
             .unwrap_err()
             .index,
@@ -421,7 +424,7 @@ fn missing_targets_and_invalid_temporary_references_never_partially_commit() {
     node(&mut stage);
     assert!(
         stage
-            .commit(&reader, false, RunOptions::default())
+            .commit(&reader, false, RunOptions::default(), None, None)
             .wait()
             .is_err()
     );
@@ -471,7 +474,11 @@ fn guarded_group_history_restores_the_check_and_keeps_ordinary_edits_independent
     }
 
     let (_dir, editor) = open();
-    let commit = |stage: &Stage| stage.commit(&editor, false, RunOptions::default()).wait();
+    let commit = |stage: &Stage| {
+        stage
+            .commit(&editor, false, RunOptions::default(), None, None)
+            .wait()
+    };
     let mut stage = Stage::new();
     let create = |stage: &mut Stage| Change::CreateNode {
         temporary: stage.temporary_id(),
@@ -590,7 +597,7 @@ fn commit_receipt_resolves_new_ids_and_groups_changes_by_element_kind() {
     stage.push(set(Target::Node(a), "reviewed", Value::Boolean(true)));
     stage.push(set(Target::Relationship(relationship), "since", date()));
     let changes = stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     let targets = stage.committed_targets(&changes, None);
@@ -621,7 +628,10 @@ fn commit_receipt_resolves_new_ids_and_groups_changes_by_element_kind() {
         .unwrap()
         .wait()
         .unwrap();
-    let changes = stage.commit(&editor, false, options).wait().unwrap();
+    let changes = stage
+        .commit(&editor, false, options, None, None)
+        .wait()
+        .unwrap();
     let targets = stage.committed_targets(&changes, Some(&impact));
     assert_eq!(targets.len(), 2);
     assert!(
@@ -630,7 +640,15 @@ fn commit_receipt_resolves_new_ids_and_groups_changes_by_element_kind() {
             .all(|t| t.description.starts_with("Deleted ") && t.inspect.is_none())
     );
     let unknown = stage.committed_targets(&changes, None);
-    assert!(unknown[0].description.contains("unknown") && unknown[0].inspect.is_none());
+    assert_eq!(
+        unknown[0].description,
+        format!("Detach status unknown for relationship #{}", changes[0].id)
+    );
+    assert!(unknown[0].inspect.is_none());
+    assert_eq!(
+        targets[0].description,
+        format!("Deleted relationship #{}", changes[0].id)
+    );
 }
 
 #[test]
@@ -640,7 +658,7 @@ fn commit_receipt_hides_inspect_for_a_target_deleted_later_in_the_same_commit() 
     let id = node(&mut stage);
     stage.push(Change::DeleteNode { id, detach: false });
     let changes = stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     let targets = stage.committed_targets(&changes, None);
@@ -677,7 +695,11 @@ fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
     let create = |editor: &Session| {
         let mut stage = Stage::new();
         node(&mut stage);
-        stage.commit(editor, false, opts).wait().unwrap()[0].id
+        stage
+            .commit(editor, false, opts, None, None)
+            .wait()
+            .unwrap()[0]
+            .id
     };
     let mut stage = Stage::new();
     stage.push(Change::DeleteNode {
@@ -695,7 +717,7 @@ fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
     let blocked = |stage: &Stage, editor: &Session, copy| {
         assert!(
             stage
-                .commit_with_recovery(editor, true, opts, None, Some(copy))
+                .commit(editor, true, opts, None, Some(copy))
                 .wait()
                 .is_err()
         );
@@ -716,6 +738,45 @@ fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
     assert_eq!(
         read(&editor, "MATCH (n) RETURN count(n)"),
         vec![vec![Value::Integer(2)]]
+    );
+}
+
+// This case renames the directory while its writer is still open.
+#[test]
+#[cfg(unix)]
+fn recovery_copy_rejects_a_replaced_source_before_commit() {
+    let (dir, editor) = open_at("source");
+    let mut stage = Stage::new();
+    node(&mut stage);
+    let copy = recovery::RecoveryPlan::review(&editor, stage.revision())
+        .unwrap()
+        .create()
+        .unwrap();
+    let source = dir.path().join("source");
+    let original = dir.path().join("original");
+    std::fs::rename(&source, &original).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    let failure = stage
+        .commit(
+            &editor,
+            true,
+            RunOptions::default(),
+            None,
+            Some(Arc::new(copy)),
+        )
+        .wait()
+        .unwrap_err();
+    std::fs::remove_dir(&source).unwrap();
+    std::fs::rename(&original, &source).unwrap();
+    assert!(
+        failure
+            .to_string()
+            .contains("database or staged changes changed")
+    );
+    assert_eq!(stage.len(), 1);
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        vec![vec![Value::Integer(0)]]
     );
 }
 
@@ -748,7 +809,7 @@ fn recovery_copy_rejects_an_identical_backup_replacement_before_commit() {
     assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
     assert!(copy.check_backup().is_err());
     let failure = stage
-        .commit_with_recovery(
+        .commit(
             &editor,
             true,
             RunOptions::default(),
@@ -824,7 +885,7 @@ fn recovery_copy_fails_closed_on_incomplete_source_or_missing_backup() {
     let blocked = |copy| {
         assert!(
             stage
-                .commit_with_recovery(
+                .commit(
                     &editor,
                     true,
                     RunOptions::default(),

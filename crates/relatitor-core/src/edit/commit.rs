@@ -68,25 +68,12 @@ impl Stage {
     /// this. Callers keep the reviewed stage unchanged while the commit
     /// runs and clear it on success. Options retain the statement timeout
     /// and follow the editor's safe mode. Graph edits always target data.
-    pub fn commit(&self, session: &Session, checkpoint: bool, options: RunOptions) -> Commit {
-        self.commit_reviewed(session, checkpoint, options, None)
-    }
-
-    /// Supply a report only after the user has explicitly acknowledged
-    /// the ontology warnings on that exact stage. Constraints always block.
-    pub fn commit_reviewed(
-        &self,
-        session: &Session,
-        checkpoint: bool,
-        options: RunOptions,
-        acknowledged: Option<super::Validation>,
-    ) -> Commit {
-        self.commit_with_recovery(session, checkpoint, options, acknowledged, None)
-    }
-
-    /// Recheck a requested copy on the writer immediately before the
-    /// optional checkpoint and transaction. A failed check keeps the stage.
-    pub fn commit_with_recovery(
+    ///
+    /// Pass validation only for explicitly acknowledged ontology warnings
+    /// on this revision. Constraints always block. Pass None for recovery
+    /// when no backup was requested or the user chose to skip it. Otherwise
+    /// the writer rechecks the verified copy before checkpoint and commit.
+    pub fn commit(
         &self,
         session: &Session,
         checkpoint: bool,

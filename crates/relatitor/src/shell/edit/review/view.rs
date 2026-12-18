@@ -1,5 +1,7 @@
 //! A measured list keeps both long parameter blocks and large groups readable.
-use super::{Backup, DatabaseId, GroupId, Op, RecoveryPlan, Shell, Summary};
+use super::{
+    Backup, BackupAction, DatabaseId, GroupId, Navigation, Op, Operation, Origin, Shell, Summary,
+};
 use crate::{
     theme::ActiveTheme,
     typography::{MONO, SMALL},
@@ -10,15 +12,17 @@ use crate::{
     },
 };
 use gpui::{App, Bounds, Context, Div, Window, canvas, div, fill, point, prelude::*, px, size};
+use relatitor_core::edit::recovery::RecoveryPlan;
 
 pub(super) fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
 }
 
 pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
-    let id = shell.route.workspace().active_id()?;
+    let db = shell.route.workspace().active()?;
+    let id = db.id();
     if let Some(receipt) = shell.commit_receipt(id) {
-        return Some(receipt.render(id, shell, cx));
+        return Some(receipt.render(db, cx));
     }
     let lease = shell.edits.0.get(&id)?;
     let review = &lease.review;
@@ -30,14 +34,14 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     let revision = summary.revision;
     let theme = cx.theme().clone();
     let button = |name: &'static str, label: &'static str, op: Op, disabled: bool| {
-        let mut button = Button::new(name, label).disabled(disabled || review.busy);
+        let mut button = Button::new(name, label).disabled(disabled || review.busy());
         if matches!(op, Op::Open) {
             button = button.track_focus(&summary.open_focus);
         }
         if matches!(op, Op::Undo) {
             button = button.track_focus(&summary.undo_focus);
         }
-        if matches!(op, Op::ReviewBackup | Op::CreateBackup) {
+        if matches!(op, Op::Backup(BackupAction::Review | BackupAction::Create)) {
             button = button.track_focus(&summary.backup_focus);
         }
         if matches!(op, Op::Commit) {
@@ -92,19 +96,21 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if let Some(impact) = &summary.impact {
         body = body.child(impact.row(true, cx));
     }
-    let clarification = review
-        .clarification
-        .as_ref()
-        .filter(|(group, _)| stage.indivisible_group(0) == Some(*group));
-    if review.busy {
-        body = body.child(if stage.is_empty() {
-            if review.ask {
-                "Resolving Ask targets…"
-            } else {
+    let clarification = match &review.origin {
+        Some(Origin::Clarification(group, evidence))
+            if stage.indivisible_group(0) == Some(*group) =>
+        {
+            Some((*group, evidence))
+        }
+        _ => None,
+    };
+    if let Some(operation) = review.operation {
+        body = body.child(match operation {
+            Operation::ResolveAsk => "Resolving Ask targets…",
+            Operation::ResolveClarification => {
                 "Checking the current task, vocabulary and linked notes…"
             }
-        } else {
-            "Committing reviewed changes…"
+            Operation::Commit => "Committing reviewed changes…",
         });
     } else if let Some((group, evidence)) = clarification {
         let dependency =
@@ -125,11 +131,11 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
                 .child(button(
                     "review-remove-clarification",
                     "Remove note and link",
-                    Op::RemoveGroup(*group),
+                    Op::RemoveGroup(group),
                     false,
                 )),
         );
-    } else if review.ask && !stage.is_empty() {
+    } else if matches!(review.origin, Some(Origin::Ask)) && !stage.is_empty() {
         body = body.child(
             "From Ask · Review the resolved targets and statements below before committing.",
         );
@@ -162,7 +168,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         .child(changes(
             id,
             summary,
-            clarification.map(|(group, _)| *group),
+            clarification.map(|(group, _)| group),
             cx,
         ));
     if review.discarding {
@@ -183,12 +189,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
     if counts.deletes > 0 {
         let explanation = "A checkpoint saves committed data in this database. A backup makes a separate copy you can reopen.";
         let mut options = row().child(div().w_full().whitespace_normal().child(explanation));
-        if !shell
-            .workspace()
-            .get(id)?
-            .session()
-            .is_some_and(RecoveryPlan::supported)
-        {
+        if !db.session().is_some_and(RecoveryPlan::supported) {
             let reason = "Edit locks this .rl file. Copy as script keeps the changes staged. Save the script before discarding, then leave Edit, use Operate → Back up and convert and recheck IDs before restaging.";
             options = options.child(
                 div()
@@ -202,68 +203,41 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
                     .child(reason),
             );
         } else {
-            let mut status = None;
-            match &review.backup {
-                Backup::Optional | Backup::Failed(_) => {
-                    options = options.child(button(
-                        "backup-review",
-                        "Review backup…",
-                        Op::ReviewBackup,
-                        false,
-                    ));
-                    if let Backup::Failed(reason) = &review.backup {
-                        status = Some(("backup-failed", reason.clone(), theme.danger));
-                    }
-                }
-                Backup::Review(plan) => {
-                    options = options.child(button(
-                        "backup-create",
-                        "Create verified backup",
-                        Op::CreateBackup,
-                        false,
-                    ));
-                    status = Some((
-                        "backup-path",
-                        format!("New file · {}", plan.destination().display()),
-                        theme.text,
-                    ));
-                }
-                Backup::Running { path, .. } => {
-                    options = options.child(button(
-                        "backup-cancel",
-                        "Cancel request",
-                        Op::CancelBackup,
-                        false,
-                    ));
-                    status = Some((
-                        "backup-running",
-                        format!(
-                            "Copying and checking counts · {} · Cancellation cannot stop the copy.",
-                            path.display()
-                        ),
-                        theme.text,
-                    ));
-                }
-                Backup::Verified(copy) => {
-                    status = Some((
-                        "backup-verified",
-                        format!(
-                            "Counts verified · {} · {}",
-                            copy.counts(),
-                            copy.path().display()
-                        ),
-                        theme.ok,
-                    ));
-                }
+            for &action in lease.backup_actions(db) {
+                let (name, label) = match action {
+                    BackupAction::Review => ("backup-review", "Review backup…"),
+                    BackupAction::Create => ("backup-create", "Create verified backup"),
+                    BackupAction::Cancel => ("backup-cancel", "Cancel request"),
+                    BackupAction::Skip => ("backup-skip", "Continue without backup"),
+                };
+                options = options.child(button(name, label, Op::Backup(action), false));
             }
-            if matches!(review.backup, Backup::Review(_) | Backup::Failed(_)) {
-                options = options.child(button(
-                    "backup-skip",
-                    "Continue without backup",
-                    Op::SkipBackup,
-                    false,
-                ));
-            }
+            let status = match &review.backup {
+                Backup::Optional => None,
+                Backup::Failed(reason) => Some(("backup-failed", reason.clone(), theme.danger)),
+                Backup::Review(plan) => Some((
+                    "backup-path",
+                    format!("New file · {}", plan.destination().display()),
+                    theme.text,
+                )),
+                Backup::Running { path, .. } => Some((
+                    "backup-running",
+                    format!(
+                        "Copying and checking counts · {} · Cancellation cannot stop the copy.",
+                        path.display()
+                    ),
+                    theme.text,
+                )),
+                Backup::Verified(copy) => Some((
+                    "backup-verified",
+                    format!(
+                        "Counts verified · {} · {}",
+                        copy.counts(),
+                        copy.path().display()
+                    ),
+                    theme.ok,
+                )),
+            };
             if let Some((name, text, color)) = status {
                 options = options.child(
                     div()
@@ -287,7 +261,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
             div().debug_selector(|| "review-checkpoint".into()).child(
                 Switch::new("review-checkpoint", summary.checkpoint)
                     .label("Checkpoint before committing")
-                    .disabled(review.busy)
+                    .disabled(review.busy())
                     .on_change(cx.listener(move |s, on: &bool, window, cx| {
                         s.review_action(id, revision, Op::Checkpoint(*on), window, cx)
                     })),
@@ -349,7 +323,7 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
                             index + 1,
                             change.description()
                         ))
-                        .disabled(lease.review.busy)
+                        .disabled(lease.review.busy())
                         .on_click(move |_, window, cx| {
                             owner
                                 .update(cx, |s, cx| s.review_action(id, revision, op, window, cx))
@@ -391,7 +365,11 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
             .and_then(|report| report.property_diff(index));
         let heading = format!("{}. {}", index + 1, change.review_target(diff.as_ref()));
         let mut description = row()
-            .child(control(Op::Details(index), label, "review-details"))
+            .child(control(
+                Op::Navigate(Navigation::Details(index)),
+                label,
+                "review-details",
+            ))
             .child(
                 div()
                     .debug_selector(move || format!("review-description-{index}"))
@@ -437,7 +415,11 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
             }
             if long {
                 let label = if show { "Fold values" } else { "Show values" };
-                description = description.child(control(Op::Values(index), label, "review-values"));
+                description = description.child(control(
+                    Op::Navigate(Navigation::Values(index)),
+                    label,
+                    "review-values",
+                ));
             }
             Some(
                 MONO.apply(div())
@@ -518,37 +500,37 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
         .capture_action(navigate::<virtual_list::ScrollUp>(
             id,
             revision,
-            Op::Select(cursor.saturating_sub(1)),
+            Op::Navigate(Navigation::Select(cursor.saturating_sub(1))),
             cx,
         ))
         .capture_action(navigate::<virtual_list::ScrollDown>(
             id,
             revision,
-            Op::Select(cursor + 1),
+            Op::Navigate(Navigation::Select(cursor + 1)),
             cx,
         ))
         .capture_action(navigate::<virtual_list::ScrollToTop>(
             id,
             revision,
-            Op::Select(0),
+            Op::Navigate(Navigation::Select(0)),
             cx,
         ))
         .capture_action(navigate::<virtual_list::ScrollToBottom>(
             id,
             revision,
-            Op::Select(rows.count() - 1),
+            Op::Navigate(Navigation::Select(rows.count() - 1)),
             cx,
         ))
         .capture_action(navigate::<virtual_list::PageUp>(
             id,
             revision,
-            Op::Page(-1.),
+            Op::Navigate(Navigation::Page(-1.)),
             cx,
         ))
         .capture_action(navigate::<virtual_list::PageDown>(
             id,
             revision,
-            Op::Page(1.),
+            Op::Navigate(Navigation::Page(1.)),
             cx,
         ))
         .child(div().flex_1().min_w_0().child(list))

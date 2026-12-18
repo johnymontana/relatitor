@@ -93,7 +93,7 @@ impl EditModes {
     pub(super) fn stage_mut(&mut self, id: DatabaseId) -> Option<&mut Stage> {
         self.0
             .get_mut(&id)
-            .filter(|lease| !lease.review.busy)
+            .filter(|lease| !lease.review.busy())
             .map(|lease| &mut lease.stage)
     }
 
@@ -181,12 +181,12 @@ impl Shell {
         if !entering && !self.can_leave_edit(id, cx) {
             return;
         }
+        let Some(op) = self.begin_notice(id, cx) else {
+            return;
+        };
         let Some(old) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
-        let op = self
-            .begin_notice(id, cx)
-            .expect("changing an open database");
         self.edits.drop_for(id);
         self.clear_reader_correction(id);
         cx.notify();

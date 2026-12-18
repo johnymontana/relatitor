@@ -780,7 +780,7 @@ impl Shell {
                     return;
                 }
                 lease.canvas.checking = None;
-                if lease.review.busy || lease.stage.revision() != revision {
+                if lease.review.busy() || lease.stage.revision() != revision {
                     return;
                 }
                 let refusal = match checked {

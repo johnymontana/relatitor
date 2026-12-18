@@ -216,18 +216,7 @@ impl Shell {
             db.set_result(ResultSlot::Empty);
         }
         if let Some(tab) = self.query.get_mut(id) {
-            for pin in &mut tab.history.pins {
-                pin.before_commit = true;
-            }
-            tab.empty = status_line::EmptyReason::Committed;
-            tab.pending = None;
-            tab.result_stamp.clear();
-            tab.show_result_statement = false;
-            tab.summary = None;
-            tab.notice = None;
-            tab.editor
-                .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
-            tab.views = Default::default();
+            tab.after_commit(cx);
         }
     }
 

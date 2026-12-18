@@ -5,7 +5,7 @@ pub(in crate::shell) mod committed;
 mod receipt;
 pub(in crate::shell) mod recovery;
 mod view;
-use recovery::Backup;
+use recovery::{Backup, BackupAction};
 pub(in crate::shell) use view::panel;
 
 use super::{EditModes, Lease, Shell, impact::Preview as Impact};
@@ -13,6 +13,7 @@ use crate::{
     icons::Icon,
     shell::{
         StatusMessage,
+        home::investigation::clarification::problem,
         registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
         tabs,
     },
@@ -24,10 +25,10 @@ use gpui::{
 };
 use relatitor_core::{
     ask::Draft,
-    edit::{CommitFailure, Counts, GroupId, Stage, recovery::RecoveryPlan},
+    edit::{CommitFailure, Counts, GroupId, Stage},
     fleet::{clarification::Preview, references::RecordRef},
     graph::GraphModel,
-    session::RunOptions,
+    session::{RunOptions, SessionError},
     shell::{DatabaseId, DatabaseTab, OpenDatabase},
 };
 
@@ -135,7 +136,7 @@ pub(in crate::shell) fn on_actions<E: gpui::InteractiveElement>(
             if summary.list_focus.contains_focused(w, cx) && !summary.list_focus.is_focused(w) {
                 cx.propagate();
             } else {
-                s.active_review(Op::Details(summary.cursor), w, cx);
+                s.active_review(Op::Navigate(Navigation::Details(summary.cursor)), w, cx);
             }
         }))
         .on_action(cx.listener(|s, _: &UndoChange, w, cx| s.active_review(Op::Undo, w, cx)))
@@ -157,14 +158,31 @@ pub(in crate::shell) enum Proposal {
 #[derive(Default)]
 pub(super) struct State {
     open: bool,
-    pub(super) busy: bool,
-    ask: bool,
-    clarification: Option<(GroupId, Box<receipt::Evidence>)>,
+    operation: Option<Operation>,
+    origin: Option<Origin>,
     receipt: Option<Box<receipt::Receipt>>,
     error: Option<CommitFailure>,
     summary: Option<Summary>,
     discarding: bool,
     backup: Backup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    ResolveAsk,
+    ResolveClarification,
+    Commit,
+}
+
+enum Origin {
+    Ask,
+    Clarification(GroupId, Box<receipt::Evidence>),
+}
+
+impl State {
+    pub(super) fn busy(&self) -> bool {
+        self.operation.is_some()
+    }
 }
 
 struct Summary {
@@ -197,6 +215,31 @@ impl Summary {
         });
     }
 
+    fn navigate(&mut self, navigation: Navigation) {
+        match navigation {
+            Navigation::Select(index) => {
+                let viewport = self.rows.viewport_bounds();
+                if let Some(bounds) = self.rows.bounds_for_item(index)
+                    && bounds.top() >= viewport.top()
+                    && bounds.bottom() <= viewport.bottom()
+                {
+                    self.cursor = index;
+                } else {
+                    self.reveal(index);
+                }
+            }
+            Navigation::Details(index) => {
+                self.expanded = (self.expanded != Some(index)).then_some(index);
+                self.reveal(index);
+            }
+            Navigation::Values(index) => {
+                self.expanded_values = (self.expanded_values != Some(index)).then_some(index);
+                self.reveal(index);
+            }
+            Navigation::Page(direction) => self.page(direction),
+        }
+    }
+
     fn page(&mut self, direction: f32) {
         // Leave one line of overlap for a wrapped parameter block taller
         // than the viewport.
@@ -226,7 +269,7 @@ impl Lease {
 
 impl EditModes {
     pub(in crate::shell) fn busy(&self, id: DatabaseId) -> bool {
-        self.0.get(&id).is_some_and(|lease| lease.review.busy)
+        self.0.get(&id).is_some_and(|lease| lease.review.busy())
     }
 
     fn can_commit(&self, id: DatabaseId) -> bool {
@@ -337,24 +380,26 @@ pub(super) fn prepare(
 }
 
 #[derive(Clone, Copy)]
-enum Op {
-    Open,
-    Close,
-    Resize,
+enum Navigation {
     Select(usize),
     Page(f32),
     Details(usize),
     Values(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Open,
+    Close,
+    Resize,
+    Navigate(Navigation),
     Copy,
     Undo,
     Redo,
     Remove(usize),
     RemoveGroup(GroupId),
     Checkpoint(bool),
-    ReviewBackup,
-    CreateBackup,
-    CancelBackup,
-    SkipBackup,
+    Backup(BackupAction),
     Discard,
     Keep,
     ConfirmDiscard,
@@ -395,7 +440,7 @@ impl Shell {
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
-        if lease.stage.revision() != revision || lease.review.busy {
+        if lease.stage.revision() != revision || lease.review.busy() {
             return;
         }
         let review = &mut lease.review;
@@ -430,27 +475,8 @@ impl Shell {
                 review.open = false;
                 review.discarding = false;
             }
-            Op::Select(index) | Op::Details(index) | Op::Values(index) => {
-                if matches!(op, Op::Details(_)) {
-                    summary.expanded = (summary.expanded != Some(index)).then_some(index);
-                }
-                if matches!(op, Op::Values(_)) {
-                    summary.expanded_values =
-                        (summary.expanded_values != Some(index)).then_some(index);
-                }
-                if matches!(op, Op::Select(_))
-                    && let Some(bounds) = summary.rows.bounds_for_item(index)
-                    && bounds.top() >= summary.rows.viewport_bounds().top()
-                    && bounds.bottom() <= summary.rows.viewport_bounds().bottom()
-                {
-                    summary.cursor = index;
-                } else {
-                    summary.reveal(index);
-                }
-                window.focus(&summary.list_focus, cx);
-            }
-            Op::Page(direction) => {
-                summary.page(direction);
+            Op::Navigate(navigation) => {
+                summary.navigate(navigation);
                 window.focus(&summary.list_focus, cx);
             }
             Op::Copy => {
@@ -477,37 +503,12 @@ impl Shell {
                 }
             }
             Op::Checkpoint(on) => summary.checkpoint = on,
-            Op::ReviewBackup
-                if review.open
-                    && summary.counts.deletes > 0
-                    && matches!(review.backup, Backup::Optional | Backup::Failed(_)) =>
-            {
-                let Some(session) = self
-                    .route
-                    .workspace()
-                    .get(id)
-                    .and_then(|db| db.session())
-                    .filter(|s| RecoveryPlan::supported(s))
-                else {
-                    return;
-                };
-                review.backup = match RecoveryPlan::review(session, revision) {
-                    Ok(plan) => Backup::Review(plan),
-                    Err(reason) => Backup::Failed(reason),
-                };
-                window.focus(&summary.backup_focus, cx);
-            }
-            Op::CreateBackup if review.open && !review.discarding => {
-                review.backup.start(id, revision, cx);
-                window.focus(&summary.list_focus, cx);
-            }
-            Op::CancelBackup if matches!(review.backup, Backup::Running { .. }) => {
-                review.backup.cancel();
-                window.focus(&summary.backup_focus, cx);
-            }
-            Op::SkipBackup if matches!(review.backup, Backup::Review(_) | Backup::Failed(_)) => {
-                review.backup = Backup::Optional;
-                window.focus(&summary.backup_focus, cx);
+            Op::Backup(action) => {
+                if let Some(db) = self.route.workspace().get(id)
+                    && let Some(focus) = lease.backup_action(db, action, cx)
+                {
+                    window.focus(focus, cx);
+                }
             }
             Op::Discard => {
                 review.open = true;
@@ -549,7 +550,7 @@ impl Shell {
         if !lease.stage.is_empty()
             || lease.stage.can_undo()
             || lease.stage.can_redo()
-            || lease.review.busy
+            || lease.review.busy()
         {
             self.edit_warning(
                 id,
@@ -559,12 +560,15 @@ impl Shell {
             return;
         }
         lease.review.open = true;
-        lease.review.ask = matches!(proposal, Proposal::Ask(..));
-        lease.review.busy = true;
-        let job = match proposal {
+        let (operation, job) = match proposal {
             Proposal::Ask(draft, options) => {
                 let pending = Stage::from_ask(session, draft, options);
-                cx.background_spawn(async move { (pending.wait(), None) })
+                (
+                    Operation::ResolveAsk,
+                    cx.background_spawn(async move {
+                        pending.wait().map(|stage| (stage, Some(Origin::Ask), None))
+                    }),
+                )
             }
             Proposal::Clarification {
                 preview,
@@ -572,46 +576,50 @@ impl Shell {
                 owner,
             } => {
                 let pending = preview.stage(session);
-                cx.background_spawn(async move {
-                    let result = pending.wait().and_then(|stage| {
-                        stage.map_err(|issue| relatitor_core::session::SessionError::Unsupported {
-                            message: crate::shell::home::investigation::clarification::problem(
-                                issue,
-                            )
-                            .into(),
+                (
+                    Operation::ResolveClarification,
+                    cx.background_spawn(async move {
+                        let result = pending.wait().and_then(|stage| {
+                            stage.map_err(|issue| SessionError::Unsupported {
+                                message: problem(issue).into(),
+                            })
+                        });
+                        result.map(|stage| {
+                            let origin = stage.group(0).and_then(|group| {
+                                Some(Origin::Clarification(
+                                    group,
+                                    receipt::Evidence::new(&preview, *source)?,
+                                ))
+                            });
+                            let owner = origin.as_ref().map(|_| owner);
+                            (stage, origin, owner)
                         })
-                    });
-                    let evidence = result.as_ref().ok().and_then(|stage| {
-                        Some((
-                            owner,
-                            stage.group(0)?,
-                            receipt::Evidence::new(&preview, *source)?,
-                        ))
-                    });
-                    (result, evidence)
-                })
+                    }),
+                )
             }
         };
+        lease.review.operation = Some(operation);
         cx.spawn(async move |this, cx| {
-            let (result, evidence) = job.await;
+            let result = job.await;
             this.update(cx, |s, cx| {
-                let Some(lease) = s.edits.0.get_mut(&id) else {
+                let Some(lease) = s
+                    .edits
+                    .0
+                    .get_mut(&id)
+                    .filter(|l| l.review.operation == Some(operation))
+                else {
                     return;
                 };
-                lease.review.busy = false;
-                let owner = evidence.map(|(owner, group, evidence)| {
-                    lease.review.clarification = Some((group, evidence));
-                    owner
-                });
+                lease.review.operation = None;
                 match result {
-                    Ok(stage) => lease.stage = stage,
-                    Err(error) => {
-                        lease.review.ask = false;
-                        lease.review.error = Some(error.into());
+                    Ok((stage, origin, owner)) => {
+                        lease.stage = stage;
+                        lease.review.origin = origin;
+                        if let Some(owner) = owner {
+                            s.clarification_staged(owner);
+                        }
                     }
-                }
-                if let Some(owner) = owner {
-                    s.clarification_staged(owner);
+                    Err(error) => lease.review.error = Some(error.into()),
                 }
                 s.resume_quit(cx);
                 cx.notify();
@@ -629,6 +637,9 @@ impl Shell {
             self.edit_warning(id, "Wait for Query to finish before committing.", cx);
             return;
         }
+        let Some(op) = self.begin_notice(id, cx) else {
+            return;
+        };
         let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
@@ -638,52 +649,28 @@ impl Shell {
             return;
         };
         let backup = lease.review.backup.verified();
-        let commit = lease.stage.commit_with_recovery(
-            session,
-            checkpoint,
-            options,
-            approval,
-            backup.clone(),
-        );
-        lease.review.busy = true;
+        let commit = lease
+            .stage
+            .commit(session, checkpoint, options, approval, backup.clone());
+        lease.review.operation = Some(Operation::Commit);
         lease.review.error = None;
-        let op = self
-            .begin_notice(id, cx)
-            .expect("committing an open database");
         let job = cx.background_spawn(async move { commit.wait() });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |s, cx| {
-                let Some(lease) = s.edits.0.get_mut(&id) else {
+                let Some(lease) = s
+                    .edits
+                    .0
+                    .get_mut(&id)
+                    .filter(|l| l.review.operation == Some(Operation::Commit))
+                else {
                     return;
                 };
                 match result {
                     Ok(changes) => {
-                        let receipt = lease
-                            .review
-                            .clarification
-                            .take()
-                            .filter(|(group, _)| lease.stage.group(0) == Some(*group))
-                            .and_then(|(_, evidence)| evidence.committed(&changes));
-                        let count = changes.len();
-                        let noun = if count == 1 { "change" } else { "changes" };
-                        let summary = format!("Committed {count} {noun}");
-                        let targets = receipt.is_none().then(|| {
-                            let impact = lease
-                                .review
-                                .summary
-                                .as_ref()
-                                .and_then(|review| review.impact.as_ref())
-                                .and_then(Impact::known);
-                            lease.stage.committed_targets(&changes, impact)
-                        });
+                        let receipt = lease.prepare_receipt(&changes);
                         lease.finish_stage();
-                        lease.review.receipt = receipt;
-                        if let Some(targets) = targets {
-                            s.show_commit_receipt(id, summary.clone(), targets, backup, cx);
-                        } else {
-                            s.receipts.remove(&id);
-                        }
+                        let summary = s.show_receipt(id, receipt, changes.len(), backup, cx);
                         s.keep_editing(id, cx);
                         s.refresh_committed(id, cx);
                         s.check_receipt_source(id, cx);
@@ -698,17 +685,13 @@ impl Shell {
                         );
                     }
                     Err(error) => {
-                        lease.review.busy = false;
+                        lease.review.operation = None;
                         if let (Some(index), Some(summary)) =
                             (error.index, lease.review.summary.as_mut())
                         {
                             summary.reveal(index);
                         }
-                        if backup.is_some() {
-                            lease.review.backup = Backup::Failed(
-                                "Commit failed. Review a fresh backup before retrying.".into(),
-                            );
-                        }
+                        lease.review.backup.commit_failed();
                         lease.review.error = Some(error);
                     }
                 }
