@@ -128,6 +128,58 @@ fn all_routes_protect_both_leases_and_only_discard_on_request(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn closing_a_review_target_during_quit_keeps_the_remaining_stage(cx: &mut TestAppContext) {
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = scratch("quit-closed-target");
+        let first = dir.join("first.rl");
+        let second = dir.join("second.rl");
+        copy_store(&source, &first);
+        copy_store(&source, &second);
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_accessibility_activation();
+        let a = edit_copy(&shell, &first, cx);
+        let b = edit_copy(&shell, &second, cx);
+        shell.update(cx, |s, cx| {
+            for (id, count) in [(a, 2), (b, 1)] {
+                for _ in 0..count {
+                    s.edits
+                        .stage_mut(id)
+                        .unwrap()
+                        .create_node(vec!["Company".into()], Map::new());
+                }
+            }
+            cx.notify();
+        });
+        cx.dispatch_action(Quit);
+        redraw(&shell, cx);
+        assert!(drawn("quit-row-0-2", cx) && drawn("quit-row-1-1", cx));
+
+        shell.update(cx, |s, cx| {
+            // A clean editor can close once its stage has been cleared.
+            s.edits.stage_mut(a).unwrap().clear();
+            s.close_database(a, cx);
+        });
+        wait_until(&shell, cx, "first editor closed", |s| {
+            s.workspace().get(a).is_none()
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("quit-row-0-2", cx) && !drawn("quit-row-1-1", cx));
+        assert!(drawn("quit-row-0-1", cx));
+        press("tab enter", cx);
+        assert!(drawn("review-close", cx));
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.workspace().active_id(), Some(b));
+            assert_eq!(s.edits.stage(b).unwrap().len(), 1);
+        });
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[gpui::test]
 fn quit_during_commit_rechecks_the_outcome(cx: &mut TestAppContext) {
     let dir = scratch("quit-commit");
     let Some((folder, _)) = basic_copies(&dir) else {

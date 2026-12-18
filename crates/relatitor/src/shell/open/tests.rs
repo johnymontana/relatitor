@@ -284,6 +284,40 @@ fn open_paths_opens_a_folder_and_a_file_as_snapshots(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cancelled_open_paths_and_mode_switch_cannot_reopen_a_closed_database(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = scratch("cancel-opening");
+        let Some((folder, file)) = basic_copies(&dir) else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let (cancelled, live) = shell.update(cx, |s, cx| {
+            let cancelled = s.open_paths(vec![file.clone()], cx)[0];
+            s.close_database(cancelled, cx);
+            let live = s.open_paths(vec![folder.clone()], cx)[0];
+            (cancelled, live)
+        });
+        wait_until(&shell, cx, "directory snapshot opened", |s| {
+            settled(s, &[live])
+        });
+        shell.update(cx, |s, cx| {
+            assert!(s.follow_live(live, cx));
+            s.close_database(live, cx);
+        });
+        wait_until(&shell, cx, "directory snapshot closed", |s| {
+            s.workspace().is_empty()
+        });
+        redraw(&shell, cx);
+        assert_eq!(state(&shell, cancelled, cx), None);
+        assert_eq!(state(&shell, live, cx), None);
+        assert!(!drawn("cancel-open", cx));
+        shell.read_with(cx, |s, _| assert_eq!(s.recents(), &[folder]));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[gpui::test]
 fn a_drop_on_the_window_opens_the_store(cx: &mut TestAppContext) {
     let dir = scratch("drop");
     let Some((folder, _)) = basic_copies(&dir) else {

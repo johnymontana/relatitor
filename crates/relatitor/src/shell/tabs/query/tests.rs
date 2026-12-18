@@ -319,6 +319,16 @@ fn query_wrap_expansion_button_and_shortcut_agree_per_database(cx: &mut TestAppC
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
         };
+        let editor = shell.read_with(cx, |s, _| s.query.get(first).unwrap().editor.clone());
+        let wraps = editor.read_with(cx, |e, _| e.wraps());
+        let root = shell.read_with(cx, |s, _| s.focus_handle.clone());
+        cx.update(|w, cx| w.focus(&root, cx));
+        let wrap = keys("cmd-shift-l", "ctrl-shift-l");
+        press(wrap, cx);
+        assert_ne!(wraps, editor.read_with(cx, |e, _| e.wraps()));
+        press(wrap, cx);
+        assert_eq!(wraps, editor.read_with(cx, |e, _| e.wraps()));
+
         let compact = height(cx);
         let shortcut = keys("cmd-shift-e", "ctrl-shift-e");
         press(shortcut, cx);

@@ -286,26 +286,19 @@ fn not_built(tab: DatabaseTab) -> AnyElement {
 /// Mount the eligible surface only after it holds this tab's model.
 /// Mark it drawn so the shell hides only the other surfaces at frame end.
 fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement) -> AnyElement {
-    // Child windows on Windows and Linux would cover the quit dialog.
-    if !cfg!(target_os = "macos") && shell.quit.is_some() {
-        return empty();
-    }
     let surface = shell.route().workspace().active().and_then(|db| {
         shell.eligible_graph(db)?;
         if db.tab() != tab || shell.surfaces.tab_of(db.id()) != Some(tab) {
             return None;
         }
-        Some((db.id(), shell.surfaces.get(db.id())?.clone()))
+        shell.surfaces.surface_for_frame(db.id())
     });
     match surface {
-        Some((id, surface)) => {
-            shell.surfaces.mark_drawn(id);
-            div()
-                .debug_selector(|| "graph-slot".into())
-                .size_full()
-                .child(surface)
-                .into_any_element()
-        }
+        Some(surface) => div()
+            .debug_selector(|| "graph-slot".into())
+            .size_full()
+            .child(surface)
+            .into_any_element(),
         None => empty(),
     }
 }

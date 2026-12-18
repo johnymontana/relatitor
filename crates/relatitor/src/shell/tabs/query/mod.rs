@@ -58,9 +58,9 @@ use relatitor_core::query::{
 use relatitor_core::session::{Namespace, Params, SessionError};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
 
+pub(in crate::shell) use actions::on_actions;
 pub use actions::register_actions;
 use actions::{ExplainStatement, ProfileStatement, StopStatement, ToggleResultStatement};
-pub(in crate::shell) use actions::{ToggleEditorSize, ToggleEditorWrap};
 #[allow(unused_imports)] // The next wave's views and tests name these.
 pub use messages::QueryNotice;
 pub use state::{QueryTab, ToolbarPopover};
@@ -568,13 +568,13 @@ impl Shell {
         });
     }
 
-    pub(in crate::shell) fn toggle_query_wrap(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+    fn toggle_query_wrap(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
         self.update_query_tab(id, cx, |tab, cx| {
             tab.editor.update(cx, |editor, cx| editor.toggle_wrap(cx));
         });
     }
 
-    pub(in crate::shell) fn toggle_editor_size(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
+    fn toggle_editor_size(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
         self.update_query_tab(id, cx, |tab, _| {
             tab.editor_expanded = !tab.editor_expanded;
         });

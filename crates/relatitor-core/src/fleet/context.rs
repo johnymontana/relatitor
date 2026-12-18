@@ -16,9 +16,8 @@ use super::{
 use crate::{
     engine::StoreMetadata,
     ontology::{self, Document},
-    session::{CancelToken, RunOptions, SessionError, StoreForm},
+    session::{CancelToken, RunOptions, Session, SessionError, StoreForm},
     settings::StoreIdentity,
-    shell::OpenDatabase,
     store::{FileId, handle_id},
 };
 
@@ -78,27 +77,16 @@ impl Row {
             && self.context.arrived <= earlier.context.arrived
     }
 
-    /// Attribute a current writer observation to exactly one editor in this
-    /// window. The handle retained through enter_edit pins the original file
-    /// even if a different store has since appeared at the same path.
-    pub fn writer_owner<'a>(
-        &self,
-        databases: impl Iterator<Item = &'a OpenDatabase>,
-    ) -> Option<&'a OpenDatabase> {
-        if self.status != Status::WriterActive {
-            return None;
-        }
-        let file = self.context.file_id?;
-        let mut matches = databases.filter(|db| {
-            db.session().is_some_and(|session| {
-                session.is_editor()
-                    && session
-                        .original_file()
-                        .is_some_and(|h| handle_id(&h) == file)
+    /// The editor's retained handle pins the original file even if another
+    /// store has since appeared at this path.
+    pub fn matches_writer(&self, session: &Session) -> bool {
+        self.status == Status::WriterActive
+            && session.is_editor()
+            && self.context.file_id.is_some_and(|file| {
+                session
+                    .original_file()
+                    .is_some_and(|h| handle_id(&h) == file)
             })
-        });
-        let owner = matches.next()?;
-        matches.next().is_none().then_some(owner)
     }
 
     /// Blocking, read-only observation of this selected store. Preserve the
@@ -605,7 +593,7 @@ fn only_a_known_earlier_writer_is_ignored_during_search() {
 }
 
 #[test]
-fn writer_owner_requires_a_unique_verified_editor() {
+fn writer_identity_requires_a_verified_editor() {
     use crate::engine::RelateEngine;
     use crate::shell::{DatabaseRef, Workspace, open_session};
 
@@ -626,24 +614,22 @@ fn writer_owner_requires_a_unique_verified_editor() {
         .pop()
         .unwrap();
     row.status = Status::WriterActive;
-    assert!(row.writer_owner(workspace.iter()).is_none(), "reader");
+    assert!(
+        !row.matches_writer(workspace.get(id).unwrap().session().unwrap()),
+        "reader"
+    );
     let editor = workspace
         .begin_session_change(id)
         .unwrap()
         .enter_edit()
         .unwrap();
     assert!(workspace.finish_open(id, Ok(editor)).is_none());
-    assert_eq!(row.writer_owner(workspace.iter()).unwrap().id(), id);
-    assert!(
-        row.writer_owner(workspace.iter().chain(workspace.iter()))
-            .is_none(),
-        "ambiguous"
-    );
+    assert!(row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
     row.status = Status::Unknown;
-    assert!(row.writer_owner(workspace.iter()).is_none());
+    assert!(!row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
     row.status = Status::WriterActive;
     row.context.file_id = None;
-    assert!(row.writer_owner(workspace.iter()).is_none());
+    assert!(!row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
 }
 
 #[test]
