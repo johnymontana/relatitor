@@ -53,14 +53,14 @@ pub struct Counts {
 /// clear `fixtures/out` first.
 pub fn build_all(src: &Path, out: &Path) -> Result<Vec<Built>, BuildError> {
     std::fs::create_dir_all(out)
-        .map_err(|e| fail(format!("cannot create {}: {e}", out.display())))?;
+        .map_err(|e| BuildError(format!("cannot create {}: {e}", out.display())))?;
     let mut built = Vec::new();
     for name in FIXTURES {
         let dir = out.join(name);
         let rl = out.join(format!("{name}.rl"));
         for path in [&dir, &rl] {
             if path.exists() {
-                return Err(fail(format!(
+                return Err(BuildError(format!(
                     "{} already exists; the builder writes only new stores",
                     path.display()
                 )));
@@ -72,7 +72,7 @@ pub fn build_all(src: &Path, out: &Path) -> Result<Vec<Built>, BuildError> {
             build_store(src, &format!("{name}.cypher"), None, &dir)?;
         }
         Database::clone(uri(&dir)?, uri(&rl)?, CloneOptions::default())
-            .map_err(|e| fail(format!("{name}: cloning into {name}.rl failed: {e}")))?;
+            .map_err(|e| BuildError(format!("{name}: cloning into {name}.rl failed: {e}")))?;
         built.push(Built {
             name: name.to_owned(),
             dir,
@@ -89,14 +89,14 @@ pub fn rebuild(src: &Path, out: &Path) -> Result<Vec<Built>, BuildError> {
     let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
     let guarded = named(out, "out") && out.parent().is_some_and(|p| named(p, "fixtures"));
     if !guarded {
-        return Err(fail(format!(
+        return Err(BuildError(format!(
             "refusing to clear {}: the output folder must be fixtures/out",
             out.display()
         )));
     }
     if out.exists() {
         std::fs::remove_dir_all(out)
-            .map_err(|e| fail(format!("cannot remove {}: {e}", out.display())))?;
+            .map_err(|e| BuildError(format!("cannot remove {}: {e}", out.display())))?;
     }
     build_all(src, out)
 }
@@ -106,9 +106,9 @@ pub fn rebuild(src: &Path, out: &Path) -> Result<Vec<Built>, BuildError> {
 /// the manifest records.
 pub fn engine_counts(name: &str, store: &Path) -> Result<Counts, BuildError> {
     let info = relate_storage::store_info_uri(uri(store)?)
-        .map_err(|e| fail(format!("cannot read {}: {e}", store.display())))?;
+        .map_err(|e| BuildError(format!("cannot read {}: {e}", store.display())))?;
     let StoreSnapshot::Parquet(manifest) = info.snapshot else {
-        return Err(fail(format!(
+        return Err(BuildError(format!(
             "{} has no Parquet checkpoint: {:?}",
             store.display(),
             info.snapshot

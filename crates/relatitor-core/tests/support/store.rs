@@ -29,14 +29,21 @@ pub(super) fn build_store(
 ) -> Result<(), BuildError> {
     let script = read_source(src, source)?;
     let yaml = ontology.map(|file| read_source(src, file)).transpose()?;
-    seed::build(path, source, &script, ontology.zip(yaml.as_deref()))
+    let source = format!("fixtures/src/{source}");
+    let ontology = ontology.map(|file| format!("fixtures/src/{file}"));
+    seed::build(
+        path,
+        &source,
+        &script,
+        ontology.as_deref().zip(yaml.as_deref()),
+    )
 }
 
 fn read_source(src: &Path, file: &str) -> Result<String, BuildError> {
     // Git on Windows may check the sources out with CRLF line endings.
     std::fs::read_to_string(src.join(file))
         .map(|text| text.replace("\r\n", "\n"))
-        .map_err(|e| fail(format!("cannot read fixtures/src/{file}: {e}")))
+        .map_err(|e| BuildError(format!("cannot read fixtures/src/{file}: {e}")))
 }
 
 /// Databases from the release 2.4 example, under one watched folder.
@@ -52,7 +59,8 @@ pub const AGENT_VECTOR: [f32; 4] = [0.5, 1., 0.5, -0.5];
 /// Create a new folder under the test's temporary root. Refuse to reuse
 /// any existing folder so tests never share stores or change a fixture.
 pub fn agent_context(out: &Path) -> Result<AgentStores, BuildError> {
-    std::fs::create_dir(out).map_err(|e| fail(format!("cannot create {}: {e}", out.display())))?;
+    std::fs::create_dir(out)
+        .map_err(|e| BuildError(format!("cannot create {}: {e}", out.display())))?;
     let src = repository_root().join("fixtures/src");
     let build = |name: &str, file: &str| -> Result<PathBuf, BuildError> {
         let path = out.join(file);

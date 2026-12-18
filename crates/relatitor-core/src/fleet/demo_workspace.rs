@@ -12,6 +12,7 @@ use crate::{
     explore::lines::PathStep,
     session::{Location, Session},
 };
+use std::path::Path;
 use tempfile::TempDir;
 
 pub const QUERY: &str = "export API";
@@ -29,91 +30,17 @@ impl DemoWorkspace {
             .prefix("relatitor-demo-")
             .tempdir()
             .map_err(|e| e.to_string())?;
-        let sources = [
-            (
-                "docs.rl",
-                "Docs",
-                "D-17",
-                concat!(
-                    include_str!("../../../../fixtures/src/agent-context/docs.cypher"),
-                    "\n",
-                    include_str!("../../../../fixtures/src/agent-context/demo.cypher")
-                ),
-                include_str!("../../../../fixtures/src/agent-context/docs.yaml"),
-            ),
-            (
-                "exporter.rl",
-                "Coding",
-                "T-42",
-                include_str!("../../../../fixtures/src/agent-context/coding.cypher"),
-                include_str!("../../../../fixtures/src/agent-context/coding.yaml"),
-            ),
-            (
-                "run-81.rl",
-                "Compatibility",
-                "R-81",
-                include_str!("../../../../fixtures/src/agent-context/compatibility.cypher"),
-                include_str!("../../../../fixtures/src/agent-context/compatibility.yaml"),
-            ),
-        ];
-        let mut targets = Vec::new();
-        for (file, name, _, script, yaml) in sources {
-            let path = folder.path().join(file);
-            seed::build(&path, name, script, Some((name, yaml))).map_err(|e| e.to_string())?;
-            // A single explicit candidate. Never register a recent or start a watcher.
-            let mut row = Registry::default()
-                .scan(&Sources {
-                    recents: vec![path],
-                    ..Default::default()
-                })
-                .rows
-                .pop()
-                .ok_or_else(|| format!("Could not read the {name} example."))?;
-            row.context.correct(name);
-            targets.push(Target::from(row));
-        }
+        Self::from_sources(folder, &[DECISION, TASK, TEST_RESULT])
+    }
 
-        let mut run = Run::start(targets, None, QUERY)?;
-        while run.pending() > 0 {
-            if !run.poll() {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-        let hit = |i: usize| {
-            let (_, name, id, ..) = sources[i];
-            run.databases()[i]
-                .report
-                .as_ref()
-                .and_then(|r| {
-                    r.hits
-                        .iter()
-                        .find(|h| h.trace.hit.reference.as_deref() == Some(id))
-                })
-                .cloned()
-                .ok_or_else(|| format!("Could not find {id} in the {name} example."))
-        };
-        let hits = [hit(0)?, hit(1)?, hit(2)?];
-        let decision = &hits[0];
-        let citation = decision
-            .trace
-            .hit
-            .text("text")
-            .and_then(|text| {
-                decision
-                    .reference()
-                    .ok()?
-                    .citation("Docs · Decision D-17", "text", 0..text.len())
-            })
-            .ok_or("Could not cite the decision.")?;
-        let draft = Draft {
-            task: hits[1]
-                .reference()
-                .map_err(|_| "Could not identify the task.")?,
-            citation,
-            wording: "Keep the export API through 2.4. Revisit removal after 2.4.".into(),
-        };
+    fn from_sources(folder: TempDir, sources: &[Source]) -> Result<Self, String> {
+        let run = search_sources(folder.path(), sources)?;
+        let decision = find_hit(&run, DECISION)?;
+        let task = find_hit(&run, TASK)?;
+        let test_result = find_hit(&run, TEST_RESULT)?;
+        let draft = clarification_draft(&decision, &task)?;
         Ok(Self {
-            hits,
+            hits: [decision, task, test_result],
             draft,
             _folder: folder,
         })
@@ -158,6 +85,117 @@ impl DemoWorkspace {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Source {
+    file: &'static str,
+    label: &'static str,
+    reference: &'static str,
+    script: &'static str,
+    yaml: &'static str,
+}
+
+const DECISION: Source = Source {
+    file: "docs.rl",
+    label: "Docs",
+    reference: "D-17",
+    script: concat!(
+        include_str!("../../../../fixtures/src/agent-context/docs.cypher"),
+        "\n",
+        include_str!("../../../../fixtures/src/agent-context/demo.cypher")
+    ),
+    yaml: include_str!("../../../../fixtures/src/agent-context/docs.yaml"),
+};
+
+const TASK: Source = Source {
+    file: "exporter.rl",
+    label: "Coding",
+    reference: "T-42",
+    script: include_str!("../../../../fixtures/src/agent-context/coding.cypher"),
+    yaml: include_str!("../../../../fixtures/src/agent-context/coding.yaml"),
+};
+
+const TEST_RESULT: Source = Source {
+    file: "run-81.rl",
+    label: "Compatibility",
+    reference: "R-81",
+    script: include_str!("../../../../fixtures/src/agent-context/compatibility.cypher"),
+    yaml: include_str!("../../../../fixtures/src/agent-context/compatibility.yaml"),
+};
+
+fn search_sources(folder: &Path, sources: &[Source]) -> Result<Run, String> {
+    let mut targets = Vec::new();
+    for source in sources {
+        let path = folder.join(source.file);
+        seed::build(
+            &path,
+            source.label,
+            source.script,
+            Some((source.label, source.yaml)),
+        )
+        .map_err(|e| e.to_string())?;
+        // A single explicit candidate. Never register a recent or start a watcher.
+        let mut row = Registry::default()
+            .scan(&Sources {
+                recents: vec![path],
+                ..Default::default()
+            })
+            .rows
+            .pop()
+            .ok_or_else(|| format!("Could not read the {} example.", source.label))?;
+        row.context.correct(source.label);
+        targets.push(Target::from(row));
+    }
+
+    let mut run = Run::start(targets, None, QUERY)?;
+    while run.pending() > 0 {
+        if !run.poll() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(run)
+}
+
+fn find_hit(run: &Run, source: Source) -> Result<Hit, String> {
+    run.databases()
+        .iter()
+        .find(|db| db.row.context_name() == source.label)
+        .and_then(|db| db.report.as_ref())
+        .and_then(|report| {
+            report
+                .hits
+                .iter()
+                .find(|hit| hit.trace.hit.reference.as_deref() == Some(source.reference))
+        })
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Could not find {} in the {} example.",
+                source.reference, source.label
+            )
+        })
+}
+
+fn clarification_draft(decision: &Hit, task: &Hit) -> Result<Draft, String> {
+    let citation = decision
+        .trace
+        .hit
+        .text("text")
+        .and_then(|text| {
+            decision
+                .reference()
+                .ok()?
+                .citation("Docs · Decision D-17", "text", 0..text.len())
+        })
+        .ok_or("Could not cite the decision.")?;
+    Ok(Draft {
+        task: task
+            .reference()
+            .map_err(|_| "Could not identify the task.")?,
+        citation,
+        wording: "Keep the export API through 2.4. Revisit removal after 2.4.".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,10 +211,14 @@ mod tests {
         for file in names {
             std::fs::write(personal.path().join(file), file).unwrap();
         }
-        for _ in 0..2 {
-            let demo = DemoWorkspace::create().unwrap();
+        let mut folders = Vec::new();
+        for sources in [[DECISION, TASK, TEST_RESULT], [TEST_RESULT, DECISION, TASK]] {
+            let demo = DemoWorkspace::from_sources(tempfile::tempdir().unwrap(), &sources).unwrap();
             let folder = demo._folder.path().canonicalize().unwrap();
+            assert!(!folders.contains(&folder));
+            folders.push(folder.clone());
             let [decision, task, test] = &demo.hits;
+            assert_eq!(demo.draft().task.origin().path(), task.origin.path());
             assert_eq!(decision.context, "Docs");
             assert_eq!(task.context, "Coding");
             assert_eq!(test.context, "Compatibility");
@@ -212,6 +254,41 @@ mod tests {
                     file
                 );
             }
+        }
+    }
+
+    #[test]
+    fn missing_demo_source_names_its_expected_record_and_label() {
+        let error = DemoWorkspace::from_sources(tempfile::tempdir().unwrap(), &[TASK, DECISION])
+            .err()
+            .expect("missing Compatibility source");
+        assert_eq!(error, "Could not find R-81 in the Compatibility example.");
+    }
+
+    #[test]
+    fn invalid_demo_script_and_ontology_name_their_source() {
+        let cases = [
+            (
+                Source {
+                    script: "INVALID STATEMENT",
+                    ..DECISION
+                },
+                "Docs: statement 1 failed:",
+            ),
+            (Source { script: "", ..TASK }, "Coding: no statements"),
+            (
+                Source {
+                    yaml: "[",
+                    ..TEST_RESULT
+                },
+                "Compatibility: db.ontology.set failed:",
+            ),
+        ];
+        for (source, expected) in cases {
+            let error = DemoWorkspace::from_sources(tempfile::tempdir().unwrap(), &[source])
+                .err()
+                .expect("invalid source");
+            assert!(error.starts_with(expected), "{error}");
         }
     }
 }
