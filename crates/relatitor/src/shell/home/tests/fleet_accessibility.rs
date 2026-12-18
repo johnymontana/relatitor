@@ -265,12 +265,35 @@ fn fleet_accessibility_follows_reordered_columns(cx: &mut TestAppContext) {
         assert!(COLUMNS[0].0.align_end());
         assert!(!COLUMNS[3].0.align_end());
 
+        let before_sort = tree(cx);
+        let original = by_name(&before_sort, "Agent 002 · store-002.rl");
+        assert_eq!(original["aria"]["row_index"], 2);
+        let revision = shell.read_with(cx, |s, _| s.fleet.table.revision());
+
         // Path sort puts watch-0's second store ahead of watch-1's first.
         click(cx, "table-header-3", false);
         click(cx, "table-header-1", false);
         let path = cx.debug_bounds("table-header-3").unwrap();
         let arrow = cx.debug_bounds("sorted-ascending").unwrap();
         assert!(path.left() <= arrow.left() && arrow.right() <= path.right());
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                super::table::dispatch_entry(
+                    s,
+                    revision,
+                    2,
+                    super::table::EntryAction::Toggle,
+                    window,
+                    cx,
+                );
+                assert!(s.fleet.table.selected().is_empty());
+            })
+        });
+        let after_sort = tree(cx);
+        let moved = by_name(&after_sort, "Agent 002 · store-002.rl");
+        assert_eq!(moved["aria"]["row_index"], 1);
+        assert!(original["element_id"].is_string());
+        assert_eq!(moved["element_id"], original["element_id"]);
         click(cx, "fleet-cell-1-2", false);
         shell.read_with(cx, |s, _| {
             let table = &s.fleet.table;
@@ -287,5 +310,29 @@ fn fleet_accessibility_follows_reordered_columns(cx: &mut TestAppContext) {
         let preview = &by_name(&state, "Preview Agent 002 · store-002.rl")["aria"];
         assert_eq!(preview["description"], "/watch-0/store-002.rl");
         assert_eq!(preview["value"], "Current preview");
+
+        click(cx, "fleet-cell-3-2", true);
+        shell.read_with(cx, |s, _| {
+            let names: Vec<_> = s.fleet.table.targets().iter().map(Row::name).collect();
+            assert_eq!(names, ["store-001.rl", "store-003.rl"]);
+        });
+        shell.update(cx, |s, cx| {
+            s.fleet.table.filter("Agent 003");
+            s.fleet.sync_list(cx);
+            s.fleet.reveal_cursor();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let filtered = tree(cx);
+        let remaining = by_name(&filtered, "Agent 003 · store-003.rl");
+        assert_eq!(remaining["aria"]["row_index"], 0);
+        assert_eq!(
+            remaining["element_id"],
+            by_name(&state, "Agent 003 · store-003.rl")["element_id"]
+        );
+        assert_eq!(
+            by_name(&filtered, "Select Agent 003 · store-003.rl")["aria"]["toggled"],
+            "True"
+        );
     }
 }

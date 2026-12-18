@@ -427,10 +427,13 @@ impl Table {
         self.revision
     }
 
-    pub fn click_at(&mut self, revision: u64, index: usize, checkbox: bool, shift: bool) {
-        if revision == self.revision {
-            self.click(index, checkbox, shift);
+    /// Apply a rendered entry's action if its revision and index still match.
+    pub fn click_at(&mut self, revision: u64, index: usize, checkbox: bool, shift: bool) -> bool {
+        if revision != self.revision || index >= self.entries.len() {
+            return false;
         }
+        self.click(index, checkbox, shift);
+        true
     }
 
     pub fn sort_by(&mut self, column: Column) {

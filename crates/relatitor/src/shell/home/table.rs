@@ -148,9 +148,8 @@ pub(super) fn checkmark(state: Toggled, cx: &App) -> gpui::Div {
         })
 }
 
-fn cell_content(table: &Table, i: usize, column: Column, cx: &App) -> AnyElement {
+fn cell_content(table: &Table, entry: &Entry, i: usize, column: Column, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let entry = &table.entries()[i];
     let index = match entry {
         Entry::Group {
             key,
@@ -300,23 +299,107 @@ fn label(table: &Table, entry: &Entry) -> String {
     }
 }
 
-fn cell_body(
-    cell: gpui::Stateful<gpui::Div>,
-    table: &Table,
+#[derive(Clone, Copy)]
+pub(super) enum EntryAction {
+    Activate,
+    Toggle,
+    ExtendRange,
+}
+
+pub(super) fn dispatch_entry(
+    shell: &mut Shell,
+    revision: u64,
+    index: usize,
+    action: EntryAction,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    let fleet = &mut shell.fleet;
+    let applied = match action {
+        EntryAction::Activate => fleet.table.click_at(revision, index, false, false),
+        EntryAction::Toggle => fleet.table.click_at(revision, index, true, false),
+        EntryAction::ExtendRange => fleet.table.click_at(revision, index, true, true),
+    };
+    if !applied {
+        return;
+    }
+    window.focus(&fleet.list_focus, cx);
+    fleet.notice = None;
+    fleet.sync_list(cx);
+    fleet.reveal_cursor();
+    cx.notify();
+}
+
+fn entry_at_cursor<A: gpui::Action>(
+    action: EntryAction,
+    cx: &Context<Shell>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _, window, cx| {
+        let table = &shell.fleet.table;
+        if let Some(index) = table.cursor() {
+            dispatch_entry(shell, table.revision(), index, action, window, cx);
+        }
+    })
+}
+
+fn render_cell(
+    owner: &gpui::WeakEntity<Shell>,
+    columns: &[(GridColumn, &str, f32)],
     i: usize,
-    column: GridColumn,
+    col: usize,
     active: bool,
     cx: &App,
-    activate: &(impl Fn(bool, &mut Window, &mut App) + Clone + 'static),
-) -> gpui::Stateful<gpui::Div> {
-    let entry = &table.entries()[i];
+) -> AnyElement {
+    let Some(shell) = owner.upgrade() else {
+        return div().into_any_element();
+    };
+    let table = &shell.read(cx).fleet.table;
+    let Some(entry) = table.entries().get(i) else {
+        return div().into_any_element();
+    };
+    let column = columns[col].0;
+    let revision = table.revision();
+    let owner = owner.clone();
+    let dispatch = move |action, window: &mut Window, cx: &mut App| {
+        owner
+            .update(cx, |shell, cx| {
+                dispatch_entry(shell, revision, i, action, window, cx)
+            })
+            .ok();
+    };
+    let action = if column == Select {
+        EntryAction::Toggle
+    } else {
+        EntryAction::Activate
+    };
+    let click = dispatch.clone();
+    let cell = div()
+        .id(("fleet-cell", col))
+        .debug_selector(move || format!("fleet-cell-{i}-{col}"))
+        .w_full()
+        .h(px(ROW_HEIGHT - 1.))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .when(column.align_end(), |d| d.justify_end())
+        .when_some(column.tooltip(table, entry), |d, t| {
+            d.tooltip(Tooltip::text(t, None))
+        })
+        .on_click(move |event, window, cx| {
+            let action = if event.modifiers().shift {
+                EntryAction::ExtendRange
+            } else {
+                action
+            };
+            click(action, window, cx);
+        });
     let cell = match column {
-        Select => checkbox(cell, table, i, active, cx),
+        Select => checkbox(cell, table, entry, i, active, cx),
         Data(Column::Name) => {
             let name = label(table, entry);
-            let button = cell
-                .role(Role::Button)
-                .child(cell_content(table, i, Column::Name, cx));
+            let button =
+                cell.role(Role::Button)
+                    .child(cell_content(table, entry, i, Column::Name, cx));
             match entry {
                 Entry::Group { collapsed, .. } => {
                     let verb = if *collapsed { "Expand" } else { "Collapse" };
@@ -330,7 +413,11 @@ fn cell_body(
                 ),
             }
         }
-        Data(column) => return cell.child(cell_content(table, i, column, cx)),
+        Data(column) => {
+            return cell
+                .child(cell_content(table, entry, i, column, cx))
+                .into_any_element();
+        }
     };
     let cell = if let Entry::Store(i) = entry {
         let row = &table.snapshot().rows[*i];
@@ -343,22 +430,21 @@ fn cell_body(
     } else {
         cell
     };
-    // Activate the source entry even if a partially clipped cell's centre
-    // is outside the viewport.
-    let press = activate.clone();
-    cell.on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-        press(false, w, cx)
+    // Activate the source even when a clipped cell's centre is off-screen.
+    cell.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+        dispatch(action, window, cx);
     })
+    .into_any_element()
 }
 
 fn checkbox(
     cell: gpui::Stateful<gpui::Div>,
     table: &Table,
+    entry: &Entry,
     i: usize,
     active: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
-    let entry = &table.entries()[i];
     let count = table.checked(entry);
     let mut name = format!("Select {}", label(table, entry));
     let mixed = matches!(entry, Entry::Group { members, .. } if count > 0 && count < members.len());
@@ -389,7 +475,9 @@ fn navigate<A: gpui::Action>(
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |shell, _, _, cx| {
         shell.fleet.table.move_to(index);
-        shell.fleet.sync_list(true, cx);
+        shell.fleet.sync_list(cx);
+        shell.fleet.reveal_cursor();
+        cx.notify();
         cx.stop_propagation();
     })
 }
@@ -428,66 +516,32 @@ pub(super) fn render_columns(
     let page = page_rows(shell.fleet.list.viewport_height(), ROW_HEIGHT);
     let headers_owner = cx.entity().downgrade();
     let rows_owner = cx.entity().downgrade();
+    let focus = shell.fleet.list_focus.clone();
     let owner = cx.entity().downgrade();
     let grid = VirtualTable::new(
         "fleet-table",
         &shell.fleet.list,
         headers,
-        move |i, col, _, cx| {
-            let Some(shell) = owner.upgrade() else {
-                return div().into_any_element();
-            };
-            let table = &shell.read(cx).fleet.table;
-            let Some(entry) = table.entries().get(i) else {
-                return div().into_any_element();
-            };
-            let revision = table.revision();
-            let column = columns[col].0;
-            let tooltip = column.tooltip(table, entry);
-            let activate = move |shift: bool, window: &mut Window, cx: &mut App| {
-                shell.update(cx, |shell, cx| {
-                    let fleet = &mut shell.fleet;
-                    window.focus(&fleet.list_focus, cx);
-                    fleet.notice = None;
-                    fleet.table.click_at(revision, i, column == Select, shift);
-                    fleet.sync_list(true, cx);
-                });
-            };
-            div()
-                .id(("fleet-cell", col))
-                .debug_selector(move || format!("fleet-cell-{i}-{col}"))
-                .w_full()
-                .h(px(ROW_HEIGHT - 1.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .when(column.align_end(), |d| d.justify_end())
-                .when_some(tooltip, |d, t| d.tooltip(Tooltip::text(t, None)))
-                .map(|cell| cell_body(cell, table, i, column, i == cursor, cx, &activate))
-                .on_click(move |event, w, cx| activate(event.modifiers().shift, w, cx))
-                .into_any_element()
-        },
+        move |i, col, _, cx| render_cell(&owner, columns, i, col, i == cursor, cx),
     )
     .track_focus(&shell.fleet.list_focus)
-    .accessible_rows("Fleet databases", move |i, body, window, cx| {
+    .accessible_rows("Fleet databases", move |i, cx| {
         let Some(shell) = rows_owner.upgrade() else {
-            return body.into_any_element();
+            return (format!("fleet-row-{i}").into(), SharedString::default());
         };
-        let fleet = &shell.read(cx).fleet;
-        let table = &fleet.table;
+        let table = &shell.read(cx).fleet.table;
         let entry = &table.entries()[i];
-        let id = SharedString::from(format!("fleet-{:?}", table.entry_key(entry)));
-        body.id(id.clone())
-            .accessibility_id(id)
-            .role(Role::Row)
-            .aria_row_index(i)
-            .aria_label(label(table, entry))
-            .when(i == cursor && fleet.list_focus.is_focused(window), |d| {
-                d.debug_selector(|| "fleet-cursor".into())
-                    .border_t_1()
-                    .border_color(cx.theme().accent)
-            })
-            .into_any_element()
+        (
+            SharedString::from(format!("fleet-{:?}", table.entry_key(entry))),
+            label(table, entry).into(),
+        )
+    })
+    .style_rows(move |i, body, window, cx| {
+        body.when(i == cursor && focus.is_focused(window), |d| {
+            d.debug_selector(|| "fleet-cursor".into())
+                .border_t_1()
+                .border_color(cx.theme().accent)
+        })
     })
     .rows_selected(move |index| active == Some(index))
     .sorted(sort)
@@ -496,7 +550,9 @@ pub(super) fn render_columns(
             .update(cx, |shell, cx| {
                 if let Data(column) = columns[col].0 {
                     shell.fleet.table.sort_by(column);
-                    shell.fleet.sync_list(true, cx);
+                    shell.fleet.sync_list(cx);
+                    shell.fleet.reveal_cursor();
+                    cx.notify();
                 }
             })
             .ok();
@@ -522,17 +578,7 @@ pub(super) fn render_columns(
         ))
         .capture_action(navigate::<virtual_list::ScrollToTop>(0, cx))
         .capture_action(navigate::<virtual_list::ScrollToBottom>(last, cx))
-        .on_action(cx.listener(|s, _: &ToggleTarget, _, cx| {
-            if let Some(index) = s.fleet.table.cursor() {
-                s.fleet.table.click(index, true, false);
-                s.fleet.sync_list(true, cx);
-            }
-        }))
-        .on_action(cx.listener(|s, _: &ActivateEntry, _, cx| {
-            if let Some(index) = s.fleet.table.cursor() {
-                s.fleet.table.click(index, false, false);
-                s.fleet.sync_list(true, cx);
-            }
-        }))
+        .on_action(entry_at_cursor::<ToggleTarget>(EntryAction::Toggle, cx))
+        .on_action(entry_at_cursor::<ActivateEntry>(EntryAction::Activate, cx))
         .child(grid)
 }

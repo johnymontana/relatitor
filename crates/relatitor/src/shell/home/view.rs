@@ -409,7 +409,9 @@ fn filters(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                                             .fleet
                                             .table
                                             .filter_tag((!active).then(|| tag.clone()));
-                                        shell.fleet.sync_list(true, cx);
+                                        shell.fleet.sync_list(cx);
+                                        shell.fleet.reveal_cursor();
+                                        cx.notify();
                                     })),
                             )
                     })),
