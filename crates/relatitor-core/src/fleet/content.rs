@@ -6,15 +6,15 @@ mod details;
 mod fields;
 #[cfg(test)]
 mod tests;
-pub use details::{Coverage, Detail, Group, Score};
+pub use details::{Coverage, Detail, Group, PairError, Score};
 pub use fields::{Field, FieldIssue, FieldSchema, Mapping};
 
+use crate::engine::EngineSession;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
-    Row,
+    Row, Status,
     compare::RANGE,
     read::{Event, Reads},
 };
@@ -67,7 +67,7 @@ impl Mode {
         }
     }
     pub fn needs_property(self) -> bool {
-        matches!(self, Self::Values | Self::Vectors)
+        Field::Property.requirement(self).is_some()
     }
 
     fn jobs(self) -> &'static [ReadJob] {
@@ -137,11 +137,51 @@ pub struct Report {
     /// Numeric scores retain the empty-set and diagonal identity conventions.
     /// Use [`Report::coverage`] to tell a measured score from an empty comparison.
     pub matrix: Vec<Vec<Option<Score>>>,
+    no_common_names: std::collections::BTreeSet<(usize, usize)>,
 }
 
-/// Block on a background executor only. An unavailable schema reserves a
-/// column with its original reason, never a read, even if a writer exits.
-/// Never compare a partial or failed page as complete.
+/// Frozen source identity and review decision travel together to the worker.
+pub struct Reviewed {
+    name: String,
+    path: PathBuf,
+    mapping: Result<Mapping, SessionError>,
+    locked: bool,
+}
+
+impl super::compare::Comparison {
+    pub fn reviewed(
+        &self,
+        latest: &[Row],
+        mappings: Vec<Result<Mapping, SessionError>>,
+    ) -> Result<Vec<Reviewed>, String> {
+        if mappings.len() != self.columns().len() || self.busy() {
+            return Err("Wait for the schema reads and review each database.".into());
+        }
+        Ok(self
+            .columns()
+            .iter()
+            .zip(mappings)
+            .map(|(column, mapping)| Reviewed {
+                path: column.path.clone(),
+                name: column.name.clone(),
+                mapping: mapping.and_then(|m| {
+                    column
+                        .readable_catalog()
+                        .expect("completed schema")
+                        .map(|_| m)
+                }),
+                // An explicit retry already superseded discovery. The worker
+                // still checks the live lease before opening the snapshot.
+                locked: !column.retried
+                    && latest
+                        .iter()
+                        .any(|r| r.path == column.path && r.status == Status::WriterActive),
+            })
+            .collect())
+    }
+}
+
+/// Compare directly from discovery when no schema retries have occurred.
 pub fn compare(
     targets: &[Row],
     mappings: Vec<Result<Mapping, SessionError>>,
@@ -149,92 +189,173 @@ pub fn compare(
     settings: Option<&Path>,
     cancel: &CancelToken,
 ) -> Result<Report, String> {
-    if !RANGE.contains(&targets.len()) || targets.len() != mappings.len() {
+    if targets.len() != mappings.len() {
+        return Err("Review each database.".into());
+    }
+    let reviewed = targets
+        .iter()
+        .zip(mappings)
+        .map(|(row, mapping)| Reviewed {
+            name: row.name(),
+            path: row.path.clone(),
+            mapping,
+            locked: row.status == Status::WriterActive,
+        })
+        .collect();
+    compare_reviewed(reviewed, mode, settings, cancel)
+}
+
+struct Outcome {
+    queries: Vec<Query>,
+    schema: Option<FieldSchema>,
+    facts: Result<Facts, SessionError>,
+}
+
+impl Outcome {
+    fn failed(error: SessionError) -> Self {
+        Self {
+            queries: vec![],
+            schema: None,
+            facts: Err(error),
+        }
+    }
+}
+
+fn read_store(
+    engine: &mut dyn EngineSession,
+    mapping: &Mapping,
+    mode: Mode,
+    cancel: &CancelToken,
+) -> Outcome {
+    let mut queries = Vec::new();
+    let mut schema = None;
+    let mut execute = |request: Query| {
+        queries.push(request.clone());
+        engine.run(
+            &request.statement,
+            &request.params,
+            &RunOptions::background(),
+            cancel,
+        )
+    };
+    let facts = (|| {
+        let fields = catalog::node_properties(&execute(Query {
+            statement: catalog::NODE_PROPERTIES.into(),
+            params: Params::new(),
+        })?)?;
+        read_fields(mapping, mode, schema.insert(fields), cancel, |request| {
+            Ok(execute(request)?.rows)
+        })
+    })();
+    Outcome {
+        queries,
+        schema,
+        facts,
+    }
+}
+
+/// Block on a background executor only. Only reviewed mappings enter the pool.
+pub fn compare_reviewed(
+    targets: Vec<Reviewed>,
+    mode: Mode,
+    settings: Option<&Path>,
+    cancel: &CancelToken,
+) -> Result<Report, String> {
+    if !RANGE.contains(&targets.len()) {
         return Err("Choose two to eight databases and review their fields.".into());
     }
-    let selected: Vec<_> = targets
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| mappings[*i].is_ok())
-        .collect();
-    if selected.len() < 2 {
+    if targets.iter().filter(|t| t.mapping.is_ok()).count() < 2 {
         return Err(RECOVERY.into());
-    }
-    if mappings.iter().flatten().any(|m| {
-        m.label.trim().is_empty()
-            || m.name.trim().is_empty()
-            || (mode.needs_property() && m.property.trim().is_empty())
-    }) {
-        return Err("Fill in the label and property names for each readable database.".into());
     }
     if cancel.is_cancelled() {
         return Err("Stopped.".into());
     }
-    let logs: Vec<_> = targets
-        .iter()
-        .map(|_| Arc::new(Mutex::new(Vec::new())))
-        .collect();
-    let traces = logs.clone();
-    let mut columns: Vec<_> = targets
-        .iter()
-        .zip(&mappings)
-        .map(|(row, mapping)| Column {
-            path: row.path.clone(),
-            name: row.name(),
-            queries: vec![],
-            schema: None,
-            facts: Err(mapping
-                .as_ref()
-                .err()
-                .cloned()
-                .unwrap_or(SessionError::Closed)),
-        })
-        .collect();
-    let readers = Reads::start_indexed(selected, settings, move |i, session| {
-        let mapping = mappings[i].clone();
-        let trace = traces[i].clone();
-        session.submit(move |engine, cancel| {
-            let mapping = mapping?;
-            let mut execute = |request: Query| {
-                trace
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(request.clone());
-                engine.run(
-                    &request.statement,
-                    &request.params,
-                    &RunOptions::background(),
-                    cancel,
-                )
-            };
-            let schema = catalog::node_properties(&execute(Query {
-                statement: catalog::NODE_PROPERTIES.into(),
-                params: Params::new(),
-            })?)?;
-            let result = read_fields(&mapping, mode, &schema, cancel, |request| {
-                Ok(execute(request)?.rows)
-            });
-            Ok((schema, result))
-        })
+    let mut outcomes = Vec::new();
+    let mut selected = Vec::new();
+    let mut mappings = BTreeMap::new();
+    for (i, target) in targets.iter().enumerate() {
+        outcomes.push(match &target.mapping {
+            Err(error) => Some(Outcome::failed(error.clone())),
+            Ok(mapping) => {
+                mapping
+                    .check_required(mode)
+                    .map_err(|issue| issue.message())?;
+                if target.locked {
+                    Some(Outcome::failed(SessionError::Locked {
+                        path: target.path.clone(),
+                    }))
+                } else {
+                    selected.push((i, target.path.as_path()));
+                    mappings.insert(i, mapping.clone());
+                    None
+                }
+            }
+        });
+    }
+    let readers = Reads::fresh(selected, settings, move |i, session| {
+        let mapping = mappings[&i].clone();
+        session.submit(move |engine, cancel| Ok(read_store(engine, &mapping, mode, cancel)))
     })
     .map_err(|e| format!("Could not start content reads. {e}"))?;
-    while let Some(event) = readers.wait(cancel).map_err(|e| e.to_string())? {
-        if let Event::Done(i, outcome) = event {
-            columns[i].facts = outcome.and_then(|(schema, facts)| {
-                columns[i].schema = Some(schema);
-                facts
-            });
+    finish_reads(targets, outcomes, readers, mode, cancel)
+}
+
+fn finish_reads(
+    targets: Vec<Reviewed>,
+    mut outcomes: Vec<Option<Outcome>>,
+    readers: Reads<Outcome>,
+    mode: Mode,
+    cancel: &CancelToken,
+) -> Result<Report, String> {
+    loop {
+        let event = match readers.wait(cancel) {
+            Ok(event) => event,
+            Err(SessionError::Cancelled) => {
+                readers.cancel();
+                // Drain completed peers without waiting for an interrupted open.
+                readers.take().ok()
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        match event {
+            Some(Event::Done(i, result)) => {
+                outcomes[i] = Some(result.unwrap_or_else(Outcome::failed))
+            }
+            Some(Event::Started(_)) => {}
+            None => break,
         }
     }
-    for (column, log) in columns.iter_mut().zip(logs) {
-        column.queries = std::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner));
+    let stopped = cancel.is_cancelled();
+    if stopped && !outcomes.iter().flatten().any(|o| o.facts.is_ok()) {
+        return Err("Stopped.".into());
     }
-    let matrix = details::matrix(&columns, mode, cancel)?;
-    Ok(Report {
-        columns,
-        mode,
-        matrix,
-    })
+    let columns: Vec<_> = targets
+        .into_iter()
+        .zip(outcomes)
+        .map(|(target, outcome)| {
+            let result = outcome.unwrap_or_else(|| {
+                if stopped {
+                    return Outcome::failed(SessionError::Cancelled);
+                }
+                Outcome::failed(SessionError::Engine {
+                    message: "The content reader ended without a result.".into(),
+                })
+            });
+            Column {
+                name: target.name,
+                path: target.path,
+                queries: result.queries,
+                schema: result.schema,
+                facts: result.facts,
+            }
+        })
+        .collect();
+    // A stopped read still has complete snapshots for the finished pairs.
+    if stopped {
+        details::matrix(columns, mode, &CancelToken::new())
+    } else {
+        details::matrix(columns, mode, cancel)
+    }
 }
 
 fn read_fields(

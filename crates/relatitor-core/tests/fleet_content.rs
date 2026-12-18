@@ -275,4 +275,32 @@ fn paging_and_unavailable_columns() {
     assert!(report.matrix[1][0].is_none());
     assert_eq!(report.coverage(1, 0), Coverage::Unavailable);
     assert_eq!(report.coverage(1, 1), Coverage::Unavailable);
+    assert_eq!(report.coverage(1, usize::MAX), Coverage::InvalidPair);
+    assert!(
+        matches!(report.pair_facts(1,0),Err(content::PairError::Unavailable(SessionError::Locked{path})) if path==&rows[1].path)
+    );
+}
+
+#[test]
+fn vector_pairs_distinguish_unmatched_names_from_unusable_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    store(
+        &tmp.path().join("a"),
+        "CREATE (:Person {name:'Ada',vec:[1.0]})",
+    );
+    store(
+        &tmp.path().join("b"),
+        "CREATE (:Customer {fullName:'Ben',embedding:[1.0]})",
+    );
+    let rows = Registry::default()
+        .scan(&Sources {
+            watched_folders: vec![tmp.path().into()],
+            ..Default::default()
+        })
+        .rows;
+    let report = run(&rows, Mode::Vectors);
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert_eq!(report.coverage(i, j), Coverage::NoMatchedNames);
+        assert!(report.matrix[i][j].is_none());
+    }
 }

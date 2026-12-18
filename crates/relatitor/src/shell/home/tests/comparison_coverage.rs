@@ -91,7 +91,7 @@ fn agent_relationships_and_vectors_in_both_themes(cx: &mut TestAppContext) {
                     } else if i == j {
                         ("No eligible vectors", "nonzero vector")
                     } else {
-                        ("No comparable pairs", "no names in common")
+                        ("No names in common", "no names in common")
                     };
                     let expected = format!("{left} and {right} · {label}");
                     let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());

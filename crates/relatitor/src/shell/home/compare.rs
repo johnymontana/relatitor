@@ -17,6 +17,7 @@ use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, App, Context, Task, div, prelude::*, px};
 use relatitor_core::fleet::Row;
 use relatitor_core::fleet::compare::{Comparison, Filter, Section, State};
+use relatitor_core::session::SessionError;
 use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 pub(super) use relatitor_core::fleet::context::source_label as identity;
@@ -192,7 +193,7 @@ impl CompareTab {
     fn writer<'a>(&self, i: usize, shell: &'a Shell) -> Option<&'a OpenDatabase> {
         let locked = match &self.content {
             Some(content) => content.locked(i),
-            None => self.comparison.columns()[i].state == State::Locked,
+            None => self.comparison.columns()[i].state.locked(),
         };
         if !locked {
             return None;
@@ -224,7 +225,7 @@ impl CompareTab {
             let mut state = column.state.word().to_owned();
             if reference == Some(i) {
                 state.push_str(" · Reference");
-            } else if column.state != State::Ready {
+            } else if !column.state.ready() {
                 state.push_str(" · Checkpoint only");
             }
             headers.push(
@@ -249,7 +250,7 @@ impl CompareTab {
         );
         let status = if self.comparison.busy() {
             "Reading schemas in read-only snapshots…".to_owned()
-        } else if columns.iter().filter(|c| c.state == State::Ready).count() < 2 {
+        } else if columns.iter().filter(|c| c.state.ready()).count() < 2 {
             "At least two readable schemas are needed to identify differences.".to_owned()
         } else if count == 0 {
             "No differences between readable schemas.".to_owned()
@@ -310,9 +311,11 @@ impl CompareTab {
             .child(SMALL.apply(div()).text_color(theme.muted).child(status))
             .children(columns.iter().enumerate().filter_map(|(i, col)| {
                 let reason = match &col.state {
+                    State::Failed(SessionError::Locked { .. }) => {
+                        "Writer active at last check".into()
+                    }
+                    State::Failed(SessionError::Cancelled) => "Stopped".into(),
                     State::Failed(error) => error.to_string(),
-                    State::Locked => "Writer active at last check".into(),
-                    State::Stopped => "Stopped".into(),
                     _ => return None,
                 };
                 Some(
@@ -418,7 +421,7 @@ impl CompareTab {
             fact.value
         );
         cell.tooltip(Tooltip::text(detail, None))
-            .when(column.state != State::Ready, |d| d.text_color(theme.muted))
+            .when(!column.state.ready(), |d| d.text_color(theme.muted))
             .child(div().truncate().child(fact.value.clone()))
             .when_some(fact.difference, |d, mark| {
                 d.child(

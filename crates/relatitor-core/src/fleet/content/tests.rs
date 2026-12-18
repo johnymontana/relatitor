@@ -136,3 +136,43 @@ fn malformed_rows_fail_the_read() {
         assert_eq!(result.err(), Some(invalid()), "{mode:?}");
     }
 }
+
+#[test]
+fn stopping_keeps_the_completed_pair_and_marks_only_pending_reads_cancelled() {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    let targets = ["A", "B", "C"].map(|name| Reviewed {
+        name: name.into(),
+        path: name.into(),
+        mapping: Ok(fields().0),
+        locked: false,
+    });
+    for i in [2, 0] {
+        tx.send(Event::Done(
+            i,
+            Ok(Outcome {
+                queries: vec![ReadJob::Names.query(&fields().0, 0)],
+                schema: Some(fields().1),
+                facts: Ok(Facts::default()),
+            }),
+        ))
+        .unwrap();
+    }
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let report = finish_reads(
+        targets.into(),
+        vec![None, None, None],
+        Reads::from_updates(rx),
+        Mode::Names,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(report.coverage(0, 2), Coverage::BothEmpty);
+    assert_eq!(report.columns[2].queries.len(), 1);
+    assert!(matches!(
+        report.columns[1].facts,
+        Err(SessionError::Cancelled)
+    ));
+    assert_eq!(report.coverage(0, 1), Coverage::Unavailable);
+}

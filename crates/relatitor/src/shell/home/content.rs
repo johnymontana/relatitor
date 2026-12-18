@@ -84,7 +84,10 @@ struct Fields {
 
 impl Fields {
     fn new(column: &compare::Column, cx: &mut Context<Shell>) -> Result<Self, SessionError> {
-        let labels = &column.readable_catalog()?.labels;
+        let labels = &column
+            .readable_catalog()
+            .expect("schema reads completed")?
+            .labels;
         let label = labels
             .iter()
             .find(|l| l.properties.iter().any(|p| p.name == "name"))
@@ -262,10 +265,9 @@ fn retry(s: &mut Shell, index: Option<usize>, cx: &mut Context<Shell>) {
 
 fn stop(s: &mut Shell, cx: &mut Context<Shell>) {
     if let Some(tab) = current_mut(s)
-        && let Some(cancel) = tab.cancel.take()
+        && let Some(cancel) = &tab.cancel
     {
         cancel.cancel();
-        tab.task = None;
         tab.error = Some("Stopped.".into());
         cx.notify();
     }
@@ -297,20 +299,6 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
     {
         return;
     }
-    let mut targets = parent.targets.clone();
-    let latest = &s.fleet.table.snapshot().rows;
-    for (target, fields) in targets.iter_mut().zip(&tab.fields) {
-        if fields.is_err() {
-            continue;
-        }
-        // Only a successful explicit retry can supply a mapping for an
-        // originally locked row. Its worker checks the actual lease again.
-        if target.status == super::Status::WriterActive {
-            target.status = super::Status::Unknown;
-        } else if let Some(row) = latest.iter().find(|r| r.path == target.path) {
-            target.status = row.status.clone();
-        }
-    }
     let settings = s.fleet.sources.settings_path.clone();
     let mappings = tab
         .fields
@@ -321,13 +309,24 @@ fn run(s: &mut Shell, cx: &mut Context<Shell>) {
                 .map_err(Clone::clone)
         })
         .collect();
+    let targets = match parent
+        .comparison
+        .reviewed(&s.fleet.table.snapshot().rows, mappings)
+    {
+        Ok(targets) => targets,
+        Err(error) => {
+            tab.error = Some(error);
+            cx.notify();
+            return;
+        }
+    };
     let mode = tab.mode;
     tab.choices = None;
     let cancel = CancelToken::new();
     tab.cancel = Some(cancel.clone());
     tab.error = None;
     let work = cx.background_spawn(async move {
-        let report = content::compare(&targets, mappings, mode, settings.as_deref(), &cancel)?;
+        let report = content::compare_reviewed(targets, mode, settings.as_deref(), &cancel)?;
         let mut readable = report
             .columns
             .iter()

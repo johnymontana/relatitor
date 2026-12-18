@@ -52,19 +52,22 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(&Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_indexed(rows.iter().enumerate(), settings, move |_, session| {
-            run(session)
-        })
+        Self::start_rows(
+            rows.iter().enumerate(),
+            settings,
+            |_| Ok(()),
+            move |_, session, cancel| wait(run(session), cancel),
+        )
     }
 
-    /// A subset of a comparison keeps the original column indices.
-    pub fn start_indexed<'a>(
-        rows: impl IntoIterator<Item = (usize, &'a Row)>,
+    /// Explicit retries and reviewed mappings check the current lease on the worker.
+    pub fn fresh<'a>(
+        paths: impl IntoIterator<Item = (usize, &'a Path)>,
         settings: Option<&Path>,
         run: impl Fn(usize, &Session) -> Pending<T> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_rows(
-            rows,
+        Self::launch(
+            paths.into_iter().map(|(i, p)| (i, p, false)),
             settings,
             |_| Ok(()),
             move |index, session, cancel| wait(run(index, session), cancel),
@@ -100,6 +103,21 @@ impl<T: Send + 'static> Reads<T> {
         verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
         run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::launch(
+            rows.into_iter()
+                .map(|(i, r)| (i, r.path.as_path(), r.status == Status::WriterActive)),
+            settings,
+            verify,
+            run,
+        )
+    }
+
+    fn launch<'a>(
+        paths: impl IntoIterator<Item = (usize, &'a Path, bool)>,
+        settings: Option<&Path>,
+        verify: impl Fn(usize) -> Result<(), SessionError> + Send + Sync + 'static,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, updates) = mpsc::channel();
         let pool = Self {
             cancel: CancelToken::new(),
@@ -107,16 +125,16 @@ impl<T: Send + 'static> Reads<T> {
         };
         let settings = settings.map(Path::to_owned);
         let mut queue = Vec::new();
-        for (index, row) in rows {
-            if row.status == Status::WriterActive {
+        for (index, path, locked) in paths {
+            if locked {
                 let _ = tx.send(Event::Done(
                     index,
                     Err(SessionError::Locked {
-                        path: row.path.clone(),
+                        path: path.to_owned(),
                     }),
                 ));
             } else {
-                queue.push((index, row.path.clone()));
+                queue.push((index, path.to_owned()));
             }
         }
         let queue = Arc::new(queue);

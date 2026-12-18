@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 
 use super::{
-    Row, Status,
+    Row,
     read::{Event, Reads},
 };
 use crate::catalog::{Catalog, ComparedCatalog, load_for_comparison};
@@ -22,13 +22,17 @@ pub const RANGE: RangeInclusive<usize> = 2..=8;
 pub enum State {
     Waiting,
     Reading,
-    Ready,
-    Locked,
-    Stopped,
+    Ready(Box<ComparedCatalog>),
     Failed(SessionError),
 }
 
 impl State {
+    pub fn ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+    pub fn locked(&self) -> bool {
+        matches!(self, Self::Failed(SessionError::Locked { .. }))
+    }
     pub fn pending(&self) -> bool {
         matches!(self, Self::Waiting | Self::Reading)
     }
@@ -36,9 +40,9 @@ impl State {
         match self {
             Self::Waiting => "Waiting",
             Self::Reading => "Reading",
-            Self::Ready => "Read-only",
-            Self::Locked => "Locked",
-            Self::Stopped => "Stopped",
+            Self::Ready(_) => "Read-only",
+            Self::Failed(SessionError::Locked { .. }) => "Locked",
+            Self::Failed(SessionError::Cancelled) => "Stopped",
             Self::Failed(_) => "Failed",
         }
     }
@@ -48,38 +52,30 @@ pub struct Column {
     pub name: String,
     pub path: PathBuf,
     pub state: State,
-    catalog: Option<Catalog>,
-    declarations: std::collections::BTreeMap<String, String>,
+    preview: Option<Catalog>,
+    pub(super) retried: bool,
 }
 
 impl Column {
-    /// Loaded schema, if available, or the checkpoint catalog while offline.
     pub fn catalog(&self) -> Option<&Catalog> {
-        self.catalog.as_ref()
+        match &self.state {
+            State::Ready(data) => Some(&data.0),
+            _ => self.preview.as_ref(),
+        }
     }
 
-    /// Checkpoint facts can be displayed, but cannot supply field mappings.
-    pub fn readable_catalog(&self) -> Result<&Catalog, SessionError> {
+    /// Pending reads have no outcome. Never suggest fields from a checkpoint.
+    pub fn readable_catalog(&self) -> Option<Result<&Catalog, SessionError>> {
         match &self.state {
-            State::Ready => self.catalog().ok_or(SessionError::Closed),
-            State::Locked => Err(SessionError::Locked {
-                path: self.path.clone(),
-            }),
-            State::Failed(error) => Err(error.clone()),
-            State::Stopped => Err(SessionError::Cancelled),
-            State::Waiting | State::Reading => Err(SessionError::Closed),
+            State::Ready(data) => Some(Ok(&data.0)),
+            State::Failed(error) => Some(Err(error.clone())),
+            State::Waiting | State::Reading => None,
         }
     }
 
     fn finish(&mut self, result: Result<ComparedCatalog, SessionError>) {
         self.state = match result {
-            Ok((catalog, declarations)) => {
-                self.declarations = declarations;
-                self.catalog = Some(catalog);
-                State::Ready
-            }
-            Err(SessionError::Locked { .. }) => State::Locked,
-            Err(SessionError::Cancelled) => State::Stopped,
+            Ok(data) => State::Ready(Box::new(data)),
             Err(e) => State::Failed(e),
         };
     }
@@ -102,8 +98,8 @@ impl Comparison {
                 path: target.path.clone(),
                 name: target.name(),
                 state: State::Waiting,
-                catalog: target.catalog().cloned().map(Catalog::from),
-                declarations: Default::default(),
+                preview: target.catalog().cloned().map(Catalog::from),
+                retried: false,
             })
             .collect();
         let reads = Reads::start(targets, settings, load_for_comparison)
@@ -129,11 +125,13 @@ impl Comparison {
         if self.busy() || self.columns.get(i).is_none_or(|c| c.path != target.path) {
             return Err("Wait for this comparison to finish and retry the same database.".into());
         }
-        let mut row = target.clone();
-        row.status = Status::Unknown;
-        self.reads = Reads::start_indexed([(i, &row)], settings, |_, s| load_for_comparison(s))
-            .map_err(|e| format!("Could not retry the schema read. {e}"))?;
+        self.reads = Reads::fresh([(i, self.columns[i].path.as_path())], settings, |_, s| {
+            load_for_comparison(s)
+        })
+        .map_err(|e| format!("Could not retry the schema read. {e}"))?;
+        self.columns[i].retried = true;
         self.columns[i].state = State::Waiting;
+        self.rows = matrix::align(&self.columns);
         Ok(())
     }
     pub fn rows(&self) -> &[Record] {
@@ -143,14 +141,14 @@ impl Comparison {
         self.columns.iter().any(|c| c.state.pending())
     }
     pub fn reference(&self) -> Option<usize> {
-        self.columns.iter().position(|c| c.state == State::Ready)
+        self.columns.iter().position(|c| c.state.ready())
     }
 
     pub fn stop(&mut self) {
         self.reads.cancel();
         for col in &mut self.columns {
             if col.state.pending() {
-                col.state = State::Stopped;
+                col.finish(Err(SessionError::Cancelled));
             }
         }
     }
@@ -167,7 +165,9 @@ impl Comparison {
                 Err(TryRecvError::Disconnected) => {
                     for column in &mut self.columns {
                         if column.state.pending() {
-                            column.finish(Err(SessionError::Closed));
+                            column.finish(Err(SessionError::Engine {
+                                message: "The schema reader ended without a result.".into(),
+                            }));
                         }
                     }
                 }
@@ -193,7 +193,7 @@ mod tests {
             name: "Coding".into(),
             path: path.clone(),
             state: State::Waiting,
-            catalog: Some(
+            preview: Some(
                 ColdCatalog {
                     nodes: 1,
                     relationships: 0,
@@ -202,8 +202,9 @@ mod tests {
                 }
                 .into(),
             ),
-            declarations: Default::default(),
+            retried: false,
         };
+        assert!(column.readable_catalog().is_none());
         for error in [
             SessionError::Locked { path: path.clone() },
             SessionError::Cancelled,
@@ -211,7 +212,7 @@ mod tests {
         ] {
             column.finish(Err(error.clone()));
             assert!(column.catalog().is_some());
-            assert_eq!(column.readable_catalog(), Err(error));
+            assert_eq!(column.readable_catalog(), Some(Err(error)));
         }
     }
 }
