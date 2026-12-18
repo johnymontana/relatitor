@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{AnyElement, Div, HighlightStyle, StyledText, div, px};
 use relatitor_core::{edit::Stage, explore::reader::Corrections};
-use std::collections::BTreeMap;
+mod comparison;
 
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
@@ -160,6 +160,83 @@ pub(in crate::shell::tabs::explore) fn render(
             .child("No source chunks match. Check the Reader mapping or clear the filter.")
             .into_any_element();
     };
+    let left = navigation(shell, id, v, doc, chunk, cx);
+    let controls = row()
+        .px_3()
+        .py_2()
+        .bg(theme.raised)
+        .border_b_1()
+        .border_color(theme.line)
+        .child(
+            div().debug_selector(|| "reader-previous".into()).child(
+                Button::new("reader-previous", "Previous")
+                    .disabled(v.at == 0)
+                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(-1, cx))),
+            ),
+        )
+        .child(
+            div().debug_selector(|| "reader-next".into()).child(
+                Button::new("reader-next", "Next")
+                    .disabled(v.at + 1 >= doc.chunks.len())
+                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(1, cx))),
+            ),
+        )
+        .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
+            "Chunk {} · {} characters",
+            chunk.position,
+            chunk.text.chars().count()
+        )));
+    let (ranges, _) = reader::highlights(chunk);
+    let highlights = ranges
+        .into_iter()
+        .map(|h| {
+            let slot = chunk
+                .entities
+                .iter()
+                .position(|e| e.id == h.entity)
+                .unwrap_or(8);
+            let label = theme.label(slot);
+            (
+                h.bytes,
+                HighlightStyle {
+                    color: Some(label.ink.into()),
+                    background_color: Some(label.fill.into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let text = BODY
+        .apply(div())
+        .id(("reader-text", chunk.id as usize))
+        .debug_selector(|| "reader-text".into())
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p_6()
+        .line_height(px(28.))
+        .when(chunk.text.is_empty(), |d| {
+            d.child("This chunk has no source text.")
+        })
+        .child(StyledText::new(chunk.text.clone()).with_highlights(highlights));
+    div()
+        .debug_selector(|| "reader-lens".into())
+        .size_full()
+        .flex()
+        .child(left)
+        .child(column().flex_1().min_w_0().child(controls).child(text))
+        .into_any_element()
+}
+
+fn navigation(
+    shell: &Shell,
+    id: DatabaseId,
+    v: &Reader,
+    doc: &Document,
+    chunk: &Chunk,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let theme = cx.theme().clone();
     let mut left = column()
         .w(px(222.))
         .flex_none()
@@ -305,72 +382,7 @@ pub(in crate::shell::tabs::explore) fn render(
                 })),
         );
     }
-    left = left.child(chain);
-    let controls = row()
-        .px_3()
-        .py_2()
-        .bg(theme.raised)
-        .border_b_1()
-        .border_color(theme.line)
-        .child(
-            div().debug_selector(|| "reader-previous".into()).child(
-                Button::new("reader-previous", "Previous")
-                    .disabled(v.at == 0)
-                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(-1, cx))),
-            ),
-        )
-        .child(
-            div().debug_selector(|| "reader-next".into()).child(
-                Button::new("reader-next", "Next")
-                    .disabled(v.at + 1 >= doc.chunks.len())
-                    .on_click(cx.listener(|s, _, _, cx| s.reader_step(1, cx))),
-            ),
-        )
-        .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
-            "Chunk {} · {} characters",
-            chunk.position,
-            chunk.text.chars().count()
-        )));
-    let (ranges, _) = reader::highlights(chunk);
-    let highlights = ranges
-        .into_iter()
-        .map(|h| {
-            let slot = chunk
-                .entities
-                .iter()
-                .position(|e| e.id == h.entity)
-                .unwrap_or(8);
-            let label = theme.label(slot);
-            (
-                h.bytes,
-                HighlightStyle {
-                    color: Some(label.ink.into()),
-                    background_color: Some(label.fill.into()),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let text = BODY
-        .apply(div())
-        .id(("reader-text", chunk.id as usize))
-        .debug_selector(|| "reader-text".into())
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p_6()
-        .line_height(px(28.))
-        .when(chunk.text.is_empty(), |d| {
-            d.child("This chunk has no source text.")
-        })
-        .child(StyledText::new(chunk.text.clone()).with_highlights(highlights));
-    div()
-        .debug_selector(|| "reader-lens".into())
-        .size_full()
-        .flex()
-        .child(left)
-        .child(column().flex_1().min_w_0().child(controls).child(text))
-        .into_any_element()
+    left.child(chain)
 }
 
 pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
@@ -381,32 +393,32 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
     };
     let stage = shell.edits.stage(id);
     let mut panel = column().debug_selector(|| "reader-inspector".into()).pb_4();
-    if let Some(by) = v.comparing {
-        panel = panel
-            .child(comparison_controls(v, cx))
-            .child(comparison_status(id, by, v.results.is_empty(), cx));
-    }
-    if stage.is_some() || v.comparing.is_none() {
-        panel = panel.child(entities(id, v, doc, chunk, stage, cx));
-    }
-    if v.comparing.is_some() {
-        let name = &shell.workspace().get(id)?.database().name;
-        let baseline = if stage.is_some() {
-            "Stored baseline"
-        } else {
-            "Current"
-        };
-        panel = panel
-            .child(run(
-                0,
+    match &v.comparison {
+        Some(active) => {
+            panel = panel.child(comparison::controls(id, Some(active), cx));
+            if stage.is_some() {
+                panel = panel.child(entities(id, v, chunk, stage, cx));
+            }
+            let name = &shell.workspace().get(id)?.database().name;
+            let baseline = if stage.is_some() {
+                "Stored baseline"
+            } else {
+                "Current"
+            };
+            panel = panel.child(comparison::results(
+                id,
+                active,
                 &format!("{baseline} · {name}"),
                 &doc.title,
-                &chunk.extraction(None),
+                chunk,
                 cx,
-            ))
-            .child(other_runs(id, v, cx));
-    } else {
-        panel = panel.child(comparison_controls(v, cx));
+            ));
+        }
+        None => {
+            panel = panel
+                .child(entities(id, v, chunk, stage, cx))
+                .child(comparison::controls(id, None, cx));
+        }
     }
     Some(panel.into_any_element())
 }
@@ -414,7 +426,6 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
 fn entities(
     id: DatabaseId,
     v: &Reader,
-    doc: &Document,
     chunk: &Chunk,
     stage: Option<&Stage>,
     cx: &mut Context<Shell>,
@@ -438,7 +449,7 @@ fn entities(
     if let Some(form) = &v.edit
         && Some(form.revision) == revision
     {
-        body = body.child(correction(doc, form, v.merging.is_some(), cx));
+        body = body.child(correction(form, v.merging.is_some(), cx));
     } else if stage.is_some() {
         body = body.child(
             SMALL
@@ -479,66 +490,14 @@ fn entities(
             .enumerate()
             .filter(|(_, e)| unmatched.contains(&e.id) == missing)
         {
-            let pending = changes.pending(e);
-            let mut caption = if e.name.is_empty() {
-                format!("Entity #{}", e.id)
-            } else {
-                e.name.clone()
-            };
-            if let Some(name) = pending.name {
-                caption.push_str(&format!(" → {name}"));
-            }
-            let mut item = row()
-                .id(("reader-entity", i))
-                .debug_selector(move || format!("reader-entity-{i}"))
-                .mx_2()
-                .px_1()
-                .py_1()
-                .child(div().size(px(9.)).rounded_full().bg(theme.label(i).fill))
-                .child(BODY.apply(div()).flex_1().min_w_0().child(caption.clone()))
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.muted)
-                        .child(e.kind.clone()),
-                );
-            if stage.is_some() && pending.blocked.is_none() && v.merging.is_none() {
-                let entity_id = e.id;
-                let name = pending.name.unwrap_or(&e.name);
-                let ring = crate::ui::interaction::focus_ring(&theme);
-                item = item
-                    .tab_index(0)
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Correct {name} · {} · #{entity_id}", e.kind))
-                    .focus_visible(move |style| style.shadow(ring))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(theme.raised_2))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.edit_reader_entity(id, entity_id, w, cx);
-                    }));
-            }
-            panel = panel.child(item);
-            if pending != Default::default() {
-                let status = pending
-                    .blocked
-                    .map_or_else(|| "Pending".into(), |why| format!("Pending · {why}"));
-                panel = panel.child(
-                    row()
-                        .px_3()
-                        .debug_selector(move || format!("reader-pending-{i}"))
-                        .child(
-                            SMALL
-                                .apply(div())
-                                .text_color(theme.warn)
-                                .child(status.clone()),
-                        )
-                        .child(
-                            Button::new(("reader-review", i), "Review")
-                                .aria_label(format!("Review {caption} · {status} · #{}", e.id))
-                                .on_click(|_, w, cx| w.dispatch_action(Box::new(Review), cx)),
-                        ),
-                );
-            }
+            panel = panel.child(entity_row(
+                id,
+                i,
+                e,
+                changes.pending(e),
+                stage.is_some() && v.merging.is_none(),
+                cx,
+            ));
         }
     }
     panel = panel.child(
@@ -557,210 +516,78 @@ fn entities(
     panel
 }
 
-fn comparison_controls(v: &Reader, cx: &mut Context<Shell>) -> Div {
-    let mut buttons = row().px_3();
-    for (id, label, by) in [
-        ("reader-compare", "By position", MatchBy::Position),
-        ("reader-by-text", "By text", MatchBy::Text),
-    ] {
-        let mut button = Button::new(id, label);
-        if v.comparing == Some(by) {
-            button = button
-                .kind(ButtonKind::Primary)
-                .aria_label(format!("{label}, active"));
-        }
-        buttons = buttons.child(
-            div()
-                .debug_selector(move || id.into())
-                .child(button.on_click(cx.listener(move |s, _, _, cx| s.compare_reader(by, cx)))),
-        );
-    }
-    column()
-        .child(SectionCaption::new("Same chunk, other runs").rule())
-        .child(buttons)
-}
-
-fn comparison_status(id: DatabaseId, by: MatchBy, empty: bool, cx: &mut Context<Shell>) -> Div {
-    let status = if empty {
-        "Open another database to compare extractions."
+fn entity_row(
+    id: DatabaseId,
+    i: usize,
+    e: &reader::Entity,
+    pending: reader::PendingCorrection<'_>,
+    editable: bool,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let theme = cx.theme().clone();
+    let mut caption = if e.name.is_empty() {
+        format!("Entity #{}", e.id)
     } else {
-        match by {
-            MatchBy::Position => "Matching by position",
-            MatchBy::Text => "Matching by exact text",
-        }
+        e.name.clone()
     };
-    column()
-        .child(
-            div()
-                .px_3()
-                .debug_selector(|| "reader-stop-comparison".into())
-                .child(
-                    Button::new("reader-stop-comparison", "Stop comparing").on_click(cx.listener(
-                        move |s, _, _, cx| {
-                            if let Some(v) = s.reader_mut(id) {
-                                v.stop_comparison();
-                                cx.notify();
-                            }
-                        },
-                    )),
-                ),
-        )
+    if let Some(name) = pending.name {
+        caption.push_str(&format!(" → {name}"));
+    }
+    let mut item = row()
+        .id(("reader-entity", i))
+        .debug_selector(move || format!("reader-entity-{i}"))
+        .mx_2()
+        .px_1()
+        .py_1()
+        .child(div().size(px(9.)).rounded_full().bg(theme.label(i).fill))
+        .child(BODY.apply(div()).flex_1().min_w_0().child(caption.clone()))
         .child(
             SMALL
                 .apply(div())
+                .text_color(theme.muted)
+                .child(e.kind.clone()),
+        );
+    if editable && pending.blocked.is_none() {
+        let entity_id = e.id;
+        let name = pending.name.unwrap_or(&e.name);
+        let ring = crate::ui::interaction::focus_ring(&theme);
+        item = item
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(format!("Correct {name} · {} · #{entity_id}", e.kind))
+            .focus_visible(move |style| style.shadow(ring))
+            .cursor_pointer()
+            .hover(move |d| d.bg(theme.raised_2))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.edit_reader_entity(id, entity_id, w, cx);
+            }));
+    }
+    let mut panel = column().child(item);
+    if pending != Default::default() {
+        let status = pending
+            .blocked
+            .map_or_else(|| "Pending".into(), |why| format!("Pending · {why}"));
+        panel = panel.child(
+            row()
                 .px_3()
-                .text_color(cx.theme().muted)
-                .child(status),
-        )
-}
-
-fn other_runs(id: DatabaseId, v: &Reader, cx: &mut Context<Shell>) -> Div {
-    let mut panel = column();
-    let mut unmatched = vec![];
-    for (i, r) in v.results.iter().enumerate() {
-        match &r.result {
-            Some(Ok(m)) => {
-                panel = panel.child(
-                    div()
-                        .debug_selector(move || format!("reader-run-{i}"))
-                        .child(run(i + 1, &r.database, &m.title, &m.extraction, cx)),
-                )
-            }
-            Some(Err(reason)) => unmatched.push((i, &r.database, reason)),
-            None => {
-                panel = panel.child(
+                .debug_selector(move || format!("reader-pending-{i}"))
+                .child(
                     SMALL
                         .apply(div())
-                        .px_3()
-                        .child(format!("{} · Reading…", r.database)),
+                        .text_color(theme.warn)
+                        .child(status.clone()),
                 )
-            }
-        }
-    }
-    if !unmatched.is_empty() {
-        let verb = if v.show_unmatched { "Hide" } else { "Show" };
-        let noun = if unmatched.len() == 1 {
-            "store"
-        } else {
-            "stores"
-        };
-        panel = panel.child(
-            div()
-                .px_3()
-                .debug_selector(|| "reader-unmatched-stores".into())
                 .child(
-                    Button::new(
-                        "reader-unmatched-stores",
-                        format!("{verb} {} unmatched {noun}", unmatched.len()),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(v) = s.reader_mut(id) {
-                            v.show_unmatched = !v.show_unmatched;
-                            cx.notify();
-                        }
-                    })),
+                    Button::new(("reader-review", i), "Review")
+                        .aria_label(format!("Review {caption} · {status} · #{}", e.id))
+                        .on_click(|_, w, cx| w.dispatch_action(Box::new(Review), cx)),
                 ),
         );
-        if v.show_unmatched {
-            let mut reasons = column()
-                .px_3()
-                .id("reader-unmatched-list")
-                .role(gpui::Role::List)
-                .aria_label("Unmatched stores");
-            for (i, name, reason) in unmatched {
-                let text = format!("{name} · {reason}");
-                reasons = reasons.child(detail(i, text.clone(), text, cx));
-            }
-            panel = panel.child(reasons);
-        }
     }
     panel
 }
 
-fn run(
-    index: usize,
-    database: &str,
-    title: &str,
-    extraction: &Extraction,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let located = extraction.located.len();
-    let unlocated = extraction.unlocated.len();
-    let total = located + unlocated;
-    let entities = if total == 1 { "entity" } else { "entities" };
-    let mentions = extraction.mentions;
-    let relationships = extraction.relationships.len();
-    let counts = format!("{total} {entities} · {located} located · {unlocated} unlocated");
-    let links = format!(
-        "{mentions} mention{} · {relationships} relationship{}",
-        if mentions == 1 { "" } else { "s" },
-        if relationships == 1 { "" } else { "s" }
-    );
-    let source = format!("{title} · Chunk {}", extraction.position);
-    let mut body = column()
-        .id(("reader-extraction", index))
-        .role(gpui::Role::List)
-        .aria_label(format!("{database} · {source} · {counts} · {links}"))
-        .px_3()
-        .py_2()
-        .gap_1()
-        .border_t_1()
-        .border_color(theme.line)
-        .child(BODY.apply(div()).child(database.to_owned()))
-        .child(SMALL.apply(div()).text_color(theme.muted).child(source))
-        .child(SMALL.apply(div()).child(counts))
-        .child(SMALL.apply(div()).child(links));
-    let rows = extraction
-        .located
-        .iter()
-        .map(|e| format!("Located · {e}"))
-        .chain(
-            extraction
-                .unlocated
-                .iter()
-                .map(|e| format!("Unlocated · {e}")),
-        )
-        .chain(
-            extraction
-                .relationships
-                .iter()
-                .map(|r| format!("Relationship · {r}")),
-        )
-        .chain(extraction.changes.iter().cloned());
-    for (i, text) in rows.enumerate() {
-        body = body.child(detail(i, format!("{database} · {text}"), text, cx));
-    }
-    body
-}
-
-fn detail(
-    index: usize,
-    label: String,
-    text: String,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement + use<> {
-    let ring = crate::ui::interaction::focus_ring(cx.theme());
-    SMALL
-        .apply(div())
-        .id(("reader-detail", index))
-        .tab_index(0)
-        .role(gpui::Role::ListItem)
-        .aria_label(label)
-        .focus_visible(move |s| s.shadow(ring))
-        .rounded_sm()
-        .px_1()
-        .py_1()
-        .bg(cx.theme().raised)
-        .child(text)
-}
-
-fn correction(
-    doc: &Document,
-    form: &CorrectionForm,
-    busy: bool,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
+fn correction(form: &CorrectionForm, busy: bool, cx: &mut Context<Shell>) -> AnyElement {
     if busy {
         return InlineProgress::new("reader-merging", "Reading all links for the merge…")
             .into_any_element();
@@ -795,7 +622,7 @@ fn correction(
                     Correction::Unlink,
                     cx,
                 ))
-                .when(!form.conflicts.contains(&form.entity.id), |d| {
+                .when(form.targets.is_some(), |d| {
                     d.child(control(
                         "reader-merge",
                         "Merge into…",
@@ -804,35 +631,29 @@ fn correction(
                     ))
                 }),
         );
-    if form.picking {
+    if form.picking
+        && let Some(choices) = &form.targets
+    {
         let hint = "Choose the entity to keep. Its values win on conflicts. The merge moves all links and deletes the other node.";
         body = body.child(SMALL.apply(div()).child(hint));
         let mut targets = column()
             .id("reader-merge-targets")
             .max_h(px(180.))
             .overflow_y_scroll();
-        let mut choices = BTreeMap::new();
-        for e in doc
-            .chunks
-            .iter()
-            .flat_map(|c| &c.entities)
-            .filter(|e| e.id != form.entity.id && !form.conflicts.contains(&e.id))
-        {
-            choices.insert((&e.name, e.id), e);
-        }
         if choices.is_empty() {
             targets = targets.child("No other entity is available to merge into.");
         }
-        for (i, e) in choices.into_values().enumerate() {
-            let to = e.id;
+        for (i, (name, to)) in choices.iter().enumerate() {
+            let to = *to;
             targets = targets.child(
                 div()
                     .debug_selector(move || format!("reader-target-{i}"))
                     .child(
-                        Button::new(("reader-target", i), format!("{} · #{}", e.name, to))
-                            .on_click(cx.listener(move |s, _, _, cx| {
+                        Button::new(("reader-target", i), format!("{name} · #{to}")).on_click(
+                            cx.listener(move |s, _, _, cx| {
                                 s.correct_reader(Correction::Merge(to), cx)
-                            })),
+                            }),
+                        ),
                     ),
             );
         }

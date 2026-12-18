@@ -7,7 +7,7 @@ use crate::{
     result::{Node, Relationship, Value},
     session::{Pending, RunOptions, Session},
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A view over one writer's stage. The source, highlights and comparison
 /// records always come from the unmodified document.
@@ -86,8 +86,11 @@ impl<'a> Corrections<'a> {
 
     /// Omit both sides of a pending merge and entities with edits to
     /// any of their source links, including links on other chunks.
-    pub fn merge_conflicts(&self, doc: &Document) -> HashSet<i64> {
-        doc.chunks
+    /// A blocked source has no picker. Otherwise offer each eligible
+    /// entity once, ordered by display name and stored id.
+    pub fn merge_targets(&self, doc: &Document, source: i64) -> Option<BTreeSet<(String, i64)>> {
+        let conflicts: HashSet<_> = doc
+            .chunks
             .iter()
             .flat_map(|c| &c.entities)
             .filter(|e| {
@@ -98,7 +101,18 @@ impl<'a> Corrections<'a> {
                     })
             })
             .map(|e| e.id)
-            .collect()
+            .collect();
+        if conflicts.contains(&source) {
+            return None;
+        }
+        Some(
+            doc.chunks
+                .iter()
+                .flat_map(|c| &c.entities)
+                .filter(|e| e.id != source && !conflicts.contains(&e.id))
+                .map(|e| (e.name.clone(), e.id))
+                .collect(),
+        )
     }
 }
 

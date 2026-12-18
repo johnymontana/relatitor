@@ -93,7 +93,10 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("reader-run-0", cx));
     shell.read_with(cx, |s, _| {
         let v = s.reader(id).unwrap();
-        let matched = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
+        let ComparisonState::Matched(matched) = &v.comparison.as_ref().unwrap().results[0].state
+        else {
+            panic!("expected match")
+        };
         assert_eq!(
             matched.extraction.located,
             ["mill (Place)", "river (Waterway)"]
@@ -103,17 +106,23 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
     // chunk's extraction. Test rapid turns before the older read finishes.
     click("reader-by-text", cx);
     shell.update(cx, |s, cx| {
-        assert_eq!(s.reader(id).unwrap().comparing, Some(MatchBy::Text));
+        assert_eq!(
+            s.reader(id).unwrap().comparison.as_ref().unwrap().by,
+            MatchBy::Text
+        );
         s.reader_step(1, cx);
-        let old = s.reader(id).unwrap().results[0]
-            .job
-            .as_ref()
-            .unwrap()
-            .token
-            .clone();
+        let ComparisonState::Reading { _job: job } =
+            &s.reader(id).unwrap().comparison.as_ref().unwrap().results[0].state
+        else {
+            panic!("expected read")
+        };
+        let old = job.token.clone();
         s.reader_step(-1, cx);
         assert!(old.is_cancelled());
-        assert!(s.reader(id).unwrap().results[0].result.is_none());
+        assert!(matches!(
+            s.reader(id).unwrap().comparison.as_ref().unwrap().results[0].state,
+            ComparisonState::Reading { .. }
+        ));
     });
     for (control, position) in [
         ("reader-next", 3),
@@ -124,8 +133,12 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
         settle(&shell, cx, "comparison after navigation", ready);
         shell.read_with(cx, |s, _| {
             let v = s.reader(id).unwrap();
-            assert_eq!(v.comparing, Some(MatchBy::Text));
-            let matched = v.results[0].result.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(v.comparison.as_ref().unwrap().by, MatchBy::Text);
+            let ComparisonState::Matched(matched) =
+                &v.comparison.as_ref().unwrap().results[0].state
+            else {
+                panic!("expected match")
+            };
             assert_eq!(matched.extraction.position, position);
         });
     }
@@ -133,7 +146,7 @@ fn exercise(theme: ThemeChoice, cx: &mut TestAppContext) {
         s.reader_mut(id).unwrap().stop_comparison();
         s.reader_step(1, cx);
         let v = s.reader(id).unwrap();
-        assert!(v.comparing.is_none() && v.results.is_empty());
+        assert!(v.comparison.is_none());
     });
     click("reader-mapping", cx);
     assert!(drawn("reader-editor", cx));
@@ -493,6 +506,18 @@ fn reader_pending(cx: &mut TestAppContext) {
         click("reader-entity-1", cx);
         click("reader-merge", cx);
         assert!(drawn("reader-target-0", cx));
+        shell.update(cx, |s, cx| {
+            let doc = s.reader(id).unwrap().page().unwrap().0;
+            let blocked = doc
+                .chunks
+                .iter()
+                .flat_map(|c| &c.entities)
+                .find(|e| e.name == "ferry landing")
+                .unwrap()
+                .id;
+            s.correct_reader(Correction::Merge(blocked), cx);
+            assert!(s.reader(id).unwrap().merging.is_none());
+        });
         assert!(!tree(cx).contains("ferry landing · #"));
         click("reader-chunk-5", cx);
         settle(&shell, cx, "merge survivor", ready);
@@ -551,15 +576,17 @@ fn reader_comparison(cx: &mut TestAppContext) {
         {
             let db = relate::Database::open(other.to_str().unwrap()).unwrap();
             db.connect().unwrap().query("MATCH (a:Entity {name:'mill'}), (b:Entity {name:'river'}) CREATE (a)-[:NEAR]->(b)").unwrap();
+            db.connect().unwrap().query("MATCH (a:Entity {name:'mill'})-[:FROM_CHUNK]->(c:Chunk) CREATE (a)-[:MENTIONED_IN]->(c)").unwrap();
             db.checkpoint().unwrap();
         }
         let mut app = cx.new_app();
         let (shell, cx) = open_shell(theme, None, &mut app);
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.simulate_accessibility_activation();
-        for store in [&basic, &typed, &other] {
+        for store in [&basic, &typed] {
             open_explore(&shell, store, cx);
         }
+        let destination = open_explore(&shell, &other, cx);
         let id = open_explore(&shell, &path, cx);
         let ready = |s: &Shell, _: &gpui::App| s.reader(id).is_some_and(Reader::settled);
         assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Reader, cx)));
@@ -581,7 +608,7 @@ fn reader_comparison(cx: &mut TestAppContext) {
         settle(&shell, cx, "text", ready);
         assert_eq!(focused_label(cx), "By text, active");
         assert_eq!(tree(cx).matches(counts).count(), 2);
-        assert!(!tree(cx).contains("No matching chunk"));
+        assert!(!tree(cx).contains("No Reader mapping. Configure it in Explore."));
         let run = cx.debug_bounds("reader-run-2").unwrap();
         let stores = cx.debug_bounds("reader-unmatched-stores").unwrap();
         assert!(run.bottom() <= stores.top() && stores.bottom() < px(780.));
@@ -598,9 +625,17 @@ fn reader_comparison(cx: &mut TestAppContext) {
         press("tab", cx);
         assert_eq!(focused_label(cx), "Show 2 unmatched stores");
         press("space", cx);
-        assert_eq!(tree(cx).matches("No matching chunk").count(), 2);
+        assert_eq!(
+            tree(cx)
+                .matches("No Reader mapping. Configure it in Explore.")
+                .count(),
+            2
+        );
         press("tab", cx);
-        assert_eq!(focused_label(cx), "basic.rl · No matching chunk");
+        assert_eq!(
+            focused_label(cx),
+            "basic.rl · No Reader mapping. Configure it in Explore."
+        );
         press("shift-tab enter", cx);
         for _ in 0..6 {
             press("shift-tab", cx);
@@ -623,5 +658,40 @@ fn reader_comparison(cx: &mut TestAppContext) {
             focused_label(cx),
             "document.rl · Added · mill (Place) — NEAR → river (Waterway)"
         );
+        shell.update(cx, |s, cx| {
+            s.compare_reader(MatchBy::Text, cx);
+            let reader = s.reader_mut(id).unwrap();
+            let active = reader.comparison.as_mut().unwrap();
+            active.show_unmatched = true;
+            let ComparisonState::Reading { _job: job } = &active.results[2].state else {
+                panic!("expected read")
+            };
+            let old = job.token.clone();
+            reader.stop_comparison();
+            assert!(old.is_cancelled());
+            let mut custom = mapping(s, destination).unwrap();
+            custom.chunk_to_entity = "MENTIONED_IN".into();
+            s.change_preferences(
+                destination,
+                |prefs| prefs.document_mapping = Some(custom),
+                cx,
+            );
+            assert_ne!(mapping(s, id), mapping(s, destination));
+            s.compare_reader(MatchBy::Text, cx);
+        });
+        settle(
+            &shell,
+            cx,
+            "restart with a different destination mapping",
+            ready,
+        );
+        shell.read_with(cx, |s, _| {
+            let active = s.reader(id).unwrap().comparison.as_ref().unwrap();
+            assert!(!active.show_unmatched);
+            let ComparisonState::Matched(m) = &active.results[2].state else {
+                panic!("expected destination match")
+            };
+            assert_eq!(m.extraction.located, ["mill (Place)"]);
+        });
     }
 }
