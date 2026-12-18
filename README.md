@@ -1,98 +1,71 @@
 # Relatitor
 
-Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. Open a local graph, follow its connections, run Cypher and review edits. With **Fleet**, you can also compare databases, run one read across several stores and back them up together.
+Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. Open a local graph, follow connections, ask questions in Cypher or plain English, and review changes before you write them.
 
-**[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1)
+**[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) · [Screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
 
-[Screenshot tour](docs/tour.md) · [Fleet walkthrough](docs/tour.md#fleet) · [Agent contexts](#search-agent-contexts-in-fleet) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
+![Red Mars is selected in a graph of Kim Stanley Robinson’s books. Five blue place nodes surround it. The inspector shows the book’s description and publication year.](docs/screenshots/query-books.png)
 
-![Six articles about California and global warming connect to places, people, organisations and topics. The inspector shows California’s coordinates and incoming articles.](docs/screenshots/inspector-node.png)
-
-[Run this query](docs/tour.md#inspector) to see the connections around six articles. The graph contains 75 nodes. Select California and the inspector can reach all 818 articles linked to it in the archive, even those outside the result.
+**How many places in *Red Mars* are actually Mars?** The catalogue links the book to five places. Three are named `Mars`, `Mars (Planet)` and `Marte (Planeta)`. [Run the query](docs/tour.md#query) to see how eight rows become a graph of twelve nodes.
 
 ## Getting started
 
-**0.3.1** is the fifth alpha for Apple silicon Macs running macOS 11 or later. It checks for staged edits before quitting and keeps the last successful query result visible after a failed run. The [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) cover changes since 0.3.0 and include the ZIP’s SHA-256 checksum.
+**0.3.1** is the fifth alpha for Apple silicon Macs running macOS 11 or later. The [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) cover changes since 0.3.0 and include the ZIP’s SHA-256 checksum.
 
 **Upgrading from 0.1.0 or 0.2.x?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.3.1. The app upgrades this file automatically. If you’re already on 0.3.0, the settings format stays the same. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
 
 Download [`Relatitor-0.3.1-macos-arm64.zip`](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip), unzip it and move `Relatitor.app` to Applications. The signed and notarized app includes the Relate 1.6.0 engine and graph view.
 
-1. Drop a Relate folder or `.rl` file on the window, or choose **Open…**. Each store opens as a read-only snapshot. Directory stores can follow a writer live. You can also [open a folder of Markdown notes](docs/tour.md#markdown-vaults).
-2. In **Overview**, drag the grip below the schema graph and click **Fit**. Select a label to see its properties, indexes and constraints. In **Schema**, profile a property to check its coverage, types and values.
-3. In **Query**, click a label for a bounded sample. Use **Graph**, **Table**, **Plan** or **Raw** to inspect the result. Press ⌘K to search nodes, saved queries and actions. Use the database name in the header to switch between open stores.
+- **Starting with an empty Fleet?** Choose **Try the 2.4 example** to [resolve a conflict between three agents](docs/tour.md#search-agent-contexts) in temporary databases. You can also [open this repository’s Markdown notes](docs/tour.md#markdown-vaults). Both work without a key.
+- **Already have data?** Drop a Relate folder or `.rl` file on the window. It opens as a read-only snapshot. Pick a label in [Overview](docs/tour.md#overview) or press ⌘K to search for a node, saved query or action.
 
-| [Inspect the schema](docs/tour.md#overview) | [Run a parameterised query](docs/tour.md#query) |
-|---|---|
-| ![The enlarged schema graph has Article selected. Its eight properties appear in the inspector.](docs/screenshots/overview-counts-schema.png) | ![String and Date parameters narrow the results to recent Climate articles.](docs/screenshots/query-params.png) |
+## Follow a story through the graph
 
-**Explain** shows the plan. **Profile** runs the statement and measures it. A timeout is always on. **Show first** limits displayed rows only. Pin a result, export CSV or JSON, keep a query with its database or copy it to the shared **Library**.
+Five *New York Times* Climate articles share a link to California. Select the yellow California node and the inspector finds **818 incoming links** in the archive. You can follow one to a story outside the current result.
 
-## Work across databases
+![A graph of 49 nodes connects five articles to topics, organisations, people and places. California’s inspector shows a location and incoming articles.](docs/screenshots/inspector-node.png)
 
-[Fleet](docs/tour.md#fleet) combines recent databases with watched folders. See sizes, checkpoint counts, active writers, tags and groups without opening each store. Click a row to preview it. Check the boxes beside the stores you want to work on.
-
-![Fleet has seven databases, a watched folder and a group of headline extracts. Three state extracts are checked while the preview shows the full archive’s indexes.](docs/screenshots/fleet-home.png)
-
-| [Compare schemas](docs/tour.md#compare-schemas) and [contents](docs/tour.md#compare-contents) | [Query across](docs/tour.md#query-across) |
-|---|---|
-| ![The topic overlap matrix shows 31 names shared by California and Florida and 40 shared by California and Texas.](docs/screenshots/fleet-contents.png) | ![One parameterised statement ranks sections separately in three databases. Eight rows are grouped by source.](docs/screenshots/fleet-across.png) |
-
-- **Compare** two to eight databases. Check counts, properties, indexes and constraints, then compare names, directed relationships, values or vectors. California and Texas share 40 of the 107 distinct topics in their combined extracts.
-- **Query across** runs a read on each selected store. Results carry their source, and a locked store or failed query gets its own status row.
-- Open **[Actions…](docs/tour.md#fleet-actions)** to preview timestamped backups, checkpoints and ontology changes. Check the proposed paths, diffs and skips before confirming. Each store gets a separate outcome.
-
-### Search agent contexts in Fleet
-
-Use **Search contexts…** to find evidence across your agents’ databases. In the [Fleet walkthrough](docs/tour.md#search-agent-contexts), a coding agent has a task to remove the export API in release 2.4. Searching three databases turns up a decision to keep the “legacy download endpoint” through that release.
-
-| [Trace a search result to its source](docs/tour.md#follow-a-claim-to-its-source) | [Compare the evidence](docs/tour.md#compare-the-evidence) |
-|---|---|
-| ![Fleet traces a match for export API through message M-8 to the release decision D-17.](docs/screenshots/fleet-context-search.png) | ![Compare records shows decision D-17, task T-42 and the passing compatibility test. The decision and task are selected for a clarification.](docs/screenshots/fleet-evidence-compare.png) |
-
-**Search locally** checks text and connections on your device. Optional [search by meaning](docs/model-client.md#setting-up-fleet-context-search) asks you to review the text and models before sending a request to OpenAI. This example uses a recorded embedding.
-
-[Add a linked clarification](docs/tour.md#add-a-linked-clarification) to put the decision where the coding agent can find it. Review the wording, citation and exact excerpt, then commit the note and its link together. The original task stays open.
-
-![The new note cites D-17 and links to task T-42 alongside an earlier migration note. The inspector shows the excerpt and the guidance to revisit removal after 2.4.](docs/screenshots/fleet-clarification-linked.png)
+[Try the query and inspect its plan](docs/tour.md#inspector). Switch between **Graph**, **Table**, **Plan** and **Raw**, pin rows for comparison or export CSV or JSON. If the next run fails, [the last successful result](docs/tour.md#last-successful-result) keeps the statement that produced it.
 
 ## Explore the data
 
-The six [Explore lenses](docs/tour.md#explore) share a filter bar. Start in **Graph** or **Table**, then switch lenses as the data allows. **Show Cypher** reveals the statement and parameters behind a view.
+**Which places make the news together?** In [Map](docs/tour.md#map), a curve joins two places mentioned in the same article. Thicker curves mean more shared articles. Draw a boundary to filter the graph, or shade regions by how many places they contain.
 
-| [Time](docs/tour.md#time) | [Map](docs/tour.md#map) |
-|---|---|
-| ![July 2024 is highlighted in the heatmap and calendar. The selection covers 922 articles.](docs/screenshots/time-date-picker.png) | ![Curves link places mentioned together in articles. Thicker lines represent more shared paths.](docs/screenshots/map-lines.png) |
-| Select a day or range, spot gaps and compare counts by week, month or year. | Draw an area, shade regions or follow paths between places on the offline Natural Earth map. |
-| **[Vectors](docs/tour.md#vectors)** | **[Reader](docs/tour.md#reader)** |
-| ![Article embeddings grouped by section, with a selected article and its nearest neighbours.](docs/screenshots/vectors-articles.png) | ![Reader highlights Senate and California and compares the same headline in a second database.](docs/screenshots/reader-headlines.png) |
-| Lasso a group or select a point to find neighbours in the full local vector index. | Follow a document’s chunks, inspect highlighted entities and compare extraction runs. |
+![Turquoise arcs cross the Atlantic between clusters of places in North America and Europe on the offline Natural Earth map.](docs/screenshots/map-lines.png)
+
+The six [Explore lenses](docs/tour.md#explore) share filters. Select July 2024 in [Time](docs/tour.md#time), switch to **Table** and see all 922 articles for that month. **Show Cypher** reveals the date boundaries and parameters.
+
+**What else is worth reading?** Each dot below represents an article, coloured by section. Pick one in [Vectors](docs/tour.md#vectors) to find neighbours using all 384 dimensions. In this archive, a story about a Texas town’s beer festival leads to a story about barbecue.
+
+![A zoomed plot of article embeddings sits beside ten ranked neighbours, the selected article’s vector and the query that found them.](docs/screenshots/vectors-articles.png)
+
+## Work across databases
+
+Open three extractions of the same podcast interview. In [Reader](docs/tour.md#reader), check each name against the speaker’s words. Here, Simon Willison mentions *Grand Theft Auto V* and Microsoft Excel in the same sentence.
+
+![Reader highlights people, companies, software and a game in the interview. The side panel lists the nine entities and eight relationships extracted from this passage.](docs/screenshots/reader-interview.png)
+
+[Fleet](docs/tour.md#fleet) lets you [compare names and duplicates](docs/tour.md#compare-contents) across the three graphs. [Query across](docs/tour.md#query-across) runs the same read on each and groups the answers by source. You can also review [backups, checkpoints and ontology changes](docs/tour.md#fleet-actions) for the selected stores.
+
+### Search agent contexts in Fleet
+
+A coding task says to remove the export API in 2.4. A decision in a different database promises to keep it. [Trace the evidence](docs/tour.md#follow-a-claim-to-its-source), compare the records and [stage a cited note](docs/tour.md#add-a-linked-clarification) on the task. Local search works offline.
 
 ## Ask a question and check the Cypher
 
-Which topics lead the Climate section? In the [tour example](docs/tour.md#ask), **Ask** checks the proposed Cypher with Relate. The answer depends on the filter. The archive has 543 articles tagged Global Warming in the Climate section, compared with 252 tagged articles whose titles contain “climate”.
+“Where are Kim Stanley Robinson’s books set?” In this [live OpenAI example](docs/tour.md#ask), the first answer returned the author, books and places. A follow-up added the relationships that connect them in the opening graph.
 
-| [Review the checked query](docs/tour.md#ask) | [Edit an ontology](docs/tour.md#ontology) |
-|---|---|
-| ![Ask shows a recorded draft, the Climate parameter and the five topic counts computed locally.](docs/screenshots/ask-section.png) | ![Selecting Article reveals its YAML definition and typed properties beside the ontology graph.](docs/screenshots/ontology-studio.png) |
+![Ask shows a checked Cypher statement, its author parameter and eight local rows with WRITTEN_BY and SET_IN relationships.](docs/screenshots/ask-relationships.png)
 
-In **Ontology**, edit the graph or YAML, validate the draft, check for drift and review changes before saving. Start from the schema locally or use **Draft from data** for model-assisted descriptions. Both use local property types and relationship endpoints.
-
-**AI is optional.** Ask and Draft from data use OpenAI or Anthropic. Search by meaning requires a compatible OpenAI embedding model. Configure a key in **Settings → AI provider**. Keys stay in the system keychain. Requests can incur charges. Sharing sample values and previous result rows is off by default. [Review what each feature sends](docs/model-client.md#what-leaves-the-device). The tour uses recorded Ask replies and real local query results.
+**AI is optional.** Ask and Draft from data support OpenAI and Anthropic. [Search by meaning](docs/tour.md#search-by-meaning) uses compatible OpenAI embeddings. Configure a key in **Settings → AI provider**. The desktop app saves it in the system keychain. Requests can incur charges. Sharing sample values and earlier result rows is off by default. [Review what leaves the device](docs/model-client.md#what-leaves-the-device).
 
 ## Review edits
 
-Choose **Edit** on a working copy. Create nodes and relationships on the canvas, edit typed properties and labels, or apply a change to a selection or filter. Inspect the staged statements, parameters and validation results. Undo, remove or discard changes, or commit them in one transaction.
-
-![Review shows the staged Weekend reading property for three articles, with validation, undo, discard and commit controls.](docs/screenshots/edit-review.png)
+Select *Red Mars*, enter **Edit** and add it to a reading list. [Review](docs/tour.md#editing) shows the old and new values, the statement and its typed parameters. Undo, discard or commit the changes together. Relatitor checks every open database for staged work before quitting.
 
 ## Operate and share a snapshot
 
-[Operate](docs/tour.md#operate) can back up a store, convert its snapshot format, verify the copy and adjust session limits. Install the matching `relate` 1.6.0 CLI to serve on loopback over Bolt, HTTP or MCP, import CSV or Parquet, sync with Neo4j or Aura, or run installed command extensions.
-
-| [Back up and convert](docs/tour.md#operate) | [Open a local snapshot in Chrome](docs/tour.md#browser-viewer) |
-|---|---|
-| ![Back up and convert verifies all 120 nodes and 183 relationships in the California copy.](docs/screenshots/operate-backup.png) | ![The browser viewer draws 38 links from twelve articles to eighteen places in the JSON extract.](docs/screenshots/browser-query.png) |
+[Operate](docs/tour.md#operate) can serve a store locally, import CSV or Parquet, or make a backup in a different format. For a small read-only graph, create a [JSON snapshot for the browser viewer](docs/tour.md#browser-viewer).
 
 ## Platforms
 

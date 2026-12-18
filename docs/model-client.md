@@ -57,7 +57,7 @@ One call has a 90 s deadline and an 8 MiB response budget. HTTP 429 before strea
 
 Ordinary tests use recorded responses, including split UTF-8, refusal, authentication, rate limiting and cancellation. They need no key or network.
 
-The [Ask tour](tour.md#ask) uses recorded Cypher proposals. Relate checks the queries and computes the rows locally. The [ontology example](tour.md#ontology) uses **Start from the schema**. Neither walkthrough requires a live provider call.
+The 0.3.1 tour used live OpenAI responses for [Ask](tour.md#ask) and [Search by meaning](tour.md#search-by-meaning). Relate checked and ran the Cypher and searched the vector index locally. The [books query](tour.md#query) and [stored ontology example](tour.md#ontology) work without a provider.
 
 ```sh
 cargo test --locked -p relatitor-core --lib model::

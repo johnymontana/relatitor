@@ -2,13 +2,13 @@
 
 The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It loads JSON `.rl` snapshots up to 32 MiB. Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
 
-![The browser Query view links 12 New York Times articles to the 18 places they mention. The inspector lists both labels.](../docs/screenshots/browser-query.png)
+![In Chrome, the browser viewer links Kim Stanley Robinson to three books and eight places. Five SET_IN arrows leave Red Mars.](../docs/screenshots/browser-query.png)
 
-The [tour](../docs/tour.md#browser-viewer) uses the California extract from [Fleet](../docs/tour.md#fleet). Overview counts 120 nodes and 183 relationships. This query returns 38 links between 12 articles and 18 places.
+The [browser tour](../docs/tour.md#browser-viewer) opens a 7.7 MiB JSON copy of the desktop books catalogue in Chrome. This query returns the same eight rows and twelve nodes as the [desktop example](../docs/tour.md#query).
 
 ```cypher
-MATCH (a:Article)-[r:ABOUT_GEO]->(g:Geo)
-RETURN a, r, g LIMIT 50
+MATCH (a:Author {name: 'Kim Stanley Robinson'})<-[w:WRITTEN_BY]-(b:Book)-[s:SET_IN]->(p:Place)
+RETURN a, w, b, s, p LIMIT 25
 ```
 
 To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Fleet, editing and model features require the desktop app.
