@@ -16,7 +16,9 @@ pub struct Score {
 /// Evidence behind one oriented cell of a content comparison.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Coverage {
+    InvalidPair,
     Unavailable,
+    NoMatchedNames,
     BothEmpty,
     LeftEmpty,
     RightEmpty,
@@ -29,6 +31,8 @@ pub enum Coverage {
 impl Coverage {
     pub fn label(self) -> String {
         match self {
+            Self::InvalidPair => "Invalid pair".into(),
+            Self::NoMatchedNames => "No names in common".into(),
             Self::Unavailable => "Unavailable".into(),
             Self::BothEmpty => "Both empty".into(),
             Self::LeftEmpty => "Left empty".into(),
@@ -94,25 +98,33 @@ fn similarity(a: &Named, b: &Named) -> Result<f64, &'static str> {
         .ok_or("No direction")
 }
 
-fn score(a: &Facts, b: &Facts, mode: Mode) -> Option<Score> {
+fn score(a: &Facts, b: &Facts, mode: Mode) -> Result<Score, Coverage> {
     match mode {
-        Mode::Names => Some(overlap(&a.names, &b.names)),
-        Mode::Relationships => Some(overlap(&a.edges, &b.edges)),
-        Mode::Values => Some(overlap(&a.values, &b.values)),
+        Mode::Names => Ok(overlap(&a.names, &b.names)),
+        Mode::Relationships => Ok(overlap(&a.edges, &b.edges)),
+        Mode::Values => Ok(overlap(&a.values, &b.values)),
         Mode::Vectors => {
+            let mut matched = 0;
             let mut shared = 0;
             let mut sum = 0.;
             for (name, left) in &a.names {
-                if let Some(right) = b.names.get(name)
-                    && let Ok(value) = similarity(left, right)
-                {
-                    shared += 1;
-                    sum += value;
+                if let Some(right) = b.names.get(name) {
+                    matched += 1;
+                    if let Ok(value) = similarity(left, right) {
+                        shared += 1;
+                        sum += value;
+                    }
                 }
             }
-            (shared > 0).then(|| Score {
+            if matched == 0 {
+                return Err(Coverage::NoMatchedNames);
+            }
+            if shared == 0 {
+                return Err(Coverage::NoComparablePairs);
+            }
+            Ok(Score {
                 shared,
-                union: overlap(&a.names, &b.names).union,
+                union: a.names.len() + b.names.len() - matched,
                 percent: 100. * sum / shared as f64,
             })
         }
@@ -120,10 +132,11 @@ fn score(a: &Facts, b: &Facts, mode: Mode) -> Option<Score> {
 }
 
 pub(super) fn matrix(
-    columns: &[Column],
+    columns: Vec<Column>,
     mode: Mode,
     cancel: &CancelToken,
-) -> Result<Vec<Vec<Option<Score>>>, String> {
+) -> Result<Report, String> {
+    let mut no_common_names = BTreeSet::new();
     let mut matrix = vec![vec![None; columns.len()]; columns.len()];
     for (i, left) in columns.iter().enumerate() {
         for (j, right) in columns.iter().enumerate().skip(i) {
@@ -131,7 +144,11 @@ pub(super) fn matrix(
                 return Err("Stopped.".into());
             }
             if let (Ok(a), Ok(b)) = (&left.facts, &right.facts) {
-                let mut value = score(a, b, mode);
+                let analysis = score(a, b, mode);
+                if i != j && analysis == Err(Coverage::NoMatchedNames) {
+                    no_common_names.insert((i, j));
+                }
+                let mut value = analysis.ok();
                 // A store equals itself even if there are no eligible vectors.
                 // Preserve the zero pair count, and never impute an off-diagonal score.
                 if i == j {
@@ -148,7 +165,12 @@ pub(super) fn matrix(
             }
         }
     }
-    Ok(matrix)
+    Ok(Report {
+        mode,
+        columns,
+        matrix,
+        no_common_names,
+    })
 }
 
 fn pair<K: Ord, V>(
@@ -178,18 +200,36 @@ fn pair<K: Ord, V>(
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairError<'a> {
+    InvalidPair,
+    Unavailable(&'a crate::session::SessionError),
+}
+
 impl Report {
-    fn pair_facts(&self, left: usize, right: usize) -> Option<(&Facts, &Facts)> {
-        let read = |i: usize| self.columns.get(i)?.facts.as_ref().ok();
-        Some((read(left)?, read(right)?))
+    pub fn pair_facts(&self, left: usize, right: usize) -> Result<(&Facts, &Facts), PairError<'_>> {
+        let a = self.columns.get(left).ok_or(PairError::InvalidPair)?;
+        let b = self.columns.get(right).ok_or(PairError::InvalidPair)?;
+        Ok((
+            a.facts.as_ref().map_err(PairError::Unavailable)?,
+            b.facts.as_ref().map_err(PairError::Unavailable)?,
+        ))
     }
 
     /// Classify a cell without rebuilding its detail rows or rescanning vectors.
     pub fn coverage(&self, left: usize, right: usize) -> Coverage {
-        let Some((a, b)) = self.pair_facts(left, right) else {
-            return Coverage::Unavailable;
+        let (a, b) = match self.pair_facts(left, right) {
+            Ok(pair) => pair,
+            Err(PairError::InvalidPair) => return Coverage::InvalidPair,
+            Err(PairError::Unavailable(_)) => return Coverage::Unavailable,
         };
         let Some(score) = self.matrix[left][right] else {
+            if self
+                .no_common_names
+                .contains(&(left.min(right), left.max(right)))
+            {
+                return Coverage::NoMatchedNames;
+            }
             return Coverage::NoComparablePairs;
         };
         let (left_empty, right_empty) = match self.mode {
@@ -217,7 +257,7 @@ impl Report {
     /// Shared and unique lists for either direction of a matrix cell.
     /// Make the list off the UI thread, then draw only visible rows.
     pub fn details(&self, left: usize, right: usize) -> Vec<Detail> {
-        let Some((a, b)) = self.pair_facts(left, right) else {
+        let Ok((a, b)) = self.pair_facts(left, right) else {
             return vec![];
         };
         match self.mode {
@@ -300,11 +340,7 @@ fn comparison_coverage_uses_the_mapped_set_on_each_side() {
         })
         .collect::<Vec<_>>();
     let mode = Mode::Names;
-    let mut report = Report {
-        mode,
-        matrix: matrix(&columns, mode, &CancelToken::new()).unwrap(),
-        columns,
-    };
+    let mut report = matrix(columns, mode, &CancelToken::new()).unwrap();
     assert_eq!(report.coverage(0, 3), Coverage::RightEmpty);
     assert_eq!(report.coverage(3, 0), Coverage::LeftEmpty);
     assert_eq!(report.coverage(3, 3), Coverage::BothEmpty);
@@ -313,7 +349,7 @@ fn comparison_coverage_uses_the_mapped_set_on_each_side() {
 
     // Populated names do not imply a populated relationship set.
     report.mode = Mode::Relationships;
-    report.matrix = matrix(&report.columns, report.mode, &CancelToken::new()).unwrap();
+    report = matrix(report.columns, report.mode, &CancelToken::new()).unwrap();
     assert_eq!(report.matrix[0][1].unwrap().percent, 100.);
     assert_eq!(report.coverage(0, 1), Coverage::BothEmpty);
     assert_eq!(report.coverage(0, 1).label(), "Both empty");
@@ -347,11 +383,7 @@ fn comparison_fields_keep_null_counts_and_distinguish_null_only_from_empty() {
         }
     })
     .collect();
-    let report = Report {
-        mode,
-        matrix: matrix(&columns, mode, &CancelToken::new()).unwrap(),
-        columns,
-    };
+    let report = matrix(columns, mode, &CancelToken::new()).unwrap();
     assert_eq!(report.coverage(0, 0), Coverage::BothEmpty);
     assert_eq!(report.coverage(0, 1), Coverage::LeftEmpty);
     assert_eq!(report.coverage(1, 1), Coverage::OnlyNullShared);

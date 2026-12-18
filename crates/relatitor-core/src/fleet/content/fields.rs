@@ -13,20 +13,52 @@ pub enum Field {
     Property,
 }
 
-impl Field {
-    /// Suggest only properties usable in this role. Keep mixed observations
-    /// when at least one observed type can contribute.
-    pub fn accepts(self, mode: Mode, entry: &PropertyEntry) -> bool {
+#[derive(Clone, Copy)]
+pub(super) enum Requirement {
+    Text,
+    Value,
+    Vector,
+}
+
+impl Requirement {
+    fn prompt(self) -> &'static str {
         match self {
-            Self::Label => false,
-            Self::Name => entry.types.iter().any(|t| base_type(t) == "STRING"),
-            Self::Property if mode == Mode::Vectors => entry.types.iter().any(|t| {
+            Self::Text => "Choose a name property.",
+            Self::Value => "Choose a property.",
+            Self::Vector => "Choose a vector property.",
+        }
+    }
+    fn expected(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Value => "a value",
+            Self::Vector => "a vector or numeric list",
+        }
+    }
+    fn accepts(self, entry: &PropertyEntry) -> bool {
+        match self {
+            Self::Text => entry.types.iter().any(|t| base_type(t) == "STRING"),
+            Self::Vector => entry.types.iter().any(|t| {
                 t.starts_with("VECTOR")
                     || t.starts_with("LIST<FLOAT")
                     || t.starts_with("LIST<INTEGER")
             }),
-            Self::Property => mode == Mode::Values,
+            Self::Value => true,
         }
+    }
+}
+
+impl Field {
+    pub(super) fn requirement(self, mode: Mode) -> Option<Requirement> {
+        match (self, mode) {
+            (Self::Name, _) => Some(Requirement::Text),
+            (Self::Property, Mode::Vectors) => Some(Requirement::Vector),
+            (Self::Property, Mode::Values) => Some(Requirement::Value),
+            _ => None,
+        }
+    }
+    pub fn accepts(self, mode: Mode, entry: &PropertyEntry) -> bool {
+        self.requirement(mode).is_some_and(|r| r.accepts(entry))
     }
 }
 
@@ -61,10 +93,25 @@ impl FieldIssue {
 }
 
 impl Mapping {
-    pub fn check(&self, mode: Mode, schema: &FieldSchema) -> Result<(), FieldIssue> {
+    fn required(&self, mode: Mode) -> impl Iterator<Item = (Requirement, &String)> {
+        [(Field::Name, &self.name), (Field::Property, &self.property)]
+            .into_iter()
+            .filter_map(move |(role, key)| Some((role.requirement(mode)?, key)))
+    }
+
+    pub(super) fn check_required(&self, mode: Mode) -> Result<(), FieldIssue> {
         if self.label.trim().is_empty() {
             return Err(FieldIssue::Invalid("Choose a label.".into()));
         }
+        for (rule, key) in self.required(mode) {
+            if key.trim().is_empty() {
+                return Err(FieldIssue::Invalid(rule.prompt().into()));
+            }
+        }
+        Ok(())
+    }
+    pub fn check(&self, mode: Mode, schema: &FieldSchema) -> Result<(), FieldIssue> {
+        self.check_required(mode)?;
         let Some(fields) = schema.get(&self.label) else {
             return Err(FieldIssue::Invalid(format!(
                 "Unknown label {}.",
@@ -72,27 +119,10 @@ impl Mapping {
             )));
         };
         let mut missing = Vec::new();
-        for (role, key) in [(Field::Name, &self.name), (Field::Property, &self.property)] {
-            if role == Field::Property && !mode.needs_property() {
-                continue;
-            }
-            if key.trim().is_empty() {
-                return Err(FieldIssue::Invalid(
-                    match role {
-                        Field::Name => "Choose a name property.",
-                        _ if mode == Mode::Vectors => "Choose a vector property.",
-                        _ => "Choose a property.",
-                    }
-                    .into(),
-                ));
-            }
+        for (rule, key) in self.required(mode) {
             if let Some(entry) = fields.iter().find(|p| p.name == *key) {
-                if !role.accepts(mode, entry) {
-                    let expected = if role == Field::Name {
-                        "text"
-                    } else {
-                        "a vector or numeric list"
-                    };
+                if !rule.accepts(entry) {
+                    let expected = rule.expected();
                     let types = base_types(&entry.types).join(", ");
                     return Err(FieldIssue::Invalid(format!(
                         "{}.{key} needs {expected}. Observed {types}.",
