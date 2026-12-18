@@ -73,6 +73,7 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             Tool::Maintenance(tab) => tab.render(cx),
             Tool::Compare(tab) => tab.render(shell, cx),
             Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
+            Tool::Compose(panel) => panel.render(cx),
         }
     } else {
         let grid = div()
@@ -471,6 +472,13 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.fleet.choose(Destination::QueryAcross, cx)
                     })),
+            ),
+        )
+        .child(
+            div().debug_selector(|| "fleet-compose".into()).child(
+                Button::new("fleet-compose", "Compose")
+                    .disabled(fleet.composable().is_none())
+                    .on_click(cx.listener(|s, _, _, cx| s.start_compose(cx))),
             ),
         )
         .child(

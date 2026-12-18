@@ -7,10 +7,12 @@
 //! value by store, for example `{"status":{"A":"approved","C":"superseded"}}`:
 //! Relate stores no maps as property values.
 
+mod example;
 mod merge;
 mod semantic;
 mod write;
 
+pub use example::Example;
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
 pub use semantic::{
     Approval, Candidate, Disclosed, Disclosure, Endpoint, StoreCandidates, Suggestion,
@@ -25,13 +27,14 @@ use tempfile::TempDir;
 use super::{
     Row,
     compare::RANGE,
+    content::Mapping,
     context::source_letters,
     read::{Event, Reads, wait},
 };
 use crate::engine::{Engine, EngineSession, RelateEngine};
 use crate::ontology::{self, Document, DocumentMetadata};
 use crate::operate::clone::{CloneError, ClonePlan, CloneReport, run_clone};
-use crate::result::Value;
+use crate::result::{self, Map, Value};
 use crate::session::{CancelToken, Location, Params, RunOptions, Session, SessionError};
 use merge::{Rules, StoreData, StoreNode, StoreRel};
 
@@ -87,6 +90,104 @@ impl Exclusion {
     }
 }
 
+/// The cached ontology name that every row shares, when there are two to
+/// eight rows: only one ontology-name group can be composed.
+pub fn shared_ontology(rows: &[Row]) -> Option<&str> {
+    let (first, rest) = rows.split_first()?;
+    let name = first.context.group_name()?;
+    (RANGE.contains(&rows.len()) && rest.iter().all(|r| r.context.group_name() == Some(name)))
+        .then_some(name)
+}
+
+/// Contents field mappings that compare each label's `name`, for the labels
+/// each source composes: the candidates of semantic matching.
+pub fn name_mappings(plan: &Plan, stores: &[StorePreview]) -> Vec<Vec<Mapping>> {
+    plan.sources
+        .iter()
+        .zip(stores)
+        .map(|(source, store)| {
+            store
+                .labels
+                .iter()
+                .filter(|l| source.labels.is_empty() || source.labels.contains(*l))
+                .map(|label| Mapping {
+                    label: label.clone(),
+                    name: NAME_PROPERTY.into(),
+                    ..Default::default()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Where a composed element came from: its store letters, its status and
+/// each conflicting property's value by store letter.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Provenance {
+    pub sources: Vec<String>,
+    pub status: Option<String>,
+    pub conflicts: Vec<(String, Vec<(String, String)>)>,
+}
+
+/// The provenance in a composed element's properties, or None when it has
+/// no `rt_sources`.
+pub fn provenance(props: &Map) -> Option<Provenance> {
+    let Some(Value::List(letters)) = props.get(SOURCES) else {
+        return None;
+    };
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    };
+    let conflicts = props
+        .get(CONFLICTS)
+        .and_then(text)
+        .and_then(|json| serde_json::from_str::<serde_json::Map<_, _>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(property, values)| {
+            let values = values
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(letter, value)| {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (letter.clone(), value)
+                })
+                .collect();
+            (property, values)
+        })
+        .collect();
+    Some(Provenance {
+        sources: letters.iter().filter_map(text).collect(),
+        status: props.get(STATUS).and_then(text),
+        conflicts,
+    })
+}
+
+/// The node and relationship ids of `graph` that store `letter` did not
+/// contribute, for a canvas that shows one store's contribution.
+pub fn not_from(graph: &result::Graph, letter: &str) -> (Vec<String>, Vec<String>) {
+    let outside =
+        |props: &Map| provenance(props).is_some_and(|p| !p.sources.iter().any(|s| s == letter));
+    (
+        graph
+            .nodes
+            .iter()
+            .filter(|n| outside(&n.properties))
+            .map(|n| n.id.to_string())
+            .collect(),
+        graph
+            .relationships
+            .iter()
+            .filter(|r| outside(&r.properties))
+            .map(|r| r.id.to_string())
+            .collect(),
+    )
+}
+
 /// What composing would read from one store, before anything is composed.
 #[derive(Clone, Debug)]
 pub struct StorePreview {
@@ -96,6 +197,8 @@ pub struct StorePreview {
     pub ontology: Option<DocumentMetadata>,
     /// Nodes of the chosen labels, or of every label.
     pub nodes: Option<u64>,
+    /// Every node label the store holds, to choose from when it is over the cap.
+    pub labels: Vec<String>,
     pub exclusion: Option<Exclusion>,
 }
 
@@ -194,6 +297,7 @@ struct Read {
     ontology: Option<String>,
     reserved: Vec<String>,
     nodes: u64,
+    labels: Vec<String>,
     data: StoreData,
 }
 
@@ -271,6 +375,7 @@ fn previews(plan: &Plan, reads: &[Result<Read, SessionError>]) -> Vec<StorePrevi
                 path: source.row.path.clone(),
                 ontology,
                 nodes,
+                labels: read.as_ref().map(|r| r.labels.clone()).unwrap_or_default(),
                 exclusion,
             }
         })
@@ -317,6 +422,17 @@ fn read_store(
         Some(Value::Integer(n)) => *n as u64,
         _ => return Err(unexpected()),
     };
+    let labels = run(
+        "MATCH (n) UNWIND labels(n) AS l RETURN DISTINCT l ORDER BY l LIMIT 1000",
+        Params::new(),
+    )?
+    .into_iter()
+    .flatten()
+    .filter_map(|v| match v {
+        Value::String(label) => Some(label),
+        _ => None,
+    })
+    .collect();
     let mut data = StoreData::default();
     if with_data && clashes.is_empty() && nodes <= NODE_CAP_PER_STORE {
         let node_query = format!(
@@ -354,6 +470,7 @@ fn read_store(
         ontology,
         reserved: clashes.into_iter().collect(),
         nodes,
+        labels,
         data,
     })
 }

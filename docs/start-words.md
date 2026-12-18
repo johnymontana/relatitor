@@ -31,6 +31,7 @@ Each word has a line below, under its area; words the text describes together sh
 
 - `open:<path>` opens that store read-only, shows it and waits until it has opened or failed (the rest of the word is the path, so a path with a comma cannot be given)
 - `live` makes a directory store follow its writer
+- `compose-demo` builds the three temporary stores of the graph composition worked example, composes them, opens the result as `Composed · 3 stores` and prints one line, `relatitor: compose-demo: A planner · B researcher · C coder · opened as Composed · 3 stores`
 - `database-menu` opens the menu of open databases
 - `sample` puts the sample graph into the Query tab of the database showing
 

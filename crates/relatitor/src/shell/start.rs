@@ -292,6 +292,7 @@ async fn run_word(
             Ok(())
         }),
         StartWord::Live => database::live(this, cx).await,
+        StartWord::ComposeDemo => database::compose_demo(this, cx).await,
         StartWord::DatabaseMenu => update(this, cx, |shell, _, cx| {
             if shell.open_database_menu(cx) {
                 Ok(())

@@ -56,7 +56,7 @@ fn every_tab_title_is_a_word_in_any_case() {
 fn every_simple_word_reads() {
     assert_eq!(
         words(
-            "Open-Palette, STYLE ,expand,pin,about,shortcuts,live,Database-Menu,sample,fleet,settings,ask-panel"
+            "Open-Palette, STYLE ,expand,pin,about,shortcuts,live,compose-demo,Database-Menu,sample,fleet,settings,ask-panel"
         ),
         vec![
             StartWord::OpenPalette,
@@ -66,6 +66,7 @@ fn every_simple_word_reads() {
             StartWord::About,
             StartWord::Shortcuts,
             StartWord::Live,
+            StartWord::ComposeDemo,
             StartWord::DatabaseMenu,
             StartWord::Sample,
             StartWord::Fleet,

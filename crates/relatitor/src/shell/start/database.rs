@@ -1,7 +1,9 @@
 //! Opening a store and following its writer.
 
 use super::{NO_DATABASE, Outcome, Shell, until, update};
-use gpui::{AsyncWindowContext, WeakEntity};
+use gpui::{AppContext as _, AsyncWindowContext, WeakEntity};
+use relatitor_core::fleet::compose::{self, Example};
+use relatitor_core::session::CancelToken;
 use relatitor_core::shell::{Mode, OpenState};
 use std::path::Path;
 
@@ -25,6 +27,50 @@ pub(super) async fn open(
     })
     .await
     .into()
+}
+
+/// Composes the worked example's three temporary stores, opens the result
+/// and prints one line naming the stores and the mode pill.
+pub(super) async fn compose_demo(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
+    let built = cx
+        .background_spawn(async {
+            let example = Example::create()?;
+            let composed = compose::compose(&example.plan, None, &CancelToken::new())?;
+            Ok::<_, String>((example, composed))
+        })
+        .await;
+    let (example, composed) = match built {
+        Ok(built) => built,
+        Err(e) => return Outcome::SkippedBecause(e),
+    };
+    let stores: Vec<String> = composed
+        .stores
+        .iter()
+        .map(|s| format!("{} {}", s.letter, s.name))
+        .collect();
+    let Ok(id) = this.update(cx, |shell, cx| shell.open_example(example, composed, cx)) else {
+        return Outcome::Skipped("the window is gone");
+    };
+    let opened = until(this, cx, |shell, _, _| {
+        shell
+            .route
+            .workspace()
+            .get(id)
+            .is_none_or(|db| db.state() != &OpenState::Opening)
+    })
+    .await;
+    let pill = this
+        .read_with(cx, |shell, _| {
+            crate::shell::home::compose::mode_label(shell)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    eprintln!(
+        "relatitor: compose-demo: {} · opened as {pill}",
+        stores.join(" · ")
+    );
+    opened.into()
 }
 
 pub(super) async fn live(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Outcome {
