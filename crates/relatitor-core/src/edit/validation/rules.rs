@@ -5,21 +5,38 @@ use super::{
 };
 use crate::catalog::{ConstraintEntry, ConstraintKind, EntityKind, SchemaProperties};
 use crate::cypher::quote_name;
-use crate::ontology::{GraphModel, RelationshipTarget, required_keys};
+use crate::ontology::{GraphModel, Neo4jType, RelationshipTarget, required_keys};
 use crate::result::{ResultSet, Value};
 use crate::session::{Params, SessionError};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn accepts(expected: &str, value: &Value) -> bool {
+fn list_item(name: &str) -> Option<&str> {
+    name.strip_prefix("LIST<")?.strip_suffix('>')
+}
+
+fn accepts_constraint(expected: &str, value: &Value) -> bool {
     let raw = expected.trim().trim_end_matches(" NOT NULL");
-    if let Some(inner) = raw.strip_prefix("LIST<").and_then(|v| v.strip_suffix('>')) {
-        return matches!(value,Value::List(items) if items.iter().all(|item| accepts(inner,item)));
+    if let Some(inner) = list_item(raw) {
+        return matches!(value, Value::List(items) if items.iter().all(|item| accepts_constraint(inner, item)));
     }
     if raw.contains('|') {
-        return raw.split('|').any(|part| accepts(part, value));
+        return raw.split('|').any(|part| accepts_constraint(part, value));
     }
-    match raw {
-        "ANY" | "PROPERTY VALUE" => true,
+    raw == "PROPERTY VALUE" || accepts_type(raw, value)
+}
+
+// Ontology lists have one declared element type. Only the catalog accepts
+// unions, nullability suffixes or nested constraint expressions.
+fn accepts_ontology(kind: Neo4jType, value: &Value) -> bool {
+    if let Some(inner) = list_item(kind.as_str()) {
+        return matches!(value, Value::List(items) if items.iter().all(|item| accepts_type(inner, item)));
+    }
+    accepts_type(kind.as_str(), value)
+}
+
+fn accepts_type(name: &str, value: &Value) -> bool {
+    match name {
+        "ANY" => true,
         "LOCAL TIME" => matches!(value, Value::LocalTime(_)),
         "LOCAL DATETIME" => matches!(value, Value::LocalDateTime(_)),
         "ZONED DATETIME" => matches!(value, Value::DateTime(_)),
@@ -31,7 +48,7 @@ fn accepts(expected: &str, value: &Value) -> bool {
         name if name.starts_with("VECTOR<") => {
             matches!(value,Value::Vector(v) if v.type_name()==name || name==format!("VECTOR<{}>",v.coordinate_type.name()))
         }
-        _ => value.type_name() == raw,
+        _ => value.type_name() == name,
     }
 }
 
@@ -99,7 +116,7 @@ pub(super) fn constraints(
                         .and_then(|fields| fields.iter().find(|field| &field.name == key))
                         .map(|field| &field.types)
                         && !types.is_empty()
-                        && !types.iter().any(|kind| accepts(kind, value))
+                        && !types.iter().any(|kind| accepts_constraint(kind, value))
                     {
                         problems.push(
                             Problem::new(
@@ -331,9 +348,7 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
                     .filter(|prop| prop.name.is_none())
                     .or_else(|| props.values().find(|prop| prop.name.as_ref() == Some(key)))
             }) {
-                let kind = serde_json::to_value(prop.r#type).unwrap_or_default();
-                let kind = kind.as_str().unwrap_or("ANY");
-                if accepts(kind, value)
+                if accepts_ontology(prop.r#type, value)
                     && prop.dimension.is_none_or(
                         |d| matches!(value, Value::Vector(v) if v.dimensions() as i64==d),
                     )
@@ -341,7 +356,7 @@ pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<P
                     matched = true;
                     break;
                 }
-                types.push(kind.to_owned());
+                types.push(prop.r#type.as_str());
             }
             if !matched {
                 let (message, fix) = if types.is_empty() {

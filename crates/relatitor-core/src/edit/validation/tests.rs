@@ -133,6 +133,8 @@ fn required_fields_and_declared_types_use_the_proposed_properties() {
         .validate(&session, RunOptions::default())
         .wait()
         .unwrap();
+    assert!(report.blocked());
+    assert!(report.problems().iter().all(|p| p.blocking));
     assert_eq!(
         report
             .problems()
@@ -218,6 +220,106 @@ fn a_stored_value_released_before_the_next_create_is_available() {
     assert_eq!(stage.commit(&session, false, opts).wait().unwrap().len(), 2);
 }
 
+fn ontology_problems(stage: &Stage, doc: &Document) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let graph = data::overlay(
+        &stage.changes().cloned().collect::<Vec<_>>(),
+        true,
+        &mut |_, _| panic!("all targets are new"),
+        &mut problems,
+    )
+    .unwrap();
+    rules::ontology(&graph, doc.model(), &mut problems);
+    problems
+}
+
+#[test]
+fn ontology_types_check_stored_keys_and_alternative_declarations() {
+    use crate::result::Vector;
+
+    let doc = Document::parse(
+        r#"
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: types
+name: Property types
+nodes:
+  book:
+    label: Book
+    properties:
+      display: {name: title, type: STRING, must_exist: true}
+      code: {type: STRING}
+      embedding: {type: VECTOR<FLOAT32>, dimension: 2}
+      ratings: {type: LIST<INTEGER8>}
+      extra: {type: ANY}
+  edition:
+    label: Edition
+    properties:
+      code: {type: INTEGER}
+"#,
+    )
+    .unwrap();
+    let mut stage = Stage::new();
+    let id = stage.create_node(
+        vec!["Book".into(), "Edition".into()],
+        Map::from([
+            ("title".into(), Value::String("Test".into())),
+            ("code".into(), Value::Integer(42)),
+            (
+                "embedding".into(),
+                Value::Vector(Vector::float32(&[1., 2.])),
+            ),
+            ("ratings".into(), Value::List(vec![Value::Integer(127)])),
+            ("extra".into(), Value::Boolean(true)),
+        ]),
+    );
+    assert!(ontology_problems(&stage, &doc).is_empty());
+    for (key, value, expected) in [
+        ("title", Value::Integer(5), "STRING"),
+        ("code", Value::Boolean(false), "STRING or INTEGER"),
+        (
+            "embedding",
+            Value::Vector(Vector::float32(&[1.])),
+            "VECTOR<FLOAT32>",
+        ),
+        (
+            "ratings",
+            Value::List(vec![Value::Integer(128)]),
+            "LIST<INTEGER8>",
+        ),
+    ] {
+        let message = format!("{key} is {}.", value.type_name());
+        stage.push(Change::SetProperty {
+            target: Target::Node(id),
+            key: key.into(),
+            value,
+        });
+        let problems = ontology_problems(&stage, &doc);
+        let [warning] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert_eq!(warning.index, 1);
+        assert!(!warning.blocking);
+        assert_eq!(warning.rule, "Ontology");
+        assert_eq!(warning.message, message);
+        assert_eq!(
+            warning.fix,
+            format!("Use {expected} as declared in the ontology.")
+        );
+        assert!(stage.undo());
+    }
+
+    stage.push(Change::RemoveProperty {
+        target: Target::Node(id),
+        key: "title".into(),
+    });
+    let problems = ontology_problems(&stage, &doc);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].index, 1);
+    assert_eq!(problems[0].missing_property.as_deref(), Some("title"));
+    assert!(!problems[0].blocking);
+}
+
 #[test]
 fn required_properties_follow_the_matching_labels_and_endpoints() {
     let doc = Document::parse(
@@ -260,18 +362,7 @@ relationships:
     assert!(!hints["age"].required && !hints["email"].required);
     assert_eq!(hints["number"].kind, ParamKind::Integer);
 
-    let check = |stage: &Stage| {
-        let mut problems = Vec::new();
-        let graph = data::overlay(
-            &stage.changes().cloned().collect::<Vec<_>>(),
-            true,
-            &mut |_, _| panic!("all targets are new"),
-            &mut problems,
-        )
-        .unwrap();
-        rules::ontology(&graph, doc.model(), &mut problems);
-        problems
-    };
+    let check = |stage: &Stage| ontology_problems(stage, &doc);
     let mut stage = Stage::new();
     let a = stage.create_node(vec!["Person".into(), "Member".into()], Map::new());
     let b = stage.create_node(vec!["Other".into()], Map::new());
