@@ -1,29 +1,82 @@
 //! Edit a clicked graph element beside the canvas, with the inspector's
 //! typed controls. Losing this selection or result retires the form.
-use super::{Changes, Details, Element, Field, Map, Shell, Target, Value, editable};
+use super::{
+    Changes, Details, Editing, Element, Field, Form, InspectorState, Map, Shell, Target, Value,
+    editable,
+};
 use crate::{
-    shell::tabs::query::views::graph,
+    shell::{StatusMessage, tabs::query::views::graph},
     theme::ActiveTheme,
     typography::{BODY, HEADING, SMALL},
     ui::{button::Button, section_caption::SectionCaption},
 };
-use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, Window, div, prelude::*};
+use gpui::{AnyElement, Context, EntityId, FocusHandle, KeyDownEvent, Window, div, prelude::*};
 use relatitor_core::{
-    edit::canvas,
+    edit::{Stage, canvas},
     graph::bridge,
     result::{fold_text, table::cell_text},
-    shell::{DatabaseId, DatabaseTab, OpenDatabase, Selected, SelectedElements},
+    shell::{DatabaseId, DatabaseTab, NoticeId, OpenDatabase, Selected, SelectedElements},
 };
 use std::collections::BTreeSet;
 
+/// Stored values borrow the matching inspector read, so even a large
+/// vector need not be copied. Pending values come from the staged creation.
+enum Properties {
+    Loading,
+    Stored,
+    Pending(Map),
+}
+
+/// A new form on the same element and revision has a different input entity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell) struct PropertyCheck {
+    target: Target,
+    revision: u64,
+    owner: EntityId,
+}
+
 pub(in crate::shell::inspector) struct GraphProperty {
-    pub(super) target: Target,
-    pub(super) pending: Option<Map>,
+    target: Target,
+    properties: Properties,
+    pub(super) form: Option<Form>,
     previous: SelectedElements,
     heading: String,
     revision: u64,
-    pub(super) focus: FocusHandle,
-    pub(super) error: Option<String>,
+    focus: FocusHandle,
+    error: Option<String>,
+}
+
+impl GraphProperty {
+    fn element<'a>(&'a self, details: &'a Details) -> Option<Element<'a>> {
+        match &self.properties {
+            Properties::Loading => None,
+            Properties::Stored => Element::stored(details).filter(|e| e.target == self.target),
+            Properties::Pending(properties) => Some(Element {
+                target: self.target,
+                properties,
+                labels: &[],
+            }),
+        }
+    }
+
+    pub(super) fn field_changed(&mut self, owner: EntityId) {
+        if self.form.as_ref().is_some_and(|form| form.owner() == owner) {
+            self.error = None;
+        }
+    }
+}
+
+impl InspectorState {
+    pub(in crate::shell) fn property_check(&self) -> Option<PropertyCheck> {
+        let Editing::Graph(panel) = &self.editing else {
+            return None;
+        };
+        Some(PropertyCheck {
+            target: panel.target,
+            revision: panel.revision,
+            owner: panel.form.as_ref()?.owner(),
+        })
+    }
 }
 
 impl Shell {
@@ -56,7 +109,10 @@ impl Shell {
             heading,
             revision: stage.revision(),
             previous: db.selected_elements().clone(),
-            pending: canvas::pending_properties(stage, target).cloned(),
+            properties: canvas::pending_properties(stage, target)
+                .cloned()
+                .map_or(Properties::Loading, Properties::Pending),
+            form: None,
             focus: cx.focus_handle(),
             error: None,
         };
@@ -68,9 +124,8 @@ impl Shell {
         graph::show_selection(self, id, Some(selected), cx);
         super::super::prepare_state(self, cx);
         if let Some(state) = self.inspector.get_mut(id) {
-            state.form = None;
             window.focus(&panel.focus, cx);
-            state.property_target = Some(panel);
+            state.editing = Editing::Graph(panel);
         }
     }
 
@@ -78,7 +133,7 @@ impl Shell {
         let Some(state) = self.inspector.get(id) else {
             return false;
         };
-        let Some(panel) = &state.property_target else {
+        let Editing::Graph(panel) = &state.editing else {
             return false;
         };
         let Some(db) = self.workspace().get(id) else {
@@ -91,20 +146,38 @@ impl Shell {
                 .is_some_and(|s| s.revision() == panel.revision)
             && !db.selected_elements().is_many()
             && db.selection() == state.showing()
-            && db
-                .graph(DatabaseTab::Query)
-                .is_some_and(|model| match state.showing() {
-                    Some(Selected::Node(id)) => model.node(id).is_some(),
-                    Some(Selected::Relationship(id)) => model.relationship(id).is_some(),
+            && db.graph(DatabaseTab::Query).is_some_and(|model| {
+                match (panel.target, state.showing()) {
+                    (Target::Node(n), Some(Selected::Node(id))) => {
+                        *id == canvas::graph_id(n) && model.node(id).is_some()
+                    }
+                    (Target::Relationship(r), Some(Selected::Relationship(id))) => {
+                        *id == canvas::graph_id(r) && model.relationship(id).is_some()
+                    }
                     _ => false,
-                })
+                }
+            })
+    }
+
+    pub(in crate::shell::inspector) fn prepare_property_target(&mut self, id: DatabaseId) {
+        if !self.property_target_current(id) {
+            self.close_property_target(id);
+            return;
+        }
+        if let Some(state) = self.inspector.get_mut(id)
+            && let Editing::Graph(panel) = &mut state.editing
+            && matches!(panel.properties, Properties::Loading)
+            && Element::stored(&state.details).is_some_and(|e| e.target == panel.target)
+        {
+            panel.properties = Properties::Stored;
+        }
     }
 
     pub(in crate::shell) fn close_property_target(&mut self, id: DatabaseId) {
         if let Some(state) = self.inspector.get_mut(id)
-            && state.property_target.take().is_some()
+            && matches!(state.editing, Editing::Graph(_))
         {
-            state.form = None;
+            state.editing = Editing::Idle;
         }
     }
 
@@ -115,33 +188,108 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let current = self.property_target_current(id);
-        if let Some(state) = self.inspector.get_mut(id) {
-            state.form = None;
-            if let Some(panel) = state.property_target.take()
-                && current
-                && let Some(db) = self.route.workspace_mut().get_mut(id)
-            {
-                db.select_many(panel.previous);
-                graph::sync_selection(self, id, cx);
-            }
+        if let Some(state) = self.inspector.get_mut(id)
+            && let Editing::Graph(panel) = std::mem::replace(&mut state.editing, Editing::Idle)
+            && current
+            && let Some(db) = self.route.workspace_mut().get_mut(id)
+        {
+            db.select_many(panel.previous);
+            graph::sync_selection(self, id, cx);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
-    pub(in crate::shell) fn property_check_failed(
+    pub(super) fn edit_graph_field(
         &mut self,
         id: DatabaseId,
-        why: &str,
+        field: Field,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = self.inspector.get_mut(id) {
-            if let Some(panel) = &mut state.property_target {
-                panel.error = Some(why.to_owned());
+        if !self.property_target_current(id) || self.canvas_checking(id) {
+            return;
+        }
+        if let Some(state) = self.inspector.get_mut(id)
+            && let Editing::Graph(panel) = &mut state.editing
+            && let Some(element) = panel.element(&state.details)
+            && let Some(stage) = self.edits.stage(id)
+            && let Some(form) = Form::open(id, field, element, stage, window, cx)
+        {
+            panel.form = Some(form);
+            panel.error = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn submit_graph_field(
+        &mut self,
+        id: DatabaseId,
+        owner: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.property_target_current(id) || self.canvas_checking(id) {
+            return;
+        }
+        let (Some(state), Some(stage)) = (self.inspector.get(id), self.edits.stage(id)) else {
+            return;
+        };
+        let Editing::Graph(panel) = &state.editing else {
+            return;
+        };
+        let (Some(form), Some(element)) = (&panel.form, panel.element(&state.details)) else {
+            return;
+        };
+        let (Some(check), Some(change)) = (
+            state.property_check(),
+            form.change(owner, &element, stage, cx),
+        ) else {
+            return;
+        };
+        let mut candidate = stage.clone();
+        candidate.push(change);
+        window.focus(&panel.focus, cx);
+        self.check_canvas_candidate(id, candidate, None, Some(check), window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn finish_property_check(
+        &mut self,
+        id: DatabaseId,
+        check: PropertyCheck,
+        result: Result<Stage, String>,
+        notice: NoticeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.property_target_current(id) {
+            return;
+        }
+        let Some(state) = self.inspector.get_mut(id) else {
+            return;
+        };
+        if state.property_check() != Some(check) {
+            return;
+        }
+        let Editing::Graph(panel) = &mut state.editing else {
+            return;
+        };
+        match result {
+            Err(why) => {
+                panel.error = Some(why.clone());
+                if let Some(form) = &panel.form {
+                    form.focus_value(window, cx);
+                }
+                self.set_notice(notice, Some(StatusMessage::warning(why)), cx);
             }
-            if let Some(form) = &state.form {
-                form.focus_value(window, cx);
+            Ok(candidate) => {
+                let Some(stage) = self.edits.stage_mut(id) else {
+                    return;
+                };
+                *stage = candidate;
+                state.editing = Editing::Idle;
+                window.focus(&self.focus_handle, cx);
             }
         }
         cx.notify();
@@ -172,7 +320,9 @@ pub(in crate::shell::inspector) fn property_panel(
 ) -> Option<AnyElement> {
     let id = db.id();
     let state = shell.inspector.get(id)?;
-    let panel = state.property_target.as_ref()?;
+    let Editing::Graph(panel) = &state.editing else {
+        return None;
+    };
     let theme = cx.theme().clone();
     let mut body = div()
         .id("graph-property-panel")
@@ -207,7 +357,7 @@ pub(in crate::shell::inspector) fn property_panel(
                 .into_any_element(),
         );
     }
-    let Some(element) = Element::read(state).filter(|e| e.target == panel.target) else {
+    let Some(element) = panel.element(&state.details) else {
         let message = match state.details() {
             Details::NotFound => "This element is no longer in the store.",
             Details::Failed(why) => why,
@@ -220,7 +370,7 @@ pub(in crate::shell::inspector) fn property_panel(
         );
     };
     let changes = Changes::for_target(shell.edits.stage(id)?, element.target);
-    if let Some(form) = &state.form {
+    if let Some(form) = &panel.form {
         if let Some(error) = &panel.error {
             body = body.child(
                 SMALL

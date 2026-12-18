@@ -75,10 +75,8 @@ actions!(
 /// when it changed.
 pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
     prepare_state(shell, cx);
-    if let Some(id) = shell.workspace().active_id()
-        && !shell.property_target_current(id)
-    {
-        shell.close_property_target(id);
+    if let Some(id) = shell.workspace().active_id() {
+        shell.prepare_property_target(id);
     }
     similar::prepare(shell, cx);
 }
