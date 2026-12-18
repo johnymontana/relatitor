@@ -82,6 +82,13 @@ fn ordered_chunks_unmatched_entities_and_staged_corrections() {
         Some(Change::DeleteRelationship { .. })
     ));
     assert!(reader::unlink(&mut stage, &c.entities[0]).is_err());
+    let changes = reader::Corrections::new(&stage);
+    let mill = c.entities[0].id;
+    let river = c.entities[1].id;
+    assert!(changes.merge_targets(source, mill).is_none());
+    let targets = changes.merge_targets(source, river).unwrap();
+    assert!(!targets.iter().any(|(_, id)| [mill, river].contains(id)));
+    assert!(targets.iter().any(|(_, id)| *id == first.entities[0].id));
     stage.undo();
     reader::rename(&mut stage, &c.entities[0], "Water mill").unwrap();
     assert!(matches!(stage.changes().next(),Some(Change::SetProperty{key,..}) if key=="name"));
