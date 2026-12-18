@@ -952,20 +952,20 @@ impl Render for Shell {
         .map(|this| edit::review::committed::on_actions(this, self, cx))
         .map(|this| edit::review::recovery::on_actions(this, self, cx))
         .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
-            s.canvas_action("graph.create", w, cx)
+            s.canvas_action(edit::canvas::Command::Create, w, cx)
         }))
         .on_action(cx.listener(|s, _: &edit::canvas::DrawRelationship, w, cx| {
-            s.canvas_action("graph.draw", w, cx)
+            s.canvas_action(edit::canvas::Command::Draw, w, cx)
         }))
         .on_action(cx.listener(|s, _: &edit::canvas::ConnectNodes, w, cx| {
-            s.canvas_action("graph.connect", w, cx)
+            s.canvas_action(edit::canvas::Command::Connect, w, cx)
         }))
         .on_action(cx.listener(|s, _: &edit::canvas::EditGraphElement, w, cx| {
-            s.canvas_action("graph.edit", w, cx)
+            s.canvas_action(edit::canvas::Command::Edit, w, cx)
         }))
         .on_action(
             cx.listener(|s, _: &edit::canvas::DeleteGraphElements, w, cx| {
-                s.canvas_action("graph.delete", w, cx)
+                s.canvas_action(edit::canvas::Command::Delete, w, cx)
             }),
         )
         .map(|this| palette::on_actions(this, cx))

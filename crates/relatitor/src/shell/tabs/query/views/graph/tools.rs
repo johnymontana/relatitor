@@ -22,6 +22,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab};
 use super::ZOOM_STEP;
 use crate::icons::Icon;
 use crate::shell::Shell;
+use crate::shell::edit::canvas::Command;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
@@ -117,7 +118,7 @@ pub(in crate::shell) fn graph_tools(
                         Button::new("new-graph-node", "Create node…")
                             .disabled(!live)
                             .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.canvas_action("graph.create", window, cx)
+                                shell.canvas_action(Command::Create, window, cx)
                             })),
                     )
                     .child(
@@ -135,7 +136,7 @@ pub(in crate::shell) fn graph_tools(
                                 if shell.edits.canvas(id).is_some_and(|c| c.drawing) {
                                     shell.set_graph_select_mode(id, tab, false, cx);
                                 } else {
-                                    shell.canvas_action("graph.draw", window, cx);
+                                    shell.canvas_action(Command::Draw, window, cx);
                                 }
                             },
                         )),
@@ -144,7 +145,7 @@ pub(in crate::shell) fn graph_tools(
                         Button::new("graph-connect", "Connect nodes…")
                             .disabled(!live)
                             .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.canvas_action("graph.connect", window, cx)
+                                shell.canvas_action(Command::Connect, window, cx)
                             })),
                     )
                     .into_any_element(),

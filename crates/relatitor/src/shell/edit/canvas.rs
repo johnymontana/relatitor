@@ -3,7 +3,12 @@
 use super::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
 use crate::{
     icons::Icon,
-    shell::{StatusMessage, inspector::fields::PropertyCheck, tabs::query::ResultView},
+    shell::{
+        StatusMessage,
+        graph_popup::{CanvasEditor, CreateInputs, node_fields},
+        inspector::fields::PropertyCheck,
+        tabs::query::ResultView,
+    },
     ui::pill::PillTone,
 };
 use gpui::{AppContext as _, Context, Window, actions};
@@ -74,11 +79,23 @@ pub(in crate::shell) struct Canvas {
     pub(in crate::shell) position: Option<Point>,
 }
 
-impl Canvas {
-    pub(in crate::shell) fn creation_revision(&self) -> Option<u64> {
-        let form = self.form.as_ref()?;
-        matches!(form.gesture, Gesture::CreateNode).then_some(form.revision)
-    }
+#[derive(Clone, Copy)]
+pub(in crate::shell) enum Command {
+    Create,
+    Draw,
+    Connect,
+    Edit,
+    Delete,
+}
+
+pub(in crate::shell) enum GestureReply<'a> {
+    Preview(&'a [String; 2]),
+    Create(canvas::NewNode),
+    Stage(&'a [String]),
+    Reverse(&'a [String]),
+    ChooseType(&'a [String]),
+    Type(String),
+    Cancel,
 }
 
 struct Form {
@@ -92,32 +109,36 @@ struct Form {
 const QUERY: DatabaseTab = DatabaseTab::Query;
 const DEFAULT_ANCHOR: Point = Point { x: 48., y: 48. };
 
-fn item(action: &str, label: &str) -> PopupItem {
+pub(in crate::shell) fn item(action: &str, label: &str) -> PopupItem {
     PopupItem {
         action: action.into(),
         label: label.into(),
         enabled: true,
     }
 }
-fn field(label: &str, value: &str) -> PopupField {
+pub(in crate::shell) fn field(label: &str, value: &str) -> PopupField {
     PopupField {
         label: label.into(),
         value: value.into(),
     }
 }
-fn new_node(fields: &mut Vec<PopupField>) {
-    fields.push(field("Labels, separated by commas", ""));
-    fields.push(field("Properties (JSON object)", "{}"));
-}
 
 impl Form {
-    fn popup(&self, values: &[String], direction: Option<String>) -> Popup {
+    fn editor(&self, values: &[String], direction: Option<String>) -> CanvasEditor {
         let mut fields = Vec::new();
         let mut items = vec![item("graph.stage", "Stage")];
         let title = match &self.gesture {
             Gesture::CreateNode => {
-                new_node(&mut fields);
-                "Create node"
+                let (labels, properties) = match values {
+                    [labels, properties] => (labels.clone(), properties.clone()),
+                    _ => (String::new(), "{}".into()),
+                };
+                return CanvasEditor::Create(CreateInputs {
+                    revision: self.revision,
+                    at: self.at,
+                    labels,
+                    properties,
+                });
             }
             Gesture::Connect { from, to } => {
                 fields.push(field(
@@ -126,7 +147,7 @@ impl Form {
                 ));
                 fields.push(field("Relationship properties (JSON object)", "{}"));
                 if from.is_none() || to.is_none() {
-                    new_node(&mut fields);
+                    fields.extend(node_fields("", "{}"));
                 }
                 items.push(item("graph.reverse", "Reverse"));
                 if self.types.len() > 1 {
@@ -144,13 +165,16 @@ impl Form {
             Some(detail) => format!("{title}\n{detail}"),
             None => title.into(),
         };
-        Popup {
-            id: 0,
-            at: self.at,
-            kind: PopupKind::Editor,
-            title,
-            fields,
-            items,
+        CanvasEditor::Fields {
+            revision: self.revision,
+            popup: Popup {
+                id: 0,
+                at: self.at,
+                kind: PopupKind::Editor,
+                title,
+                fields,
+                items,
+            },
         }
     }
 }
@@ -214,7 +238,7 @@ impl Shell {
 
     pub(in crate::shell) fn canvas_action(
         &mut self,
-        action: &str,
+        action: Command,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -225,7 +249,7 @@ impl Shell {
             self.edit_warning(id, "Enter edit mode before making a canvas change.", cx);
             return;
         }
-        if matches!(action, "graph.create" | "graph.draw" | "graph.connect") {
+        if matches!(action, Command::Create | Command::Draw | Command::Connect) {
             self.select_tab(QUERY, cx);
             self.ensure_query_tab(id, cx);
             if let Some(canvas) = self.edits.canvas_mut(id) {
@@ -239,7 +263,7 @@ impl Shell {
     pub(in crate::shell) fn canvas_command(
         &mut self,
         id: DatabaseId,
-        action: &str,
+        action: Command,
         target: Option<Target>,
         at: Point,
         window: &mut Window,
@@ -254,7 +278,7 @@ impl Shell {
         };
         let mut position = None;
         let gesture = match action {
-            "graph.connect" => {
+            Command::Connect => {
                 let fields = match graph.selection().nodes.as_slice() {
                     [a, b] => [format!("#{a}"), format!("#{b}")],
                     [a] => [format!("#{a}"), String::new()],
@@ -264,7 +288,7 @@ impl Shell {
                 self.pick_endpoints(id, &fields, None, window, cx);
                 return;
             }
-            "graph.draw" => {
+            Command::Draw => {
                 self.set_graph_select_mode(id, QUERY, false, cx);
                 if let Some(canvas) = self.edits.canvas_mut(id) {
                     canvas.drawing = true;
@@ -272,11 +296,11 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            "graph.create" => {
+            Command::Create => {
                 position = self.edits.canvas_mut(id).and_then(|c| c.position.take());
                 Gesture::CreateNode
             }
-            "graph.edit" => {
+            Command::Edit => {
                 let Some(t) = target.or_else(|| selected(graph)) else {
                     self.edit_warning(id, "Select one node or relationship to edit.", cx);
                     return;
@@ -284,7 +308,7 @@ impl Shell {
                 self.open_property_target(id, t, window, cx);
                 return;
             }
-            "graph.delete" => {
+            Command::Delete => {
                 let mut group = graph.selection().clone();
                 match target {
                     Some(Target::Node { id }) if !group.nodes.contains(&id) => {
@@ -300,7 +324,6 @@ impl Shell {
                 }
                 Gesture::Delete(group)
             }
-            _ => return,
         };
         self.start_gesture(id, gesture, at, position, window, cx);
     }
@@ -352,7 +375,7 @@ impl Shell {
                 ..
             } if *modifiers == Default::default() && !self.graph_menu_open() => {
                 if matches!(key.as_str(), "Delete" | "Backspace") {
-                    self.canvas_command(id, "graph.delete", None, DEFAULT_ANCHOR, window, cx);
+                    self.canvas_command(id, Command::Delete, None, DEFAULT_ANCHOR, window, cx);
                 } else if key == "Escape"
                     && let Some(c) = self.edits.canvas_mut(id)
                 {
@@ -475,26 +498,22 @@ impl Shell {
         } else {
             None
         };
-        let popup = form.popup(values, direction);
-        let revision = form.revision;
+        let editor = form.editor(values, direction);
         lease.canvas.form = Some(form);
-        self.show_canvas_form(id, popup, revision, warning, window, cx);
+        self.show_canvas_form(id, editor, warning, window, cx);
     }
 
     pub(in crate::shell) fn answer_gesture(
         &mut self,
         id: DatabaseId,
-        action: &str,
-        values: &[String],
+        reply: GestureReply<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.canvas_live(id) {
             return;
         }
-        if action == "graph.preview"
-            && let [a, b] = values
-        {
+        if let GestureReply::Preview(values @ [a, b]) = reply {
             let Some(graph) = self
                 .route
                 .workspace()
@@ -524,46 +543,59 @@ impl Shell {
             }
             return;
         }
-        let Some(canvas) = self.edits.canvas_mut(id) else {
+        let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
+        let canvas = &mut lease.canvas;
         let Some(mut form) = canvas.form.take() else {
             return;
         };
-        if action == "graph.reverse"
-            && let Gesture::Connect { from, to } = &mut form.gesture
-        {
-            std::mem::swap(from, to);
-            self.check_gesture(id, form, values, true, window, cx);
+        if form.revision != lease.stage.revision() {
+            self.edit_warning(id, "The stage changed. Open the editor again.", cx);
             return;
         }
-        if action == "graph.stage" {
-            self.check_gesture(id, form, values, false, window, cx);
-            return;
-        }
-        if action == "graph.choose_type" {
-            let mut editor = form.popup(values, None);
-            let items = form
-                .types
-                .iter()
-                .enumerate()
-                .map(|(i, name)| item(&format!("graph.type.{i}"), name))
-                .collect();
-            editor.kind = PopupKind::Menu;
-            editor.items = items;
-            canvas.saved = values.to_vec();
-            editor.fields.clear();
-            canvas.form = Some(form);
-            self.show_graph_popup(id, QUERY, None, editor, window, cx);
-        } else if let Some(name) = action
-            .strip_prefix("graph.type.")
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| form.types.get(n))
-            && let Some(value) = canvas.saved.first_mut()
-        {
-            value.clone_from(name);
-            let values = std::mem::take(&mut canvas.saved);
-            self.show_form(id, form, &values, None, window, cx);
+        match reply {
+            GestureReply::Create(node) => {
+                if matches!(form.gesture, Gesture::CreateNode) {
+                    let candidate = canvas::propose_node(&lease.stage, node);
+                    self.check_canvas_candidate(id, candidate, form.position, None, window, cx);
+                }
+            }
+            GestureReply::Stage(values) => self.check_gesture(id, form, values, false, window, cx),
+            GestureReply::Reverse(values) => {
+                let Gesture::Connect { from, to } = &mut form.gesture else {
+                    return;
+                };
+                std::mem::swap(from, to);
+                self.check_gesture(id, form, values, true, window, cx);
+            }
+            GestureReply::ChooseType(values) => {
+                let menu = Popup {
+                    id: 0,
+                    at: form.at,
+                    title: "Connect nodes".into(),
+                    kind: PopupKind::Menu,
+                    fields: Vec::new(),
+                    items: form
+                        .types
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| item(&format!("graph.type.{i}"), name))
+                        .collect(),
+                };
+                canvas.saved = values.to_vec();
+                canvas.form = Some(form);
+                self.show_type_choices(id, menu, window, cx);
+            }
+            GestureReply::Type(name) => {
+                let mut values = std::mem::take(&mut canvas.saved);
+                let Some(kind) = values.first_mut() else {
+                    return;
+                };
+                *kind = name;
+                self.show_form(id, form, &values, None, window, cx);
+            }
+            GestureReply::Cancel | GestureReply::Preview(_) => {}
         }
     }
 
@@ -579,10 +611,6 @@ impl Shell {
         let Some(lease) = self.edits.0.get(&id) else {
             return;
         };
-        if form.revision != lease.stage.revision() || lease.review.busy {
-            self.edit_warning(id, "The stage changed. Open the editor again.", cx);
-            return;
-        }
         let Some(db) = self.route.workspace().get(id) else {
             return;
         };
