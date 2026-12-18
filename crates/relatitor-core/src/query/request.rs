@@ -46,13 +46,36 @@ pub struct QueryRequest {
     pub options: RunOptions,
 }
 
+/// First editable input that differs from the submitted request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorDifference {
+    Statement,
+    Options,
+    Parameters,
+}
+
 impl QueryRequest {
     /// Compare the editable inputs with the request as sent. A draft that
     /// cannot yet be parsed cannot describe the displayed result.
     pub fn matches_editor(&self, statement: &str, rows: &[ParamRow], options: &RunOptions) -> bool {
-        self.statement == statement
-            && self.options == *options
-            && params_from_rows(rows).is_ok_and(|params| params == self.params)
+        self.editor_difference(statement, rows, options).is_none()
+    }
+
+    pub fn editor_difference(
+        &self,
+        statement: &str,
+        rows: &[ParamRow],
+        options: &RunOptions,
+    ) -> Option<EditorDifference> {
+        if self.statement != statement {
+            Some(EditorDifference::Statement)
+        } else if self.options != *options {
+            Some(EditorDifference::Options)
+        } else if params_from_rows(rows).is_ok_and(|params| params == self.params) {
+            None
+        } else {
+            Some(EditorDifference::Parameters)
+        }
     }
 }
 

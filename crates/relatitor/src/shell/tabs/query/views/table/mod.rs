@@ -48,7 +48,7 @@ use gpui::{
     WeakEntity, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::graph::style::slot_map;
-use relatitor_core::query::{QueryResult, ResultSummary, RunKind, truncation_note};
+use relatitor_core::query::{QueryResult, RunKind, truncation_note_for_rows};
 use relatitor_core::result::table::{
     RankedTable, SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order,
     to_tsv, tsv_header,
@@ -490,7 +490,7 @@ pub(in crate::shell) fn rows_words(n: usize) -> String {
 /// 1,000 rows · showing the first 1,000 of 52,310. Copy and export include the
 /// 1,000 rows kept, not all 52,310." `None` when every row was kept.
 pub fn truncation_line(result: &ResultSet) -> Option<String> {
-    let note = truncation_note(&ResultSummary::of(result))?;
+    let note = truncation_note_for_rows(result.rows.len(), result.total_rows, result.truncated)?;
     let mut line = format!("Show first {} · {note}.", rows_words(result.rows.len()));
     if let Some(copy) = copy_note(result) {
         line.push(' ');

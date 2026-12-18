@@ -1,10 +1,10 @@
 //! What one database's Query tab keeps: its editor, its runners, its
 //! guardrails, its Params rows and what it last said.
 
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use gpui::{AppContext as _, Context, Entity, Subscription};
-use relatitor_core::query::{QueryGuardrails, QueryOutput, QueryRequest, ResultSummary, RunKind};
+use relatitor_core::query::{QueryGuardrails, QueryOutput, ResultSummary, RunKind};
 use relatitor_core::shell::OpenDatabase;
 
 use super::messages::QueryNotice;
@@ -50,12 +50,11 @@ pub struct QueryTab {
     pub views: ResultViews,
     /// Last inputs applied to the Query graph and table chips.
     pub(in crate::shell) applied_style: Option<crate::shell::style::AppliedStyle>,
-    /// The statement sent last, as it was sent.
-    pub last_request: Option<QueryRequest>,
+    pub(super) pending: Option<super::completion::PendingRun>,
     /// Original time and row count, independent of later history or Clear.
     pub(super) result_stamp: String,
     pub(super) show_result_statement: bool,
-    pub cleared_by_commit: bool,
+    pub(super) empty: super::status_line::EmptyReason,
     /// The last result's counts, worked out once when it arrived.
     pub summary: Option<ResultSummary>,
     pub history: super::history::HistoryState,
@@ -68,8 +67,6 @@ pub struct QueryTab {
     /// Why the value typed in the open popover was refused; the old value
     /// stays.
     pub guardrail_error: Option<String>,
-    /// When the statement running now was sent.
-    pub(super) started: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -152,17 +149,16 @@ impl QueryTab {
             view: ResultView::default(),
             views: ResultViews::default(),
             applied_style: None,
-            last_request: None,
+            pending: None,
             result_stamp: String::new(),
             show_result_statement: false,
-            cleared_by_commit: false,
+            empty: super::status_line::EmptyReason::Initial,
             summary: None,
             history: super::history::HistoryState::new(db, cx),
             sidebar: super::sidebar::SidebarState::new(db, cx),
             timeout_input,
             row_limit_input,
             guardrail_error: None,
-            started: None,
             _subscriptions: subscriptions,
         }
     }

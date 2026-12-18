@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{AnyElement, ClipboardItem, Context, IntoElement, div, prelude::*, px};
 use relatitor_core::query::{
-    QueryFailure, QueryOutput, ResultSummary, plan_line, status_line as summary_line, took_text,
-    truncation_note,
+    EditorDifference, QueryFailure, QueryOutput, QueryResult, ResultSummary, plan_line,
+    status_line as summary_line, took_text, truncation_note,
 };
 use relatitor_core::session::{Rejection, SessionError};
 use relatitor_core::shell::{OpenDatabase, ResultSlot};
@@ -32,14 +32,34 @@ pub struct StatusText {
     pub snapshot: Option<String>,
 }
 
-/// The status line for a runner in `state` and the database's last result in
-/// `slot`. `summary` is the result's counts; `current` is when the store open
-/// now was loaded, and `now` the time to measure ages from.
-pub fn status_text(
-    state: &RunState,
-    elapsed: Option<Duration>,
-    slot: &ResultSlot,
-    failure: Option<&QueryFailure>,
+pub(super) enum Status<'a> {
+    Running(Duration),
+    Stopping(Duration),
+    Empty(EmptyReason),
+    Failed(&'a QueryFailure),
+    Ready(&'a QueryResult),
+}
+
+impl<'a> Status<'a> {
+    pub(super) fn of(
+        state: &RunState,
+        elapsed: Option<Duration>,
+        slot: &'a ResultSlot,
+        failure: Option<&'a QueryFailure>,
+        empty: EmptyReason,
+    ) -> Self {
+        match (state, failure, slot) {
+            (RunState::Running { .. }, _, _) => Self::Running(elapsed.unwrap_or_default()),
+            (RunState::Stopping { .. }, _, _) => Self::Stopping(elapsed.unwrap_or_default()),
+            (_, Some(failure), _) => Self::Failed(failure),
+            (_, None, ResultSlot::Empty) => Self::Empty(empty),
+            (_, None, ResultSlot::Ready(result)) => Self::Ready(result),
+        }
+    }
+}
+
+pub(super) fn status_text(
+    status: &Status<'_>,
     summary: Option<&ResultSummary>,
     current: Option<SystemTime>,
     now: SystemTime,
@@ -50,24 +70,15 @@ pub fn status_text(
         note: None,
         snapshot: None,
     };
-    match state {
-        RunState::Running { .. } => {
-            return plain(
-                Icon::Clock,
-                format!("Running · {}", took_text(elapsed.unwrap_or_default())),
-            );
+    match status {
+        Status::Running(elapsed) => {
+            plain(Icon::Clock, format!("Running · {}", took_text(*elapsed)))
         }
-        RunState::Stopping { .. } => {
-            return plain(
-                Icon::Stop,
-                format!("Stopping… · {}", took_text(elapsed.unwrap_or_default())),
-            );
+        Status::Stopping(elapsed) => {
+            plain(Icon::Stop, format!("Stopping… · {}", took_text(*elapsed)))
         }
-        _ => {}
-    }
-    match (slot, failure) {
-        (ResultSlot::Empty, None) => plain(Icon::Play, empty_text(false).to_owned()),
-        (_, Some(failure)) => plain(
+        Status::Empty(reason) => plain(Icon::Play, reason.text().to_owned()),
+        Status::Failed(failure) => plain(
             Icon::Warning,
             format!(
                 "{} did not complete · {}",
@@ -75,7 +86,7 @@ pub fn status_text(
                 took_text(failure.took)
             ),
         ),
-        (ResultSlot::Ready(result), None) => {
+        Status::Ready(result) => {
             let (text, note) = match (&result.output, summary) {
                 (QueryOutput::Plan(explained), _) => (
                     plan_line(&explained.plan, explained.notifications.len(), result.took),
@@ -84,13 +95,7 @@ pub fn status_text(
                 (QueryOutput::Rows(_), Some(summary)) => {
                     (summary_line(summary, result.took), truncation_note(summary))
                 }
-                (QueryOutput::Rows(rows), None) => {
-                    let summary = ResultSummary::of(rows);
-                    (
-                        summary_line(&summary, result.took),
-                        truncation_note(&summary),
-                    )
-                }
+                (QueryOutput::Rows(_), None) => (took_text(result.took), None),
             };
             let snapshot = current
                 .filter(|current| *current != result.snapshot_at)
@@ -111,12 +116,20 @@ pub fn status_text(
     }
 }
 
-/// Initial and pinned-result states. A commit has a separate message.
-pub fn empty_text(pinned: bool) -> &'static str {
-    if pinned {
-        "The last result was pinned. Run a statement for a new one."
-    } else {
-        "Nothing has run yet."
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EmptyReason {
+    Initial,
+    Pinned,
+    Committed,
+}
+
+impl EmptyReason {
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Initial => "Nothing has run yet.",
+            Self::Pinned => "The last result was pinned. Run a statement for a new one.",
+            Self::Committed => "Result cleared after commit. Run a statement for fresh rows.",
+        }
     }
 }
 
@@ -148,14 +161,12 @@ pub(super) fn last_result(
                 _ => "Current run failed",
             }
         }
-    } else if result.request.matches_editor(editor, &rows, &options) {
-        return None;
-    } else if result.request.statement != editor {
-        "Editor changed"
-    } else if result.request.options != options {
-        "Guardrails changed"
     } else {
-        "Parameters changed"
+        match result.request.editor_difference(editor, &rows, &options)? {
+            EditorDifference::Statement => "Editor changed",
+            EditorDifference::Options => "Guardrails changed",
+            EditorDifference::Parameters => "Parameters changed",
+        }
     };
     let id = db.id();
     let theme = cx.theme().clone();
@@ -226,34 +237,27 @@ pub fn render(
 ) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let runner = tab.runner.read(cx);
-    let slot = db.result();
-    let failure = db.query_failure();
-    let mut status = status_text(
+    let visible = Status::of(
         runner.state(),
         runner.elapsed(),
-        slot,
-        failure,
+        db.result(),
+        db.query_failure(),
+        tab.empty,
+    );
+    let mut status = status_text(
+        &visible,
         tab.summary.as_ref(),
         db.session().map(|s| s.snapshot_time()),
         SystemTime::now(),
     );
-    if !runner.is_busy()
-        && failure.is_none()
-        && tab.view == super::ResultView::Graph
+    if tab.view == super::ResultView::Graph
         && tab.history.shown().is_none()
-        && matches!(slot, ResultSlot::Ready(result) if result.output.rows().is_some())
+        && matches!(visible, Status::Ready(result) if result.output.rows().is_some())
     {
         status.text = format!("Original result · {}", status.text);
     }
-    if !runner.is_busy() && failure.is_none() && matches!(slot, ResultSlot::Empty) {
-        if tab.cleared_by_commit {
-            status.text = "Result cleared after commit. Run a statement for fresh rows.".into();
-        } else if tab.last_request.is_some() {
-            status.text = empty_text(true).to_owned();
-        }
-    }
-    let error = match failure {
-        Some(failure) if !runner.is_busy() => match &failure.error {
+    let error = match visible {
+        Status::Failed(failure) => match &failure.error {
             SessionError::Rejected {
                 reason: Rejection::Invalid,
                 message,
@@ -297,7 +301,7 @@ pub fn render(
                 ),
             )
         })
-        .when(failure.is_some() && !runner.is_busy(), |el| {
+        .when(matches!(visible, Status::Failed(_)), |el| {
             el.child(
                 div().debug_selector(|| "explain-failure".into()).child(
                     Button::new("explain-failure", "Explain in Ask")
@@ -317,6 +321,7 @@ pub fn render(
         .when_some(status.snapshot, |this, snapshot| {
             this.child(
                 div()
+                    .debug_selector(|| "query-earlier-snapshot".into())
                     .flex()
                     .items_center()
                     .gap(px(4.))

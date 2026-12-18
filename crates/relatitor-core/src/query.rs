@@ -51,9 +51,13 @@ pub use params::{
     parameter_names, params_from_rows, parse_param,
 };
 pub(crate) use params::{from_json, to_json};
-pub use request::{QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind};
+pub use request::{
+    EditorDifference, QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind,
+};
 pub use run::{MissingParameters, check, start};
-pub use summary::{ResultSummary, plan_line, status_line, took_text, truncation_note};
+pub use summary::{
+    ResultSummary, plan_line, status_line, took_text, truncation_note, truncation_note_for_rows,
+};
 
 #[cfg(test)]
 mod tests;

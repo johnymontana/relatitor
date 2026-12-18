@@ -28,7 +28,7 @@ use relatitor_core::{
     fleet::{clarification::Preview, references::RecordRef},
     graph::GraphModel,
     session::RunOptions,
-    shell::{DatabaseId, DatabaseTab, OpenDatabase, ResultSlot},
+    shell::{DatabaseId, DatabaseTab, OpenDatabase},
 };
 
 actions!(
@@ -726,20 +726,11 @@ impl Shell {
         // are editing. Pinned results remain historical snapshots.
         if let Some(db) = self.route.workspace_mut().get_mut(id) {
             db.select(None);
-            db.set_result(ResultSlot::Empty);
             let frame = db.explore().frame.clone();
             *db.explore_mut() = Default::default();
             db.explore_mut().frame = frame;
         }
-        if let Some(tab) = self.query.get_mut(id) {
-            for pin in &mut tab.history.pins {
-                pin.before_commit = true;
-            }
-            tab.cleared_by_commit = true;
-            tab.summary = None;
-            tab.last_request = None;
-            tab.views = Default::default();
-        }
+        self.invalidate_query_after_commit(id, cx);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
         self.explore.drop_for(id);

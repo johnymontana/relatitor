@@ -25,7 +25,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
 };
 
-use super::status_line::{empty_text, status_text};
+use super::status_line::{EmptyReason, Status, status_text};
 use super::*;
 use crate::icons::Icon;
 use crate::query_runner::{POLL_INTERVAL, RunState};
@@ -165,7 +165,12 @@ pub(super) fn notice(
     id: DatabaseId,
     cx: &mut VisualTestContext,
 ) -> Option<QueryNotice> {
-    shell.read_with(cx, |s, _| s.query.get(id).unwrap().notice.clone())
+    shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        tab.notice
+            .clone()
+            .or_else(|| messages::diagnostic(s.workspace().get(id).unwrap(), tab, cx))
+    })
 }
 
 pub(super) fn notice_text(
@@ -636,7 +641,7 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
         assert!(tab.editor.read(cx).syntax_error().is_none());
         assert!(tab.notice.is_none());
         assert!(s.workspace().get(id).unwrap().query_failure().is_none());
-        assert!(tab.last_request.is_none(), "no stale pin status");
+        assert!(s.last_query_request(id).is_none(), "no stale pin status");
         assert!(!tab.runner.read(cx).is_busy());
         assert_eq!(tab.history.entries.len(), 1);
         assert_eq!(tab.history.entries[0].statement, invalid);
@@ -827,38 +832,44 @@ pub(super) fn rows(n: usize, total: u64) -> ResultSet {
 fn the_status_line_after_a_pin_does_not_say_nothing_ran() {
     let now = SystemTime::now();
     let empty = status_text(
-        &RunState::Idle,
-        None,
-        &ResultSlot::Empty,
-        None,
+        &Status::of(
+            &RunState::Idle,
+            None,
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
     );
-    assert_eq!(empty.text, empty_text(false));
-    assert_eq!(empty_text(false), "Nothing has run yet.");
-    assert!(empty_text(true).contains("pinned"));
+    assert_eq!(empty.text, EmptyReason::Initial.text());
+    assert_eq!(EmptyReason::Initial.text(), "Nothing has run yet.");
+    assert!(EmptyReason::Pinned.text().contains("pinned"));
 }
 
 /// While the first statement runs, the result area says so and names Stop,
 /// instead of asking for a statement to be run (issue #39).
 #[test]
 fn the_result_area_says_a_statement_is_running() {
-    assert_eq!(super::RUNNING_TITLE, "Running the statement");
-    assert!(super::running_hint().contains("Stop"));
-    assert!(!super::running_hint().contains("Run with"));
+    assert_eq!(super::result_area::RUNNING_TITLE, "Running the statement");
+    assert!(super::result_area::running_hint().contains("Stop"));
+    assert!(!super::result_area::running_hint().contains("Run with"));
 }
 
 #[test]
 fn the_status_line_says_what_came_back() {
     let now = SystemTime::now();
     let running = status_text(
-        &RunState::Running {
-            started: Instant::now(),
-        },
-        Some(Duration::from_millis(1500)),
-        &ResultSlot::Empty,
-        None,
+        &Status::of(
+            &RunState::Running {
+                started: Instant::now(),
+            },
+            Some(Duration::from_millis(1500)),
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
@@ -867,12 +878,15 @@ fn the_status_line_says_what_came_back() {
     assert_eq!(running.icon, Icon::Clock);
 
     let stopping = status_text(
-        &RunState::Stopping {
-            started: Instant::now(),
-        },
-        Some(Duration::from_millis(40)),
-        &ResultSlot::Empty,
-        None,
+        &Status::of(
+            &RunState::Stopping {
+                started: Instant::now(),
+            },
+            Some(Duration::from_millis(40)),
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
@@ -892,10 +906,7 @@ fn the_status_line_says_what_came_back() {
         took: Duration::from_millis(41),
     };
     let text = status_text(
-        &finished,
-        None,
-        &ready,
-        None,
+        &Status::of(&finished, None, &ready, None, EmptyReason::Initial),
         Some(&summary),
         Some(loaded),
         now,
@@ -908,10 +919,7 @@ fn the_status_line_says_what_came_back() {
     assert_eq!(text.snapshot, None, "the snapshot open now");
 
     let refreshed = status_text(
-        &finished,
-        None,
-        &ready,
-        None,
+        &Status::of(&finished, None, &ready, None, EmptyReason::Initial),
         Some(&summary),
         Some(now),
         now,
@@ -927,10 +935,13 @@ fn the_status_line_says_what_came_back() {
         took: Duration::from_millis(12),
     };
     let text = status_text(
-        &RunState::Cancelled,
-        None,
-        &ready,
-        Some(&failed),
+        &Status::of(
+            &RunState::Cancelled,
+            None,
+            &ready,
+            Some(&failed),
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
@@ -1048,7 +1059,8 @@ fn the_default_view_follows_the_result() {
         took: Duration::ZERO,
         snapshot_at: SystemTime::now(),
     };
-    assert_eq!(Presentation::of(&explained).view, ResultView::Plan);
+    // The output determines presentation even when the run kind disagrees.
+    assert_eq!(Presentation::of(&explained).view, ResultView::Table);
     let table = QueryResult {
         request: request(RunKind::Run),
         ..explained.clone()

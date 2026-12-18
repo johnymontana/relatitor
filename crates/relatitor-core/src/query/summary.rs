@@ -66,11 +66,16 @@ pub fn status_line(summary: &ResultSummary, took: Duration) -> String {
 /// The note shown when the row limit dropped rows: `showing the first 1,000
 /// of 52,310`. `None` when every row was kept.
 pub fn truncation_note(summary: &ResultSummary) -> Option<String> {
-    summary.truncated.then(|| {
-        let total = usize::try_from(summary.total_rows).unwrap_or(usize::MAX);
+    truncation_note_for_rows(summary.rows, summary.total_rows, summary.truncated)
+}
+
+/// Format the display limit from row counts without extracting a graph.
+pub fn truncation_note_for_rows(rows: usize, total_rows: u64, truncated: bool) -> Option<String> {
+    truncated.then(|| {
+        let total = usize::try_from(total_rows).unwrap_or(usize::MAX);
         format!(
             "showing the first {} of {}",
-            group_thousands(summary.rows),
+            group_thousands(rows),
             group_thousands(total)
         )
     })

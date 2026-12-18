@@ -170,10 +170,7 @@ fn last_result_tracks_parameter_edits_and_keeps_pins_independent(cx: &mut TestAp
     shell.read_with(cx, |s, _| {
         let tab = s.query.get(id).unwrap();
         let pin = tab.history.shown().unwrap();
-        assert_eq!(
-            tab.last_request.as_ref().unwrap().statement,
-            pin.request.statement
-        );
+        assert_eq!(tab.empty, EmptyReason::Pinned);
         assert_eq!(pin.request.statement, "RETURN $n");
         assert_eq!(pin.result.rows, [[Value::Integer(3)]]);
     });
@@ -233,7 +230,53 @@ fn last_result_pin_after_a_failed_rerun_keeps_the_success_and_diagnostic(cx: &mu
             assert_eq!(pin.result.rows.len(), 25);
             assert_eq!(pin.snapshot_at, success.snapshot_at);
             assert_eq!(pin.took, success.took);
-            assert_eq!(pin.summary, summary);
+            assert_eq!(pin.summary, summary.unwrap());
+        });
+    }
+}
+
+#[gpui::test]
+fn last_result_uses_the_submitted_snapshot_during_a_session_change(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        let id = open_query(&shell, &path, cx);
+        set_statement(&shell, id, "RETURN 42", cx);
+        let session = shell.update(cx, |s, cx| {
+            s.run_query(id, RunKind::Run, cx);
+            s.route.workspace_mut().begin_session_change(id).unwrap()
+        });
+        let snapshot = session.snapshot_time();
+        settle_runner(&shell, id, cx);
+        let ResultSlot::Ready(result) = slot(&shell, id, cx) else {
+            panic!("rows")
+        };
+        assert_eq!(result.snapshot_at, snapshot);
+        shell.update(cx, |s, cx| {
+            assert!(
+                s.route
+                    .workspace_mut()
+                    .finish_open(id, Ok(session))
+                    .is_none()
+            );
+            s.set_query_timeout(id, Duration::from_secs(17), cx);
+        });
+        cx.run_until_parked();
+        assert!(drawn("last-result-Guardrails changed", cx));
+        shell.update(cx, |s, cx| s.set_query_safe_mode(id, false, cx));
+        settle(cx, |cx| !reopen_busy(&shell, id, cx));
+        assert!(drawn("query-earlier-snapshot", cx));
+        shell.update(cx, |s, cx| s.pin_result(id, cx));
+        cx.run_until_parked();
+        assert!(drawn("pin-historical", cx));
+        shell.read_with(cx, |s, _| {
+            let pin = s.query.get(id).unwrap().history.shown().unwrap();
+            assert_eq!(pin.snapshot_at, snapshot);
+            assert_eq!(pin.summary.rows, 1);
         });
     }
 }

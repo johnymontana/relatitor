@@ -30,12 +30,14 @@
 //! history, the Overview findings).
 
 mod actions;
+mod completion;
 mod editor;
 pub(in crate::shell) mod history;
 mod messages;
 pub(in crate::shell) mod namespace;
 mod params;
 mod remembered;
+mod result_area;
 pub(in crate::shell) mod sidebar;
 mod state;
 mod status_line;
@@ -43,17 +45,17 @@ mod toolbar;
 pub(in crate::shell) mod views;
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use relatitor_core::cypher;
+use completion::{PendingRun, Presentation};
+use gpui::{AnyElement, Context, Window, div, prelude::*};
 use relatitor_core::explore::scatter;
 use relatitor_core::query::{
-    self, GuardrailPill, QueryFailure, QueryRequest, QueryResult, ResultSummary, RowLimit, RunKind,
-    param_row, parameter_names, params_from_rows, parse_row_limit, parse_timeout,
+    self, GuardrailPill, QueryRequest, RowLimit, RunKind, param_row, parameter_names,
+    params_from_rows, parse_row_limit, parse_timeout,
 };
-use relatitor_core::result::table::RankedTable;
-use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
+
+use relatitor_core::session::{Namespace, Params, SessionError};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
 
 pub use actions::register_actions;
@@ -65,39 +67,10 @@ pub use state::{QueryTab, ToolbarPopover};
 #[allow(unused_imports)]
 pub use views::ResultView;
 
-use crate::icons::Icon;
 use crate::query_runner::{RunState, run_query};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
-use crate::ui::code_editor::{EditorHeight, SyntaxError, height_for_lines};
-use crate::ui::empty_state::EmptyState;
-use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
-
-/// Resolve the view and column roles from the request that produced these
-/// rows. Subsequent editor changes and failed attempts keep this presentation.
-struct Presentation {
-    view: ResultView,
-    summary: Option<ResultSummary>,
-    ranked: Option<RankedTable>,
-}
-
-impl Presentation {
-    fn of(result: &QueryResult) -> Self {
-        let rows = result.output.rows();
-        let summary = rows.map(ResultSummary::of);
-        let ranked = rows.and_then(|rows| scatter::ranked_table(&result.request, rows));
-        let view = match (result.request.kind, summary) {
-            (RunKind::Explain, _) | (_, None) => ResultView::Plan,
-            (_, Some(counts)) if ranked.is_none() && counts.nodes > 0 => ResultView::Graph,
-            _ => ResultView::Table,
-        };
-        Self {
-            view,
-            summary,
-            ranked,
-        }
-    }
-}
+use crate::ui::code_editor::{EditorHeight, height_for_lines};
 
 /// The Query tab of every open database that has shown it.
 #[derive(Default)]
@@ -183,79 +156,6 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
     };
     let id = db.id();
     let theme = cx.theme().clone();
-    let shell_entity = cx.entity().downgrade();
-    // A pinned result showing takes the main view; no result tab is selected.
-    let pinned = tab.history.shown();
-    let selected = match pinned {
-        Some(_) => usize::MAX,
-        None => ResultView::ALL
-            .iter()
-            .position(|view| *view == tab.view)
-            .unwrap_or(0),
-    };
-    let tab_bar = ResultView::ALL
-        .iter()
-        .fold(
-            TabBar::new("result-tabs", TabBarKind::Secondary),
-            |bar, view| bar.tab(Tab::new(view.title()).icon(view.icon())),
-        )
-        .selected(selected)
-        .on_select(move |index, _, cx| {
-            if let Some(view) = ResultView::ALL.get(*index).copied() {
-                shell_entity
-                    .update(cx, |shell, cx| shell.show_result_view(id, view, cx))
-                    .ok();
-            }
-        });
-    // Pin sits at the right of the result tabs; the pinned tabs have a row of
-    // their own under them, so their times stay readable (issue #310).
-    let result_tabs = div()
-        .debug_selector(|| "query-result-row".into())
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(tab_bar)
-        .child(div().flex_1())
-        .child(history::pin_button(db, tab, cx));
-    let pin_row = history::pin_row(tab, id, cx);
-    let strip = status_line::last_result(db, tab, cx);
-    let result = match (pinned, db.result(), db.query_failure()) {
-        (Some(pin), _, _) => history::pin_view(shell, id, pin, cx),
-        (None, ResultSlot::Ready(result), _) => {
-            views::render(tab.view, shell, id, result, window, cx)
-        }
-        (None, ResultSlot::Empty, Some(failure)) => {
-            super::graph_or(shell, DatabaseTab::Query, || {
-                crate::shell::pages::placeholder(
-                    EmptyState::new(
-                        Icon::Warning,
-                        format!("{} did not complete", failure.request.kind.title()),
-                    )
-                    .message(if tab.notice.is_some() {
-                        "The notice above the result says why."
-                    } else {
-                        "Check the statement in the editor and run it again."
-                    }),
-                )
-            })
-        }
-        (None, ResultSlot::Empty, None) if tab.runner.read(cx).is_busy() => {
-            super::graph_or(shell, DatabaseTab::Query, || {
-                crate::shell::pages::placeholder(
-                    EmptyState::new(Icon::Clock, RUNNING_TITLE).message(running_hint()),
-                )
-            })
-        }
-        (None, ResultSlot::Empty, None) if shell.edits.stage(id).is_some() => {
-            views::graph::render(shell, id, window, cx)
-        }
-        (None, ResultSlot::Empty, None) => super::graph_or(shell, DatabaseTab::Query, || {
-            crate::shell::pages::placeholder(
-                EmptyState::new(Icon::Code, "Run a statement to see its result")
-                    .message(run_hint()),
-            )
-        }),
-    };
     div()
         .id("query-tab")
         .debug_selector(|| "query-tab".into())
@@ -286,50 +186,15 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         .when(tab.params.is_open(), |this| {
             this.child(params::panel(id, &tab.params, cx))
         })
+        .when_some(messages::diagnostic(db, tab, cx), |this, notice| {
+            this.child(messages::notice_line(&notice, &theme))
+        })
         .when_some(tab.notice.as_ref(), |this, notice| {
             this.child(messages::notice_line(notice, &theme))
         })
-        .child(
-            div()
-                .flex_none()
-                .px(px(12.))
-                .pt(px(6.))
-                .bg(theme.ground)
-                .child(result_tabs)
-                .when_some(pin_row, |this, row| this.child(div().pt(px(4.)).child(row))),
-        )
-        .when_some(strip, |this, strip| {
-            this.on_action(cx.listener(move |shell, _: &ToggleResultStatement, _, cx| {
-                shell.toggle_result_statement(id, cx)
-            }))
-            .child(strip)
-        })
-        .child(div().flex_1().min_h_0().child(result))
+        .child(result_area::render(shell, db, tab, window, cx))
         .child(status_line::render(db, tab, cx))
         .into_any_element()
-}
-
-/// The words under the empty result, with Run's keys from the action registry.
-fn run_hint() -> String {
-    let keys = crate::shell::registry()
-        .shortcut_label("query.run")
-        .map(|keys| format!(" with {keys}"))
-        .unwrap_or_default();
-    format!("Run{keys} in the editor, or the Run button. Explain plans it without running it.")
-}
-
-/// What the result area says while the first statement runs, in place of
-/// the hint to run one (issue #39).
-const RUNNING_TITLE: &str = "Running the statement";
-
-/// The words under [`RUNNING_TITLE`], with Stop's keys from the action
-/// registry when it has some.
-fn running_hint() -> String {
-    let keys = crate::shell::registry()
-        .shortcut_label("query.stop")
-        .map(|keys| format!(" ({keys})"))
-        .unwrap_or_default();
-    format!("Its result shows here when it ends. Stop{keys} ends it.")
 }
 
 /// The parameter rows for `params`, in name order.
@@ -341,6 +206,46 @@ fn rows_for(params: &Params) -> Vec<query::ParamRow> {
 }
 
 impl Shell {
+    /// Retire pre-commit results without changing the draft or rerunning it.
+    pub(in crate::shell) fn invalidate_query_after_commit(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Some(db) = self.route.workspace_mut().get_mut(id) {
+            db.set_result(ResultSlot::Empty);
+        }
+        if let Some(tab) = self.query.get_mut(id) {
+            for pin in &mut tab.history.pins {
+                pin.before_commit = true;
+            }
+            tab.empty = status_line::EmptyReason::Committed;
+            tab.pending = None;
+            tab.result_stamp.clear();
+            tab.show_result_statement = false;
+            tab.summary = None;
+            tab.notice = None;
+            tab.editor
+                .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+            tab.views = Default::default();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn last_query_request(&self, id: DatabaseId) -> Option<&QueryRequest> {
+        let db = self.workspace().get(id)?;
+        if let Some(run) = &self.query.get(id)?.pending {
+            return Some(&run.request);
+        }
+        if let Some(failure) = db.query_failure() {
+            return Some(&failure.request);
+        }
+        match db.result() {
+            ResultSlot::Ready(result) => Some(&result.request),
+            ResultSlot::Empty => None,
+        }
+    }
+
     /// Makes database `id`'s Query tab if it has none, when it is open.
     pub(in crate::shell) fn ensure_query_tab(
         &mut self,
@@ -408,10 +313,6 @@ impl Shell {
                 && db.query_failure().is_some()
             {
                 db.clear_query_failure();
-                tab.last_request = match db.result() {
-                    ResultSlot::Ready(result) => Some(result.request.clone()),
-                    _ => None,
-                };
             }
         }
         if self.route.workspace_mut().activate(id) {
@@ -491,6 +392,7 @@ impl Shell {
         let runner = tab.runner.clone();
         let editor = tab.editor.clone();
         let sent = request.clone();
+        let pending = PendingRun::new(request, session.snapshot_time());
         let started = runner.update(cx, |r, cx| run_query(r, session, sent, cx));
         if started.is_err() {
             self.set_query_notice(id, Some(messages::busy_notice()), cx);
@@ -499,9 +401,7 @@ impl Shell {
         self.ask.end_correction(id);
         editor.update(cx, |editor, cx| editor.set_syntax_error(None, cx));
         if let Some(tab) = self.query.get_mut(id) {
-            tab.last_request = Some(request);
-            tab.cleared_by_commit = false;
-            tab.started = Some(Instant::now());
+            tab.pending = Some(pending);
             tab.notice = None;
             tab.popover = None;
         }
@@ -584,83 +484,46 @@ impl Shell {
         let Some(tab) = self.query.get_mut(id) else {
             return;
         };
-        let (Some(request), Some(started)) = (tab.last_request.clone(), tab.started.take()) else {
+        let Some(run) = tab.pending.take() else {
             return;
         };
         let state = tab.runner.read(cx).state().clone();
         let output = tab.runner.update(cx, |r, _| r.take_result());
-        let snapshot_at = self
-            .route
-            .workspace()
-            .get(id)
-            .and_then(|db| db.session())
-            .map(|s| s.snapshot_time());
-
-        let outcome: Result<QueryResult, QueryFailure> = match (state, output) {
-            (RunState::Finished { took }, Some(output)) => Ok(QueryResult {
-                request,
-                output,
-                took,
-                snapshot_at: snapshot_at.unwrap_or_else(std::time::SystemTime::now),
-            }),
-            (state, _) => Err(QueryFailure {
-                request,
-                error: match state {
-                    RunState::Failed(err) => err,
-                    RunState::TimedOut { limit } => SessionError::TimedOut { limit },
-                    RunState::Cancelled => SessionError::Cancelled,
-                    _ => SessionError::Closed,
-                },
-                took: started.elapsed(),
-            }),
-        };
-
-        history::record(self, id, outcome.as_ref(), cx);
+        let completed_at = SystemTime::now();
+        let outcome = run.finish(state, output);
+        let entry = history::entry(self, outcome.as_ref().map_err(Box::as_ref), completed_at);
         let (Some(db), Some(tab)) = (
             self.route.workspace_mut().get_mut(id),
             self.query.get_mut(id),
         ) else {
             return;
         };
+        tab.notice = None;
+        tab.history.shown_pin = None;
         match outcome {
             Ok(result) => {
                 let presentation = Presentation::of(&result);
+                tab.result_stamp = format!(
+                    "{} · {}",
+                    query::history::clock_text(entry.at),
+                    query::history::entry_words(&entry)
+                );
                 tab.view = presentation.view;
                 tab.summary = presentation.summary;
                 tab.show_result_statement = false;
-                tab.notice = None;
                 tab.editor
                     .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
                 db.set_result(ResultSlot::Ready(Box::new(result)));
                 views::on_result(self, id, presentation.ranked, cx);
             }
             Err(failure) => {
-                let syntax = match &failure.error {
-                    err @ SessionError::Rejected {
-                        reason: Rejection::Invalid,
-                        message,
-                        ..
-                    } if tab.editor.read(cx).text() == failure.request.statement => {
-                        cypher::error_position(&failure.request.statement, err).map(|position| {
-                            SyntaxError {
-                                position,
-                                message: message.clone(),
-                            }
-                        })
-                    }
-                    _ => None,
-                };
-                // The editor already marks the token and gives the line,
-                // column and message. Repeating the caret in proportional
-                // text below it would point to a different character (#557).
-                tab.notice = syntax
-                    .is_none()
-                    .then(|| messages::notice_for_failure(&failure.error, failure.request.kind));
+                let syntax = messages::underline(&failure, tab.editor.read(cx).text());
                 tab.editor
                     .update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
-                db.set_query_failure(failure);
+                db.set_query_failure(*failure);
             }
         }
+        history::record(self, id, entry, cx);
         cx.notify();
     }
 

@@ -5,9 +5,11 @@
 //! (ADR-0045). An engine message is shown only as the detail after the
 //! notice. Every notice carries an icon as well as its colour.
 
-use gpui::{IntoElement, div, prelude::*, px};
-use relatitor_core::query::{MissingParameters, ParamError, RunKind, duration_text};
+use crate::ui::code_editor::SyntaxError;
+use gpui::{App, IntoElement, div, prelude::*, px};
+use relatitor_core::query::{MissingParameters, ParamError, QueryFailure, RunKind, duration_text};
 use relatitor_core::session::{Rejection, SessionError};
+use relatitor_core::shell::OpenDatabase;
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
@@ -255,4 +257,32 @@ pub fn notice_line(notice: &QueryNotice, theme: &Theme) -> impl IntoElement + us
                     .child(detail),
             )
         })
+}
+
+pub(super) fn underline(failure: &QueryFailure, editor: &str) -> Option<SyntaxError> {
+    match &failure.error {
+        err @ SessionError::Rejected {
+            reason: Rejection::Invalid,
+            message,
+            ..
+        } if editor == failure.request.statement => {
+            relatitor_core::cypher::error_position(editor, err).map(|position| SyntaxError {
+                position,
+                message: message.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// An inline marker already explains a syntax failure. Other failures
+/// remain visible alongside transient action notices, including pin eviction.
+pub(super) fn diagnostic(
+    db: &OpenDatabase,
+    tab: &super::QueryTab,
+    cx: &App,
+) -> Option<QueryNotice> {
+    let failure = db.query_failure()?;
+    (!tab.runner.read(cx).is_busy() && tab.editor.read(cx).syntax_error().is_none())
+        .then(|| notice_for_failure(&failure.error, failure.request.kind))
 }

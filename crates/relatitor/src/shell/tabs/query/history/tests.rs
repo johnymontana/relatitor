@@ -482,12 +482,27 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
     // With five pinned, the Pin button is still live: a click on it pins the
     // sixth.
     run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
+    run(&shell, id, "CREATE (:Blocked)", Params::new(), cx);
     redraw(&shell, cx);
     let at = five_pins_are_readable(&shell, id, cx);
     cx.simulate_click(at.center(), Modifiers::none());
     cx.run_until_parked();
 
     assert_eq!(pin_count(&shell, id, cx), MAX_PINS, "still five pinned");
+    shell.read_with(cx, |s, cx| {
+        let db = s.workspace().get(id).unwrap();
+        let tab = s.query.get(id).unwrap();
+        assert_eq!(
+            db.query_failure().unwrap().request.statement,
+            "CREATE (:Blocked)"
+        );
+        assert!(
+            super::super::messages::diagnostic(db, tab, cx)
+                .unwrap()
+                .text
+                .contains("read-only")
+        );
+    });
     shell.read_with(cx, |s, _| {
         let history = &s.query.get(id).unwrap().history;
         assert!(
