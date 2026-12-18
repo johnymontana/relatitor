@@ -164,7 +164,7 @@ impl Form {
         actions = actions.child(div().flex_1()).child(
             div().debug_selector(move || selector.into()).child(
                 Button::new(selector, action)
-                    .disabled(self.step.blocked())
+                    .disabled(self.step.next_action().is_none())
                     .on_click(cx.listener(|s, _, window, cx| {
                         if let Some(tab) = s.fleet.investigation_mut()
                             && let Page::Clarification(form) = &tab.page
