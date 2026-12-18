@@ -111,46 +111,7 @@ pub(in crate::shell) fn graph_tools(
                 .into_any_element(),
         );
         groups.extend(explore_tools(shell, id, cx));
-        if let Some(canvas) = shell.edits.canvas(id) {
-            groups.push(
-                group()
-                    .child(
-                        Button::new("new-graph-node", "Create node…")
-                            .disabled(!live)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.canvas_action(Command::Create, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(
-                            "graph-draw",
-                            if canvas.drawing {
-                                "Stop drawing"
-                            } else {
-                                "Draw edge"
-                            },
-                        )
-                        .disabled(!live)
-                        .on_click(cx.listener(
-                            move |shell, _, window, cx| {
-                                if shell.edits.canvas(id).is_some_and(|c| c.drawing) {
-                                    shell.set_graph_select_mode(id, tab, false, cx);
-                                } else {
-                                    shell.canvas_action(Command::Draw, window, cx);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        Button::new("graph-connect", "Connect nodes…")
-                            .disabled(!live)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.canvas_action(Command::Connect, window, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
+        groups.extend(canvas_tools(shell, id, live, cx));
     }
 
     // The count of what is in view and the search keep their full width: as
@@ -227,6 +188,51 @@ pub(in crate::shell) fn graph_tools(
 /// and the row wraps only between groups.
 fn group() -> gpui::Div {
     div().flex().flex_none().items_center().gap(px(4.))
+}
+
+fn canvas_tools(
+    shell: &Shell,
+    id: DatabaseId,
+    live: bool,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let canvas = shell.edits.canvas(id)?;
+    Some(
+        group()
+            .child(
+                Button::new("new-graph-node", "Create node…")
+                    .disabled(!live)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.canvas_action(Command::Create, window, cx)
+                    })),
+            )
+            .child(
+                Button::new(
+                    "graph-draw",
+                    if canvas.drawing {
+                        "Stop drawing"
+                    } else {
+                        "Draw edge"
+                    },
+                )
+                .disabled(!live)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell.edits.canvas(id).is_some_and(|c| c.drawing) {
+                        shell.set_graph_select_mode(id, DatabaseTab::Query, false, cx);
+                    } else {
+                        shell.canvas_action(Command::Draw, window, cx);
+                    }
+                })),
+            )
+            .child(
+                Button::new("graph-connect", "Connect nodes…")
+                    .disabled(!live)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.canvas_action(Command::Connect, window, cx)
+                    })),
+            )
+            .into_any_element(),
+    )
 }
 
 /// The Query graph's exploring tools (issue #33): Expand, Remove from view,

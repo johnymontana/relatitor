@@ -22,6 +22,10 @@
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, anchored, deferred, div, point, prelude::*, px,
 };
+use relatitor_core::edit::{
+    ElementId, Target as EditTarget,
+    canvas::{parse_id, pending_properties},
+};
 use relatitor_core::graph::bridge::{Layout, Target};
 use relatitor_core::graph::explore::{
     VIEW_NODE_LIMIT, changes, expand_warning_above, explored_graph, hover_tip, visible,
@@ -117,13 +121,24 @@ pub(in crate::shell) fn refresh(
     // An undone or discarded creation cannot stay in the inspector. A
     // later lease may reuse that temporary id. Keep stored selections,
     // including those hidden by the legend or Remove from view.
+    let stage = shell.edits.stage(id);
     if let Some(db) = shell.route.workspace_mut().get_mut(id) {
-        let gone = |item: &Selected| match item {
-            Selected::Node(key) => key.starts_with("pending:") && target.node(key).is_none(),
-            Selected::Relationship(key) => {
-                key.starts_with("pending:") && target.relationship(key).is_none()
-            }
-            _ => false,
+        let gone = |item: &Selected| {
+            let target = match item {
+                Selected::Node(key) => parse_id(key).map(EditTarget::Node),
+                Selected::Relationship(key) => parse_id(key).map(EditTarget::Relationship),
+                _ => return false,
+            };
+            let Ok(
+                target @ (EditTarget::Node(ElementId::Temporary(_))
+                | EditTarget::Relationship(ElementId::Temporary(_))),
+            ) = target
+            else {
+                return false;
+            };
+            stage
+                .and_then(|stage| pending_properties(stage, target))
+                .is_none()
         };
         let items = db.selected_elements().items();
         if items.iter().any(gone) {
@@ -514,6 +529,9 @@ impl Shell {
     pub(in crate::shell) fn relayout_graph(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if let Some(tab) = self.query.get_mut(id) {
             tab.views.graph.exploration.unpin_all();
+        }
+        if let Some(canvas) = self.edits.canvas_mut(id) {
+            canvas.positions.clear();
         }
         if let Some(model) = self
             .route

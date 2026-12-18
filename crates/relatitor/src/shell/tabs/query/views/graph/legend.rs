@@ -109,6 +109,116 @@ fn other_chip(count: usize, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+fn visibility_button(
+    id: DatabaseId,
+    index: usize,
+    label: &str,
+    hidden: bool,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let eye_label = label.to_owned();
+    let ring = focus_ring(&theme);
+    div()
+        .id(("legend-eye", index))
+        .tab_index(0)
+        .role(gpui::Role::Button)
+        .aria_label(eye_tip(label, hidden))
+        .focus_visible(move |style| style.shadow(ring))
+        .debug_selector({
+            let label = label.to_owned();
+            move || format!("legend-eye-{label}")
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(9.))
+        .cursor_pointer()
+        .text_color(if hidden { theme.text } else { theme.muted })
+        .when(hidden, |this| {
+            this.bg(theme.raised_2)
+                .border_1()
+                .border_color(theme.line_strong)
+        })
+        .hover(|this| this.bg(theme.raised_2))
+        .tooltip(Tooltip::text(eye_tip(label, hidden), None))
+        .child(icon(Icon::Eye).size(px(12.)))
+        .on_click(cx.listener(move |shell, _, _, cx| {
+            cx.stop_propagation();
+            shell.toggle_label_hidden(id, &eye_label, cx)
+        }))
+}
+
+struct LabelControls<'a> {
+    id: DatabaseId,
+    showing: Option<&'a str>,
+    hidden: &'a std::collections::BTreeSet<String>,
+    theme: &'a Theme,
+}
+
+impl LabelControls<'_> {
+    fn chip(
+        &self,
+        index: usize,
+        label: &str,
+        text: String,
+        entry: Option<&LegendChip>,
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
+        let Self {
+            id,
+            showing,
+            hidden,
+            theme,
+        } = *self;
+        let on = showing == Some(label);
+        let hidden = hidden.contains(label);
+        let selector = format!("legend-chip-{label}");
+        let slot = entry.map(|chip| chip.slot);
+        let count = match entry {
+            Some(c) => Some(chip_count(c, on, hidden)),
+            None => hidden.then(|| "hidden".to_owned()),
+        };
+        let eye = visibility_button(id, index, label, hidden, theme, cx);
+        let label = label.to_owned();
+        let ring = focus_ring(theme);
+        let words = div()
+            .id(("legend-chip-words", index))
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(
+                count
+                    .as_ref()
+                    .map_or_else(|| text.clone(), |count| format!("{text} {count}")),
+            )
+            .focus_visible(move |style| style.shadow(ring))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .when_some(slot, |this, slot| {
+                this.child(swatch(theme.label(slot as usize).fill))
+            })
+            .child(
+                div()
+                    .when(hidden, |this| this.text_color(theme.muted))
+                    .child(text),
+            )
+            .when_some(count, |this, count| {
+                this.child(div().text_color(theme.muted).child(count))
+            })
+            .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_graph_label(id, &label, cx)));
+        chip(("legend-chip", index), selector, theme)
+            .pr(px(3.))
+            .border_color(if on { theme.accent } else { theme.line })
+            .bg(if on { theme.raised_2 } else { theme.raised })
+            .child(words)
+            .child(eye)
+            .into_any_element()
+    }
+}
+
 /// One named part of a legend coloured by a property: its chips, wrapping
 /// together.
 fn part(selector: &'static str, children: Vec<AnyElement>) -> AnyElement {
@@ -156,86 +266,11 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
         .bg(theme.ground)
         .border_b_1()
         .border_color(theme.line);
-    // The chip that names a label and selects its nodes: its swatch, if it
-    // has one, its words and its count, if it has one.
-    let label_chip = |index: usize,
-                      label: String,
-                      text: String,
-                      slot: Option<u32>,
-                      count: Option<&LegendChip>,
-                      cx: &mut Context<Shell>| {
-        let on = showing.as_deref() == Some(label.as_str());
-        let is_hidden = hidden.contains(&label);
-        let selector = format!("legend-chip-{label}");
-        let count = match count {
-            Some(c) => Some(chip_count(c, on, is_hidden)),
-            None => is_hidden.then(|| "hidden".to_owned()),
-        };
-        let eye_label = label.clone();
-        let ring = focus_ring(&theme);
-        let eye = div()
-            .id(("legend-eye", index))
-            .tab_index(0)
-            .role(gpui::Role::Button)
-            .aria_label(eye_tip(&label, is_hidden))
-            .focus_visible(move |style| style.shadow(ring))
-            .debug_selector({
-                let label = label.clone();
-                move || format!("legend-eye-{label}")
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(18.))
-            .rounded(px(9.))
-            .cursor_pointer()
-            .text_color(if is_hidden { theme.text } else { theme.muted })
-            .when(is_hidden, |this| {
-                this.bg(theme.raised_2)
-                    .border_1()
-                    .border_color(theme.line_strong)
-            })
-            .hover(|this| this.bg(theme.raised_2))
-            .tooltip(Tooltip::text(eye_tip(&label, is_hidden), None))
-            .child(icon(Icon::Eye).size(px(12.)))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                cx.stop_propagation();
-                shell.toggle_label_hidden(id, &eye_label, cx)
-            }));
-        let ring = focus_ring(&theme);
-        let words = div()
-            .id(("legend-chip-words", index))
-            .tab_index(0)
-            .role(gpui::Role::Button)
-            .aria_label(
-                count
-                    .as_ref()
-                    .map_or_else(|| text.clone(), |count| format!("{text} {count}")),
-            )
-            .focus_visible(move |style| style.shadow(ring))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .cursor_pointer()
-            .when_some(slot, |this, slot| {
-                this.child(swatch(theme.label(slot as usize).fill))
-            })
-            .child(
-                div()
-                    .when(is_hidden, |this| this.text_color(theme.muted))
-                    .child(text),
-            )
-            .when_some(count, |this, count| {
-                this.child(div().text_color(theme.muted).child(count))
-            })
-            .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_graph_label(id, &label, cx)));
-        chip(("legend-chip", index), selector, &theme)
-            .pr(px(3.))
-            .border_color(if on { theme.accent } else { theme.line })
-            .bg(if on { theme.raised_2 } else { theme.raised })
-            .child(words)
-            .child(eye)
-            .into_any_element()
+    let controls = LabelControls {
+        id,
+        showing: showing.as_deref(),
+        hidden: &hidden,
+        theme: &theme,
     };
     // A chip per label in its slot, with its count; `first` is the index of
     // the first, so that the chips' ids differ from the head's.
@@ -243,16 +278,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
         chips
             .into_iter()
             .enumerate()
-            .map(|(index, c)| {
-                label_chip(
-                    first + index,
-                    c.label.clone(),
-                    c.label.clone(),
-                    Some(c.slot),
-                    Some(&c),
-                    cx,
-                )
-            })
+            .map(|(index, c)| controls.chip(first + index, &c.label, c.label.clone(), Some(&c), cx))
             .collect::<Vec<AnyElement>>()
     };
     // The second part of a legend coloured by a property: the other labels.
@@ -281,14 +307,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             other,
             labels,
         } => {
-            let head = label_chip(
-                0,
-                label.clone(),
-                coloured_by(&label, &property),
-                None,
-                None,
-                cx,
-            );
+            let head = controls.chip(0, &label, coloured_by(&label, &property), None, cx);
             let mut children = vec![head];
             for (index, g) in groups.into_iter().enumerate() {
                 children.push(
@@ -322,14 +341,7 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             labels,
         } => {
             let fills = amount_fills(&theme);
-            let head = label_chip(
-                0,
-                label.clone(),
-                coloured_by(&label, &property),
-                None,
-                None,
-                cx,
-            );
+            let head = controls.chip(0, &label, coloured_by(&label, &property), None, cx);
             let mut children = vec![head];
             for s in steps {
                 let fill = fills[usize::from(s.step.clamp(1, 4)) - 1];
