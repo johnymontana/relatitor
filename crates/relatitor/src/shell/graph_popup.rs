@@ -12,7 +12,7 @@ use gpui::{
     anchored, deferred, div, point, prelude::*, px,
 };
 use relatitor_core::{
-    edit::canvas::{self, FormError},
+    edit::canvas::{self, ConnectionDraft, Draft, FormError, NodeDraft},
     graph::{
         Point, Selection,
         bridge::{FromPage, Popup, PopupKind, Target, ToPage},
@@ -77,6 +77,7 @@ enum Native {
 
 enum Reply<'a> {
     Command(Command),
+    Type(String),
     Gesture(GestureReply<'a>),
     Bulk,
     View(View),
@@ -101,21 +102,46 @@ impl<'a> Reply<'a> {
         values: &'a [String],
     ) -> Option<Self> {
         let item = popup.accepted_item(token, action, values.len())?;
-        if let Layout::TypeChoices(choices) = layout {
-            return Some(Self::Gesture(GestureReply::Type(
-                choices.get(&item.action)?.clone(),
-            )));
+        if let Layout::TypeChoices { choices, .. } = layout {
+            return Some(Self::Type(choices.get(&item.action)?.clone()));
         }
+        let connection = || {
+            let [kind, properties, rest @ ..] = values else {
+                return None;
+            };
+            let node = match rest {
+                [] => None,
+                [labels, properties] => Some(NodeDraft {
+                    labels: labels.clone(),
+                    properties: properties.clone(),
+                }),
+                _ => return None,
+            };
+            Some(ConnectionDraft {
+                kind: kind.clone(),
+                properties: properties.clone(),
+                node,
+            })
+        };
         Some(match item.action.as_str() {
             "graph.create" => Self::Command(Command::Create),
             "graph.draw" => Self::Command(Command::Draw),
             "graph.edit" => Self::Command(Command::Edit),
             "graph.delete" => Self::Command(Command::Delete),
-            "graph.stage" => Self::Gesture(GestureReply::Stage(values)),
-            "graph.choose_type" => Self::Gesture(GestureReply::ChooseType(values)),
+            "graph.stage" if matches!(layout, Layout::Create(_)) => {
+                let [labels, properties] = values else {
+                    return None;
+                };
+                Self::Gesture(GestureReply::Stage(Draft::Create(NodeDraft {
+                    labels: labels.clone(),
+                    properties: properties.clone(),
+                })))
+            }
+            "graph.stage" => Self::Gesture(GestureReply::Stage(Draft::Connect(connection()?))),
+            "graph.choose_type" => Self::Gesture(GestureReply::ChooseType(connection()?)),
             "graph.cancel" => Self::Gesture(GestureReply::Cancel),
             "graph.preview" => Self::Gesture(GestureReply::Preview(values.try_into().ok()?)),
-            "graph.reverse" => Self::Gesture(GestureReply::Reverse(values)),
+            "graph.reverse" => Self::Gesture(GestureReply::Reverse(connection()?)),
             "edit.bulk_selection" => Self::Bulk,
             "graph.inspect" => Self::View(View::Inspect),
             "graph.expand" => Self::View(View::Expand),
@@ -341,10 +367,11 @@ impl Shell {
         id: DatabaseId,
         at: Point,
         names: Vec<String>,
+        draft: ConnectionDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (popup, layout) = Layout::type_choices(at, names);
+        let (popup, layout) = Layout::type_choices(at, names, draft);
         self.present_popup(
             id,
             DatabaseTab::Query,
@@ -477,6 +504,13 @@ impl Shell {
         match reply {
             Reply::Command(command) => {
                 self.canvas_command(id, command, open.target, open.popup.at, window, cx)
+            }
+            Reply::Type(name) => {
+                let Layout::TypeChoices { mut draft, .. } = open.layout else {
+                    return;
+                };
+                draft.kind = name;
+                self.answer_gesture(id, GestureReply::Type(draft), window, cx);
             }
             Reply::Gesture(reply) => self.answer_gesture(id, reply, window, cx),
             Reply::Bulk => {
@@ -806,7 +840,7 @@ fn typed_create_page_replies_require_the_offered_action_and_exact_values() {
     let values = ["Item".into(), "{}".into()];
     assert!(matches!(
         Reply::decode(&popup, &layout, 32, "graph.stage", &values),
-        Some(Reply::Gesture(GestureReply::Stage(fields))) if fields == values
+        Some(Reply::Gesture(GestureReply::Stage(Draft::Create(node)))) if node.labels == values[0] && node.properties == values[1]
     ));
     assert!(Reply::decode(&popup, &layout, 31, "graph.stage", &values).is_none());
     assert!(Reply::decode(&popup, &layout, 32, "graph.reverse", &values).is_none());

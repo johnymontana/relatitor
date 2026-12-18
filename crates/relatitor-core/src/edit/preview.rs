@@ -287,7 +287,7 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::canvas::{Gesture, propose};
+    use crate::edit::canvas::{Connection, ConnectionDraft, Draft, Gesture, propose};
     use crate::graph::Selection;
 
     fn result() -> GraphModel {
@@ -357,15 +357,16 @@ mod tests {
     #[test]
     fn draw_and_discard_restore_the_exact_graph() {
         let base = result();
-        let connect = Gesture::Connect {
-            from: Some("1".into()),
-            to: Some("2".into()),
-        };
+        let connect = Gesture::Connect(Connection::Existing(["1".into(), "2".into()]));
         let mut stage = propose(
             &Stage::new(),
             &base,
             &connect,
-            &["KNOWS".into(), "{}".into()],
+            &Draft::Connect(ConnectionDraft {
+                kind: "KNOWS".into(),
+                properties: "{}".into(),
+                node: None,
+            }),
         )
         .unwrap()
         .stage;
@@ -380,7 +381,7 @@ mod tests {
         project(&stage, &BTreeMap::new(), &mut restored);
         assert_eq!(restored.snapshot(), base.snapshot());
         let del = Gesture::Delete(Selection::of_nodes(["2"]));
-        let stage = propose(&stage, &base, &del, &[]).unwrap().stage;
+        let stage = propose(&stage, &base, &del, &Draft::Delete).unwrap().stage;
         project(&stage, &BTreeMap::new(), &mut restored);
         assert!(restored.node("2").unwrap().caption.contains('\u{336}'));
         assert_eq!(restored.node("1"), base.node("1"));

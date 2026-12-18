@@ -2631,7 +2631,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn edge_direction_preview_expires_and_stage_rechecks_new_endpoint(cx: &mut TestAppContext) {
-    use relatitor_core::edit::canvas::Gesture;
+    use relatitor_core::edit::canvas::{Connection, Gesture};
     use relatitor_core::result::{Map, Value};
 
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -2658,10 +2658,7 @@ fn edge_direction_preview_expires_and_stage_rechecks_new_endpoint(cx: &mut TestA
         let reverse = |s: &mut Shell, w: &mut gpui::Window, cx: &mut gpui::Context<Shell>| {
             s.start_gesture(
                 id,
-                Gesture::Connect {
-                    from: Some("20".into()),
-                    to: None,
-                },
+                Gesture::Connect(Connection::ToNew { from: "20".into() }),
                 Point { x: 48., y: 48. },
                 Some(position),
                 w,
@@ -2787,6 +2784,29 @@ fn edge_direction_preview_expires_and_stage_rechecks_new_endpoint(cx: &mut TestA
             assert!(stage.undo() && stage.is_empty());
             cx.notify();
         });
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                reverse(s, w, cx);
+                s.close_database(id, cx);
+            })
+        });
+        wait_for_canvas(&shell, cx, |s| s.workspace().get(id).is_none());
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.check_canvas_candidate(
+                    id,
+                    relatitor_core::edit::Stage::new(),
+                    crate::shell::edit::canvas::StageCompletion::Gesture {
+                        placement: None,
+                        notice: None,
+                    },
+                    w,
+                    cx,
+                );
+            })
+        });
+        assert!(shell.read_with(cx, |s, _| !s.canvas_checking(id)
+            && s.edits.stage(id).is_none()));
     }
 }
 
