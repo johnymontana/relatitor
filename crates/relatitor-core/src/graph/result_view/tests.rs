@@ -160,7 +160,7 @@ fn each_label_takes_its_own_caption_key() {
     assert_eq!(keys.get("Point"), None);
     assert_eq!(keys.get("Tag"), None);
 
-    let shown = graph_of(&graph, None);
+    let shown = graph_of(&graph, None, None);
     let caption = |id: &str| shown.model.node(id).unwrap().caption.clone();
     assert_eq!(caption("3"), "Metropolis", "the label's key, not `name`");
     assert_eq!(caption("6"), "Lisbon");

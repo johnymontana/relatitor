@@ -54,6 +54,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::model::{DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS};
 use super::result_view::{CAPTION_MAX_CHARS, LegendChip, legend, truncate_caption};
 use crate::catalog::{Catalog, PropertyEntry, base_types};
+use crate::fleet::compose::{self, STATUS};
 use crate::result::{self, Value, table::cell_text};
 use crate::settings::{ColourSlot, GraphStyle, LabelColours, LabelStyle, RelationshipStyle};
 
@@ -79,9 +80,6 @@ pub const MIN_REL_WIDTH: f64 = 1.;
 
 /// The thickest relationship line, fixed or by a property, in NVL's units.
 pub const MAX_REL_WIDTH: f64 = 8.;
-
-/// The property a composed graph (`fleet::compose`) tags every element with.
-pub const STATUS: &str = "rt_status";
 
 /// How a composed graph's `rt_status` is drawn: one colour role, and one word
 /// in the legend, per status. The roles are label slots (the theme's green,
@@ -127,12 +125,13 @@ pub struct StatusChip {
     pub count: usize,
 }
 
-/// Whether `graph` is composed: some node carries `rt_status`.
-pub fn is_composed(graph: &result::Graph) -> bool {
-    graph
-        .nodes
-        .iter()
-        .any(|n| n.properties.contains_key(STATUS))
+/// Whether a composed graph is coloured by status: the session's `choice`,
+/// else status when `property_names` are those of a composed graph.
+pub fn colours_by_status<'a>(
+    choice: Option<bool>,
+    property_names: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    choice.unwrap_or_else(|| compose::is_composed(property_names))
 }
 
 /// Colours every node of `model` by its `rt_status`. A node with no known

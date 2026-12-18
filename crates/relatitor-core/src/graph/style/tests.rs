@@ -390,7 +390,7 @@ fn a_style_sizes_nodes_widens_relationships_and_sets_captions() {
             rel(12, 1, 3, "LIVES_IN", &[]),
         ],
     };
-    let shown = graph_of(&graph, Some(&prefs));
+    let shown = graph_of(&graph, Some(&prefs), None);
     let m = &shown.model;
     assert_eq!(m.node("1").unwrap().size, MIN_NODE_SIZE);
     assert_eq!(m.node("2").unwrap().size, MAX_NODE_SIZE);
@@ -713,9 +713,7 @@ fn status_maps_to_three_distinct_slots_and_words() {
 
 #[test]
 fn label_colours_can_replace_status_and_ordinary_graphs_start_with_them() {
-    let mut prefs = DatabasePreferences::default();
-    prefs.graph_style.status_colouring = Some(false);
-    let shown = result_graph(&composed_rows(), Some(&prefs));
+    let shown = graph_of(&composed_rows().graph(), None, Some(false));
     assert!(matches!(shown.legend, Legend::Labels(_)));
 
     let ordinary = rows_of(vec![Value::Node(node(1, "Task", &[]))]);
@@ -723,4 +721,24 @@ fn label_colours_can_replace_status_and_ordinary_graphs_start_with_them() {
         result_graph(&ordinary, None).legend,
         Legend::Labels(_)
     ));
+}
+
+#[test]
+fn status_colouring_is_the_choice_else_whether_the_catalog_is_composed() {
+    let mut composed = catalog(&[("Task", Some(1))]);
+    composed.labels[0].properties.push(PropertyEntry {
+        name: STATUS.to_owned(),
+        types: Vec::new(),
+        mandatory: None,
+    });
+    let ordinary = catalog(&[("Task", Some(1))]);
+    fn names(c: &Catalog) -> impl Iterator<Item = &str> {
+        c.labels
+            .iter()
+            .flat_map(|l| l.properties.iter().map(|p| p.name.as_str()))
+    }
+    assert!(colours_by_status(None, names(&composed)));
+    assert!(!colours_by_status(None, names(&ordinary)));
+    assert!(!colours_by_status(Some(false), names(&composed)));
+    assert!(colours_by_status(Some(true), names(&ordinary)));
 }

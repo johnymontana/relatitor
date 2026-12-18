@@ -282,13 +282,14 @@ fn metadata(
         properties = catalog::read_properties(&mut run)?;
         if source == ContextSource::Schema {
             check(cancel)?;
-            if is_composed(&properties)
-                && !output.push(
-                    Section::Graph,
-                    json!({"composed": RESERVED_MEANINGS}),
-                    budget,
-                )
-            {
+            if compose::is_composed(
+                owners(&properties)
+                    .flat_map(|(_, entries)| entries.iter().map(|p| p.name.as_str())),
+            ) && !output.push(
+                Section::Graph,
+                json!({"composed": RESERVED_MEANINGS}),
+                budget,
+            ) {
                 return Ok((output, properties, patterns));
             }
             patterns = catalog::observed_patterns(engine, &options, cancel)?;
@@ -336,15 +337,6 @@ const RESERVED_MEANINGS: [(&str, &str); 3] = [
         "JSON text of the differing values by source letter; the conflicting property itself is left out",
     ),
 ];
-
-fn is_composed(schema: &SchemaProperties) -> bool {
-    schema
-        .nodes
-        .values()
-        .chain(schema.relationships.values())
-        .flatten()
-        .any(|p| compose::RESERVED.contains(&p.name.as_str()))
-}
 
 fn check(cancel: &CancelToken) -> Result<(), SessionError> {
     if cancel.is_cancelled() {
