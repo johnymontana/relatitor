@@ -60,6 +60,15 @@ fn ontology_targets_keep_paths_and_each_scroll_position_until_back(cx: &mut Test
         click(cx, "fleet-check-2", true);
         preview(cx);
 
+        // Fleet can rescan to a smaller, reordered set during review.
+        let refreshed = Registry::default().scan(&Sources {
+            recents: vec![paths[2].clone(), paths[0].clone()],
+            ..Default::default()
+        });
+        assert_eq!(refreshed.rows.len(), 2);
+        shell.update(cx, |s, cx| s.fleet.replace(refreshed, cx));
+        cx.run_until_parked();
+
         let labels = tree(cx);
         for (i, path) in paths.iter().enumerate() {
             let prefix = format!(
@@ -124,12 +133,16 @@ fn ontology_targets_keep_paths_and_each_scroll_position_until_back(cx: &mut Test
         let second = cx.debug_bounds("ontology-current-removal").unwrap();
         assert!(second.top() >= body.top() && second.bottom() <= body.bottom());
         shell.update(cx, |s, _| {
-            let (targets, entries) = current(s).unwrap();
-            assert_eq!(targets.positions[1].removal, Some(1));
+            let targets = current(s).unwrap();
+            let target = &targets.rows[1];
+            let active = target.position.removal.unwrap();
+            assert!(target.diff[active].group == Group::Removed);
+            assert_eq!(target.diff[active].rank, 1);
             assert!(
-                entries
+                targets
+                    .rows
                     .iter()
-                    .all(|e| !e.review().unwrap().groups().removed.is_empty())
+                    .all(|target| target.diff.iter().any(|row| row.group == Group::Removed))
             );
         });
         press("end", cx);
@@ -215,9 +228,18 @@ fn ontology_targets_confirm_names_only_changes_and_rechecks_the_store(cx: &mut T
     assert!(cx.debug_bounds("ontology-destination-2").is_some());
     assert!(cx.debug_bounds("ontology-changes").is_none());
     shell.update(cx, |s, _| {
-        let (_, entries) = current(s).unwrap();
-        assert!(entries[2].skip_reason().unwrap().contains("unavailable"));
-        assert_eq!(entries[3].skip_reason(), Some("Already has this ontology."));
+        let targets = current(s).unwrap();
+        assert!(
+            targets.rows[2]
+                .entry
+                .skip_reason()
+                .unwrap()
+                .contains("unavailable")
+        );
+        assert_eq!(
+            targets.rows[3].entry.skip_reason(),
+            Some("Already has this ontology.")
+        );
     });
     let constraints = || {
         store_metadata(&paths[0])
@@ -255,4 +277,30 @@ fn ontology_targets_confirm_names_only_changes_and_rechecks_the_store(cx: &mut T
         assert_eq!(history.len(), usize::from(i == 0));
     }
     drop(relate::Database::open(paths[0].to_str().unwrap()).unwrap());
+}
+
+#[test]
+fn removal_navigation_follows_the_ordered_diff_rows() {
+    let row = |group, index| DiffRow {
+        group,
+        index,
+        rank: 0,
+        count: 1,
+    };
+    // The second removal comes before the change in the underlying review.
+    let rows = [
+        row(Group::Removed, 0),
+        row(Group::Added, 3),
+        row(Group::Removed, 1),
+        row(Group::Changed, 2),
+    ];
+    let mut position = Position {
+        show_lines: true,
+        ..Position::default()
+    };
+    for index in [0, 2, 0] {
+        assert!(position.next_removal(&rows));
+        assert_eq!(position.removal, Some(index));
+        assert!(!position.show_lines);
+    }
 }

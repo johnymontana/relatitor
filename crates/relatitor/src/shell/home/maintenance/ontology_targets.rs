@@ -8,6 +8,7 @@ use relatitor_core::{
 };
 use std::path::PathBuf;
 
+use super::Review as MaintenanceReview;
 use super::{NextOntologyRemoval, Shell, State, ToggleOntologyDiff};
 use crate::{
     shell::home::recent_name,
@@ -27,7 +28,50 @@ pub(super) struct Targets {
     focus: gpui::FocusHandle,
     selected: usize,
     list: ScrollHandle,
-    positions: Vec<Position>,
+    rows: Vec<Target>,
+}
+
+struct Target {
+    row: Row,
+    entry: Entry,
+    diff: Vec<DiffRow>,
+    position: Position,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Added,
+    Changed,
+    Removed,
+}
+
+struct DiffRow {
+    group: Group,
+    index: usize,
+    rank: usize,
+    count: usize,
+}
+
+fn diff_rows(review: &Review) -> Vec<DiffRow> {
+    let groups = review.groups();
+    [
+        (Group::Added, &groups.added),
+        (Group::Changed, &groups.changed),
+        (Group::Removed, &groups.removed),
+    ]
+    .into_iter()
+    .flat_map(|(group, indices)| {
+        indices
+            .iter()
+            .enumerate()
+            .map(move |(rank, &index)| DiffRow {
+                group,
+                index,
+                rank,
+                count: indices.len(),
+            })
+    })
+    .collect()
 }
 
 #[derive(Default)]
@@ -36,19 +80,6 @@ struct Position {
     lines: ScrollHandle,
     show_lines: bool,
     removal: Option<usize>,
-}
-
-pub(super) fn confirmation(entries: &[Entry]) -> String {
-    let paths: Vec<_> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.review().is_some())
-        .map(|(i, e)| source_label(i, &e.path().to_string_lossy()))
-        .collect();
-    if paths.is_empty() {
-        return "No ontology documents to save".into();
-    }
-    format!("Confirm copy ontology to {} only", paths.join(", "))
 }
 
 fn counts(review: &Review) -> String {
@@ -61,41 +92,29 @@ fn counts(review: &Review) -> String {
     )
 }
 
-fn current(shell: &mut Shell) -> Option<(&mut Targets, &[Entry])> {
+fn current(shell: &mut Shell) -> Option<&mut Targets> {
     match &mut shell.batch()?.state {
-        State::Review(_, entries, Some(targets)) => Some((targets, entries)),
+        State::Review(MaintenanceReview::Ontology(targets)) => Some(targets),
         _ => None,
     }
 }
 
 fn toggle(shell: &mut Shell, cx: &mut Context<Shell>) {
-    if let Some((targets, _)) = current(shell) {
-        let position = &mut targets.positions[targets.selected];
+    if let Some(targets) = current(shell) {
+        let position = &mut targets.rows[targets.selected].position;
         position.show_lines = !position.show_lines;
         cx.notify();
     }
 }
 
 fn next_removal(shell: &mut Shell, cx: &mut Context<Shell>) {
-    let Some((targets, entries)) = current(shell) else {
+    let Some(targets) = current(shell) else {
         return;
     };
-    let Some(review) = entries[targets.selected].review() else {
-        return;
-    };
-    let count = review.groups().removed.len();
-    if count == 0 {
-        return;
+    let target = &mut targets.rows[targets.selected];
+    if target.position.next_removal(&target.diff) {
+        cx.notify();
     }
-    let position = &mut targets.positions[targets.selected];
-    let next = position.removal.map_or(0, |i| (i + 1) % count);
-    position.show_lines = false;
-    position.removal = Some(next);
-    // Each semantic change is a direct child, with removals grouped last.
-    position
-        .changes
-        .scroll_to_top_of_item(review.changes().len() - count + next);
-    cx.notify();
 }
 
 fn target_row(
@@ -145,7 +164,7 @@ fn target_row(
                 .child(status),
         )
         .on_click(cx.listener(move |shell, _, _, cx| {
-            if let Some((targets, _)) = current(shell) {
+            if let Some(targets) = current(shell) {
                 targets.select(index, cx);
             }
         }));
@@ -153,14 +172,60 @@ fn target_row(
 }
 
 impl Targets {
-    pub(super) fn new(source: PathBuf, count: usize, focus: gpui::FocusHandle) -> Self {
+    pub(super) fn new(
+        source: PathBuf,
+        rows: Vec<Row>,
+        entries: Vec<Entry>,
+        focus: gpui::FocusHandle,
+    ) -> Self {
+        let rows = rows
+            .into_iter()
+            .zip(entries)
+            .map(|(row, entry)| {
+                let diff = entry.review().map_or_else(Vec::new, diff_rows);
+                Target {
+                    row,
+                    entry,
+                    diff,
+                    position: Position::default(),
+                }
+            })
+            .collect();
         Self {
             source,
             focus,
             selected: 0,
             list: ScrollHandle::new(),
-            positions: (0..count).map(|_| Position::default()).collect(),
+            rows,
         }
+    }
+
+    pub(super) fn ready(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|target| target.entry.review().is_some())
+            .count()
+    }
+
+    pub(super) fn confirmation(&self) -> String {
+        let paths: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| target.entry.review().is_some())
+            .map(|(i, target)| source_label(i, &target.entry.path().to_string_lossy()))
+            .collect();
+        if paths.is_empty() {
+            return "No ontology documents to save".into();
+        }
+        format!("Confirm copy ontology to {} only", paths.join(", "))
+    }
+
+    pub(super) fn take(&mut self) -> (Vec<Row>, Vec<Entry>) {
+        std::mem::take(&mut self.rows)
+            .into_iter()
+            .map(|target| (target.row, target.entry))
+            .unzip()
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Shell>) {
@@ -173,7 +238,7 @@ impl Targets {
         if event.keystroke.modifiers != gpui::Modifiers::none() {
             return;
         }
-        let last = self.positions.len() - 1;
+        let last = self.rows.len() - 1;
         let key = event.keystroke.key.as_str();
         match key {
             "up" => self.select(self.selected.saturating_sub(1), cx),
@@ -181,7 +246,7 @@ impl Targets {
             "home" => self.select(0, cx),
             "end" => self.select(last, cx),
             "pageup" | "pagedown" => {
-                let current = &self.positions[self.selected];
+                let current = &self.rows[self.selected].position;
                 let scroll = if current.show_lines {
                     &current.lines
                 } else {
@@ -198,12 +263,7 @@ impl Targets {
         cx.stop_propagation();
     }
 
-    pub(super) fn render(
-        &self,
-        rows: &[Row],
-        entries: &[Entry],
-        cx: &mut Context<Shell>,
-    ) -> AnyElement {
+    pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let ring = focus_ring(&theme);
         let list = div()
@@ -220,18 +280,21 @@ impl Targets {
             .border_color(theme.line)
             .overflow_y_scroll()
             .track_scroll(&self.list)
-            .children(
-                rows.iter()
-                    .zip(entries)
-                    .enumerate()
-                    .map(|(index, (row, entry))| {
-                        target_row(index, row, entry, index == self.selected, &theme, cx)
-                    }),
-            );
+            .children(self.rows.iter().enumerate().map(|(index, target)| {
+                target_row(
+                    index,
+                    &target.row,
+                    &target.entry,
+                    index == self.selected,
+                    &theme,
+                    cx,
+                )
+            }));
 
         let i = self.selected;
-        let row = &rows[i];
-        let entry = &entries[i];
+        let target = &self.rows[i];
+        let row = &target.row;
+        let entry = &target.entry;
         let name = source_label(i, &row.context_name());
         let path = row.path.display().to_string();
         let source = self.source.display().to_string();
@@ -275,7 +338,7 @@ impl Targets {
                     .child(format!("Destination · {path}")),
             );
         if let Some(review) = entry.review() {
-            detail = detail.child(self.positions[i].diff(review, &theme, cx));
+            detail = detail.child(target.position.diff(review, &target.diff, &theme, cx));
         } else if let Some(reason) = entry.skip_reason() {
             detail = detail.child(
                 div()
@@ -293,12 +356,13 @@ impl Targets {
             .border_1()
             .border_color(theme.line)
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
-                if let Some((targets, entries)) = current(shell) {
+                if let Some(targets) = current(shell) {
                     let previous = targets.selected;
                     targets.navigate(event, cx);
                     // A skipped target has no toolbar to retain keyboard focus.
                     if previous != targets.selected
-                        && entries[targets.selected]
+                        && targets.rows[targets.selected]
+                            .entry
                             .review()
                             .is_none_or(|r| r.groups().removed.is_empty())
                     {
@@ -321,8 +385,27 @@ impl Targets {
 }
 
 impl Position {
-    fn diff(&self, review: &Review, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
-        let groups = review.groups();
+    fn next_removal(&mut self, rows: &[DiffRow]) -> bool {
+        let Some(first) = rows.iter().position(|row| row.group == Group::Removed) else {
+            return false;
+        };
+        let next = self
+            .removal
+            .and_then(|active| (active + 1..rows.len()).find(|&i| rows[i].group == Group::Removed))
+            .unwrap_or(first);
+        self.show_lines = false;
+        self.removal = Some(next);
+        self.changes.scroll_to_top_of_item(next);
+        true
+    }
+
+    fn diff(
+        &self,
+        review: &Review,
+        rows: &[DiffRow],
+        theme: &Theme,
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let switch = if self.show_lines {
             "Show changes"
         } else {
@@ -346,7 +429,7 @@ impl Position {
             )
             .child(
                 Button::new("ontology-removal", "Next removal")
-                    .disabled(groups.removed.is_empty())
+                    .disabled(!rows.iter().any(|row| row.group == Group::Removed))
                     .on_click(cx.listener(|shell, _, _, cx| next_removal(shell, cx))),
             );
         let body = div()
@@ -366,38 +449,36 @@ impl Position {
             )
         } else {
             let mut body = body.track_scroll(&self.changes);
-            for (title, indices, marker, color) in [
-                ("Additions", &groups.added, "+", theme.ok),
-                ("Changes", &groups.changed, "~", theme.note),
-                ("Removals", &groups.removed, "−", theme.danger),
-            ] {
-                for (i, &index) in indices.iter().enumerate() {
-                    let selected = self.removal.is_some_and(|n| groups.removed[n] == index);
-                    let row = div()
-                        .flex()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .when(selected, |d| {
-                            d.bg(theme.raised_2)
-                                .child(format!("{}/{}", i + 1, indices.len()))
-                                .debug_selector(|| "ontology-current-removal".into())
-                        })
-                        .child(MONO.apply(div()).text_color(color).child(marker))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(review.changes()[index].clone()),
-                        );
-                    body = body.child(
+            for (id, row) in rows.iter().enumerate() {
+                let (title, marker, color) = match row.group {
+                    Group::Added => ("Additions", "+", theme.ok),
+                    Group::Changed => ("Changes", "~", theme.note),
+                    Group::Removed => ("Removals", "−", theme.danger),
+                };
+                let change = div()
+                    .flex()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .when(self.removal == Some(id), |d| {
+                        d.bg(theme.raised_2)
+                            .child(format!("{}/{}", row.rank + 1, row.count))
+                            .debug_selector(|| "ontology-current-removal".into())
+                    })
+                    .child(MONO.apply(div()).text_color(color).child(marker))
+                    .child(
                         div()
-                            .when(i == 0, |d| {
-                                d.child(SectionCaption::new(title).count(indices.len() as u64))
-                            })
-                            .child(row),
+                            .flex_1()
+                            .min_w_0()
+                            .child(review.changes()[row.index].clone()),
                     );
-                }
+                body = body.child(
+                    div()
+                        .when(row.rank == 0, |d| {
+                            d.child(SectionCaption::new(title).count(row.count as u64))
+                        })
+                        .child(change),
+                );
             }
             body
         };

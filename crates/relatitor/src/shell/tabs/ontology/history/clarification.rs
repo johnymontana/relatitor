@@ -4,9 +4,12 @@
 use gpui::Context;
 use relatitor_core::{
     explore::lines::CandidatePath,
-    fleet::clarification::{Draft, Mapping, Preview},
+    fleet::{
+        clarification::{Draft, Mapping, Preview, Role, Vocabulary},
+        references::Issue,
+    },
     ontology::{Review, SaveError},
-    session::{RunOptions, Session, SessionError},
+    session::{Pending, RunOptions, Session, SessionError},
     settings::{SettingsStore, StoreIdentity},
     shell::{DatabaseId, Mode},
 };
@@ -41,9 +44,9 @@ impl Proposal {
         format!(
             "{} · Wording in {} · Citation in {} · Excerpt in {}",
             path.words(),
-            self.mapping.text,
-            self.mapping.citation,
-            self.mapping.excerpt
+            self.mapping.field(Role::Wording),
+            self.mapping.field(Role::Reference),
+            self.mapping.field(Role::Excerpt)
         )
     }
 
@@ -62,30 +65,16 @@ impl Proposal {
 }
 
 impl Shell {
-    /// Use the open destination's own snapshot. A declined proposal never
+    /// Use the inspection queued on the verified snapshot. A declined proposal never
     /// appears in the editor or changes the author's clarification.
     pub(in crate::shell) fn review_clarification_types(
         &mut self,
-        id: DatabaseId,
+        (id, read): (DatabaseId, Pending<Result<Vocabulary, Issue>>),
         draft: &Draft,
         mapping: &Mapping,
         done: impl FnOnce(&mut Shell, DatabaseId, TypeReview, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(reader) = self
-            .workspace()
-            .get(id)
-            .filter(|db| db.mode() == Mode::ReadOnlySnapshot)
-            .and_then(|db| db.session())
-        else {
-            done(
-                self,
-                id,
-                TypeReview::Conflict("Open a snapshot of the destination first.".into()),
-                cx,
-            );
-            return;
-        };
         let available = match self.ontology.0.get(&id) {
             None | Some(Slot::Empty) => true,
             Some(Slot::Ready(studio)) => {
@@ -105,7 +94,6 @@ impl Shell {
             return;
         }
 
-        let read = draft.inspect(reader);
         let proposal = Box::new(Proposal {
             draft: draft.clone(),
             mapping: mapping.clone(),

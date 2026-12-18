@@ -76,10 +76,10 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &Maintenance, window, cx| s.maintain(None, window, cx)))
         .on_action(cx.listener(|s, _: &BackupSelected, window, cx| {
-            s.maintain(Some(Choice::Backup), window, cx)
+            s.maintain(Some(Choice::Simple(SimpleChoice::Backup)), window, cx)
         }))
         .on_action(cx.listener(|s, _: &CheckpointSelected, window, cx| {
-            s.maintain(Some(Choice::Checkpoint), window, cx)
+            s.maintain(Some(Choice::Simple(SimpleChoice::Checkpoint)), window, cx)
         }))
         .on_action(cx.listener(|s, _: &CopyOntology, window, cx| {
             s.maintain(Some(Choice::Ontology), window, cx)
@@ -88,15 +88,21 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
-    Backup,
-    Checkpoint,
+    Simple(SimpleChoice),
     Ontology,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SimpleChoice {
+    Backup,
+    Checkpoint,
+}
+
 impl Choice {
     fn title(self) -> &'static str {
         match self {
-            Self::Backup => "Back up",
-            Self::Checkpoint => "Checkpoint",
+            Self::Simple(SimpleChoice::Backup) => "Back up",
+            Self::Simple(SimpleChoice::Checkpoint) => "Checkpoint",
             Self::Ontology => "Copy ontology",
         }
     }
@@ -112,9 +118,17 @@ enum State {
     Choose(Option<String>),
     Selecting,
     Previewing,
-    Review(Choice, Vec<Entry>, Option<Targets>),
+    Review(Review),
     Running(Choice, Vec<Outcome>),
     Finished(Vec<Outcome>),
+}
+
+enum Review {
+    Simple {
+        choice: SimpleChoice,
+        entries: Vec<Entry>,
+    },
+    Ontology(Targets),
 }
 
 impl Shell {
@@ -165,13 +179,13 @@ impl Shell {
             return;
         };
         panel.state = State::Selecting;
-        if choice == Choice::Checkpoint {
+        if choice == Choice::Simple(SimpleChoice::Checkpoint) {
             self.preview_maintenance(choice, None, window, cx);
             return;
         }
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: choice == Choice::Ontology,
-            directories: choice == Choice::Backup,
+            directories: choice == Choice::Simple(SimpleChoice::Backup),
             multiple: false,
             prompt: Some("Preview".into()),
         });
@@ -211,13 +225,13 @@ impl Shell {
             return;
         };
         let rows = panel.rows.clone();
-        let source = path.clone().filter(|_| choice == Choice::Ontology);
+        let source = path.clone();
         panel.state = State::Previewing;
         cx.notify();
         let job = cx.background_spawn(async move {
             let action = match (choice, path) {
-                (Choice::Checkpoint, _) => Action::Checkpoint,
-                (Choice::Backup, Some(folder)) => Action::Backup(folder),
+                (Choice::Simple(SimpleChoice::Checkpoint), _) => Action::Checkpoint,
+                (Choice::Simple(SimpleChoice::Backup), Some(folder)) => Action::Backup(folder),
                 (Choice::Ontology, Some(file)) => {
                     Action::Ontology(Box::new(Document::from_file(&file).map_err(|issues| {
                         issues
@@ -229,7 +243,8 @@ impl Shell {
                 }
                 _ => return Err("Choose a path first.".to_string()),
             };
-            Ok(maintenance::preview(&rows, action, &settings, &busy))
+            let entries = maintenance::preview(&rows, action, &settings, &busy);
+            Ok((rows, entries))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
@@ -237,16 +252,21 @@ impl Shell {
                 let in_fleet = super::showing(s.route());
                 if let Some(panel) = s.batch() {
                     panel.state = match result {
-                        Ok(entries) => {
-                            let targets = source.map(|path| {
+                        Ok((rows, entries)) => match choice {
+                            Choice::Simple(choice) => {
+                                State::Review(Review::Simple { choice, entries })
+                            }
+                            Choice::Ontology => {
+                                let path = source.expect("ontology preview requires a source file");
                                 let focus = cx.focus_handle().tab_stop(true);
                                 if in_fleet {
                                     window.focus(&focus, cx);
                                 }
-                                Targets::new(path, entries.len(), focus)
-                            });
-                            State::Review(choice, entries, targets)
-                        }
+                                State::Review(Review::Ontology(Targets::new(
+                                    path, rows, entries, focus,
+                                )))
+                            }
+                        },
                         Err(reason) => State::Choose(Some(reason)),
                     };
                     cx.notify();
@@ -262,14 +282,20 @@ impl Shell {
             return;
         };
         let Some(panel) = self.batch() else { return };
-        let State::Review(choice, entries, _) = &mut panel.state else {
-            return;
+        let (choice, entries) = match &mut panel.state {
+            State::Review(Review::Simple { choice, entries })
+                if entries.iter().any(|entry| entry.skip_reason().is_none()) =>
+            {
+                (Choice::Simple(*choice), std::mem::take(entries))
+            }
+            State::Review(Review::Ontology(targets)) if targets.ready() > 0 => {
+                let (rows, entries) = targets.take();
+                panel.rows = rows;
+                (Choice::Ontology, entries)
+            }
+            _ => return,
         };
-        if entries.iter().all(|e| e.skip_reason().is_some()) {
-            return;
-        }
-        let entries = std::mem::take(entries);
-        panel.state = State::Running(*choice, Vec::new());
+        panel.state = State::Running(choice, Vec::new());
         cx.notify();
         cx.spawn(async move |this, cx| {
             for entry in entries {
@@ -343,8 +369,8 @@ impl Panel {
         let message = match &self.state {
             State::Choose(reason) => {
                 for (key, choice) in [
-                    ("fleet-backup", Choice::Backup),
-                    ("fleet-checkpoint", Choice::Checkpoint),
+                    ("fleet-backup", Choice::Simple(SimpleChoice::Backup)),
+                    ("fleet-checkpoint", Choice::Simple(SimpleChoice::Checkpoint)),
                     ("fleet-ontology", Choice::Ontology),
                 ] {
                     controls = controls.child(div().debug_selector(move || key.into()).child(
@@ -359,11 +385,19 @@ impl Panel {
             }
             State::Selecting => "Choose a path…".to_string(),
             State::Previewing => "Checking the selected databases…".to_string(),
-            State::Review(choice, entries, targets) => {
-                let ready = entries.iter().filter(|e| e.skip_reason().is_none()).count();
-                let scope = targets
-                    .as_ref()
-                    .map(|_| ontology_targets::confirmation(entries));
+            State::Review(review) => {
+                let (choice, ready, scope) = match review {
+                    Review::Simple { choice, entries } => (
+                        Choice::Simple(*choice),
+                        entries.iter().filter(|e| e.skip_reason().is_none()).count(),
+                        None,
+                    ),
+                    Review::Ontology(targets) => (
+                        Choice::Ontology,
+                        targets.ready(),
+                        Some(targets.confirmation()),
+                    ),
+                };
                 let confirm = Button::new(
                     "fleet-confirm",
                     format!("Confirm · {} ({ready})", choice.title()),
@@ -379,8 +413,8 @@ impl Panel {
                         .child(confirm),
                 );
                 match choice {
-                    Choice::Backup => "Check the output paths. Each copy will be verified against the source.",
-                    Choice::Checkpoint => "Each database enters edit mode for one checkpoint. Its writer lease is released before the next.",
+                    Choice::Simple(SimpleChoice::Backup) => "Check the output paths. Each copy will be verified against the source.",
+                    Choice::Simple(SimpleChoice::Checkpoint) => "Each database enters edit mode for one checkpoint. Its writer lease is released before the next.",
                     Choice::Ontology => "Confirm saves the document only to destinations marked Save. Each is checked again. Graph constraints stay unchanged.",
                 }.to_owned()
             }
@@ -404,7 +438,7 @@ impl Panel {
             ),
         };
         let list = match &self.state {
-            State::Review(_, entries, Some(targets)) => targets.render(&self.rows, entries, cx),
+            State::Review(Review::Ontology(targets)) => targets.render(cx),
             _ => self.list(cx),
         };
         SMALL
@@ -439,7 +473,7 @@ impl Panel {
                 .border_color(theme.line)
                 .child(row.path.display().to_string());
             match &self.state {
-                State::Review(choice, entries, _) => {
+                State::Review(Review::Simple { choice, entries }) => {
                     let entry = &entries[i];
                     if let Some(reason) = entry.skip_reason() {
                         item = item.child(
@@ -450,7 +484,7 @@ impl Panel {
                     } else if let Some(path) = entry.destination() {
                         item = item.child(format!("Back up to {}", path.display()));
                     } else {
-                        item = item.child(choice.title())
+                        item = item.child(Choice::Simple(*choice).title())
                     }
                 }
                 State::Running(_, results) | State::Finished(results) => {

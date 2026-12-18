@@ -295,10 +295,7 @@ fn commit_and_read_after_source_deletion(cx: &mut TestAppContext) {
                 panic!()
             };
             assert_eq!(form.task.value(), &task);
-            let Step::Preview {
-                preview: review, ..
-            } = &form.step
-            else {
+            let Step::Preview(review) = &form.step else {
                 panic!()
             };
             let cite = &review.draft().citation;

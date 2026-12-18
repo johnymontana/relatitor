@@ -72,10 +72,7 @@ impl Form {
                 content = content.child(self.compose_view(shell, cx));
                 ("clarification-reselect", "Select destination task again")
             }
-            Step::Preview {
-                preview,
-                acknowledged,
-            } => {
+            Step::Preview(preview) => {
                 content = content.child(shared_fields(preview));
                 let notes = preview.target().notes();
                 content = content
@@ -98,7 +95,7 @@ impl Form {
                     false,
                     |s, _| {
                         if let Some(form) = s.form()
-                            && matches!(form.step, Step::Preview { .. })
+                            && matches!(form.step, Step::Preview(_))
                         {
                             form.step = Step::Draft;
                         }
@@ -111,21 +108,17 @@ impl Form {
                     actions = actions.child(control(
                         shell,
                         "clarification-duplicate",
-                        if *acknowledged {
+                        if preview.duplicates_reviewed() {
                             "Duplicate reviewed"
                         } else {
                             "I reviewed the duplicate"
                         },
-                        *acknowledged,
+                        preview.duplicates_reviewed(),
                         |s, _| {
                             if let Some(form) = s.form()
-                                && let Step::Preview {
-                                    preview,
-                                    acknowledged,
-                                } = &mut form.step
+                                && let Step::Preview(preview) = &mut form.step
                             {
                                 preview.acknowledge_duplicates();
-                                *acknowledged = true;
                             }
                         },
                     ));
@@ -239,40 +232,8 @@ impl Form {
         }
         fields =
             fields.child(SMALL.text("Drag or use Shift and the arrow keys to select a passage."));
-        let input = self.source_text.read(cx);
-        let selected = input.selection();
-        let count = input.text()[selected.clone()].chars().count();
-        let selection = self.selection(cx);
-        let range = if selected.is_empty() {
-            format!("0/{MAX_EXCERPT} selected")
-        } else {
-            let start = input.text()[..selected.start].chars().count();
-            let mut label = format!(
-                "Characters {}–{} · {count}/{MAX_EXCERPT} selected",
-                start + 1,
-                start + count
-            );
-            if let Err(problem) = &selection {
-                label.push_str(" · ");
-                label.push_str(problem);
-            }
-            label
-        };
-        let excerpt = self.excerpt.read(cx).text();
-        let count = excerpt.chars().count();
-        let checked = self.excerpt_bytes(cx);
-        let hint = match &checked {
-            Ok(bytes) => {
-                let start = self.original()[..bytes.start].chars().count();
-                format!(
-                    "Source characters {}–{} · Commit copies only these three fields.",
-                    start + 1,
-                    start + count
-                )
-            }
-            Err(problem) => problem.to_string(),
-        };
-        let counter = format!("{count}/{MAX_EXCERPT} characters · {hint}");
+        let (range, selection_valid, selection_warn) = self.selection_status(cx);
+        let (counter, excerpt_valid) = self.excerpt_status(cx);
         column()
             .child(HEADING.text("Evidence · local draft"))
             .child(SMALL.text(self.source.origin().path().display().to_string()))
@@ -288,7 +249,7 @@ impl Form {
                         shell,
                         "clarification-use-selection",
                         "Use selection",
-                        selection.is_err(),
+                        !selection_valid,
                         Shell::use_selection,
                     ))
                     .child(control(
@@ -305,9 +266,7 @@ impl Form {
                             .role(gpui::Role::Status)
                             .aria_label(range.clone())
                             .debug_selector(|| "clarification-selection".into())
-                            .when(selection.is_err() && !selected.is_empty(), |d| {
-                                d.text_color(cx.theme().warn)
-                            })
+                            .when(selection_warn, |d| d.text_color(cx.theme().warn))
                             .child(range),
                     ),
             )
@@ -336,7 +295,7 @@ impl Form {
                     .role(gpui::Role::Status)
                     .aria_label(counter.clone())
                     .debug_selector(|| "clarification-counter".into())
-                    .when(checked.is_err(), |d| {
+                    .when(!excerpt_valid, |d| {
                         d.debug_selector(|| "clarification-excerpt-error".into())
                             .text_color(cx.theme().warn)
                     })
@@ -401,10 +360,10 @@ impl Form {
                     "Selected link · {}",
                     direction(&vocab.task_label, &mapping.link)
                 ));
-                if names.len() < 3 {
+                if !Vocabulary::field_count_suffices(names.len()) {
                     panel = panel.child(div().debug_selector(|| "clarification-missing-fields".into())
                         .text_color(cx.theme().warn)
-                        .child(format!("{} has {} of the 3 string properties needed. Choose another link or propose new types.", mapping.link.to, names.len())));
+                        .child(format!("{} has {} of the {} string properties needed. Choose another link or propose new types.", mapping.link.to, names.len(), Role::ALL.len())));
                 } else {
                     panel = panel.child(SMALL.text("Choose three different string properties. Clear a selection to use it for another role."));
                 }

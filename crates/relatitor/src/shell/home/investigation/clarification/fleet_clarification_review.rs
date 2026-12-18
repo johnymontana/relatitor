@@ -285,6 +285,13 @@ fn exact_excerpt_keeps_the_chosen_source_and_focus(cx: &mut TestAppContext) {
                 form.draft(cx).unwrap().citation.excerpt(),
                 text.trim_end_matches('🍎')
             );
+            // A byte inside é cannot be treated as a character boundary.
+            assert!(selection_position(&text, 1..2).is_none());
+            let reviewed = form.chosen.clone();
+            form.chosen = 1..2;
+            assert!(!form.excerpt_status(cx).1);
+            assert!(form.draft(cx).is_err());
+            form.chosen = reviewed;
         });
         d.ui.run_until_parked();
         d.click("clarification-source");
@@ -363,6 +370,19 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
             assert!(bounds.left() > px(0.) && bounds.right() < px(1280.));
         }
         assert!(d.ui.debug_bounds("clarification-text-key").is_none());
+        d.shell.update(d.ui, |s, _| {
+            let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, .. },
+            } = &s.form().unwrap().step
+            else {
+                panic!()
+            };
+            assert_eq!(vocabulary.preferred_link(), Some(&mapping.link));
+            assert!(Vocabulary::field_count_suffices(
+                vocabulary.links[&mapping.link].len()
+            ));
+        });
         d.click("clarification-link-1");
         assert!(d.ui.debug_bounds("clarification-missing-fields").is_some());
         d.click("clarification-preview");
@@ -427,13 +447,13 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
         });
         d.preview();
         d.shell.update(d.ui, |s, _| {
-            let Step::Preview { preview, .. } = &s.form().unwrap().step else {
+            let Step::Preview(preview) = &s.form().unwrap().step else {
                 panic!()
             };
             let mapping = preview.mapping();
-            assert_eq!(mapping.text, "citation");
-            assert_eq!(mapping.citation, "text");
-            assert_eq!(mapping.excerpt, "excerpt");
+            assert_eq!(mapping.field(Role::Wording), "citation");
+            assert_eq!(mapping.field(Role::Reference), "text");
+            assert_eq!(mapping.field(Role::Excerpt), "excerpt");
         });
         assert_eq!(ontology(&mut d), before);
     }
@@ -597,7 +617,7 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
             };
             assert_eq!(s.route.scope(), Scope::Fleet);
             assert_eq!(form.task.origin().path(), d.dest.canonicalize().unwrap());
-            let Step::Preview { preview, .. } = &form.step else {
+            let Step::Preview(preview) = &form.step else {
                 panic!()
             };
             let map = preview.mapping();
@@ -720,12 +740,26 @@ fn duplicate_constraint_and_discard(cx: &mut TestAppContext) {
             &mut app,
             "CREATE CONSTRAINT one_text FOR (n:Note) REQUIRE n.text IS UNIQUE;",
         );
+        d.ui.simulate_accessibility_activation();
         d.map(EXISTING);
         d.preview();
         d.click("clarification-stage");
         d.shell
             .read_with(d.ui, |s, _| assert_eq!(s.route.scope(), Scope::Fleet));
+        assert!(
+            d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("I reviewed the duplicate")
+        );
         d.click("clarification-duplicate");
+        assert!(
+            d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Duplicate reviewed")
+        );
+        d.shell.update(d.ui, |s, _| {
+            let step = &s.form().unwrap().step;
+            assert!(matches!(step, Step::Preview(preview) if preview.duplicates_reviewed()));
+            assert!(matches!(step.next_action(), Some(NextAction::Stage(_))));
+        });
         d.click("clarification-revise");
         d.wait("clarification-map");
         d.click("clarification-map");

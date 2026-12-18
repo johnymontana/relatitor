@@ -133,16 +133,16 @@ impl DemoWorkspace {
         let path = self.draft.task.origin().path();
         let reader = Session::open_snapshot(&RelateEngine, &Location::path(path))
             .map_err(|e| e.to_string())?;
-        let mapping = Mapping {
-            link: PathStep {
+        let mapping = Mapping::new(
+            PathStep {
                 to: "Note".into(),
                 rel_type: "ABOUT".into(),
                 forward: false,
             },
-            text: "text".into(),
-            citation: "citation".into(),
-            excerpt: "excerpt".into(),
-        };
+            "text".into(),
+            "citation".into(),
+            "excerpt".into(),
+        );
         let preview = self
             .draft
             .preview(&reader, mapping)

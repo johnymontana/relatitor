@@ -41,18 +41,27 @@ impl Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mapping {
     pub link: PathStep,
-    pub text: String,
-    pub citation: String,
-    pub excerpt: String,
+    fields: [String; Role::ALL.len()],
 }
 
 impl Mapping {
+    pub fn new(link: PathStep, text: String, citation: String, excerpt: String) -> Self {
+        let mut mapping = Self {
+            link,
+            fields: Default::default(),
+        };
+        *mapping.field_mut(Role::Wording) = text;
+        *mapping.field_mut(Role::Reference) = citation;
+        *mapping.field_mut(Role::Excerpt) = excerpt;
+        mapping
+    }
+
     pub fn field(&self, role: Role) -> &str {
-        match role {
-            Role::Wording => &self.text,
-            Role::Reference => &self.citation,
-            Role::Excerpt => &self.excerpt,
-        }
+        &self.fields[role as usize]
+    }
+
+    fn field_mut(&mut self, role: Role) -> &mut String {
+        &mut self.fields[role as usize]
     }
 
     pub fn assigned_to(&self, name: &str) -> Option<Role> {
@@ -210,9 +219,17 @@ impl Preview {
             let same = |key: &str, text: &str| {
                 matches!(note.node.properties.get(key), Some(Value::String(value)) if value == text)
             };
-            same(&self.mapping.text, &self.draft.wording)
-                || same(&self.mapping.citation, self.draft.citation.reference())
+            same(self.mapping.field(Role::Wording), &self.draft.wording)
+                || same(self.mapping.field(Role::Reference), self.draft.citation.reference())
         })
+    }
+
+    pub fn duplicates_reviewed(&self) -> bool {
+        self.duplicates_reviewed
+    }
+
+    pub fn needs_duplicate_review(&self) -> bool {
+        !self.duplicates_reviewed() && self.duplicates().next().is_some()
     }
 
     /// Only this immutable preview can receive the explicit acknowledgement.
@@ -238,7 +255,7 @@ impl Preview {
                 Ok(id) => id,
                 Err(issue) => return Ok(Err(issue)),
             };
-            if !preview.duplicates_reviewed && preview.duplicates().next().is_some() {
+            if preview.needs_duplicate_review() {
                 return Err(unsupported(
                     "Review the existing notes with this wording or citation first.",
                 ));
@@ -257,15 +274,15 @@ impl Preview {
             let citation = &preview.draft.citation;
             let properties = Map::from([
                 (
-                    map.text.clone(),
+                    map.field(Role::Wording).into(),
                     Value::String(preview.draft.wording.clone()),
                 ),
                 (
-                    map.citation.clone(),
+                    map.field(Role::Reference).into(),
                     Value::String(citation.reference().into()),
                 ),
                 (
-                    map.excerpt.clone(),
+                    map.field(Role::Excerpt).into(),
                     Value::String(citation.excerpt().into()),
                 ),
             ]);

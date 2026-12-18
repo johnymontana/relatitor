@@ -71,23 +71,25 @@ fn exercise_types(choice: ThemeChoice, cx: &mut TestAppContext) {
             citation: citation.clone(),
             wording: "Keep the API through 2.4.".into(),
         };
-        let mapping = Mapping {
-            link: PathStep {
+        let mapping = Mapping::new(
+            PathStep {
                 rel_type: "CLARIFIES".into(),
                 forward: path == &first,
                 to: "Clarification".into(),
             },
-            text: "wording".into(),
-            citation: "reference".into(),
-            excerpt: "quote".into(),
-        };
+            "wording".into(),
+            "reference".into(),
+            "quote".into(),
+        );
         let outcome = Rc::new(Cell::new(None));
         let offer = |cx: &mut VisualTestContext| {
             let done = outcome.clone();
             shell.update(cx, |s, cx| {
                 s.route.show_fleet();
+                let reader = s.workspace().get(id).unwrap().session().unwrap();
+                let read = draft.inspect(reader);
                 s.review_clarification_types(
-                    id,
+                    (id, read),
                     &draft,
                     &mapping,
                     move |_, target, event, _| {
