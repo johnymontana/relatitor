@@ -50,8 +50,8 @@ use gpui::{
 use relatitor_core::graph::style::slot_map;
 use relatitor_core::query::{QueryResult, ResultSummary, RunKind, truncation_note};
 use relatitor_core::result::table::{
-    SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order, to_tsv,
-    tsv_header,
+    RankedTable, SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order,
+    to_tsv, tsv_header,
 };
 use relatitor_core::result::{ColumnType, ResultSet, Value, group_thousands};
 use relatitor_core::shell::{DatabaseId, ResultSlot, Selected};
@@ -140,7 +140,7 @@ pub enum TableSelection {
 /// A result's rows as a virtualized table. See the module documentation.
 pub struct ResultTable {
     pub(in crate::shell::tabs::query) result: Arc<ResultSet>,
-    neighbour_source: Option<String>,
+    ranked: Option<RankedTable>,
     database: DatabaseId,
     shell: WeakEntity<Shell>,
     list: VirtualListState,
@@ -170,7 +170,7 @@ impl ResultTable {
         let count = rows.rows.len();
         Self {
             list: VirtualListState::fixed(count, px(ROW_HEIGHT)),
-            neighbour_source: None,
+            ranked: None,
             sort: None,
             order: Rc::new((0..count).collect()),
             positions: (0..count).collect(),
@@ -519,7 +519,7 @@ impl Render for ResultTable {
         });
         let context = Rc::new(cells::CellContext {
             result: self.result.clone(),
-            ranked: self.neighbour_source.is_some(),
+            score_column: self.ranked.as_ref().and_then(|ranked| ranked.score_column),
             order: self.order.clone(),
             slots: self.slots.clone(),
             expanded: self.expanded.clone(),
@@ -568,22 +568,25 @@ impl Render for ResultTable {
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .when_some(self.neighbour_source.clone(), |bar, source| {
-                bar.child(
-                    SMALL
-                        .apply(div())
-                        .id("neighbour-source")
-                        .role(gpui::Role::Status)
-                        .debug_selector(|| "neighbour-source".into())
-                        .aria_label(source.clone())
-                        .flex_1()
-                        .min_w(px(200.))
-                        .truncate()
-                        .text_color(theme.muted)
-                        .tooltip(crate::ui::tooltip::Tooltip::text(source.clone(), None))
-                        .child(source),
-                )
-            })
+            .when_some(
+                self.ranked.as_ref().map(|ranked| ranked.source.clone()),
+                |bar, source| {
+                    bar.child(
+                        SMALL
+                            .apply(div())
+                            .id("neighbour-source")
+                            .role(gpui::Role::Status)
+                            .debug_selector(|| "neighbour-source".into())
+                            .aria_label(source.clone())
+                            .flex_1()
+                            .min_w(px(200.))
+                            .truncate()
+                            .text_color(theme.muted)
+                            .tooltip(crate::ui::tooltip::Tooltip::text(source.clone(), None))
+                            .child(source),
+                    )
+                },
+            )
             .when_some(note, |bar, note| {
                 bar.child(
                     div()
@@ -686,7 +689,12 @@ pub struct TableView {
 
 /// Database `id` has a new result in `db.result()`: a table for its rows, or
 /// none.
-pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub fn on_result(
+    shell: &mut Shell,
+    id: DatabaseId,
+    ranked: Option<RankedTable>,
+    cx: &mut Context<Shell>,
+) {
     let result = shell
         .route
         .workspace()
@@ -700,8 +708,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         let rows = Arc::new(result.output.rows()?.clone());
         Some(cx.new(|cx| {
             let mut table = ResultTable::new(rows, id, weak, cx);
-            table.neighbour_source =
-                relatitor_core::explore::scatter::ranked_source(&result.request).map(str::to_owned);
+            table.ranked = ranked;
             table
         }))
     });

@@ -1047,12 +1047,12 @@ fn the_default_view_follows_the_result() {
         took: Duration::ZERO,
         snapshot_at: SystemTime::now(),
     };
-    assert_eq!(views::default_view(&explained), ResultView::Plan);
+    assert_eq!(Presentation::of(&explained).view, ResultView::Plan);
     let table = QueryResult {
         request: request(RunKind::Run),
         ..explained.clone()
     };
-    assert_eq!(views::default_view(&table), ResultView::Table);
+    assert_eq!(Presentation::of(&table).view, ResultView::Table);
     assert_eq!(
         ResultView::ALL.map(ResultView::title),
         ["Graph", "Table", "Plan", "Raw"]

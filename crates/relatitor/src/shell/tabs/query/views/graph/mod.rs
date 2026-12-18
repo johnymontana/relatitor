@@ -676,19 +676,23 @@ fn count(n: usize, one: &str, many: &str) -> String {
     )
 }
 
+/// An empty Query graph still needs its canvas to create the first node.
+pub(in crate::shell) fn eligible(shell: &Shell, id: DatabaseId, model: &GraphModel) -> bool {
+    !model.nodes().is_empty() || shell.edits.stage(id).is_some()
+}
+
 pub fn render(
     shell: &Shell,
     id: DatabaseId,
     _window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let has_nodes = shell.edits.stage(id).is_some()
-        || shell
-            .route
-            .workspace()
-            .get(id)
-            .and_then(|db| db.graph(DatabaseTab::Query))
-            .is_some_and(|m| !m.nodes().is_empty())
+    let show_tools = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .is_some_and(|model| eligible(shell, id, model))
         || shell
             .query
             .get(id)
@@ -730,7 +734,7 @@ pub fn render(
             shell.set_graph_layout(id, Layout::Hierarchical, cx)
         }))
         .on_action(cx.listener(move |shell, _: &Relayout, _, cx| shell.relayout_graph(id, cx)))
-        .when(has_nodes, |this| {
+        .when(show_tools, |this| {
             this.child(graph_tools(shell, id, DatabaseTab::Query, cx))
                 .children(explore::notice_row(shell, id, cx))
                 .child(legend::legend_row(shell, id, cx))

@@ -295,11 +295,27 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             )
         });
         check_visible(cx);
+        let invalid = "MATCH (bad RETURN bad LIMIT 1";
+        shell.update(cx, |s, cx| {
+            s.open_in_query(id, invalid.into(), Params::new(), cx);
+            s.run_query(id, RunKind::Run, cx);
+        });
+        settle(&shell, cx, "failed rerun", |s, cx| {
+            s.query.get(id).is_some_and(|tab| !tab.is_busy(cx))
+        });
+        assert!(drawn("explain-failure", cx));
+        check_visible(cx);
         click("query-pin", cx);
         assert!(drawn("pin-view", cx));
         check_visible(cx);
         shell.read_with(cx, |s, cx| {
-            let pin = s.query.get(id).unwrap().history.shown().unwrap();
+            let db = s.workspace().get(id).unwrap();
+            assert_eq!(db.query_failure().unwrap().request.statement, invalid);
+            let history = &s.query.get(id).unwrap().history;
+            assert_eq!(history.entries.len(), 2);
+            assert_eq!(history.entries[0].statement, invalid);
+            assert_eq!(history.entries[1].statement, request.statement);
+            let pin = history.shown().unwrap();
             assert_eq!(pin.request, request);
             assert_eq!(pin.table, table);
             check_rows(&pin.result);

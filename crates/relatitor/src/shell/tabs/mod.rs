@@ -283,21 +283,19 @@ fn not_built(tab: DatabaseTab) -> AnyElement {
     )
 }
 
-/// The database's graph surface showing `tab`'s graph, if the database showing
-/// has one with nodes in it; otherwise `empty`. A surface drawn here is recorded
-/// for the frame, so that the shell can hide the ones it leaves out
-/// ([`super::GraphSurfaces::end_frame`]).
+/// Mount the eligible surface only after it holds this tab's model.
+/// Mark it drawn so the shell hides only the other surfaces at frame end.
 fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement) -> AnyElement {
     // Child windows on Windows and Linux would cover the quit dialog.
     if !cfg!(target_os = "macos") && shell.quit.is_some() {
         return empty();
     }
     let surface = shell.route().workspace().active().and_then(|db| {
-        let has_nodes = db.graph(tab).is_some_and(|model| !model.nodes().is_empty());
-        let surface = shell.surfaces.get(db.id())?;
-        let editing = tab == DatabaseTab::Query && shell.edits.stage(db.id()).is_some();
-        ((has_nodes || editing) && shell.surfaces.tab_of(db.id()) == Some(tab))
-            .then(|| (db.id(), surface.clone()))
+        shell.eligible_graph(db)?;
+        if db.tab() != tab || shell.surfaces.tab_of(db.id()) != Some(tab) {
+            return None;
+        }
+        Some((db.id(), shell.surfaces.get(db.id())?.clone()))
     });
     match surface {
         Some((id, surface)) => {

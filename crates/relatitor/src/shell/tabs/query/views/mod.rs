@@ -15,7 +15,8 @@ mod raw;
 pub(in crate::shell) mod table;
 
 use gpui::{AnyElement, Context, Window};
-use relatitor_core::query::{QueryOutput, QueryResult, ResultSummary, RunKind};
+use relatitor_core::query::QueryResult;
+use relatitor_core::result::table::RankedTable;
 use relatitor_core::shell::DatabaseId;
 
 use crate::icons::Icon;
@@ -59,23 +60,6 @@ impl ResultView {
     }
 }
 
-/// The view a new result opens on: the plan for an Explain, the graph when
-/// the rows hold nodes (unless Vectors requested a ranked table), and
-/// otherwise the table.
-pub fn default_view(result: &QueryResult) -> ResultView {
-    match &result.output {
-        _ if result.request.kind == RunKind::Explain => ResultView::Plan,
-        QueryOutput::Plan(_) => ResultView::Plan,
-        QueryOutput::Rows(_)
-            if relatitor_core::explore::scatter::ranked_source(&result.request).is_some() =>
-        {
-            ResultView::Table
-        }
-        QueryOutput::Rows(rows) if ResultSummary::of(rows).nodes > 0 => ResultView::Graph,
-        QueryOutput::Rows(_) => ResultView::Table,
-    }
-}
-
 /// What each view keeps between frames. Each view's issue fills its field.
 #[derive(Default)]
 #[allow(dead_code)] // Read by the views #24, #25, #27 and #28 build.
@@ -88,9 +72,14 @@ pub struct ResultViews {
 
 /// Tells every view that database `id` has a new result (or an empty slot) in
 /// `db.result()`.
-pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub fn on_result(
+    shell: &mut Shell,
+    id: DatabaseId,
+    ranked: Option<RankedTable>,
+    cx: &mut Context<Shell>,
+) {
     graph::on_result(shell, id, cx);
-    table::on_result(shell, id, cx);
+    table::on_result(shell, id, ranked, cx);
     plan::on_result(shell, id, cx);
     raw::on_result(shell, id, cx);
 }

@@ -47,10 +47,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::cypher;
+use relatitor_core::explore::scatter;
 use relatitor_core::query::{
     self, GuardrailPill, QueryFailure, QueryRequest, QueryResult, ResultSummary, RowLimit, RunKind,
     param_row, parameter_names, params_from_rows, parse_row_limit, parse_timeout,
 };
+use relatitor_core::result::table::RankedTable;
 use relatitor_core::session::{Namespace, Params, Rejection, SessionError};
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, ResultSlot, Scope};
 
@@ -70,6 +72,32 @@ use crate::theme::ActiveTheme;
 use crate::ui::code_editor::{EditorHeight, SyntaxError, height_for_lines};
 use crate::ui::empty_state::EmptyState;
 use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
+
+/// Resolve the view and column roles from the request that produced these
+/// rows. Subsequent editor changes and failed attempts keep this presentation.
+struct Presentation {
+    view: ResultView,
+    summary: Option<ResultSummary>,
+    ranked: Option<RankedTable>,
+}
+
+impl Presentation {
+    fn of(result: &QueryResult) -> Self {
+        let rows = result.output.rows();
+        let summary = rows.map(ResultSummary::of);
+        let ranked = rows.and_then(|rows| scatter::ranked_table(&result.request, rows));
+        let view = match (result.request.kind, summary) {
+            (RunKind::Explain, _) | (_, None) => ResultView::Plan,
+            (_, Some(counts)) if ranked.is_none() && counts.nodes > 0 => ResultView::Graph,
+            _ => ResultView::Table,
+        };
+        Self {
+            view,
+            summary,
+            ranked,
+        }
+    }
+}
 
 /// The Query tab of every open database that has shown it.
 #[derive(Default)]
@@ -532,16 +560,14 @@ impl Shell {
     /// workspace, picks the view, says what went wrong, and tells the views and
     /// the history.
     fn on_query_done(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        let Some(tab) = self.query.get(id) else {
+        let Some(tab) = self.query.get_mut(id) else {
             return;
         };
-        let Some(request) = tab.last_request.clone() else {
+        let (Some(request), Some(started)) = (tab.last_request.clone(), tab.started.take()) else {
             return;
         };
         let state = tab.runner.read(cx).state().clone();
         let output = tab.runner.update(cx, |r, _| r.take_result());
-        let ran_for = tab.started.map_or(Duration::ZERO, |s| s.elapsed());
-        let editor = tab.editor.clone();
         let snapshot_at = self
             .route
             .workspace()
@@ -564,25 +590,36 @@ impl Shell {
                     RunState::Cancelled => SessionError::Cancelled,
                     _ => SessionError::Closed,
                 },
-                took: ran_for,
+                took: started.elapsed(),
             }),
         };
 
-        // What the tab shows.
-        let (view, summary, notice, syntax) = match &outcome {
-            Ok(result) => (
-                Some(views::default_view(result)),
-                result.output.rows().map(ResultSummary::of),
-                None,
-                None,
-            ),
+        history::record(self, id, outcome.as_ref(), cx);
+        let (Some(db), Some(tab)) = (
+            self.route.workspace_mut().get_mut(id),
+            self.query.get_mut(id),
+        ) else {
+            return;
+        };
+        match outcome {
+            Ok(result) => {
+                let presentation = Presentation::of(&result);
+                tab.view = presentation.view;
+                tab.summary = presentation.summary;
+                tab.show_result_statement = false;
+                tab.notice = None;
+                tab.editor
+                    .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+                db.set_result(ResultSlot::Ready(Box::new(result)));
+                views::on_result(self, id, presentation.ranked, cx);
+            }
             Err(failure) => {
                 let syntax = match &failure.error {
                     err @ SessionError::Rejected {
                         reason: Rejection::Invalid,
                         message,
                         ..
-                    } if editor.read(cx).text() == failure.request.statement => {
+                    } if tab.editor.read(cx).text() == failure.request.statement => {
                         cypher::error_position(&failure.request.statement, err).map(|position| {
                             SyntaxError {
                                 position,
@@ -595,34 +632,13 @@ impl Shell {
                 // The editor already marks the token and gives the line,
                 // column and message. Repeating the caret in proportional
                 // text below it would point to a different character (#557).
-                let notice = syntax
+                tab.notice = syntax
                     .is_none()
                     .then(|| messages::notice_for_failure(&failure.error, failure.request.kind));
-                (None, None, notice, syntax)
+                tab.editor
+                    .update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
+                db.set_query_failure(failure);
             }
-        };
-        if let Some(tab) = self.query.get_mut(id) {
-            if let Some(view) = view {
-                tab.view = view;
-                tab.summary = summary;
-                tab.show_result_statement = false;
-            }
-            tab.notice = notice;
-            tab.started = None;
-        }
-        editor.update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
-
-        history::record(self, id, outcome.as_ref(), cx);
-        if let Some(db) = self.route.workspace_mut().get_mut(id) {
-            match outcome {
-                Ok(result) => db.set_result(ResultSlot::Ready(Box::new(result))),
-                Err(failure) => db.set_query_failure(failure),
-            }
-        }
-        // A failed attempt changes the diagnostic, not the displayed rows,
-        // table state or graph selection.
-        if view.is_some() {
-            views::on_result(self, id, cx);
         }
         cx.notify();
     }

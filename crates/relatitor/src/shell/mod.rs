@@ -74,8 +74,9 @@ use relatitor_core::graph::GraphModel;
 use relatitor_core::session::Session;
 use relatitor_core::settings::{Guardrails, SettingsStore};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenState, Rect, RightPanel, Route,
-    SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session_with_limits,
+    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenDatabase, OpenState, Rect,
+    RightPanel, Route, SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels,
+    open_session_with_limits,
 };
 
 use crate::theme::ActiveTheme;
@@ -583,29 +584,32 @@ impl Shell {
         }
     }
 
-    /// Makes, or reloads, the graph surface of the database showing when the tab
-    /// showing draws a graph with nodes (`OpenDatabase::draws_graph`: on the
-    /// Explore tab only its Graph lens does), before the tab is drawn.
-    fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route.scope() != Scope::Database {
-            return;
+    /// The model this tab can put on the shared surface, both when
+    /// preparing the page and when mounting it in the current frame.
+    fn eligible_graph<'a>(&self, db: &'a OpenDatabase) -> Option<&'a GraphModel> {
+        if self.route.scope() != Scope::Database
+            || db.state() != &OpenState::Open
+            || !db.draws_graph()
+        {
+            return None;
         }
+        let model = db.graph(db.tab())?;
+        let eligible = match db.tab() {
+            DatabaseTab::Query => tabs::query::views::graph::eligible(self, db.id(), model),
+            DatabaseTab::Ask => self.ask.showing_graph(db.id()) && !model.nodes().is_empty(),
+            _ => !model.nodes().is_empty(),
+        };
+        eligible.then_some(model)
+    }
+
+    fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
-        if !db.draws_graph() || (db.tab() == DatabaseTab::Ask && !self.ask.showing_graph(db.id())) {
-            return;
-        }
-        let tab = db.tab();
-        let Some(model) = db.graph(tab) else {
+        let Some(model) = self.eligible_graph(db) else {
             return;
         };
-        if db.state() != &OpenState::Open
-            || (model.nodes().is_empty()
-                && !(tab == DatabaseTab::Query && self.edits.stage(db.id()).is_some()))
-        {
-            return;
-        }
+        let tab = db.tab();
         let layout = if tab == DatabaseTab::Query {
             self.graph_layout(db.id())
         } else {

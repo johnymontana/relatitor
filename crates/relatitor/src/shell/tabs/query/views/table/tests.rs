@@ -178,6 +178,74 @@ fn people() -> ResultSet {
 }
 
 #[gpui::test]
+fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
+    use crate::shell::tabs::query::{Presentation, tests::request};
+    use relatitor_core::{explore::scatter, query::QueryOutput};
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let score = 0.765_012_345_678_912_3;
+        let rows = result_of(
+            &[
+                ("node", ColumnType::Node),
+                ("price", ColumnType::Float),
+                ("score", ColumnType::Float),
+            ],
+            vec![vec![
+                node(1, "Item", "Sample"),
+                Value::Float(4.32165),
+                Value::Float(score),
+            ]],
+        );
+        let mut result = QueryResult {
+            request: request(RunKind::Run),
+            output: QueryOutput::Rows(rows.clone()),
+            took: Duration::ZERO,
+            snapshot_at: std::time::SystemTime::now(),
+        };
+        result.request.statement =
+            "MATCH (node) RETURN node, node.price AS price, node.score AS score LIMIT 1".into();
+        let ordinary = Presentation::of(&result);
+        assert_eq!(ordinary.view, ResultView::Graph);
+        assert!(ordinary.ranked.is_none());
+
+        result.request.statement = scatter::SHOW_RANKED.into();
+        result.request.params = scatter::ranked_neighbours(&[], "Item 18".into());
+        let ranked = Presentation::of(&result);
+        assert_eq!(ranked.view, ResultView::Table);
+        let mut app = cx.new_app();
+        let (_harness, table, _, cx) = show(&mut app, rows);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_accessibility_activation();
+        table.update(cx, |table, cx| {
+            table.ranked = ranked.ranked;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let scores = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|n| n["aria"]["role"] == "Cell")
+            .filter_map(|n| n["aria"]["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(scores.contains(&"0.765"));
+        assert!(!scores.contains(&"4.322"));
+
+        click("cell-0-2", Modifiers::none(), cx);
+        cx.dispatch_action(CopySelection);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), Some(score.to_string()));
+        table.read_with(cx, |table, _| {
+            for format in [ExportFormat::Csv, ExportFormat::Json] {
+                assert!(contents(format, &table.result, &[0]).contains(&score.to_string()));
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn nodes_draw_chips_and_a_chip_click_selects_the_node(cx: &mut TestAppContext) {
     let (harness, table, id, cx) = show(cx, people());
     let shell = shell_of(&harness, cx);
