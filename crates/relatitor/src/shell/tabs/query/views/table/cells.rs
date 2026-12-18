@@ -31,7 +31,7 @@ use super::{ROW_HEIGHT, ResultTable};
 /// What every cell of one frame needs.
 pub(super) struct CellContext {
     pub result: Arc<ResultSet>,
-    pub ranked: bool,
+    pub score_column: Option<usize>,
     pub order: Rc<Vec<usize>>,
     pub slots: Rc<BTreeMap<String, u32>>,
     pub expanded: Rc<HashSet<(usize, usize)>>,
@@ -100,7 +100,7 @@ pub(super) fn cell(
             .into_any_element()
     } else {
         match value {
-            Value::Float(score) if context.ranked && column == 1 => {
+            Value::Float(score) if context.score_column == Some(column) => {
                 let text = relatitor_core::inspect::similar::score_text(*score);
                 crate::typography::MONO
                     .apply(div())

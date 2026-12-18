@@ -189,6 +189,65 @@ fn selection(
 }
 
 #[gpui::test]
+fn graph_eligibility(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        let id = open_query(&shell, &path, cx);
+        // The headless host never makes a web view. Check the model chosen
+        // for preparation and mounting, and the actual Query tools.
+        let eligible_nodes = |tab, cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| s.select_tab(tab, cx));
+            cx.run_until_parked();
+            shell.read_with(cx, |s, _| {
+                let db = s.workspace().active().unwrap();
+                assert_eq!(db.tab(), tab);
+                s.eligible_graph(db).map(|m| m.nodes().len())
+            })
+        };
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), None);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(0));
+        assert!(cx.debug_bounds("graph-zoom").is_some());
+        for tab in [DatabaseTab::Ask, DatabaseTab::Ontology, DatabaseTab::Schema] {
+            assert_eq!(eligible_nodes(tab, cx), None);
+        }
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(0));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| {
+            s.workspace().get(id).unwrap().state() == &OpenState::Open
+        });
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), None);
+        assert!(cx.debug_bounds("graph-zoom").is_none());
+
+        run(
+            &shell,
+            id,
+            "MATCH (p:Person) RETURN p LIMIT 2",
+            RunKind::Run,
+            cx,
+        );
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(2));
+        let graph = query_graph(&shell, id, cx);
+        shell.update(cx, |s, _| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .set_graph(DatabaseTab::Ask, graph);
+        });
+        // Ask has a graph but the user hasn't switched to it.
+        assert_eq!(eligible_nodes(DatabaseTab::Ask, cx), None);
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(2));
+    }
+}
+
+#[gpui::test]
 fn a_result_of_paths_becomes_the_query_graph_with_label_slots(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;

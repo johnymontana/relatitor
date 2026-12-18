@@ -16,7 +16,10 @@ use crate::{
     },
     inspect::similar::{MAX_NEIGHBOURS, SimilarHit},
     query::QueryRequest,
-    result::{Map, Value, group_thousands, table::cell_text},
+    result::{
+        Map, ResultSet, Value, group_thousands,
+        table::{RankedTable, cell_text},
+    },
     session::{Params, Pending, RunOptions, Session, SessionError},
 };
 
@@ -188,6 +191,15 @@ pub fn ranked_source(request: &QueryRequest) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Only this projection gives the score alias its special display role.
+/// Resolve the alias against the returned columns, regardless of their order.
+pub fn ranked_table(request: &QueryRequest, rows: &ResultSet) -> Option<RankedTable> {
+    Some(RankedTable {
+        source: ranked_source(request)?.to_owned(),
+        score_column: rows.column_index("score"),
+    })
 }
 
 /// Graph and unranked Table selections only need the node ids.
@@ -471,10 +483,19 @@ mod tests {
             });
         let params = ranked_neighbours(&hits, "Item 18".into());
         assert_eq!(params["limit"], Value::Integer(3));
+        let request = QueryRequest {
+            statement: SHOW_RANKED.into(),
+            params,
+            kind: crate::query::RunKind::Run,
+            options: RunOptions::default(),
+        };
         let result = session
-            .run(SHOW_RANKED, params, RunOptions::default())
+            .run(SHOW_RANKED, request.params.clone(), RunOptions::default())
             .wait()
             .unwrap();
+        let ranked = ranked_table(&request, &result).unwrap();
+        assert_eq!(ranked.source, "Item 18");
+        assert_eq!(ranked.score_column, Some(1));
         assert_eq!(result.rows.len(), hits.len());
         for (i, hit) in hits.iter().enumerate() {
             assert_eq!(

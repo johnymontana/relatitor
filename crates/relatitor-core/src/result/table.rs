@@ -31,6 +31,12 @@ use super::value::{Map, Node, Path, Point, Relationship, Value, Vector, VectorCo
 use super::zoned::{Tz, readable_datetime_in};
 use crate::graph::{LABEL_SLOTS, LabelSlots};
 
+/// Display metadata for ranked rows. Copy and export use the original values.
+pub struct RankedTable {
+    pub source: String,
+    pub score_column: Option<usize>,
+}
+
 /// Which way a sorted column runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SortDirection {

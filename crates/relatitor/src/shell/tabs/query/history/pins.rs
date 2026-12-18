@@ -308,7 +308,7 @@ impl Shell {
             tab.notice = replaced.map(replaced_oldest_pin_notice);
         }
         // The main view is empty now: the views let go of what they drew.
-        super::super::views::on_result(self, id, cx);
+        super::super::views::on_result(self, id, None, cx);
         cx.notify();
     }
 
