@@ -36,7 +36,7 @@ pub(crate) fn channel() -> (impl Fn(Vec<String>), OpenRequests) {
 enum Refusal {
     /// Not a well-formed URL of a file on this Mac.
     NotLocalFile,
-    /// A local path, but not a `.rl` file.
+    /// A local path, but not a `.rl` file: a folder, or another kind of file.
     NotStoreFile,
 }
 
@@ -68,7 +68,7 @@ fn accepted_paths(urls: &[String]) -> Vec<PathBuf> {
 }
 
 fn store_path(raw: &str, is_dir: impl Fn(&Path) -> bool) -> Result<PathBuf, Refusal> {
-    let path = file_url_path(raw).ok_or(Refusal::NotLocalFile)?;
+    let path = file_url_path(raw)?;
     if is_document_store(&path, is_dir) {
         Ok(path)
     } else {
@@ -77,26 +77,29 @@ fn store_path(raw: &str, is_dir: impl Fn(&Path) -> bool) -> Result<PathBuf, Refu
 }
 
 /// The local path of a well-formed `file:` URL, decoded once. A trailing slash
-/// names a folder, which Finder sends only for a folder.
-fn file_url_path(raw: &str) -> Option<PathBuf> {
+/// is how Finder names a folder, which is a local path but never a store file.
+fn file_url_path(raw: &str) -> Result<PathBuf, Refusal> {
     // Reject inputs the URL parser would repair, including bad % escapes
     // and file:relative.rl. Finder sends absolute URLs with escaped paths.
     let malformed = Cell::new(false);
     let url = Url::options()
         .syntax_violation_callback(Some(&|_| malformed.set(true)))
         .parse(raw)
-        .ok()?;
+        .map_err(|_| Refusal::NotLocalFile)?;
     if malformed.get()
         || url.scheme() != "file"
-        || url.path().ends_with('/')
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return None;
+        return Err(Refusal::NotLocalFile);
     }
     // On macOS to_file_path rejects remote hosts and decodes exactly once.
     // A missing or unreadable file still belongs to the normal open flow.
-    url.to_file_path().ok()
+    let path = url.to_file_path().map_err(|()| Refusal::NotLocalFile)?;
+    if url.path().ends_with('/') {
+        return Err(Refusal::NotStoreFile);
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -129,7 +132,6 @@ mod tests {
             "file:///tmp/other.rl?query",
             "file://server/tmp/other.rl",
             "https://localhost/tmp/other.rl",
-            "file:///tmp/folder.rl/",
         ] {
             assert_eq!(
                 store_path(raw, no_folders),
@@ -141,7 +143,11 @@ mod tests {
 
     #[test]
     fn a_local_path_that_is_not_a_rl_file_is_refused() {
-        for raw in ["file:///tmp/bad%00.rl", "file:///tmp/photo.jpg"] {
+        for raw in [
+            "file:///tmp/bad%00.rl",
+            "file:///tmp/photo.jpg",
+            "file:///tmp/folder.rl/",
+        ] {
             assert_eq!(
                 store_path(raw, no_folders),
                 Err(Refusal::NotStoreFile),

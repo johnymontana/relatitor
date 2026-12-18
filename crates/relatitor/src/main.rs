@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use gpui::{App, Application, Menu, MenuItem, actions};
+use gpui::{App, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
 
 use open_requests::OpenRequests;
@@ -151,18 +151,6 @@ enum Launch<'a> {
     Main(&'a [PathBuf]),
 }
 
-/// The stores the system will ask the main window to open: Finder's on macOS,
-/// none elsewhere.
-fn system_open_requests(app: &Application) -> OpenRequests {
-    #[cfg(target_os = "macos")]
-    return finder::register(app);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        OpenRequests::none()
-    }
-}
-
 /// When the process started, for the start-up timing line (issue #137).
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
@@ -194,7 +182,7 @@ fn main() {
     let app = gpui_platform::application();
     // The system can ask for documents before the launch closure runs.
     let requests = match args.launch() {
-        Launch::Main(_) => system_open_requests(&app),
+        Launch::Main(_) => OpenRequests::from_system(&app),
         _ => OpenRequests::none(),
     };
     app.with_assets(assets::Assets).run(move |cx: &mut App| {

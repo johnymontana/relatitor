@@ -1,11 +1,11 @@
 //! Stores the system asks the running app to open, in batches, including during
-//! launch: Finder on macOS ([`crate::finder`]). Other platforms send none yet,
-//! and their main window takes [`OpenRequests::none`].
+//! launch: Finder on macOS ([`crate::finder`]). Other platforms send none yet.
+//! [`OpenRequests::from_system`] is where each platform's source is chosen.
 
 use std::path::PathBuf;
 
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{Context, Window};
+use gpui::{Application, Context, Window};
 
 use crate::shell::Shell;
 
@@ -29,6 +29,19 @@ enum Delivery {
 }
 
 impl OpenRequests {
+    /// Finder's requests. Registered before the launch closure runs, because
+    /// AppKit can deliver documents before it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_system(app: &Application) -> Self {
+        crate::finder::register(app)
+    }
+
+    /// No requests: no other platform sends any yet.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn from_system(_app: &Application) -> Self {
+        Self::none()
+    }
+
     /// Requests that never come, for a platform that sends none.
     pub(crate) fn none() -> Self {
         channel().1
