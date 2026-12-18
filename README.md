@@ -2,7 +2,7 @@
 
 Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. Open a local graph, follow its connections, run Cypher and review edits. With **Fleet**, you can also compare databases, run one read across several stores and back them up together.
 
-**[Download v0.3.0 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0)
+**[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1)
 
 [Screenshot tour](docs/tour.md) · [Fleet walkthrough](docs/tour.md#fleet) · [Agent contexts](#search-agent-contexts-in-fleet) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
 
@@ -12,11 +12,11 @@ Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded 
 
 ## Getting started
 
-**0.3.0** is the fourth alpha for Apple silicon Macs running macOS 11 or later. It brings [agent context search and linked clarifications](#search-agent-contexts-in-fleet) to Fleet. The [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) cover changes since 0.2.1 and include the ZIP’s SHA-256 checksum.
+**0.3.1** is the fifth alpha for Apple silicon Macs running macOS 11 or later. It checks for staged edits before quitting and keeps the last successful query result visible after a failed run. The [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) cover changes since 0.3.0 and include the ZIP’s SHA-256 checksum.
 
-**Upgrading from 0.1.0 or 0.2.x?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.3.0. The app upgrades this file automatically. Earlier alphas need the old file to load and save your settings. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
+**Upgrading from 0.1.0 or 0.2.x?** Quit Relatitor and back up `~/Library/Application Support/Relatitor/settings.rl` before opening 0.3.1. The app upgrades this file automatically. If you’re already on 0.3.0, the settings format stays the same. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac).
 
-Download [`Relatitor-0.3.0-macos-arm64.zip`](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip), unzip it and move `Relatitor.app` to Applications. The signed and notarized app includes the Relate 1.6.0 engine and graph view.
+Download [`Relatitor-0.3.1-macos-arm64.zip`](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip), unzip it and move `Relatitor.app` to Applications. The signed and notarized app includes the Relate 1.6.0 engine and graph view.
 
 1. Drop a Relate folder or `.rl` file on the window, or choose **Open…**. Each store opens as a read-only snapshot. Directory stores can follow a writer live. You can also [open a folder of Markdown notes](docs/tour.md#markdown-vaults).
 2. In **Overview**, drag the grip below the schema graph and click **Fit**. Select a label to see its properties, indexes and constraints. In **Schema**, profile a property to check its coverage, types and values.
@@ -98,7 +98,7 @@ Choose **Edit** on a working copy. Create nodes and relationships on the canvas,
 
 | Platform | Current support |
 |---|---|
-| macOS | [Download v0.3.0 Alpha](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) for Apple silicon on macOS 11 or later. Desktop hands-on testing has been on macOS. |
+| macOS | [Download v0.3.1 Alpha](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip) for Apple silicon on macOS 11 or later. Desktop hands-on testing has been on macOS. |
 | Windows | Builds and tests in CI. Interactive WebView2 checks and packaging are outstanding. |
 | Linux | [Experimental tarball](docs/linux.md) with automated graph checks on X11 and XWayland. |
 | Browser | [Read-only viewer](web/README.md) tested in Chrome. Open local JSON-snapshot `.rl` files up to 32 MiB. Use a small extract for larger stores. |
