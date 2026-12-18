@@ -36,16 +36,16 @@ fn draft(docs: &Session, dest: &Session) -> Draft {
 }
 
 fn mapping() -> Mapping {
-    Mapping {
-        link: PathStep {
+    Mapping::new(
+        PathStep {
             rel_type: "ABOUT".into(),
             forward: false,
             to: "Note".into(),
         },
-        text: "text".into(),
-        citation: "citation".into(),
-        excerpt: "excerpt".into(),
-    }
+        "text".into(),
+        "citation".into(),
+        "excerpt".into(),
+    )
 }
 
 fn preview(draft: &Draft, session: &Session) -> Preview {
@@ -240,13 +240,16 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
         assert_eq!(constraints, Value::String("keep_key".into()));
         let draft = draft(&open(&stores.docs), &reader);
         let vocab = draft.inspect(&reader).wait().unwrap().unwrap();
-        let mut map = mapping();
-        map.link = PathStep {
-            rel_type: "HAS_UPDATE".into(),
-            forward: true,
-            to: "Update".into(),
-        };
-        map.text = "guidance".into();
+        let map = Mapping::new(
+            PathStep {
+                rel_type: "HAS_UPDATE".into(),
+                forward: true,
+                to: "Update".into(),
+            },
+            "guidance".into(),
+            "citation".into(),
+            "excerpt".into(),
+        );
         assert!(vocab.validate(&map).is_err());
         let proposal = vocab.propose(&map).unwrap();
         let review = Review::new(vocab.original(), proposal.document().clone()).unwrap();
@@ -428,8 +431,12 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
     draft.wording = "Different guidance with the same reference.".into();
     let mut duplicate = preview(&draft, &editor);
     assert_eq!(duplicate.duplicates().count(), 1);
+    assert!(!duplicate.duplicates_reviewed());
+    assert!(duplicate.needs_duplicate_review());
     assert!(duplicate.stage(&editor).wait().is_err());
     duplicate.acknowledge_duplicates();
+    assert!(duplicate.duplicates_reviewed());
+    assert!(!duplicate.needs_duplicate_review());
     let mut stage = duplicate.stage(&editor).wait().unwrap().unwrap();
     assert!(stage.remove(1));
     let mut correction = Stage::new();
@@ -538,11 +545,15 @@ fn bad_directions_unknown_fields_and_stale_ontology_cannot_authorize_a_link() {
     let mut wrong = mapping();
     wrong.link.to = "Task".into();
     assert!(vocab.validate(&wrong).is_err());
-    let mut wrong = mapping();
-    wrong.excerpt = "other".into();
-    assert!(vocab.validate(&wrong).is_err());
-    wrong.excerpt = wrong.text.clone();
-    assert!(vocab.validate(&wrong).is_err());
+    for excerpt in ["other", "text", ""] {
+        let wrong = Mapping::new(
+            mapping().link,
+            "text".into(),
+            "citation".into(),
+            excerpt.into(),
+        );
+        assert!(vocab.validate(&wrong).is_err());
+    }
     let old = preview(&draft, &dest);
     let updated = ontology::Document::parse(
         TYPES.replace("A proposed project change.", "A revised definition."),
@@ -604,8 +615,12 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
         );
         let reader = open(&path);
         let draft = draft(&open(&stores.docs), &reader);
-        let mut map = mapping();
-        map.excerpt = "quote".into();
+        let map = Mapping::new(
+            mapping().link,
+            "text".into(),
+            "citation".into(),
+            "quote".into(),
+        );
         let review = draft.preview(&reader, map).wait().unwrap().unwrap();
         let editor = reader.enter_edit().unwrap();
         let mut stage = review.stage(&editor).wait().unwrap().unwrap();

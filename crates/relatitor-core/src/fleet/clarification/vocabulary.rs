@@ -112,6 +112,18 @@ impl Vocabulary {
             .map(|yaml| Sha256::digest(yaml.as_bytes()).into())
     }
 
+    pub fn field_count_suffices(count: usize) -> bool {
+        count >= Role::ALL.len()
+    }
+
+    pub fn preferred_link(&self) -> Option<&PathStep> {
+        self.links
+            .iter()
+            .find(|(_, fields)| Self::field_count_suffices(fields.len()))
+            .or_else(|| self.links.first_key_value())
+            .map(|(link, _)| link)
+    }
+
     /// Start each direction with just the conventional names present on that link.
     pub fn suggested(&self, link: &PathStep) -> Mapping {
         let fields = self.links.get(link);
@@ -121,12 +133,12 @@ impl Vocabulary {
                 .cloned()
                 .unwrap_or_default()
         };
-        Mapping {
-            link: link.clone(),
-            text: eligible("text"),
-            citation: eligible("citation"),
-            excerpt: eligible("excerpt"),
-        }
+        Mapping::new(
+            link.clone(),
+            eligible("text"),
+            eligible("citation"),
+            eligible("excerpt"),
+        )
     }
 
     /// An empty name releases the property so another role can take it.
@@ -140,12 +152,7 @@ impl Vocabulary {
         {
             return false;
         }
-        let slot = match role {
-            Role::Wording => &mut mapping.text,
-            Role::Reference => &mut mapping.citation,
-            Role::Excerpt => &mut mapping.excerpt,
-        };
-        *slot = name.into();
+        *mapping.field_mut(role) = name.into();
         true
     }
 
@@ -269,7 +276,7 @@ mod tests {
             rel_type: "HAS".into(),
             forward: true,
         };
-        let vocabulary = Vocabulary {
+        let mut vocabulary = Vocabulary {
             task_label: "Task".into(),
             links: BTreeMap::from([
                 (
@@ -280,6 +287,13 @@ mod tests {
             ]),
             stored: None,
         };
+        assert_eq!(vocabulary.preferred_link(), Some(&link));
+        assert!(Vocabulary::field_count_suffices(
+            vocabulary.links[&link].len()
+        ));
+        assert!(!Vocabulary::field_count_suffices(
+            vocabulary.links[&other].len()
+        ));
         let mut map = vocabulary.suggested(&link);
         vocabulary.validate(&map).unwrap();
         assert!(!vocabulary.assign(&mut map, Role::Wording, "body"));
@@ -290,6 +304,8 @@ mod tests {
         assert!(vocabulary.assign(&mut map, Role::Wording, "citation"));
         assert!(vocabulary.assign(&mut map, Role::Reference, "text"));
         vocabulary.validate(&map).unwrap();
+        vocabulary.links.remove(&link);
+        assert_eq!(vocabulary.preferred_link(), Some(&other));
         let mut map = vocabulary.suggested(&other);
         assert_eq!(map.fields(), ["", "citation", ""]);
         assert!(vocabulary.assign(&mut map, Role::Wording, "body"));

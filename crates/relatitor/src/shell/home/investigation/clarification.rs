@@ -76,10 +76,7 @@ enum Step {
         destination: Destination,
     },
     Pending(Rc<Request>),
-    Preview {
-        preview: Box<Preview>,
-        acknowledged: bool,
-    },
+    Preview(Box<Preview>),
 }
 
 enum Destination {
@@ -143,11 +140,9 @@ impl Step {
                     .map(|()| NextAction::Preview(mapping)),
                 Destination::Proposal => Some(NextAction::ReviewTypes),
             },
-            Self::Preview {
-                preview,
-                acknowledged,
-            } => (*acknowledged || preview.duplicates().next().is_none())
-                .then_some(NextAction::Stage(preview)),
+            Self::Preview(preview) => {
+                (!preview.needs_duplicate_review()).then_some(NextAction::Stage(preview))
+            }
         }
     }
 }
@@ -221,6 +216,12 @@ impl Investigation {
     }
 }
 
+fn selection_position(text: &str, bytes: Range<usize>) -> Option<(usize, usize)> {
+    let selected = text.get(bytes.clone())?;
+    let prefix = text.get(..bytes.start)?;
+    Some((prefix.chars().count(), selected.chars().count()))
+}
+
 impl Form {
     fn clear_destination(&mut self) {
         self.step = Step::Destination;
@@ -285,6 +286,51 @@ impl Form {
         exact_excerpt(self.original(), bytes, selected)
     }
 
+    fn selection_status(&self, cx: &App) -> (String, bool, bool) {
+        let input = self.source_text.read(cx);
+        let bytes = input.selection();
+        let checked = self.selection(cx);
+        let valid = checked.is_ok();
+        let (label, warn) = match selection_position(input.text(), bytes) {
+            Some((_, 0)) => (format!("0/{MAX_EXCERPT} selected"), false),
+            Some((start, count)) => (
+                format!(
+                    "Characters {}–{} · {count}/{MAX_EXCERPT} selected",
+                    start + 1,
+                    start + count
+                ),
+                !valid,
+            ),
+            None => (format!("0/{MAX_EXCERPT} selected"), true),
+        };
+        let label = match checked {
+            Err(problem) if warn => format!("{label} · {problem}"),
+            _ => label,
+        };
+        (label, valid, warn)
+    }
+
+    fn excerpt_status(&self, cx: &App) -> (String, bool) {
+        let count = self.excerpt.read(cx).text().chars().count();
+        let checked = self.excerpt_bytes(cx);
+        let hint = match &checked {
+            Ok(bytes) => {
+                let (start, _) = selection_position(self.original(), bytes.clone())
+                    .expect("exact excerpt has valid source boundaries");
+                format!(
+                    "Source characters {}–{} · Commit copies only these three fields.",
+                    start + 1,
+                    start + count
+                )
+            }
+            Err(problem) => problem.to_string(),
+        };
+        (
+            format!("{count}/{MAX_EXCERPT} characters · {hint}"),
+            checked.is_ok(),
+        )
+    }
+
     fn use_selection(&mut self, cx: &mut Context<Shell>) {
         if let Ok(bytes) = self.selection(cx) {
             let text = &self.original()[bytes.clone()];
@@ -330,8 +376,8 @@ impl Form {
             .properties
             .each_ref()
             .map(|input| input.read(cx).text().to_owned());
-        NoteMapping {
-            link: PathStep {
+        NoteMapping::new(
+            PathStep {
                 to: self.label.read(cx).text().into(),
                 rel_type: self.kind.read(cx).text().into(),
                 forward: self.forward,
@@ -339,16 +385,13 @@ impl Form {
             text,
             citation,
             excerpt,
-        }
+        )
     }
 
     fn show_mapping(&mut self, vocabulary: Vocabulary) {
         let destination = vocabulary
-            .links
-            .iter()
-            .find(|(_, properties)| properties.len() >= 3)
-            .or_else(|| vocabulary.links.first_key_value())
-            .map_or(Destination::Unavailable, |(step, _)| {
+            .preferred_link()
+            .map_or(Destination::Unavailable, |step| {
                 Destination::existing(&vocabulary, step)
             });
         self.step = Step::Mapping {
@@ -359,10 +402,7 @@ impl Form {
 
     fn show_preview(&mut self, preview: Box<Preview>) {
         self.task = preview.draft().task.clone();
-        self.step = Step::Preview {
-            preview,
-            acknowledged: false,
-        };
+        self.step = Step::Preview(preview);
     }
 }
 
@@ -558,11 +598,14 @@ impl Shell {
                 );
             }
             NextAction::ReviewTypes => {
-                let Some((_, draft)) = prepare() else { return };
+                let Some((reader, draft)) = prepare() else {
+                    return;
+                };
                 let mapping = form.proposal(cx);
+                let read = draft.inspect(reader);
                 let (request, previous) = form.begin(Work::Types);
                 self.review_clarification_types(
-                    id,
+                    (id, read),
                     &draft,
                     &mapping,
                     move |shell, id, result, cx| {
