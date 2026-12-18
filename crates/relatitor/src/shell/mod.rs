@@ -276,16 +276,6 @@ impl Shell {
                 }
             }),
             cx.subscribe_in(&search, window, palette::on_search_event),
-            // A review can replace the focused button, as can a switch
-            // between databases. Keep Operate's shortcuts reachable.
-            cx.on_focus_lost(window, |this, window, cx| {
-                if this.route.scope() == Scope::Database
-                    && this.route.tab() == DatabaseTab::Operate
-                    && this.quit.is_none()
-                {
-                    window.focus(&this.focus_handle, cx);
-                }
-            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.layout.window = Some(placement_of(window));
                 this.schedule_save(cx);
@@ -766,7 +756,7 @@ impl Render for Shell {
         self.surfaces.begin_frame();
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
-        tabs::prepare_operate(self, cx);
+        tabs::prepare_operate(self, window, cx);
         preferences::prepare(self, cx);
         tabs::ask::prepare(self, cx);
         self.prepare_provider(cx);

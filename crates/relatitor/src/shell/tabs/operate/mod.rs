@@ -224,7 +224,7 @@ impl Shell {
 
 /// Keep the forms and scroll handle until the database closes. The picker
 /// itself belongs only to the current view.
-pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+pub fn prepare(shell: &mut Shell, window: &Window, cx: &mut Context<Shell>) {
     let active = shell
         .workspace()
         .active()
@@ -235,6 +235,24 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
                 && db.mode() != Mode::Remote
         })
         .map(|db| db.id());
+
+    // A review can replace a button, and switching stores can unmount a
+    // whole form. Check the old Operate tree now and the new one after
+    // rendering. Any explicit focus change in the meantime wins.
+    if let Some(previous) = shell.operate.visible
+        && (active.is_some() || shell.workspace().active_id() != Some(previous))
+        && let Some(nav) = shell.operate.navigation.get(&previous)
+        && let Some(focused) = window.focused(cx)
+        && nav.root.contains(&focused, window)
+    {
+        let fallback = shell.focus_handle(cx);
+        window.defer(cx, move |window, cx| {
+            if focused.is_focused(window) && !focused.is_rendered(window) {
+                window.focus(&fallback, cx);
+            }
+        });
+    }
+    shell.operate.visible = active;
     if shell
         .operate
         .picker
@@ -276,6 +294,7 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
         engine_settings::panel(shell, id, window, cx),
     ];
     div()
+        .track_focus(&navigation.root)
         .size_full()
         .flex()
         .flex_col()
