@@ -24,7 +24,7 @@ pub use complete::{
 };
 pub use position::{ErrorPosition, error_position};
 pub use quote::quote_name;
-pub use rows::DisplayRows;
+pub use rows::{DisplayRow, DisplayRows};
 pub use tokenize::{KEYWORDS, Token, TokenKind, tokenize};
 
 #[cfg(test)]

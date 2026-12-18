@@ -6,31 +6,52 @@ use std::ops::Range;
 
 #[derive(Clone, Default)]
 pub struct DisplayRows {
-    ranges: Vec<Range<usize>>,
+    rows: Vec<DisplayRow>,
+    source_lines: usize,
+}
+
+#[derive(Clone)]
+pub struct DisplayRow {
+    pub range: Range<usize>,
+    /// One-based source line number, shown on its first visual row only.
+    pub line_number: Option<usize>,
 }
 
 impl DisplayRows {
     /// Append a logical line without its newline. The measured break
     /// offsets are relative to this line, in ascending order.
     pub fn push_line(&mut self, line: Range<usize>, breaks: impl IntoIterator<Item = usize>) {
+        self.source_lines += 1;
         let mut start = line.start;
-        for offset in breaks {
-            let end = line.start + offset;
-            self.ranges.push(start..end);
+        let mut line_number = Some(self.source_lines);
+        for end in breaks
+            .into_iter()
+            .map(|offset| line.start + offset)
+            .chain(std::iter::once(line.end))
+        {
+            self.rows.push(DisplayRow {
+                range: start..end,
+                line_number: line_number.take(),
+            });
             start = end;
         }
-        self.ranges.push(start..line.end);
     }
 
-    /// The source bytes of each visual row, excluding line endings.
-    pub fn ranges(&self) -> &[Range<usize>] {
-        &self.ranges
+    pub fn rows(&self) -> &[DisplayRow] {
+        &self.rows
+    }
+
+    /// Whether the row ends at a boundary shared with the next row.
+    pub fn ends_at_soft_break(&self, row: usize) -> bool {
+        self.rows
+            .get(row + 1)
+            .is_some_and(|next| next.range.start == self.rows[row].range.end)
     }
 
     /// The visual row for a cursor or selection endpoint in the source.
     pub fn row_of(&self, offset: usize) -> usize {
-        self.ranges
-            .partition_point(|r| r.start <= offset)
+        self.rows
+            .partition_point(|r| r.range.start <= offset)
             .saturating_sub(1)
     }
 }
@@ -49,11 +70,18 @@ mod tests {
         rows.push_line(4..text.len() - 1, [7, 14]);
         rows.push_line(text.len()..text.len(), []);
         assert_eq!(
-            rows.ranges()
+            rows.rows()
                 .iter()
-                .map(|r| &text[r.clone()])
+                .map(|r| &text[r.range.clone()])
                 .collect::<Vec<_>>(),
             ["α", "", "RETURN ", "'🍋' ", "AS fruit", ""]
+        );
+        assert_eq!(
+            rows.rows()
+                .iter()
+                .map(|row| row.line_number)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(2), Some(3), None, None, Some(4)]
         );
         assert_eq!(rows.row_of(2), 0);
         assert_eq!(rows.row_of(3), 1);

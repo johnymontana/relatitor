@@ -28,7 +28,8 @@ use relatitor_core::cypher::{DisplayRows, Token, TokenKind, matching_bracket};
 
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
-use super::{CodeEditor, Layout, PADDING_Y, REVEAL_MARGIN_CHARS, Reveal, max_scroll_x, reveal_x};
+use super::layout::{Layout, reveal_x};
+use super::{CodeEditor, PADDING_Y, REVEAL_MARGIN_CHARS, Reveal};
 
 /// Space between the line numbers and the text.
 const GUTTER_GAP: f32 = 12.;
@@ -216,16 +217,49 @@ fn reveal_y(
     window.pixel_snap(next) - window.pixel_snap(offset.y)
 }
 
+pub(super) struct GutterLabel {
+    pub(super) origin: gpui::Point<Pixels>,
+    pub(super) glyph: ShapedLine,
+}
+
+pub(super) fn build_gutter(
+    layout: &Layout,
+    wrap: bool,
+    mut shape: impl FnMut(String) -> ShapedLine,
+) -> Vec<GutterLabel> {
+    let right = layout.text_left - px(GUTTER_GAP);
+    let visible_right = layout.scroll_x + (layout.bounds.right() - layout.text_left);
+    let mut labels = Vec::new();
+    for (row, (source, line)) in layout.rows.rows().iter().zip(&layout.lines).enumerate() {
+        let y = layout.row_top(row);
+        if let Some(number) = source.line_number {
+            let glyph = shape(number.to_string());
+            labels.push(GutterLabel {
+                origin: point(right - glyph.width, y),
+                glyph,
+            });
+        }
+        if wrap {
+            continue;
+        }
+        let arrow = match (layout.scroll_x > px(0.), line.width > visible_right) {
+            (true, true) => "↔",
+            (true, false) if !line.text.is_empty() => "←",
+            (false, true) => "→",
+            _ => continue,
+        };
+        let glyph = shape(arrow.to_owned());
+        labels.push(GutterLabel {
+            origin: point(right + (px(GUTTER_GAP) - glyph.width) / 2., y),
+            glyph,
+        });
+    }
+    labels
+}
+
 pub struct Prepaint {
-    /// Includes the scroll adjustment made after GPUI placed this element.
-    bounds: Bounds<Pixels>,
-    rows: DisplayRows,
-    lines: Vec<ShapedLine>,
-    numbers: Vec<(usize, Pixels, ShapedLine)>,
-    text_left: Pixels,
-    scroll_x: Pixels,
-    content_width: Pixels,
-    line_height: Pixels,
+    layout: Option<Layout>,
+    gutter: Vec<GutterLabel>,
     /// The current line's wash, across the gutter too.
     wash: Option<PaintQuad>,
     /// Find matches, the selection and bracket outlines, in the text area.
@@ -288,7 +322,7 @@ impl Element for EditorElement {
                     font_size,
                     cx,
                 )
-                .ranges()
+                .rows()
                 .len()
             });
             size(
@@ -351,14 +385,9 @@ impl Element for EditorElement {
             font_size,
             cx,
         );
-        let mut lines = Vec::with_capacity(rows.ranges().len());
-        let mut numbers = Vec::with_capacity(line_count);
-        for (row, range) in rows.ranges().iter().enumerate() {
-            if range.start == 0 || text.as_bytes()[range.start - 1] == b'\n' {
-                let label = (numbers.len() + 1).to_string();
-                let shaped = shape(window, label.clone(), &[number_run(label.len())]);
-                numbers.push((row, gutter_right - shaped.width, shaped));
-            }
+        let mut lines = Vec::with_capacity(rows.rows().len());
+        for source in rows.rows() {
+            let range = &source.range;
             let runs = line_runs(
                 text,
                 &editor.tokens,
@@ -375,92 +404,59 @@ impl Element for EditorElement {
         let selection = buffer.selection();
         let cursor = buffer.cursor();
         let cursor_line = rows.row_of(cursor);
-        let cursor_start = rows.ranges()[cursor_line].start;
-        let cursor_x = lines[cursor_line].x_for_index(cursor - cursor_start);
+        let mut layout = Layout {
+            bounds,
+            rows,
+            lines,
+            text_left,
+            scroll_x: editor.scroll_x,
+            content_width: visible_width,
+            line_height,
+        };
+        let cursor_x = layout.row_x(cursor_line, cursor);
 
         // The sideways scroll: shows the caret if it moved, and stays in range
         // for the text as it is now.
         let margin = char_width * REVEAL_MARGIN_CHARS;
-        let content_width = lines
-            .iter()
-            .fold(px(0.), |widest, line| widest.max(line.width))
-            + margin;
-        let content_width = if editor.wrap {
-            visible_width
-        } else {
-            content_width
-        };
-        let mut scroll_x = editor.scroll_x;
+        if !editor.wrap {
+            layout.content_width = layout
+                .lines
+                .iter()
+                .fold(px(0.), |widest, line| widest.max(line.width))
+                + margin;
+        }
         let reveal = editor.pending_reveal.is_some();
         if reveal {
-            scroll_x = reveal_x(scroll_x, cursor_x, visible_width, margin);
+            layout.scroll_x = reveal_x(layout.scroll_x, cursor_x, visible_width, margin);
         }
-        scroll_x = scroll_x
-            .min(max_scroll_x(content_width, visible_width))
-            .max(px(0.));
-        let mut bounds = bounds;
+        layout.scroll_x = layout.scroll_x.clamp(px(0.), layout.max_scroll_x());
         // The measured row accounts for both line breaks and soft wraps.
         let reflow = editor.wrap
             && editor
                 .layout
                 .as_ref()
-                .is_none_or(|l| l.bounds.size.width != bounds.size.width);
+                .is_none_or(|previous| previous.bounds.size.width != bounds.size.width);
         if reveal || reflow {
-            let y = bounds.top() + px(PADDING_Y) + line_height * cursor_line as f32;
-            bounds.origin.y += reveal_y(editor, y, line_height, lines.len() - cursor_line, window);
+            layout.bounds.origin.y += reveal_y(
+                editor,
+                layout.row_top(cursor_line),
+                line_height,
+                layout.lines.len() - cursor_line,
+                window,
+            );
         }
-        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
-
-        // An arrow in the fixed gutter points to text hidden on either edge.
-        if !editor.wrap {
-            for (row, line) in lines.iter().enumerate() {
-                let arrow = match (scroll_x > px(0.), line.width > scroll_x + visible_width) {
-                    (true, true) => "↔",
-                    (true, false) if !line.text.is_empty() => "←",
-                    (false, true) => "→",
-                    _ => continue,
-                };
-                let glyph = shape(window, arrow.to_owned(), &[number_run(arrow.len())]);
-                numbers.push((
-                    row,
-                    gutter_right + (px(GUTTER_GAP) - glyph.width) / 2.,
-                    glyph,
-                ));
-            }
-        }
-        // Where the text starts once scrolled; every x in the text area is from here.
-        let origin_x = text_left - scroll_x;
-
-        // Rectangles over `range`, one per line it is on; a line break inside
-        // the range shows as a little width past the line's end.
-        let spans = |range: &Range<usize>| -> Vec<Bounds<Pixels>> {
-            let first = rows.row_of(range.start);
-            let last = rows.row_of(range.end);
-            (first..=last)
-                .map(|line| {
-                    let line_range = &rows.ranges()[line];
-                    let start = range.start.max(line_range.start) - line_range.start;
-                    let end = range.end.min(line_range.end) - line_range.start;
-                    let shaped = &lines[line];
-                    let mut right = shaped.x_for_index(end);
-                    if range.end > line_range.end
-                        && text.as_bytes().get(line_range.end) == Some(&b'\n')
-                    {
-                        right += char_width / 2.;
-                    }
-                    Bounds::from_corners(
-                        point(origin_x + shaped.x_for_index(start), top(line)),
-                        point(origin_x + right, top(line) + line_height),
-                    )
-                })
-                .collect()
-        };
+        let gutter = build_gutter(&layout, editor.wrap, |label| {
+            let run = number_run(label.len());
+            shape(window, label, &[run])
+        });
+        let top = layout.row_top(cursor_line);
+        let spans = |range: &Range<usize>| layout.spans(range.clone(), char_width / 2.);
 
         let wash = (self.focused && selection.is_empty()).then(|| {
             fill(
                 Bounds::from_corners(
-                    point(bounds.left(), top(cursor_line)),
-                    point(bounds.right(), top(cursor_line) + line_height),
+                    point(bounds.left(), top),
+                    point(bounds.right(), top + line_height),
                 ),
                 with_alpha(theme.accent, 0.06),
             )
@@ -491,15 +487,11 @@ impl Element for EditorElement {
             }
         }
 
-        let caret = self.focused.then(|| {
-            fill(
-                Bounds::new(
-                    point(origin_x + cursor_x, top(cursor_line)),
-                    size(px(1.5), line_height),
-                ),
-                Hsla::from(theme.accent),
-            )
-        });
+        let caret = self
+            .focused
+            .then(|| layout.caret_bounds(cursor))
+            .flatten()
+            .map(|bounds| fill(bounds, Hsla::from(theme.accent)));
 
         // The completion list, under the word it completes, once the lines
         // are shaped so it sits where the word is drawn now.
@@ -508,9 +500,9 @@ impl Element for EditorElement {
                 .completion_popup(&theme, self.editor.clone())
                 .map(|(list, word_start)| {
                     let word_start = word_start.min(cursor);
-                    let x = lines[cursor_line].x_for_index(word_start.saturating_sub(cursor_start));
+                    let x = layout.row_x(cursor_line, word_start);
                     let word = Bounds::new(
-                        point(origin_x + x, top(cursor_line)),
+                        point(layout.text_origin_x() + x, top),
                         size(px(1.), line_height),
                     );
                     (list, word)
@@ -519,6 +511,7 @@ impl Element for EditorElement {
             None
         };
 
+        let scroll_x = layout.scroll_x;
         if reveal || scroll_x != editor.scroll_x {
             self.editor.update(cx, |editor, _| {
                 editor.scroll_x = scroll_x;
@@ -530,14 +523,8 @@ impl Element for EditorElement {
         }
 
         Prepaint {
-            bounds,
-            rows,
-            lines,
-            numbers,
-            text_left,
-            scroll_x,
-            content_width,
-            line_height,
+            layout: Some(layout),
+            gutter,
             wash,
             under,
             caret,
@@ -554,7 +541,8 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let bounds = prepaint.bounds;
+        let layout = prepaint.layout.take().expect("editor layout from prepaint");
+        let bounds = layout.bounds;
         let focus_handle = self.editor.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -564,34 +552,28 @@ impl Element for EditorElement {
         if let Some(wash) = prepaint.wash.take() {
             window.paint_quad(wash);
         }
-        let line_height = prepaint.line_height;
-        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
-        for (line, x, number) in &prepaint.numbers {
-            if let Err(err) = number.paint(
-                point(*x, top(*line)),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            ) {
+        let line_height = layout.line_height;
+        for label in &prepaint.gutter {
+            if let Err(err) =
+                label
+                    .glyph
+                    .paint(label.origin, line_height, TextAlign::Left, None, window, cx)
+            {
                 log::warn!("code editor: could not paint a line number: {err}");
             }
         }
         // The text area, clipped at the gutter so scrolled text never covers
         // the line numbers.
-        let text_area = Bounds::from_corners(
-            point(prepaint.text_left, bounds.top()),
-            bounds.bottom_right(),
-        );
-        let origin_x = prepaint.text_left - prepaint.scroll_x;
+        let text_area =
+            Bounds::from_corners(point(layout.text_left, bounds.top()), bounds.bottom_right());
+        let origin_x = layout.text_origin_x();
         window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             for quad in prepaint.under.drain(..) {
                 window.paint_quad(quad);
             }
-            for (line, shaped) in prepaint.lines.iter().enumerate() {
+            for (line, shaped) in layout.lines.iter().enumerate() {
                 if let Err(err) = shaped.paint(
-                    point(origin_x, top(line)),
+                    point(origin_x, layout.row_top(line)),
                     line_height,
                     TextAlign::Left,
                     None,
@@ -605,15 +587,6 @@ impl Element for EditorElement {
                 window.paint_quad(caret);
             }
         });
-        let layout = Layout {
-            bounds,
-            text_left: prepaint.text_left,
-            scroll_x: prepaint.scroll_x,
-            content_width: prepaint.content_width,
-            line_height,
-            rows: std::mem::take(&mut prepaint.rows),
-            lines: std::mem::take(&mut prepaint.lines),
-        };
         self.editor
             .update(cx, |editor, _| editor.layout = Some(layout));
     }

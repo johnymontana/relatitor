@@ -41,6 +41,7 @@ mod element;
 mod find;
 mod history;
 mod indent;
+mod layout;
 
 use std::ops::Range;
 use std::time::Instant;
@@ -48,10 +49,10 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, ShapedLine, Subscription, UTF16Selection, Window,
-    actions, div, point, prelude::*, px, size,
+    Pixels, Point, ScrollEvent, ScrollHandle, Subscription, UTF16Selection, Window, actions, div,
+    point, prelude::*, px,
 };
-use relatitor_core::cypher::{DisplayRows, ErrorPosition, Token, tokenize};
+use relatitor_core::cypher::{ErrorPosition, Token, tokenize};
 
 pub use actions::{register_actions, registered_key_bindings};
 pub use complete::{
@@ -69,6 +70,7 @@ pub(super) use buffer::Change;
 use buffer::EditorBuffer;
 pub(super) use history::{Edit, UndoStack};
 use indent::LineEdit;
+use layout::Layout;
 
 actions!(
     code_editor,
@@ -222,61 +224,46 @@ pub struct SyntaxError {
     pub message: String,
 }
 
-/// What the last paint laid out, for the pointer and the input method.
-#[derive(Clone)]
-struct Layout {
-    /// The element's bounds in the window.
-    bounds: Bounds<Pixels>,
-    /// Where the text area starts, after the gutter. The text is drawn from
-    /// `text_left - scroll_x`.
-    text_left: Pixels,
-    /// How far the text was scrolled sideways.
-    scroll_x: Pixels,
-    /// The width the text needs: the longest line, with room for the caret.
-    content_width: Pixels,
-    line_height: Pixels,
-    /// Each visual row and its original source range.
-    rows: DisplayRows,
-    lines: Vec<ShapedLine>,
-}
-
-impl Layout {
-    /// Where the text starts in the window, after the sideways scroll.
-    fn text_origin_x(&self) -> Pixels {
-        self.text_left - self.scroll_x
-    }
-
-    /// The furthest the text can scroll sideways.
-    fn max_scroll_x(&self) -> Pixels {
-        max_scroll_x(self.content_width, self.bounds.right() - self.text_left)
-    }
-}
-
-/// The furthest text `content_width` wide can scroll in a text area
-/// `visible_width` wide.
-fn max_scroll_x(content_width: Pixels, visible_width: Pixels) -> Pixels {
-    (content_width - visible_width.max(px(0.))).max(px(0.))
-}
-
-/// The sideways scroll that keeps a caret at `caret_x` (from the start of the
-/// text) in a text area `visible_width` wide, at least `margin` from either
-/// edge, moving as little as it can from `scroll_x`. The caller clamps it.
-fn reveal_x(scroll_x: Pixels, caret_x: Pixels, visible_width: Pixels, margin: Pixels) -> Pixels {
-    if caret_x < scroll_x + margin {
-        caret_x - margin
-    } else if caret_x > scroll_x + visible_width - margin {
-        caret_x - visible_width + margin
-    } else {
-        scroll_x
-    }
-}
-
 /// The find row's state.
 #[derive(Default)]
 struct FindState {
     open: bool,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
+}
+
+/// How a host wants the editor to present its diagnostic messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticPresentation {
+    InlineSummary,
+    UnderlinesOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabMode {
+    Indent,
+    TraverseOnce,
+    Traverse,
+}
+
+impl TabMode {
+    fn escape(&mut self) {
+        if *self == Self::Indent {
+            *self = Self::TraverseOnce;
+        }
+    }
+
+    fn clear_once(&mut self) {
+        if *self == Self::TraverseOnce {
+            *self = Self::Indent;
+        }
+    }
+
+    fn should_traverse(&mut self) -> bool {
+        let traverse = *self != Self::Indent;
+        self.clear_once();
+        traverse
+    }
 }
 
 /// The syntax of the source, independent of its place in a form.
@@ -313,9 +300,10 @@ pub struct CodeEditor {
     history: UndoStack,
     tokens: Vec<Token>,
     syntax_errors: Vec<SyntaxError>,
+    diagnostic_presentation: DiagnosticPresentation,
     language: Language,
     aria_label: &'static str,
-    tab_traversal: bool,
+    tab_mode: TabMode,
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
@@ -329,8 +317,6 @@ pub struct CodeEditor {
     height: EditorHeight,
     wrap: bool,
     is_selecting: bool,
-    /// Escape was the last key: the next Tab moves the focus on.
-    tab_leaves: bool,
     /// The completion list and its source (issue #22).
     completion: complete::CompletionState,
     _find_events: Subscription,
@@ -353,9 +339,10 @@ impl CodeEditor {
             history: UndoStack::default(),
             tokens: Vec::new(),
             syntax_errors: Vec::new(),
+            diagnostic_presentation: DiagnosticPresentation::InlineSummary,
             language: Language::Cypher,
             aria_label: "Cypher editor",
-            tab_traversal: false,
+            tab_mode: TabMode::Indent,
             find: FindState::default(),
             find_input,
             layout: None,
@@ -365,7 +352,6 @@ impl CodeEditor {
             height: EditorHeight::Content,
             wrap: false,
             is_selecting: false,
-            tab_leaves: false,
             completion: complete::CompletionState::default(),
             _find_events: find_events,
         }
@@ -384,7 +370,7 @@ impl CodeEditor {
 
     /// Let Tab and Shift-Tab reach the adjacent controls without Escape.
     pub fn tab_traversal(mut self) -> Self {
-        self.tab_traversal = true;
+        self.tab_mode = TabMode::Traverse;
         self
     }
 
@@ -437,6 +423,7 @@ impl CodeEditor {
 
     pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
         self.wrap = !self.wrap;
+        self.layout = None;
         self.scroll_to_cursor();
         cx.notify();
     }
@@ -502,16 +489,25 @@ impl CodeEditor {
         self.replace(None, text, false, cx);
     }
 
-    /// Shows `error` underlined at its position, or clears it. Any edit clears
-    /// it too, since the position no longer holds.
-    pub fn set_syntax_error(&mut self, error: Option<SyntaxError>, cx: &mut Context<Self>) {
-        self.set_syntax_errors(error.into_iter().collect(), cx);
+    /// Show or clear one located problem. Any edit clears it too.
+    pub fn set_syntax_error(
+        &mut self,
+        error: Option<SyntaxError>,
+        presentation: DiagnosticPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_syntax_errors(error.into_iter().collect(), presentation, cx);
     }
 
-    /// Underline all located problems in a document. The ontology studio
-    /// supplies its own list, while Query shows the first error here.
-    pub fn set_syntax_errors(&mut self, errors: Vec<SyntaxError>, cx: &mut Context<Self>) {
+    /// Underline all located problems and optionally show the first message.
+    pub fn set_syntax_errors(
+        &mut self,
+        errors: Vec<SyntaxError>,
+        presentation: DiagnosticPresentation,
+        cx: &mut Context<Self>,
+    ) {
         self.syntax_errors = errors;
+        self.diagnostic_presentation = presentation;
         cx.notify();
     }
 
@@ -523,15 +519,7 @@ impl CodeEditor {
     /// The caret's bounds in the window as last drawn, for a popup placed at
     /// the cursor (completion).
     pub fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
-        let layout = self.layout.as_ref()?;
-        let cursor = self.buffer.cursor();
-        let line = layout.rows.row_of(cursor);
-        let shaped = layout.lines.get(line)?;
-        let x = shaped.x_for_index(cursor - layout.rows.ranges()[line].start);
-        Some(Bounds::new(
-            point(layout.text_origin_x() + x, line_top(layout, line)),
-            size(px(1.5), layout.line_height),
-        ))
+        self.layout.as_ref()?.caret_bounds(self.buffer.cursor())
     }
 
     /// Whether the find row is open.
@@ -652,7 +640,7 @@ impl CodeEditor {
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history.seal();
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         window.notify_text_selection_changed(&self.focus_handle);
         self.scroll_to_cursor();
         let kept = self.open_completion_word();
@@ -678,9 +666,6 @@ impl CodeEditor {
         self.movement(window, cx, EditorBuffer::right);
     }
 
-    /// Prefer the next row's first column at a soft break. When moving
-    /// vertically onto a short wrapped row, stop before that break so the
-    /// caret cannot jump straight over the row.
     fn vertical(
         &mut self,
         direction: isize,
@@ -688,45 +673,19 @@ impl CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.wrap
-            && let Some(layout) = &self.layout
-            && layout.lines.len() > self.buffer.line_count()
-        {
-            let cursor = self.buffer.cursor();
-            let row = layout.rows.row_of(cursor);
-            let ranges = layout.rows.ranges();
-            let x = layout.lines[row].x_for_index(cursor - ranges[row].start);
-            let target = match row.checked_add_signed(direction) {
-                Some(next) if next < ranges.len() => {
-                    let range = &ranges[next];
-                    let at = range.start + layout.lines[next].closest_index_for_x(x);
-                    if at == range.end && ranges.get(next + 1).is_some_and(|r| r.start == at) {
-                        self.buffer.previous_boundary(at)
-                    } else {
-                        at
-                    }
-                }
-                _ if direction < 0 => 0,
-                _ => self.buffer.len(),
-            };
-            if select {
-                self.buffer.select_to(target);
-            } else {
-                self.buffer.move_to(target);
-            }
-            self.moved(window, cx);
-        } else {
-            self.movement(
-                window,
-                cx,
-                match (direction < 0, select) {
-                    (true, false) => EditorBuffer::up,
-                    (false, false) => EditorBuffer::down,
-                    (true, true) => EditorBuffer::select_up,
-                    (false, true) => EditorBuffer::select_down,
+        let (target, goal) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.vertical_target(&self.buffer, direction))
+            .map_or_else(
+                || {
+                    let (target, goal) = self.buffer.logical_vertical_target(direction);
+                    (target, Some(goal))
                 },
+                |target| (target, None),
             );
-        }
+        self.buffer.apply_vertical_target(target, goal, select);
+        self.moved(window, cx);
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
@@ -774,7 +733,7 @@ impl CodeEditor {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.backspace() {
@@ -785,7 +744,7 @@ impl CodeEditor {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.delete() {
@@ -796,16 +755,30 @@ impl CodeEditor {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let text = indent::newline(&self.buffer);
         self.replace(None, &text, false, cx);
         self.edited(window);
     }
 
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_traversal || std::mem::take(&mut self.tab_leaves) {
-            // Let the focus scope move the focus on.
+        self.tab(false, window, cx);
+    }
+
+    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab(true, window, cx);
+    }
+
+    fn tab(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_mode.should_traverse() {
             cx.propagate();
+            return;
+        }
+        if reverse {
+            if let Some(edit) = indent::outdent(&self.buffer) {
+                self.apply_line_edit(edit, cx);
+                self.edited(window);
+            }
             return;
         }
         if self.buffer.selection().is_empty() {
@@ -815,17 +788,6 @@ impl CodeEditor {
             self.apply_line_edit(indent::indent(&self.buffer), cx);
         }
         self.edited(window);
-    }
-
-    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_traversal || std::mem::take(&mut self.tab_leaves) {
-            cx.propagate();
-            return;
-        }
-        if let Some(edit) = indent::outdent(&self.buffer) {
-            self.apply_line_edit(edit, cx);
-            self.edited(window);
-        }
     }
 
     fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
@@ -982,7 +944,7 @@ impl CodeEditor {
         } else {
             // Escape with nothing to close: the next Tab leaves the editor, and
             // Escape goes on to an enclosing popover or dialog.
-            self.tab_leaves = true;
+            self.tab_mode.escape();
             cx.propagate();
         }
     }
@@ -1032,21 +994,9 @@ impl CodeEditor {
 
     /// The text offset under `position` (window coordinates), as last drawn.
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
-        let Some(layout) = self.layout.as_ref() else {
-            return self.buffer.cursor();
-        };
-        let line = line_at(layout, position.y, layout.lines.len());
-        let range = &layout.rows.ranges()[line];
-        // Over the gutter counts as the first column in view.
-        let x = position.x.max(layout.text_left) - layout.text_origin_x();
-        if x <= px(0.) {
-            return range.start;
-        }
-        let index = layout
-            .lines
-            .get(line)
-            .map_or(0, |shaped| shaped.closest_index_for_x(x));
-        (range.start + index).min(range.end)
+        self.layout.as_ref().map_or(self.buffer.cursor(), |layout| {
+            layout.offset_for_position(position, &self.buffer)
+        })
     }
 
     /// A mainly sideways scroll moves the text sideways and goes no further, so
@@ -1070,20 +1020,6 @@ impl CodeEditor {
     fn scroll_to_cursor(&mut self) {
         self.pending_reveal = Some(Reveal::Caret);
     }
-}
-
-/// The top of `line` in the window.
-fn line_top(layout: &Layout, line: usize) -> Pixels {
-    layout.bounds.top() + px(PADDING_Y) + layout.line_height * line as f32
-}
-
-/// The line under window `y`, limited to the lines there are.
-fn line_at(layout: &Layout, y: Pixels, line_count: usize) -> usize {
-    let from_top = y - layout.bounds.top() - px(PADDING_Y);
-    if from_top <= px(0.) {
-        return 0;
-    }
-    ((from_top / layout.line_height).floor() as usize).min(line_count.saturating_sub(1))
 }
 
 impl EntityInputHandler for CodeEditor {
@@ -1149,7 +1085,7 @@ impl EntityInputHandler for CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         self.replace(range, new_text, true, cx);
@@ -1165,7 +1101,7 @@ impl EntityInputHandler for CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         // The selection is given in UTF-16 relative to the new text.
         let selected = new_selected_range_utf16.map(|selected| {
@@ -1185,19 +1121,9 @@ impl EntityInputHandler for CodeEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let layout = self.layout.as_ref()?;
-        let range = self.buffer.range_from_utf16(&range_utf16);
-        let line = layout.rows.row_of(range.start);
-        let line_range = &layout.rows.ranges()[line];
-        let shaped = layout.lines.get(line)?;
-        let start = shaped.x_for_index(range.start - line_range.start);
-        let end = shaped.x_for_index(range.end.min(line_range.end) - line_range.start);
-        let top = line_top(layout, line);
-        let left = layout.text_origin_x();
-        Some(Bounds::from_corners(
-            point(left + start, top),
-            point(left + end.max(start), top + layout.line_height),
-        ))
+        self.layout
+            .as_ref()?
+            .bounds_for_range(self.buffer.range_from_utf16(&range_utf16))
     }
 
     fn character_index_for_point(
@@ -1319,10 +1245,11 @@ impl Render for CodeEditor {
         let error_row = self
             .syntax_errors
             .first()
-            .filter(|_| self.language != Language::OntologyYaml)
+            .filter(|_| self.diagnostic_presentation == DiagnosticPresentation::InlineSummary)
             .map(|error| {
                 let first = error.message.lines().next().unwrap_or_default();
                 div()
+                    .debug_selector(|| "code-editor-diagnostic".into())
                     .flex()
                     .items_center()
                     .gap_2()
