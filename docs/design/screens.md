@@ -232,6 +232,14 @@ Compare counts records and occurrences separately (#666). Select the Docs decisi
 
 Read wording, project, release, status, date and source across the columns. Narrow panels stack the records. A record without a stored ID shows **No ID** beside its local node number. Check both choices beside **Add clarification…** before continuing. In the 2.4 example, look for D-17 in the Docs context and T-42 in the Coding context. Choosing another task keeps the selected citation route (#680).
 
+### Compose stores
+
+Check two to eight stores that share an ontology name and choose **Compose**. The preview lists each store, its version and anything excluded, and sets the quorum that counts as agreement (by default every selected store). Key and name matches apply automatically. Nothing is sent anywhere at this point.
+
+**Review semantic matches…** states which text and which OpenAI model would leave the device. Only **Send and suggest matches** sends it. Each suggestion shows its score and the compared text from both stores. **Accept** takes one match, **Accept all at or above** takes every suggestion over a threshold between -1 and 1 that you type. Accepted matches are remembered for the same ontology name and stores. A match whose source has changed shows as no longer found.
+
+The result opens as its own database tab with the pill `Composed · N stores`. It is read-only and coloured by status: agreed, added or contradicted. Overview, Query, Explore, Ask and the inspector work as on any read-only store, and the inspector lists an element's sources and conflicting values. Filter with `rt_status`, for example `MATCH (n) WHERE n.rt_status = 'contradicted' RETURN n LIMIT 25`. If a source checkpoint moves, the tab is marked stale and **Recompose** keeps the accepted matches. **Save as .rl** clones the composed store. Closing the tab drops the temporary store. In a debug build the `compose-demo` start word shows the worked example.
+
 ### Add a linked clarification
 
 In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference. The draft stays in memory.
