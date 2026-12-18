@@ -308,3 +308,41 @@ fn correction_preview_can_be_polled_and_checked_while_the_worker_is_busy() {
     assert!(review.preview().ready());
     assert!(client.take_requests().is_empty());
 }
+
+fn context_of(statement: &str) -> AskContext {
+    let session = Session::open_writer(&RelateEngine, &Location::Memory, true).unwrap();
+    session
+        .run(statement, Params::new(), RunOptions::default())
+        .wait()
+        .unwrap();
+    context(
+        &session,
+        RunOptions::background(),
+        AiDataSwitches::default(),
+        None,
+        DEFAULT_CONTEXT_BYTES,
+    )
+    .wait()
+    .unwrap()
+}
+
+#[test]
+fn a_composed_database_names_every_reserved_property() {
+    let got = context_of(
+        "CREATE (:Task {name: 'a', rt_sources: 'AB', rt_status: 'agreed', rt_conflicts: '{}'})",
+    );
+    let line = got
+        .as_str()
+        .lines()
+        .find(|l| l.contains("composed"))
+        .expect("a composed section");
+    for name in crate::fleet::compose::RESERVED {
+        assert!(line.contains(name), "{name} missing from {line}");
+    }
+}
+
+#[test]
+fn an_ordinary_database_has_no_composed_section() {
+    let got = context_of("CREATE (:Task {name: 'a'})");
+    assert!(!got.as_str().contains("composed"));
+}

@@ -34,7 +34,7 @@ use merge::{Rules, StoreData, StoreNode, StoreRel};
 /// one is not composed.
 pub const RESERVED: [&str; 3] = [SOURCES, STATUS, CONFLICTS];
 pub const SOURCES: &str = "rt_sources";
-pub const STATUS: &str = "rt_status";
+pub const STATUS: &str = crate::graph::style::STATUS;
 pub const CONFLICTS: &str = "rt_conflicts";
 /// Composing and opening stay within a few seconds up to this many nodes
 /// per store (measured for v1). A larger store needs chosen labels.

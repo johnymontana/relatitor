@@ -171,7 +171,16 @@ pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> R
             .expect("every node changed is in the model");
     }
     let colour_by = prefs.and_then(|p| style::apply_style(&mut model, graph, &p.graph_style));
-    let legend = style::legend_for(&model, colour_by.as_ref());
+    // A composed graph starts coloured by status; the style can say otherwise.
+    let by_status = prefs
+        .and_then(|p| p.graph_style.status_colouring)
+        .unwrap_or_else(|| style::is_composed(graph));
+    let legend = if by_status {
+        style::apply_status(&mut model, graph);
+        style::status_legend(&model)
+    } else {
+        style::legend_for(&model, colour_by.as_ref())
+    };
     ResultGraph {
         model,
         captions,

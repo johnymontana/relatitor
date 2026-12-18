@@ -252,6 +252,7 @@ fn chips_of(legend: &Legend) -> Vec<(String, u32, usize)> {
     let chips = match legend {
         Legend::Labels(chips) => chips,
         Legend::Groups { labels, .. } | Legend::Amounts { labels, .. } => labels,
+        Legend::Status(_) => unreachable!("these tests draw no composed graph"),
     };
     chips
         .iter()

@@ -80,6 +80,105 @@ pub const MIN_REL_WIDTH: f64 = 1.;
 /// The thickest relationship line, fixed or by a property, in NVL's units.
 pub const MAX_REL_WIDTH: f64 = 8.;
 
+/// The property a composed graph (`fleet::compose`) tags every element with.
+pub const STATUS: &str = "rt_status";
+
+/// How a composed graph's `rt_status` is drawn: one colour role, and one word
+/// in the legend, per status. The roles are label slots (the theme's green,
+/// blue and red), so the mapping is the same in both themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Agreed,
+    Added,
+    Contradicted,
+}
+
+impl Status {
+    pub const ALL: [Status; 3] = [Status::Agreed, Status::Added, Status::Contradicted];
+
+    /// The status an `rt_status` value names.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.word() == value)
+    }
+
+    /// The word the legend shows, which is also the stored value.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Agreed => "agreed",
+            Self::Added => "added",
+            Self::Contradicted => "contradicted",
+        }
+    }
+
+    /// The label colour slot, in the graph's numbering.
+    pub fn slot(self) -> u32 {
+        match self {
+            Self::Agreed => 3,
+            Self::Added => 6,
+            Self::Contradicted => 7,
+        }
+    }
+}
+
+/// One legend entry of a graph coloured by status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusChip {
+    pub status: Status,
+    pub count: usize,
+}
+
+/// Whether `graph` is composed: some node carries `rt_status`.
+pub fn is_composed(graph: &result::Graph) -> bool {
+    graph
+        .nodes
+        .iter()
+        .any(|n| n.properties.contains_key(STATUS))
+}
+
+/// Colours every node of `model` by its `rt_status`. A node with no known
+/// status draws in the neutral.
+pub fn apply_status(model: &mut GraphModel, graph: &result::Graph) {
+    let by_id: HashMap<String, &result::Node> =
+        graph.nodes.iter().map(|n| (n.id.to_string(), n)).collect();
+    let recoloured: Vec<GraphNode> = model
+        .nodes()
+        .iter()
+        .filter_map(|drawn| {
+            let status = match by_id.get(&drawn.id)?.properties.get(STATUS) {
+                Some(Value::String(text)) => Status::parse(text),
+                _ => None,
+            };
+            let slot = status.map_or(LABEL_SLOTS, Status::slot);
+            (slot != drawn.slot || drawn.amount.is_some()).then(|| GraphNode {
+                slot,
+                amount: None,
+                ..drawn.clone()
+            })
+        })
+        .collect();
+    model
+        .update(recoloured, vec![])
+        .expect("nodes read from the model are in it");
+}
+
+/// The legend of a graph coloured by status: the three words with their node
+/// counts.
+pub fn status_legend(model: &GraphModel) -> Legend {
+    Legend::Status(
+        Status::ALL
+            .into_iter()
+            .map(|status| StatusChip {
+                status,
+                count: model
+                    .nodes()
+                    .iter()
+                    .filter(|n| n.slot == status.slot())
+                    .count(),
+            })
+            .collect(),
+    )
+}
+
 /// The labels' colour slots for a database with `catalog`, keeping every slot
 /// in `saved`. See the module documentation.
 pub fn assign_label_colours(saved: &LabelColours, catalog: &Catalog) -> LabelColours {
@@ -557,6 +656,8 @@ pub enum Legend {
         other: usize,
         labels: Vec<LegendChip>,
     },
+    /// A composed graph coloured by `rt_status`: a chip per status.
+    Status(Vec<StatusChip>),
 }
 
 impl Default for Legend {
@@ -579,6 +680,8 @@ impl Legend {
         let mut chips = legend(model);
         match self {
             Legend::Labels(labels) => *labels = chips,
+            // Pending nodes have no status yet and draw in the neutral.
+            Legend::Status(_) => {}
             Legend::Groups {
                 label,
                 labels,
@@ -616,6 +719,7 @@ impl Legend {
     pub fn len(&self) -> usize {
         match self {
             Self::Labels(chips) => chips.len(),
+            Self::Status(chips) => chips.len(),
             Self::Groups {
                 groups,
                 other,
